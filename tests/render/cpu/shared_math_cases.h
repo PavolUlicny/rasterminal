@@ -1040,6 +1040,40 @@ namespace shared_math_cases
         { 0.5f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 0.6f, 0.2f },
     } };
 
+    // The clearcoat factor, F0 and N.V.
+    constexpr std::array<Domain, 3> COAT_WEIGHT_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 1e-4, 1.0, false },
+    } };
+    // Head on and grazing at ior 1.5, no coat, and ior 0's F0.
+    constexpr std::array<Input, 4> COAT_WEIGHT_EDGES = { {
+        { 1.0f, 0.04f, 1.0f },
+        { 1.0f, 0.04f, 1e-4f },
+        { 0.0f, 0.04f, 0.5f },
+        { 0.5f, 1.0f, 0.5f },
+    } };
+    // Roughness, N.L, N.V and N.H.
+    constexpr std::array<Domain, 4> COAT_DIRECT_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 1e-4, 1.0, false },
+        { 0.0, 1.0, false },
+    } };
+    // The peak of the smoothest lobe, a light behind the coat, and the roughest.
+    constexpr std::array<Input, 3> COAT_DIRECT_EDGES = { {
+        { 0.0f, 0.5f, 0.5f, 1.0f },
+        { 0.5f, 0.0f, 0.5f, 0.7f },
+        { 1.0f, 1.0f, 1.0f, 1.0f },
+    } };
+    // A black, a white and a colored coat, and one that reflects everything.
+    constexpr std::array<Input, 4> COAT_TRANSMITTANCE_EDGES = { {
+        { 0.0f, 0.0f, 0.0f, 1.0f, 0.04f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.04f },
+        { 0.2f, 0.4f, 0.8f, 0.5f, 0.5f },
+        { 0.2f, 0.4f, 0.8f, 1.0f, 1.0f },
+    } };
+
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
     // factor of about 1 + ln(2) |y log2 x| e. The others are the largest error seen on x86-64,
@@ -1051,9 +1085,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
     // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
     // 3 ulp elsewhere).
-    inline const std::array<Case, 74> &cases()
+    inline const std::array<Case, 77> &cases()
     {
-        static const std::array<Case, 74> all = { {
+        static const std::array<Case, 77> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -1572,6 +1606,40 @@ namespace shared_math_cases
               REMAINDER_EDGES,
               3e-6,
               0.0 },
+            { SharedFn::CoatWeight,
+              "coat_weight",
+              3,
+              1,
+              {},
+              COAT_WEIGHT_DOMAINS,
+              0.0,
+              1e-6,
+              COAT_WEIGHT_EDGES,
+              0.0,
+              1e-6 },
+            { SharedFn::CoatDirect,
+              "coat_direct",
+              4,
+              1,
+              {},
+              COAT_DIRECT_DOMAINS,
+              0.0,
+              1e-6,
+              COAT_DIRECT_EDGES,
+              0.0,
+              1e-6 },
+            // Within [0, 1]: one minus terms up to 1.
+            { SharedFn::CoatTransmittance,
+              "coat_transmittance",
+              5,
+              3,
+              { 0.0, 1.0, false },
+              {},
+              2.5e-7,
+              0.0,
+              COAT_TRANSMITTANCE_EDGES,
+              2.5e-7,
+              0.0 },
         } };
         return all;
     }
@@ -1777,6 +1845,25 @@ namespace shared_math_cases
             const double ems = 1.0 - (scale + bias);
             const double f_avg = weight * (f0 + ((1.0 - f0) / 21.0));
             return single * f_avg * ems / (1.0 - (ems * f_avg));
+        }
+        // KHR_materials_clearcoat, with Standard Surface's coat color.
+        inline double coat_weight(double clearcoat, double f0, double n_dot_v)
+        {
+            return clearcoat * fresnel_schlick(f0, n_dot_v);
+        }
+        inline double coat_direct(double roughness, double n_dot_l, double n_dot_v, double n_dot_h)
+        {
+            const double alpha = alpha_of(roughness);
+            return ggx_distribution(n_dot_h, alpha) * smith_visibility(n_dot_l, n_dot_v, alpha) * n_dot_l;
+        }
+        inline DColor coat_transmittance(const DColor &color, double clearcoat, double weight)
+        {
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                out[c] = (1.0 - (clearcoat * (1.0 - color[c]))) * (1.0 - weight);
+            }
+            return out;
         }
         // What the specular lobes of a dielectric leave of the environment's light, in the channel
         // where they leave the least.
@@ -2437,6 +2524,12 @@ namespace shared_math_cases
             return { reference::depth_guard(x), 0.0, 0.0 };
         case SharedFn::DielectricRemainder:
             return { reference::dielectric_remainder({ x[1], x[2], x[3] }, x[4], x[0], x[5], x[6], x[7]), 0.0, 0.0 };
+        case SharedFn::CoatWeight:
+            return { reference::coat_weight(x[0], x[1], x[2]), 0.0, 0.0 };
+        case SharedFn::CoatDirect:
+            return { reference::coat_direct(x[0], x[1], x[2], x[3]), 0.0, 0.0 };
+        case SharedFn::CoatTransmittance:
+            return reference::coat_transmittance({ x[0], x[1], x[2] }, x[3], x[4]);
         case SharedFn::EncodeUnorm8Dithered:
             return {
                 std::min(

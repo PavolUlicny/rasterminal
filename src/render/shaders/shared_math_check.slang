@@ -29,6 +29,7 @@ typealias sreal = float;
 #include "shared/fxaa.slang"
 #include "shared/styles.slang"
 #include "shared/transmission.slang"
+#include "shared/clearcoat.slang"
 #include "shared/backdrop.slang"
 
 struct Push
@@ -315,6 +316,15 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 73:
         r.x = normal_usable(arg(i, 0)) ? 1.0 : 0.0;
+        break;
+    case 74:
+        r.x = coat_weight(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 75:
+        r.x = coat_direct(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3));
+        break;
+    case 76:
+        r = coat_transmittance(arg3(i, 0), arg(i, 3), arg(i, 4));
         break;
     default:
         break;

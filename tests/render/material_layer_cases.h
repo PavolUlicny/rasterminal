@@ -6,12 +6,15 @@
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
+#include "src/frame/shadows.h"
+#include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
+#include "src/scene/scene.h"
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/environments.h"
@@ -40,6 +43,16 @@ namespace material_layer_cases
     using refraction_cases::WIDTH;
     using render_test::add_layer;
 
+    // The clearcoat of a material at a point, its textures applied.
+    struct Coat
+    {
+        double factor = 0.0;
+        double roughness = 0.0;
+        double f0 = 0.04;
+        D3 color = { 1.0, 1.0, 1.0 };
+        D3 n = { 0.0, 0.0, 1.0 };
+    };
+
     // A material at a point, its textures applied.
     struct Shown
     {
@@ -47,10 +60,21 @@ namespace material_layer_cases
         double metallic = 0.0;
         double roughness = 0.5;
         double ior = 1.5;
+        D3 emissive{};
+        double occlusion = 1.0;
         D3 f0 = { 0.04, 0.04, 0.04 };
         double specular_weight = 1.0;
         double transmission = 0.0;
         D3 n = { 0.0, 0.0, 1.0 };
+        Coat coat;
+        D3 lightmap = { 1.0, 1.0, 1.0 };
+    };
+
+    enum class Shadow : uint8_t
+    {
+        None,    // the light has no map
+        Mapped,  // and nothing between it and the plane
+        Blocked, // by a square behind the eye
     };
 
     // The plane's lights: directional ones by the unit direction toward them, an ambient one and an
@@ -61,6 +85,7 @@ namespace material_layer_cases
         {
             D3 toward;
             D3 radiance;
+            Shadow shadow = Shadow::None;
         };
         std::vector<Directional> directional;
         double ambient = 0.0;
@@ -85,12 +110,17 @@ namespace material_layer_cases
         return ref::clamp01(ref::dot(a, b));
     }
 
+    // Of a surface facing +Z.
     inline Sent sent(const Shown &m, const Lights &lights, const D3 &v, const prep::PreparedImage &table)
     {
         const double n_dot_v = std::clamp(ref::dot(m.n, v), 1e-4, 1.0);
         const double roughness = std::max(m.roughness, 0.03);
         const std::array<double, 2> split = render_test::table_at(table, n_dot_v, roughness);
+        const double coat_n_dot_v = std::clamp(ref::dot(m.coat.n, v), 1e-4, 1.0);
         Sent out;
+        out.color = m.emissive;
+        const double e = lights.environment;
+        D3 coat = { e * m.occlusion, e * m.occlusion, e * m.occlusion };
         for (const Lights::Directional &light : lights.directional)
         {
             const D3 &l = light.toward;
@@ -119,32 +149,44 @@ namespace material_layer_cases
                                                         l[0],
                                                         l[1],
                                                         l[2] });
+            const double coated =
+                ref::coat_direct(m.coat.roughness, cosine(m.coat.n, l), coat_n_dot_v, cosine(m.coat.n, h));
+            // A surface facing away from a light is in its own shadow.
+            const double front =
+                light.shadow == Shadow::None || (light.shadow == Shadow::Mapped && l[2] > 0.0) ? 1.0 : 0.0;
+            const double either = light.shadow == Shadow::Blocked ? 0.0 : 1.0;
             for (size_t c = 0; c < 3; ++c)
             {
-                out.color.at(c) += (reflected.at(c) + through.at(c)) * light.radiance.at(c);
+                const double radiance = light.radiance.at(c);
+                out.color.at(c) += ((reflected.at(c) * front) + (through.at(c) * either)) * radiance;
+                coat.at(c) += coated * front * radiance;
             }
         }
-        const double e = lights.environment;
         const D3 image = ref::ibl_radiance({ m.base_color[0], m.base_color[1], m.base_color[2], m.metallic, roughness,
                                              m.f0[0], m.f0[1], m.f0[2], m.specular_weight, n_dot_v, split[0], split[1],
                                              e, e, e, ref::PI * e, ref::PI * e, ref::PI * e, 1.0 - m.transmission });
         const double remainder =
             ref::dielectric_remainder(m.f0, m.specular_weight, roughness, n_dot_v, split[0], split[1]);
+        const double weight = ref::coat_weight(m.coat.factor, m.coat.f0, coat_n_dot_v);
+        const D3 transmittance = ref::coat_transmittance(m.coat.color, m.coat.factor, weight);
         for (size_t c = 0; c < 3; ++c)
         {
             const double diffuse = m.base_color.at(c) * (1.0 - m.metallic);
-            out.color.at(c) += (lights.ambient * diffuse * (1.0 - m.transmission)) + image.at(c);
-            out.background.at(c) = diffuse * m.transmission * remainder;
+            out.color.at(c) += ((lights.ambient * diffuse * (1.0 - m.transmission)) + image.at(c)) * m.occlusion;
+            out.color.at(c) = ((out.color.at(c) * transmittance.at(c)) + (coat.at(c) * weight)) * m.lightmap.at(c);
+            out.background.at(c) = diffuse * m.transmission * remainder * m.occlusion * transmittance.at(c);
         }
         return out;
     }
 
-    // `m` as the core slots hold it.
+    // `m` as the core slots hold it, without its normal and occlusion.
     inline prep::Material material_of(const Shown &m)
     {
         prep::Material out = refraction_cases::dielectric(m.base_color, m.roughness);
         out.metallic = static_cast<float>(m.metallic);
         out.ior = static_cast<float>(m.ior);
+        out.emissive = { static_cast<float>(m.emissive[0]), static_cast<float>(m.emissive[1]),
+                         static_cast<float>(m.emissive[2]) };
         return out;
     }
 
@@ -156,6 +198,87 @@ namespace material_layer_cases
         Shown shown;
     };
 
+    // The plane the cases show: 20 units wide around (0, 0, -2) with the world axes for its own, which
+    // `rows` turn or mirror.
+    struct Plane
+    {
+        std::array<D3, 3> rows = { D3{ 1.0, 0.0, 0.0 }, D3{ 0.0, 1.0, 0.0 }, D3{ 0.0, 0.0, 1.0 } };
+        bool mirrored = false;
+        bool tangents = true;
+        D3 vertex_normal = { 0.0, 0.0, 1.0 };
+
+        // The world normal of a mesh normal, turned to the eye's side as the plane is.
+        [[nodiscard]] D3 normal(const D3 &n) const
+        {
+            const double side = rows[2][2] < 0.0 ? -1.0 : 1.0;
+            return { side * ref::dot(rows[0], n), side * ref::dot(rows[1], n), side * ref::dot(rows[2], n) };
+        }
+
+        [[nodiscard]] prep::PreparedMesh mesh() const
+        {
+            prep::PreparedMesh out = refraction_cases::square(0.0);
+            prep::PreparedPrimitive &p = out.primitives[0];
+            p.normals.assign(
+                4, { static_cast<float>(vertex_normal[0]), static_cast<float>(vertex_normal[1]),
+                     static_cast<float>(vertex_normal[2]) }
+            );
+            p.uvs.push_back({ { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } });
+            if (tangents)
+            {
+                p.tangents.assign(4, vec4{ 1.0f, 0.0f, 0.0f, 1.0f });
+            }
+            return out;
+        }
+
+        [[nodiscard]] frame::InstanceTransform transform() const
+        {
+            frame::InstanceTransform t;
+            for (size_t r = 0; r < 3; ++r)
+            {
+                t.rows.at(r) = { static_cast<float>(rows.at(r)[0]), static_cast<float>(rows.at(r)[1]),
+                                 static_cast<float>(rows.at(r)[2]), r == 2 ? -2.0f : 0.0f };
+            }
+            return t;
+        }
+    };
+
+    inline void add_lights(frame::FrameDesc &f, const Lights &lights)
+    {
+        prep::WorldBounds bounds;
+        bounds.min = { -10.0, -10.0, -2.0 };
+        bounds.max = { 10.0, 10.0, 1.0 };
+        bounds.center = (bounds.min + bounds.max) * 0.5;
+        bounds.radius = length(bounds.max - bounds.min) * 0.5;
+        f.shadow_anchor = bounds.center;
+        f.eye_from_anchor = { static_cast<float>(-bounds.center.x), static_cast<float>(-bounds.center.y),
+                              static_cast<float>(-bounds.center.z) };
+        for (const Lights::Directional &light : lights.directional)
+        {
+            frame::Light l;
+            l.type = frame::LightType::Directional;
+            l.direction = { static_cast<float>(-light.toward[0]), static_cast<float>(-light.toward[1]),
+                            static_cast<float>(-light.toward[2]) };
+            l.radiance = { static_cast<float>(light.radiance[0]), static_cast<float>(light.radiance[1]),
+                           static_cast<float>(light.radiance[2]) };
+            l.range = std::numeric_limits<float>::infinity();
+            if (light.shadow != Shadow::None)
+            {
+                frame::ShadowMap map = frame::fit_shadow_map(
+                    { l.type, {}, dvec3{ -light.toward[0], -light.toward[1], -light.toward[2] }, 0.0 }, bounds
+                );
+                map.light = static_cast<uint32_t>(f.lights.size());
+                l.shadow_map = static_cast<uint32_t>(f.shadow_maps.size());
+                f.shadow_maps.push_back(map);
+            }
+            f.lights.push_back(l);
+        }
+        frame::Light ambient;
+        ambient.type = frame::LightType::Ambient;
+        const auto level = static_cast<float>(lights.ambient);
+        ambient.radiance = { level, level, level };
+        f.lights.push_back(ambient);
+    }
+
     // Light from the front, off the mirror direction and near it.
     inline Lights front_lights()
     {
@@ -164,12 +287,14 @@ namespace material_layer_cases
                  0.25 };
     }
 
-    // Renders a plane of each case over a black and a gray background and checks a grid of pixels.
+    // Renders the plane in each case's material over a black and a gray background and checks a grid of
+    // pixels.
     inline void expect_cases(
         render::Backend &backend,
         prep::PreparedScene scene,
         const std::vector<Case> &cases,
         const Lights &lights,
+        const Plane &plane = {},
         const frame::Look &look = {}
     )
     {
@@ -181,36 +306,28 @@ namespace material_layer_cases
         {
             scene.materials.push_back(c.material);
         }
-        if (scene.meshes.empty())
-        {
-            scene.meshes = { refraction_cases::square(-2.0) };
-        }
+        scene.meshes = { plane.mesh(), refraction_cases::square(1.0) };
         refraction_cases::upload(backend, scene);
+        const bool blocked = std::ranges::any_of(
+            lights.directional, [](const Lights::Directional &l) { return l.shadow == Shadow::Blocked; }
+        );
+        const refraction_cases::Eye eye = refraction_cases::perspective_eye(1);
         for (uint32_t i = 0; i < cases.size(); ++i)
         {
             for (const double background : { 0.0, 0.6 })
             {
                 frame::FrameDesc f = refraction_cases::frame_of({ background, background, background });
                 f.look.textures = look.textures;
+                f.look.flat_shading = look.flat_shading;
                 refraction_cases::add_draw(f, 0, i, refraction_cases::class_of(cases[i].material));
-                for (const Lights::Directional &light : lights.directional)
+                f.instances[0] = plane.transform();
+                f.draws[0].flip_winding = plane.mirrored;
+                if (blocked)
                 {
-                    frame::Light l;
-                    l.type = frame::LightType::Directional;
-                    l.direction = { static_cast<float>(-light.toward[0]), static_cast<float>(-light.toward[1]),
-                                    static_cast<float>(-light.toward[2]) };
-                    l.radiance = { static_cast<float>(light.radiance[0]), static_cast<float>(light.radiance[1]),
-                                   static_cast<float>(light.radiance[2]) };
-                    l.range = std::numeric_limits<float>::infinity();
-                    f.lights.push_back(l);
+                    refraction_cases::add_draw(f, 1, i, frame::DrawClass::Opaque);
                 }
-                frame::Light ambient;
-                ambient.type = frame::LightType::Ambient;
-                const auto level = static_cast<float>(lights.ambient);
-                ambient.radiance = { level, level, level };
-                f.lights.push_back(ambient);
+                add_lights(f, lights);
                 const Pixels image = refraction_cases::pixels_of(backend.render(f));
-                const refraction_cases::Eye eye = refraction_cases::perspective_eye(1);
                 for (uint32_t y = 1; y < HEIGHT; y += 5)
                 {
                     for (uint32_t x = 1; x < WIDTH; x += 5)
@@ -230,6 +347,35 @@ namespace material_layer_cases
                 }
             }
         }
+    }
+
+    // A texture of one texel, linear or sRGB, its channels rounded to codes.
+    inline uint32_t add_texel(prep::PreparedScene &scene, const std::array<double, 4> &texel, bool srgb)
+    {
+        return mixed_scene::add_texture(
+            scene,
+            mixed_scene::image_of(1, 1, prep::TexelFormat::RGBA8, srgb, [&texel](double, double) { return texel; })
+        );
+    }
+
+    // A normal map that tilts the whole surface, and the mesh normal it gives under `scale`.
+    struct NormalMap
+    {
+        prep::TextureSlot slot;
+        D3 normal{};
+    };
+
+    inline NormalMap normal_map(prep::PreparedScene &scene, const D3 &tilt, double scale = 1.0)
+    {
+        const D3 n = unit(tilt);
+        const std::array<double, 4> texel = { 0.5 + (0.5 * n[0]), 0.5 + (0.5 * n[1]), 0.5 + (0.5 * n[2]), 1.0 };
+        const auto read = [&texel](size_t c)
+        { return (2.0 * static_cast<double>(std::lround(texel.at(c) * 255.0)) / 255.0) - 1.0; };
+        NormalMap out;
+        out.slot = mixed_scene::slot(add_texel(scene, texel, false));
+        out.slot.scale = static_cast<float>(scale);
+        out.normal = unit({ read(0) * scale, read(1) * scale, read(2) });
+        return out;
     }
 
     inline prep::Material with_specular(
@@ -309,7 +455,7 @@ namespace material_layer_cases
         plain.specular_weight = 0.75;
         frame::Look look;
         look.textures = false;
-        expect_cases(backend, scene, { { "no textures", m, plain } }, front_lights(), look);
+        expect_cases(backend, scene, { { "no textures", m, plain } }, front_lights(), {}, look);
     }
 
     // The strongest channel of F0, times the weight, takes from the light that comes through from behind
@@ -355,5 +501,292 @@ namespace material_layer_cases
             refraction_cases::pixels_of(backend.render(f)).at(WIDTH / 2, HEIGHT / 2), { 0.25, 0.5, 0.75 }, 1,
             "transmission behind another block"
         );
+    }
+
+    struct CoatMaps
+    {
+        prep::TextureSlot factor;
+        prep::TextureSlot roughness;
+        prep::TextureSlot normal;
+    };
+
+    // `m` under a coat of `coat`'s values, before its textures.
+    inline prep::Material
+    with_clearcoat(prep::Material m, const Coat &coat, prep::PreparedScene &scene, const CoatMaps &maps = {})
+    {
+        add_layer(
+            m, prep::Layer::Clearcoat,
+            prep::ClearcoatParams{ .factor_texture = maps.factor,
+                                   .roughness_texture = maps.roughness,
+                                   .normal_texture = maps.normal,
+                                   .factor = static_cast<float>(coat.factor),
+                                   .roughness = static_cast<float>(coat.roughness),
+                                   .f0 = static_cast<float>(coat.f0),
+                                   .color = { static_cast<float>(coat.color[0]), static_cast<float>(coat.color[1]),
+                                              static_cast<float>(coat.color[2]) } },
+            scene
+        );
+        return m;
+    }
+
+    // KHR_materials_clearcoat over every kind of light the surface sends: a whole and a half coat, a rough
+    // one, a colored one of another ior over emission, metal and the specular layer.
+    inline void clearcoat(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        std::vector<Case> cases;
+        const auto add = [&](const std::string &name, Shown shown, const Coat &coat)
+        {
+            shown.coat = coat;
+            cases.push_back({ name, with_clearcoat(material_of(shown), coat, scene), shown });
+        };
+        add("coat", {}, { .factor = 1.0, .roughness = 0.2 });
+        add("half coat", {}, { .factor = 0.5, .roughness = 0.2 });
+        add("smooth coat", { .roughness = 0.9 }, { .factor = 1.0 });
+        add("rough coat", { .roughness = 0.2 }, { .factor = 1.0, .roughness = 0.8 });
+        add("coat on metal", { .metallic = 1.0 }, { .factor = 1.0, .roughness = 0.3 });
+        // The coat's F0 stays its own, whatever the material's ior.
+        add("coat on ior 2.5", { .ior = 2.5, .f0 = { 9.0 / 49.0, 9.0 / 49.0, 9.0 / 49.0 } },
+            { .factor = 1.0, .roughness = 0.3 });
+        add("colored coat over emission", { .emissive = { 0.1, 0.2, 0.3 } },
+            { .factor = 0.75, .roughness = 0.3, .f0 = 0.2, .color = { 0.9, 0.5, 0.1 } });
+        Shown both;
+        both.f0 = { 0.3, 0.1, 0.02 };
+        both.specular_weight = 0.5;
+        both.coat = { .factor = 0.8, .roughness = 0.4 };
+        const prep::Material specular = with_specular(material_of(both), both.f0, both.specular_weight, scene);
+        cases.push_back({ "coat over the specular layer", with_clearcoat(specular, both.coat, scene), both });
+        expect_cases(backend, std::move(scene), cases, front_lights());
+    }
+
+    // The coat scales the background's weight and the light from behind as it does the rest.
+    inline void clearcoat_over_transmission(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        std::vector<Case> cases;
+        for (const D3 &color : { D3{ 1.0, 1.0, 1.0 }, D3{ 0.9, 0.5, 0.1 } })
+        {
+            Shown shown;
+            shown.roughness = 0.4;
+            shown.transmission = 0.8;
+            shown.coat = { .factor = 0.75, .roughness = 0.2, .f0 = 0.3, .color = color };
+            const prep::Material glass =
+                render_test::transmissive(material_of(shown), 0.8f, prep::AlphaClass::Opaque, scene);
+            cases.push_back({ "coated glass", with_clearcoat(glass, shown.coat, scene), shown });
+        }
+        Lights lights = front_lights();
+        lights.directional.push_back({ unit({ 0.2, 0.3, -1.0 }), { 0.3, 0.4, 0.5 } });
+        expect_cases(backend, std::move(scene), cases, lights);
+    }
+
+    // The factor is red and the roughness green of any image. Without textures the factors stay, and the
+    // coat follows the surface.
+    inline void clearcoat_textures(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const auto packed = mixed_scene::slot(add_texel(scene, { 0.6, 0.4, 0.9, 1.0 }, false));
+        prep::TextureSlot green = packed;
+        green.channel = static_cast<uint32_t>(prep::Channel::G);
+        const NormalMap map = normal_map(scene, { 0.3, 0.2, 0.9 });
+        const Coat factors = { .factor = 0.9, .roughness = 0.8, .color = { 0.9, 0.7, 0.5 } };
+        Shown shown;
+        const prep::Material m = with_clearcoat(material_of(shown), factors, scene, { packed, green, map.slot });
+        shown.coat = factors;
+        shown.coat.factor *= 0.6;
+        shown.coat.roughness *= 0.4;
+        shown.coat.n = map.normal;
+        expect_cases(backend, scene, { { "coat textures", m, shown } }, front_lights());
+        shown.coat = factors;
+        frame::Look look;
+        look.textures = false;
+        expect_cases(backend, scene, { { "no textures", m, shown } }, front_lights(), {}, look);
+    }
+
+    // The base and the coat each follow their own normal map or the surface, also on back faces, in a
+    // mirror, where the primitive has no tangents and under flat shading.
+    inline void clearcoat_normals(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const NormalMap base = normal_map(scene, { 0.4, -0.1, 0.8 });
+        const NormalMap coat = normal_map(scene, { -0.2, 0.5, 0.9 }, 1.5);
+        const auto cases_on = [&](const std::string &where, const Plane &plane, const D3 &unmapped)
+        {
+            std::vector<Case> cases;
+            for (const bool base_mapped : { false, true })
+            {
+                for (const bool coat_mapped : { false, true })
+                {
+                    Shown shown;
+                    shown.coat = { .factor = 1.0, .roughness = 0.3, .f0 = 0.3 };
+                    prep::Material m = material_of(shown);
+                    m.normal_texture = base_mapped ? base.slot : prep::TextureSlot{};
+                    m = with_clearcoat(
+                        m, shown.coat, scene, { .normal = coat_mapped ? coat.slot : prep::TextureSlot{} }
+                    );
+                    shown.n = plane.normal(base_mapped && plane.tangents ? base.normal : unmapped);
+                    shown.coat.n = plane.normal(coat_mapped && plane.tangents ? coat.normal : unmapped);
+                    cases.push_back({ where + (base_mapped ? ", base map" : "") + (coat_mapped ? ", coat map" : ""), m,
+                                      shown });
+                }
+            }
+            return cases;
+        };
+        const D3 up = { 0.0, 0.0, 1.0 };
+        const Plane front;
+        const Plane back{ .rows = { D3{ -1.0, 0.0, 0.0 }, D3{ 0.0, 1.0, 0.0 }, D3{ 0.0, 0.0, -1.0 } } };
+        const Plane mirror{ .rows = { D3{ -1.0, 0.0, 0.0 }, D3{ 0.0, 1.0, 0.0 }, D3{ 0.0, 0.0, 1.0 } },
+                            .mirrored = true };
+        const Plane bare{ .tangents = false };
+        const Plane smooth{ .tangents = false, .vertex_normal = unit({ 0.3, 0.2, 1.0 }) };
+        const std::vector<Case> on_front = cases_on("front", front, up);
+        const std::vector<Case> on_back = cases_on("back", back, up);
+        const std::vector<Case> in_mirror = cases_on("mirror", mirror, up);
+        const std::vector<Case> on_bare = cases_on("no tangents", bare, up);
+        const std::vector<Case> on_smooth = cases_on("vertex normals", smooth, smooth.vertex_normal);
+        const std::vector<Case> on_flat = cases_on("flat shading", smooth, up);
+        expect_cases(backend, scene, on_front, front_lights(), front);
+        expect_cases(backend, scene, on_back, front_lights(), back);
+        expect_cases(backend, scene, in_mirror, front_lights(), mirror);
+        expect_cases(backend, scene, on_bare, front_lights(), bare);
+        expect_cases(backend, scene, on_smooth, front_lights(), smooth);
+        frame::Look look;
+        look.flat_shading = true;
+        expect_cases(backend, scene, on_flat, front_lights(), smooth, look);
+    }
+
+    // A lightmap darkens the coat's light too, and an occlusion texture its indirect light.
+    inline void clearcoat_occluded(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const uint32_t occlusion = add_texel(scene, { 0.4, 1.0, 1.0, 1.0 }, false);
+        const uint32_t baked = add_texel(scene, { 0.8, 0.6, 0.4, 1.0 }, true);
+        Shown shown;
+        shown.occlusion = 0.4;
+        shown.coat = { .factor = 1.0, .roughness = 0.3, .f0 = 0.4, .color = { 0.5, 0.9, 0.7 } };
+        prep::Material m = material_of(shown);
+        m.occlusion_texture = mixed_scene::slot(occlusion);
+        m = with_clearcoat(m, shown.coat, scene);
+        Case dark{ "occlusion", m, shown };
+        add_layer(m, prep::Layer::Lightmap, prep::LightmapParams{ .texture = mixed_scene::slot(baked) }, scene);
+        shown.lightmap = { ref::srgb_decode(0.8), ref::srgb_decode(0.6), ref::srgb_decode(0.4) };
+        expect_cases(backend, std::move(scene), { std::move(dark), { "lightmap", m, shown } }, front_lights());
+    }
+
+    // The coat takes no light from behind the surface, which its own normal can lean toward, and none that
+    // a caster blocks. Transmission takes the first.
+    inline void clearcoat_in_shadow(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const NormalMap map = normal_map(scene, { 0.0, 0.8, 0.6 });
+        Shown shown;
+        shown.roughness = 0.6;
+        shown.coat = { .factor = 1.0, .roughness = 0.5, .f0 = 0.5 };
+        const prep::Material opaque = with_clearcoat(material_of(shown), shown.coat, scene, { .normal = map.slot });
+        const prep::Material glass = with_clearcoat(
+            render_test::transmissive(material_of(shown), 0.7f, prep::AlphaClass::Opaque, scene), shown.coat, scene,
+            { .normal = map.slot }
+        );
+        shown.coat.n = map.normal;
+        Shown through = shown;
+        through.transmission = 0.7;
+        const std::vector<Case> cases = { { "opaque", opaque, shown }, { "glass", glass, through } };
+        const D3 bright = { 2.0, 3.0, 4.0 };
+        const D3 above = unit({ 0.0, 0.5, 1.0 });
+        expect_cases(backend, scene, cases, { { { above, { 0.4, 0.5, 0.6 }, Shadow::Mapped } }, 0.1, 0.1 });
+        expect_cases(backend, scene, cases, { { { above, bright, Shadow::Blocked } }, 0.1, 0.1 });
+        expect_cases(backend, scene, cases, { { { unit({ 0.0, 1.0, -0.45 }), bright, Shadow::Mapped } }, 0.1, 0.1 });
+    }
+
+    // Under an environment lit only from above, a coat whose normal leans up mirrors the light and one
+    // that follows the surface mirrors the dark, whatever the base's normal map says. The base is black.
+    inline void clearcoat_mirrors_about_its_normal(render::Backend &backend)
+    {
+        constexpr double radiance = 5.0;
+        prep::PreparedScene scene;
+        const NormalMap map = normal_map(scene, { 0.0, std::sin(0.7), std::cos(0.7) });
+        const Coat coat = { .factor = 0.5 };
+        prep::Material black =
+            with_specular(material_of({ .base_color = { 0.0, 0.0, 0.0 } }), { 0.04, 0.04, 0.04 }, 0.0, scene);
+        prep::Material leaning = with_clearcoat(black, coat, scene, { .normal = map.slot });
+        prep::Material flat =
+            with_specular(material_of({ .base_color = { 0.0, 0.0, 0.0 } }), { 0.04, 0.04, 0.04 }, 0.0, scene);
+        flat.normal_texture = map.slot;
+        flat = with_clearcoat(flat, coat, scene);
+        scene.materials = { leaning, flat };
+        const Plane plane;
+        scene.meshes = { plane.mesh() };
+        platform::ThreadPool pool(1);
+        scene.brdf_table = prep::brdf_table(&pool);
+        scene.environments = { render_test::environment_of(
+            [](const render_test::Direction &d)
+            {
+                const double sky = d[1] > 0.6 ? radiance : 0.0;
+                return render_test::Radiance{ sky, sky, sky };
+            },
+            pool
+        ) };
+        refraction_cases::upload(backend, scene);
+        const refraction_cases::Eye eye = refraction_cases::perspective_eye(1);
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            frame::FrameDesc f = refraction_cases::frame_of();
+            refraction_cases::add_draw(f, 0, i, frame::DrawClass::Opaque);
+            f.instances[0] = plane.transform();
+            const Pixels image = refraction_cases::pixels_of(backend.render(f));
+            for (uint32_t y = 12; y < HEIGHT; y += 8)
+            {
+                for (uint32_t x = 4; x < WIDTH; x += 8)
+                {
+                    const D3 r = unit(eye.ray(x + 0.5, y + 0.5)[1]);
+                    const double n_dot_v = -ref::dot(map.normal, r);
+                    const double lit = i == 0 ? radiance * ref::coat_weight(coat.factor, coat.f0, n_dot_v) : 0.0;
+                    refraction_cases::expect_codes(
+                        image.at(x, y), { lit, lit, lit }, 2,
+                        (i == 0 ? "leaning coat at " : "flat coat at ") + std::to_string(x) + "," + std::to_string(y)
+                    );
+                }
+            }
+        }
+    }
+
+    // Points and lines have no tangents: a coat's normal map does nothing on them, and the coat faces the
+    // eye as the element does.
+    inline void clearcoat_on_points_and_lines(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const NormalMap map = normal_map(scene, { 0.4, 0.4, 0.8 });
+        Shown shown;
+        shown.coat = { .factor = 1.0, .roughness = 0.4, .f0 = 0.3 };
+        scene.materials = { with_clearcoat(material_of(shown), shown.coat, scene, { .normal = map.slot }) };
+        prep::PreparedPrimitive point;
+        point.topology = scene::Topology::Points;
+        point.positions = { { 0.0f, 0.0f, -2.0f } };
+        prep::PreparedPrimitive line;
+        line.topology = scene::Topology::Lines;
+        line.positions = { { -1.0f, 0.0f, -2.0f }, { 1.0f, 0.0f, -2.0f } };
+        line.indices = { 0, 1 };
+        for (prep::PreparedPrimitive *p : { &point, &line })
+        {
+            p->uvs.emplace_back(p->positions.size(), vec2{ 0.5f, 0.5f });
+            mixed_scene::add_mesh(scene, *p);
+        }
+        platform::ThreadPool pool(1);
+        const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
+        scene.brdf_table = table;
+        const Lights lights = front_lights();
+        scene.environments = { render_test::uniform_environment(static_cast<float>(lights.environment), pool) };
+        refraction_cases::upload(backend, scene);
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            frame::FrameDesc f = refraction_cases::frame_of();
+            refraction_cases::add_draw(f, i, 0, i == 0 ? frame::DrawClass::Points : frame::DrawClass::Lines);
+            f.draws[0].size = 20.0f;
+            add_lights(f, lights);
+            const Sent s = sent(shown, lights, { 0.0, 0.0, 1.0 }, *table);
+            refraction_cases::expect_codes(
+                refraction_cases::pixels_of(backend.render(f)).at(WIDTH / 2, HEIGHT / 2), s.color, 1,
+                i == 0 ? "point" : "line"
+            );
+        }
     }
 } // namespace material_layer_cases

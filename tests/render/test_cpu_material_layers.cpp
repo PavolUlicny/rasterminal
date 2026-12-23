@@ -41,3 +41,43 @@ TEST(cpu_material_layers, transmission_block_after_specular)
 {
     run(material_layer_cases::transmission_block_after_specular);
 }
+
+TEST(cpu_material_layers, clearcoat)
+{
+    run(material_layer_cases::clearcoat);
+}
+
+TEST(cpu_material_layers, clearcoat_over_transmission)
+{
+    run(material_layer_cases::clearcoat_over_transmission);
+}
+
+TEST(cpu_material_layers, clearcoat_textures)
+{
+    run(material_layer_cases::clearcoat_textures);
+}
+
+TEST(cpu_material_layers, clearcoat_normals)
+{
+    run(material_layer_cases::clearcoat_normals);
+}
+
+TEST(cpu_material_layers, clearcoat_occluded)
+{
+    run(material_layer_cases::clearcoat_occluded);
+}
+
+TEST(cpu_material_layers, clearcoat_in_shadow)
+{
+    run(material_layer_cases::clearcoat_in_shadow);
+}
+
+TEST(cpu_material_layers, clearcoat_mirrors_about_its_normal)
+{
+    run(material_layer_cases::clearcoat_mirrors_about_its_normal);
+}
+
+TEST(cpu_material_layers, clearcoat_on_points_and_lines)
+{
+    run(material_layer_cases::clearcoat_on_points_and_lines);
+}

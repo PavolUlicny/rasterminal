@@ -494,6 +494,15 @@ namespace render::cpu::HWY_NAMESPACE
                     [](X x) { return scalar::dielectric_remainder(x[0], vec3_at<real3>(x, 1), x[4], x[5], x[6], x[7]); }
                 );
                 break;
+            case SharedFn::CoatWeight:
+                scalar_n<3>(a, [](X x) { return scalar::coat_weight(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::CoatDirect:
+                scalar_n<4>(a, [](X x) { return scalar::coat_direct(x[0], x[1], x[2], x[3]); });
+                break;
+            case SharedFn::CoatTransmittance:
+                scalar_n<5>(a, [](X x) { return scalar::coat_transmittance(vec3_at<real3>(x, 0), x[3], x[4]); });
+                break;
             }
         }
 
@@ -858,6 +867,17 @@ namespace render::cpu::HWY_NAMESPACE
                 wide_n<8>(
                     a, [](X x) SIMD_LAMBDA
                     { return wide::dielectric_remainder(x[0], vec3_at<real3>(x, 1), x[4], x[5], x[6], x[7]); }
+                );
+                break;
+            case SharedFn::CoatWeight:
+                wide_n<3>(a, [](X x) SIMD_LAMBDA { return wide::coat_weight(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::CoatDirect:
+                wide_n<4>(a, [](X x) SIMD_LAMBDA { return wide::coat_direct(x[0], x[1], x[2], x[3]); });
+                break;
+            case SharedFn::CoatTransmittance:
+                wide_n<5>(
+                    a, [](X x) SIMD_LAMBDA { return wide::coat_transmittance(vec3_at<real3>(x, 0), x[3], x[4]); }
                 );
                 break;
             }

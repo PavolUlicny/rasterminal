@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -485,6 +486,66 @@ TEST(prep_geometry, tangents_for_normal_mapped_primitives)
         const vec3 bitangent = cross(m.normals[o], t.xyz()) * t.w;
         expect_near(bitangent, { 0.0f, 1.0f, 0.0f });
     }
+}
+
+// Tangents follow the UV set of the base's normal map, else the coat's. One set of tangents cannot serve
+// two, which only matters where they are built here.
+TEST(prep_geometry, tangents_follow_the_first_normal_map)
+{
+    scene::Scene s;
+    const uint32_t tex = add_texture(s);
+    const auto material = [tex](std::optional<uint32_t> base, std::optional<uint32_t> coat)
+    {
+        scene::Material m;
+        m.clearcoat = scene::Clearcoat{ .factor = 1.0f };
+        if (base)
+        {
+            m.normal_texture = ref(tex, *base);
+        }
+        if (coat)
+        {
+            m.clearcoat->normal_texture = ref(tex, *coat);
+        }
+        return m;
+    };
+    s.materials = { material({}, 1), material(0, 0), material(0, 1), material(1, 0), material({}, {}) };
+    scene::Primitive quad;
+    add_quad(quad, 0.0f, false);
+    // The second set's u runs along +y.
+    scene::UvSet turned = quad.vertices.uvs.at(0);
+    for (vec2 &uv : turned.values)
+    {
+        uv = { uv.y, -uv.x };
+    }
+    quad.vertices.uvs.push_back(turned);
+    const auto prepared = [&](uint32_t with, bool authored)
+    {
+        scene::Primitive p = quad;
+        p.material = with;
+        if (authored)
+        {
+            p.vertices.tangents.assign(4, vec4{ 1.0f, 0.0f, 0.0f, 1.0f });
+        }
+        s.meshes = { scene::Mesh{ .primitives = { p } } };
+        return prepare(s);
+    };
+    const std::vector<std::string> split = { "mesh #0: normal maps read different UV sets, tangents follow the first" };
+    const vec3 x = { 1.0f, 0.0f, 0.0f };
+    const vec3 y = { 0.0f, 1.0f, 0.0f };
+    struct Expected
+    {
+        vec3 tangent;
+        bool split = false;
+    };
+    const std::array<Expected, 4> expected = { { { y, false }, { x, false }, { x, true }, { y, true } } };
+    for (uint32_t i = 0; i < expected.size(); ++i)
+    {
+        const prep::GeometryResult built = prepared(i, false);
+        expect_near(only(built).tangents.at(0).xyz(), expected.at(i).tangent);
+        ASSERT_TRUE(built.notes == (expected.at(i).split ? split : std::vector<std::string>{}));
+        ASSERT_TRUE(prepared(i, true).notes.empty());
+    }
+    ASSERT_TRUE(only(prepared(4, false)).tangents.empty());
 }
 
 TEST(prep_geometry, uv_sets_by_name_and_index)

@@ -4,7 +4,7 @@
 // loop raised NVIDIA's register count. Adding a layer is its file, its block size in LAYER_WORDS
 // (src/render/gpu/scene_materials.cpp checks the sizes and hook kinds against prep::LAYERS), the
 // values it samples in LayerValues and a line under each kind of hook it has. Needs shade.slang's
-// LayerInputs, Surface, Slot and sample_slot.
+// LayerInputs, Surface, LayerLight, Sent, Slot and sample_slot.
 
 bool has_layer(uint mask, uint layer)
 {
@@ -43,6 +43,7 @@ float layer_scalar(LayerInputs in, uint slot, uint value)
 #include "layers/specular.slang"
 #include "layers/transmission.slang"
 #include "layers/volume.slang"
+#include "layers/clearcoat.slang"
 #include "layers/lightmap.slang"
 
 // What the hooks read: the material's layer mask and what the layers sampled. Every texture read
@@ -55,6 +56,7 @@ struct LayerValues
     float transmission;
     float thickness;
     uint volume; // the volume's block
+    Clearcoat clearcoat;
     float3 lightmap;
 };
 
@@ -62,8 +64,12 @@ struct LayerValues
 static const uint LAYER_SPECULAR = 0;
 static const uint LAYER_TRANSMISSION = 1;
 static const uint LAYER_VOLUME = 2;
-static const uint LAYER_LIGHTMAP = 3;
-static const uint LAYER_WORDS[4] = { SPECULAR_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS, LIGHTMAP_WORDS };
+static const uint LAYER_CLEARCOAT = 3;
+static const uint LAYER_LIGHTMAP = 4;
+static const uint LAYER_WORDS[5] = { SPECULAR_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS, CLEARCOAT_WORDS,
+                                     LIGHTMAP_WORDS };
+// The layers with a lobe hook.
+static const uint LOBE_LAYERS = (1u << LAYER_TRANSMISSION) | (1u << LAYER_CLEARCOAT);
 
 // The first word of `layer`'s block: the blocks of the material's layers follow each other from
 // its offset in prep::Layer order, as prep::layer_block finds them.
@@ -86,6 +92,7 @@ LayerValues fetch_layers(LayerInputs in)
     values.transmission = 0.0;
     values.thickness = 0.0;
     values.volume = 0;
+    values.clearcoat = no_clearcoat();
     values.lightmap = float3(1.0, 1.0, 1.0);
     if (has_layer(in.mask, LAYER_SPECULAR))
     {
@@ -99,6 +106,10 @@ LayerValues fetch_layers(LayerInputs in)
     {
         values.volume = layer_block(in, LAYER_VOLUME);
         values.thickness = volume_fetch(in, values.volume);
+    }
+    if (has_layer(in.mask, LAYER_CLEARCOAT))
+    {
+        values.clearcoat = clearcoat_fetch(in, layer_block(in, LAYER_CLEARCOAT));
     }
     if (has_layer(in.mask, LAYER_LIGHTMAP))
     {
@@ -122,27 +133,43 @@ void surface_hooks(LayerValues values, inout Surface s)
     {
         volume_surface_hook(values.volume, values.thickness, s);
     }
+    if (has_layer(values.mask, LAYER_CLEARCOAT))
+    {
+        clearcoat_surface_hook(values.clearcoat, s);
+    }
 }
 
-// Per punctual light: radiance added to the reflected. `shifted` is the unit direction toward the
-// light from the volume's far side, `incoming` the light's radiance at the surface, shadowed
-// toward the light.
-float3 lobe_hooks(LayerValues values, Surface s, float3 shifted, float3 incoming)
+// Per punctual light: adds the light the layers' lobes send to the eye.
+void lobe_hooks(LayerValues values, Surface s, LayerLight light, inout Sent sent)
 {
-    float3 out = float3(0.0, 0.0, 0.0);
     if (has_layer(values.mask, LAYER_TRANSMISSION))
     {
-        out += transmission_lobe_hook(s, shifted, incoming);
+        transmission_lobe_hook(s, light, sent);
     }
-    return out;
+    if (has_layer(values.mask, LAYER_CLEARCOAT))
+    {
+        clearcoat_lobe_hook(s, light, sent);
+    }
 }
 
-// After lighting: may change the lit radiance, emission included.
-float3 result_hooks(LayerValues values, float3 lit)
+// Under image light: adds what the layers' lobes reflect of the environment.
+void image_hooks(LayerValues values, Frame f, Surface s, float occlusion, inout Sent sent)
 {
+    if (has_layer(values.mask, LAYER_CLEARCOAT))
+    {
+        clearcoat_image_hook(f, s, occlusion, sent);
+    }
+}
+
+// After lighting: may change what the surface sends, emission and the background's weight included.
+void result_hooks(LayerValues values, Surface s, inout Sent sent)
+{
+    if (has_layer(values.mask, LAYER_CLEARCOAT))
+    {
+        clearcoat_result_hook(s, sent);
+    }
     if (has_layer(values.mask, LAYER_LIGHTMAP))
     {
-        lit = lightmap_result_hook(values.lightmap, lit);
+        lightmap_result_hook(values.lightmap, sent);
     }
-    return lit;
 }

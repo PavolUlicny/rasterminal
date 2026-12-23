@@ -7,7 +7,9 @@
 
 #include "src/math/linalg.h"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -81,6 +83,7 @@ namespace prep
         Specular,
         Transmission,
         Volume,
+        Clearcoat,
         Lightmap,
     };
 
@@ -88,7 +91,8 @@ namespace prep
     struct Hooks
     {
         bool surface = false; // modify the surface before lighting
-        bool lobe = false;    // add light per punctual light, not from the environment
+        bool lobe = false;    // add light per punctual light
+        bool image = false;   // add light from the environment
         bool result = false;  // modify the lit result
 
         friend constexpr bool operator==(const Hooks &, const Hooks &) = default;
@@ -121,6 +125,21 @@ namespace prep
         std::array<float, 3> attenuation_color = { 1.0f, 1.0f, 1.0f }; // linear, in [0, 1]
     };
 
+    // KHR_materials_clearcoat: a thin dielectric layer over everything above, present only with a factor
+    // above 0.
+    struct ClearcoatParams
+    {
+        TextureSlot factor_texture;    // channel R
+        TextureSlot roughness_texture; // channel G
+        // Tangent space; scale is the normal scale. Without it the coat follows the surface, not the base's
+        // normal map.
+        TextureSlot normal_texture;
+        float factor = 0.0f;
+        float roughness = 0.0f;
+        float f0 = 0.04f;
+        std::array<float, 3> color = { 1.0f, 1.0f, 1.0f }; // linear, in [0, 1]: tints what lies under it
+    };
+
     // Baked lighting multiplies the lit result (scene::Material::lightmap_texture). It is the last
     // layer, so it darkens what every other one adds.
     struct LightmapParams
@@ -149,6 +168,8 @@ namespace prep
         LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true } },
         LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },
+        LayerInfo{ Layer::Clearcoat, "clearcoat", block_words<ClearcoatParams>(),
+                   Hooks{ .surface = true, .lobe = true, .image = true, .result = true } },
         LayerInfo{ Layer::Lightmap, "lightmap", block_words<LightmapParams>(), Hooks{ .result = true } },
     };
 
@@ -241,5 +262,20 @@ namespace prep
             }
         }
         return table.subspan(offset, LAYERS[static_cast<size_t>(layer)].words);
+    }
+
+    // The parameters of `layer`, whose block holds a `Params`: those of a material without the layer
+    // are the defaults.
+    template <class Params>
+    [[nodiscard]] Params layer_params(const Material &material, std::span<const uint32_t> table, Layer layer)
+    {
+        const std::span<const uint32_t> block = layer_block(material, table, layer);
+        if (block.empty())
+        {
+            return {};
+        }
+        std::array<uint32_t, block_words<Params>()> words{};
+        std::ranges::copy(block, words.begin());
+        return std::bit_cast<Params>(words);
     }
 } // namespace prep

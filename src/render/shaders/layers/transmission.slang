@@ -16,12 +16,10 @@ void transmission_surface_hook(float t, inout Surface s)
     s.diffuse_weight *= 1.0 - t;
 }
 
-// `l` is the unit direction toward the light from the volume's far side, `incoming` the light's
-// radiance at the surface, shadowed toward the light.
-float3 transmission_lobe_hook(Surface s, float3 l, float3 incoming)
+void transmission_lobe_hook(Surface s, LayerLight light, inout Sent sent)
 {
     const float3 tint = s.albedo * volume_attenuation(s.attenuation_color, s.attenuation_distance, s.path);
-    return transmission_btdf(
-               tint, s.transmission, s.metallic, s.roughness, s.ior, s.f0, s.specular_weight, s.n, s.v, l) *
-           incoming;
+    sent.color += transmission_btdf(tint, s.transmission, s.metallic, s.roughness, s.ior, s.f0, s.specular_weight,
+                                    s.n, s.v, light.shifted) *
+                  light.either;
 }

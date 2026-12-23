@@ -245,16 +245,6 @@ namespace render::cpu
             return material.glossiness_texture;
         }
 
-        // The parameter block of a layer `material` has, whose blocks lie within `table`.
-        template <class Params>
-        Params block_params(const prep::Material &material, std::span<const uint32_t> table, prep::Layer layer)
-        {
-            const std::span<const uint32_t> block = prep::layer_block(material, table, layer);
-            std::array<uint32_t, prep::block_words<Params>()> words{};
-            std::ranges::copy(block, words.begin());
-            return std::bit_cast<Params>(words);
-        }
-
         // Every texture slot of `material`, by slot_index: the core slots, then its layer blocks'
         // slots, absent where it lacks the layer. Throws std::out_of_range for a layer mask naming
         // a layer that does not exist or blocks that lie past the layer table.
@@ -280,32 +270,26 @@ namespace render::cpu
             {
                 throw std::out_of_range("a material's layer blocks lie past the layer table");
             }
-            if (prep::has_layer(material, prep::Layer::Specular))
+            const auto set = [&out](LayerSlot slot, const prep::TextureSlot &texture)
+            { out.at(slot_index(slot)) = texture; };
+            const auto specular = prep::layer_params<prep::SpecularParams>(material, table, prep::Layer::Specular);
+            set(LayerSlot::SpecularColor, specular.color_texture);
+            set(LayerSlot::SpecularWeight, specular.weight_texture);
+            set(LayerSlot::Transmission,
+                prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission).texture);
+            set(LayerSlot::Thickness,
+                prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume).thickness_texture);
+            const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
+            set(LayerSlot::Clearcoat, coat.factor_texture);
+            set(LayerSlot::ClearcoatRoughness, coat.roughness_texture);
+            set(LayerSlot::ClearcoatNormal, coat.normal_texture);
+            const auto lightmap = prep::layer_params<prep::LightmapParams>(material, table, prep::Layer::Lightmap);
+            // The hook samples the slot unconditionally; prep adds the layer only for a texture.
+            if (prep::has_layer(material, prep::Layer::Lightmap) && !lightmap.texture.present())
             {
-                const auto params = block_params<prep::SpecularParams>(material, table, prep::Layer::Specular);
-                out.at(slot_index(LayerSlot::SpecularColor)) = params.color_texture;
-                out.at(slot_index(LayerSlot::SpecularWeight)) = params.weight_texture;
+                throw std::out_of_range("a material's lightmap block names no texture");
             }
-            if (prep::has_layer(material, prep::Layer::Transmission))
-            {
-                out.at(slot_index(LayerSlot::Transmission)) =
-                    block_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission).texture;
-            }
-            if (prep::has_layer(material, prep::Layer::Volume))
-            {
-                out.at(slot_index(LayerSlot::Thickness)) =
-                    block_params<prep::VolumeParams>(material, table, prep::Layer::Volume).thickness_texture;
-            }
-            if (prep::has_layer(material, prep::Layer::Lightmap))
-            {
-                const auto params = block_params<prep::LightmapParams>(material, table, prep::Layer::Lightmap);
-                // The hook samples the slot unconditionally; prep adds the layer only for a texture.
-                if (!params.texture.present())
-                {
-                    throw std::out_of_range("a material's lightmap block names no texture");
-                }
-                out.at(slot_index(LayerSlot::Lightmap)) = params.texture;
-            }
+            set(LayerSlot::Lightmap, lightmap.texture);
             return out;
         }
 
@@ -767,22 +751,16 @@ namespace render::cpu
         {
             const prep::Material &material = scene.materials[i];
             ShadeMaterial &out = m_materials[i];
-            prep::SpecularParams specular{ .f0 = { material.specular.x, material.specular.y, material.specular.z } };
-            if (prep::has_layer(material, prep::Layer::Specular))
+            const std::span<const uint32_t> table = scene.layer_table;
+            auto specular = prep::layer_params<prep::SpecularParams>(material, table, prep::Layer::Specular);
+            if (material.specular_glossiness)
             {
-                specular = block_params<prep::SpecularParams>(material, scene.layer_table, prep::Layer::Specular);
+                specular.f0 = { material.specular.x, material.specular.y, material.specular.z };
             }
-            prep::TransmissionParams transmission;
-            if (prep::has_layer(material, prep::Layer::Transmission))
-            {
-                transmission =
-                    block_params<prep::TransmissionParams>(material, scene.layer_table, prep::Layer::Transmission);
-            }
-            prep::VolumeParams volume;
-            if (prep::has_layer(material, prep::Layer::Volume))
-            {
-                volume = block_params<prep::VolumeParams>(material, scene.layer_table, prep::Layer::Volume);
-            }
+            const auto transmission =
+                prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission);
+            const auto volume = prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume);
+            const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
             const auto set = [&out](ValueRow row, const vec3 &xyz, float w)
             {
                 float(&values)[4] = out.values.rows[static_cast<size_t>(row)];
@@ -798,6 +776,8 @@ namespace render::cpu
             set(ValueRow::Specular, { specular.f0[0], specular.f0[1], specular.f0[2] }, specular.weight);
             set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
             set(ValueRow::Volume, { volume.thickness, transmission.factor, 0.0f }, 0.0f);
+            set(ValueRow::Clearcoat, { coat.factor, coat.roughness, coat.f0 }, coat.normal_texture.scale);
+            set(ValueRow::ClearcoatColor, { coat.color[0], coat.color[1], coat.color[2] }, 0.0f);
 
             const MaterialSlots &slots = material_slots[i];
             for (size_t purpose = 0; purpose < PURPOSES; ++purpose)

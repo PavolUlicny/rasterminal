@@ -771,6 +771,84 @@ TEST(prep_materials, specular)
     expect_notes(result, expected);
 }
 
+// A coat needs a factor above 0. Its block comes after the glass's and before the lightmap's, and its
+// normal map's UV set after the base's.
+TEST(prep_materials, clearcoat)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t packed = add_texture(s, add_image(s, alpha_image({ 255 })));
+    const auto coated = [](const char *name, const scene::Clearcoat &coat)
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.clearcoat = coat;
+        return m;
+    };
+    const scene::Material off = coated("off", { .texture = ref(packed), .normal_texture = ref(packed) });
+    // An F0 of 0.25 exactly.
+    const scene::Material plain =
+        coated("plain", { .factor = 0.5f, .roughness = 0.25f, .color = { 1.0f, 0.5f, 0.0f }, .ior = 3.0f });
+    scene::TextureRef bumps = ref(packed, 1);
+    bumps.scale = 0.5f;
+    scene::Material full = coated(
+        "full", { .factor = 1.0f,
+                  .texture = ref(packed),
+                  .roughness = 1.0f,
+                  .roughness_texture = ref(packed),
+                  .normal_texture = bumps }
+    );
+    full.normal_texture = ref(packed);
+    full.specular = scene::Specular{ .factor = 0.5f };
+    full.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
+    full.volume = scene::Volume{ .thickness = 1.0f };
+    full.lightmap_texture = ref(packed);
+    const scene::Material strong =
+        coated("strong", { .factor = 2.0f, .roughness = -1.0f, .color = { 2.0f, 1.0f, 1.0f }, .ior = 0.5f });
+    s.materials = { off, plain, full, strong };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto params = [&result](size_t i)
+    { return block_of<prep::ClearcoatParams>(result, i, prep::Layer::Clearcoat); };
+    ASSERT_EQ(result.materials[1].layer_mask, 0u);
+    ASSERT_TRUE(result.normal_uvs[1].empty());
+
+    ASSERT_EQ(params(2).factor, 0.5f);
+    ASSERT_EQ(params(2).roughness, 0.25f);
+    ASSERT_EQ(params(2).f0, 0.25f);
+    ASSERT_TRUE(params(2).color == (std::array{ 1.0f, 0.5f, 0.0f }));
+    ASSERT_FALSE(params(2).factor_texture.present());
+    ASSERT_FALSE(params(2).normal_texture.present());
+
+    const prep::Material &all = result.materials[3];
+    ASSERT_EQ(all.layer_mask, (1u << prep::LAYERS.size()) - 1);
+    uint32_t at = all.layer_offset;
+    for (const prep::LayerInfo &info : prep::LAYERS)
+    {
+        ASSERT_TRUE(prep::layer_block(all, result.layer_table, info.layer).data() == result.layer_table.data() + at);
+        at += info.words;
+    }
+    ASSERT_NEAR(params(3).f0, 0.04, 1e-7);
+    ASSERT_EQ(params(3).factor_texture.channel, static_cast<uint32_t>(prep::Channel::R));
+    ASSERT_EQ(params(3).roughness_texture.channel, static_cast<uint32_t>(prep::Channel::G));
+    ASSERT_EQ(params(3).normal_texture.scale, 0.5f);
+    ASSERT_EQ(params(3).normal_texture.uv_set, 1u);
+    ASSERT_TRUE(result.textures[params(3).normal_texture.texture].linear);
+    ASSERT_TRUE(result.normal_uvs[3] == (std::vector<uint32_t>{ 0, 1 }));
+
+    ASSERT_EQ(params(4).factor, 1.0f);
+    ASSERT_EQ(params(4).roughness, 0.0f);
+    ASSERT_EQ(params(4).f0, 0.0f);
+    ASSERT_TRUE(params(4).color == (std::array{ 1.0f, 1.0f, 1.0f }));
+    const std::vector<std::string> expected = {
+        "material 'strong': clearcoat outside [0, 1], clamped",
+        "material 'strong': clearcoat roughness outside [0, 1], clamped",
+        "material 'strong': clearcoat ior below 1, clamped",
+        "material 'strong': clearcoat color outside [0, 1], clamped",
+    };
+    expect_notes(result, expected);
+}
+
 TEST(prep_materials, metallic_roughness_layers)
 {
     scene::Scene s;
@@ -786,6 +864,7 @@ TEST(prep_materials, metallic_roughness_layers)
     sg.alpha_mode = scene::AlphaMode::Opaque;
     sg.volume = scene::Volume{ .thickness = 1.0f };
     sg.specular.emplace();
+    sg.clearcoat.emplace();
     s.materials = { unlit, sg };
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
@@ -799,6 +878,7 @@ TEST(prep_materials, metallic_roughness_layers)
         "materials 'unlit', 'sg': specular needs the metallic-roughness model, ignored",
         "material 'unlit': transmission needs the metallic-roughness model, ignored",
         "material 'sg': volume needs the metallic-roughness model, ignored",
+        "material 'sg': clearcoat needs the metallic-roughness model, ignored",
     };
     expect_notes(result, expected);
 }
@@ -876,13 +956,12 @@ TEST(prep_materials, unsupported_extension_notes)
     s.source.format = "glTF";
     scene::Material coated = named("coated");
     coated.alpha_mode = scene::AlphaMode::Opaque;
-    coated.clearcoat.emplace();
     coated.sheen.emplace();
+    coated.iridescence.emplace();
     scene::Material fancy;
     fancy.alpha_mode = scene::AlphaMode::Opaque;
-    fancy.clearcoat.emplace();
+    fancy.sheen.emplace();
     fancy.volume_scatter.emplace();
-    fancy.iridescence.emplace();
     fancy.anisotropy.emplace();
     fancy.diffuse_transmission.emplace();
     fancy.subsurface.emplace();
@@ -893,10 +972,9 @@ TEST(prep_materials, unsupported_extension_notes)
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
     const std::vector<std::string> expected = {
-        "materials 'coated', #1: clearcoat is not supported yet, ignored",
-        "material 'coated': sheen is not supported yet, ignored",
+        "materials 'coated', #1: sheen is not supported yet, ignored",
+        "material 'coated': iridescence is not supported yet, ignored",
         "material #1: volume scatter is not supported yet, ignored",
-        "material #1: iridescence is not supported yet, ignored",
         "material #1: anisotropy is not supported yet, ignored",
         "material #1: diffuse transmission is not supported yet, ignored",
         "material #1: subsurface is not supported yet, ignored",
@@ -1322,7 +1400,8 @@ TEST(prep_materials, fbx_fixture)
     ASSERT_NEAR(physical.metallic, 0.8, 1e-6);
     ASSERT_NEAR(physical.roughness, 0.3, 1e-6);
     ASSERT_TRUE(physical.alpha_class == prep::AlphaClass::Opaque);
-    ASSERT_TRUE(has_note(result, "material 'Physical': clearcoat is not supported yet, ignored"));
+    const auto coat = prep::layer_params<prep::ClearcoatParams>(physical, result.layer_table, prep::Layer::Clearcoat);
+    ASSERT_NEAR(coat.factor, 0.7, 1e-6);
 }
 
 TEST(prep_materials, collada_fixture)

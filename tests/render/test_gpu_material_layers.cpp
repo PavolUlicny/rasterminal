@@ -25,3 +25,51 @@ TEST(gpu_material_layers, transmission_block_after_specular)
     const gpu_test::GpuBackend backend;
     material_layer_cases::transmission_block_after_specular(*backend);
 }
+
+TEST(gpu_material_layers, clearcoat)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat(*backend);
+}
+
+TEST(gpu_material_layers, clearcoat_over_transmission)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat_over_transmission(*backend);
+}
+
+TEST(gpu_material_layers, clearcoat_textures)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat_textures(*backend);
+}
+
+TEST(gpu_material_layers, clearcoat_normals)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat_normals(*backend);
+}
+
+TEST(gpu_material_layers, clearcoat_occluded)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat_occluded(*backend);
+}
+
+TEST(gpu_material_layers, clearcoat_in_shadow)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat_in_shadow(*backend);
+}
+
+TEST(gpu_material_layers, clearcoat_mirrors_about_its_normal)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat_mirrors_about_its_normal(*backend);
+}
+
+TEST(gpu_material_layers, clearcoat_on_points_and_lines)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat_on_points_and_lines(*backend);
+}

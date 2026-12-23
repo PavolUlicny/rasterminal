@@ -35,11 +35,10 @@ namespace render::gpu
         static_assert(offsetof(prep::TextureSlot, transform) == 8 && offsetof(prep::TextureSlot, channel) == 32);
         // LAYER_WORDS in src/render/shaders/layers/layers.slang, and the hooks it calls, in
         // prep::Layer order.
-        constexpr std::array<uint32_t, 4> SHADER_LAYER_WORDS = { 24, 11, 15, 10 };
-        constexpr std::array<prep::Hooks, 4> SHADER_LAYER_HOOKS = {
-            prep::Hooks{ .surface = true },
-            prep::Hooks{ .surface = true, .lobe = true },
-            prep::Hooks{ .surface = true },
+        constexpr std::array<uint32_t, 5> SHADER_LAYER_WORDS = { 24, 11, 15, 36, 10 };
+        constexpr std::array<prep::Hooks, 5> SHADER_LAYER_HOOKS = {
+            prep::Hooks{ .surface = true }, prep::Hooks{ .surface = true, .lobe = true },
+            prep::Hooks{ .surface = true }, prep::Hooks{ .surface = true, .lobe = true, .image = true, .result = true },
             prep::Hooks{ .result = true },
         };
 
@@ -315,6 +314,8 @@ namespace render::gpu
                                : m.coverage == prep::AlphaClass::Blend ? MATERIAL_COVERAGE_BLEND
                                                                        : 0U;
         }
+        const auto coat = prep::layer_params<prep::ClearcoatParams>(m, scene.layer_table, prep::Layer::Clearcoat);
+        record.flags[0] |= m.normal_texture.present() || coat.normal_texture.present() ? MATERIAL_NORMAL_MAPPED : 0U;
         if (m.specular_glossiness)
         {
             record.flags[0] |= MATERIAL_SPECULAR_GLOSSINESS;
@@ -372,7 +373,7 @@ namespace render::gpu
         {
             out.unlit = out.unlit || (r.flags[0] & MATERIAL_UNLIT) != 0;
             out.specular_glossiness = out.specular_glossiness || (r.flags[0] & MATERIAL_SPECULAR_GLOSSINESS) != 0;
-            out.normal_maps = out.normal_maps || r.normal_texture.image != none;
+            out.normal_maps = out.normal_maps || (r.flags[0] & MATERIAL_NORMAL_MAPPED) != 0;
             out.occlusion = out.occlusion || r.occlusion_texture.image != none;
             out.layers |= r.flags[1];
         }
@@ -388,7 +389,7 @@ namespace render::gpu
         {
             *slot = MaterialSlot{};
         }
-        out.flags[0] &= ~MATERIAL_GLOSSINESS_IN_SPECULAR;
+        out.flags[0] &= ~(MATERIAL_GLOSSINESS_IN_SPECULAR | MATERIAL_NORMAL_MAPPED);
         return out;
     }
 

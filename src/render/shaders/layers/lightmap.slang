@@ -8,7 +8,7 @@ float3 lightmap_fetch(LayerInputs in, uint block)
     return sample_slot(in.primitive, in.c, layer_slot(in, block, true)).xyz;
 }
 
-float3 lightmap_result_hook(float3 texel, float3 lit)
+void lightmap_result_hook(float3 texel, inout Sent sent)
 {
-    return lightmap_result(lit, texel);
+    sent.color = lightmap_result(sent.color, texel);
 }

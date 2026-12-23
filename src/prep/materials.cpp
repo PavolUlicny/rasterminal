@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -28,6 +29,13 @@ namespace prep
 {
     namespace
     {
+        // The reflectance at normal incidence of a dielectric of index `ior`.
+        float f0_of(float ior)
+        {
+            const float r = (ior - 1.0f) / (ior + 1.0f);
+            return r * r;
+        }
+
         float srgb_to_linear(float c)
         {
             return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
@@ -585,6 +593,7 @@ namespace prep
                         { material.specular.has_value(), "specular" },
                         { material.transmission.has_value(), "transmission" },
                         { material.volume.has_value(), "volume" },
+                        { material.clearcoat.has_value(), "clearcoat" },
                     };
                     for (const auto &[present, name] : dropped)
                     {
@@ -604,17 +613,22 @@ namespace prep
                     add_coverage(out);
                 }
 
-                m_out.normal_uvs.push_back(normal_uvs(out));
+                m_out.normal_uvs.push_back(normal_uvs(out, m_out.layer_table));
                 m_out.materials.push_back(out);
                 m_out.uv_sets.push_back(std::move(sets));
             }
 
-            static std::vector<uint32_t> normal_uvs(const Material &out)
+            static std::vector<uint32_t> normal_uvs(const Material &out, std::span<const uint32_t> layer_table)
             {
                 std::vector<uint32_t> uvs;
-                if (out.normal_texture.present())
+                for (const TextureSlot &slot :
+                     { out.normal_texture,
+                       layer_params<ClearcoatParams>(out, layer_table, Layer::Clearcoat).normal_texture })
                 {
-                    uvs.push_back(out.normal_texture.uv_set);
+                    if (slot.present())
+                    {
+                        uvs.push_back(slot.uv_set);
+                    }
                 }
                 return uvs;
             }
@@ -642,22 +656,22 @@ namespace prep
                         false, sets
                     );
                 }
-                out.ior = ior(material.ior);
+                out.ior = ior(material.ior, "ior");
             }
 
             // KHR_materials_ior allows 0, which only glTF can author (the importers treat it as
             // unset elsewhere): F0 of 1, a mirror that transmits nothing unless the specular layer weakens
             // it.
-            float ior(float value)
+            float ior(float value, const char *field)
             {
-                value = finite(value, scene::Material{}.ior, "ior");
+                value = finite(value, scene::Material{}.ior, field);
                 if (value == 0.0f)
                 {
                     return 0.0f;
                 }
                 if (value < 1.0f)
                 {
-                    m_notes.add("ior below 1, clamped", m_current);
+                    m_notes.add(std::string(field) + " below 1, clamped", m_current);
                     return 1.0f;
                 }
                 return value;
@@ -681,7 +695,7 @@ namespace prep
                 const scene::TextureRef &packed = sg.specular_glossiness_texture;
                 out.specular_texture = scene_slot(packed, Channel::R, true, sets);
                 out.glossiness_texture = scene_slot(packed, resolve_channel(packed.channel, Channel::A), false, sets);
-                out.ior = ior(material.ior);
+                out.ior = ior(material.ior, "ior");
                 return sg.diffuse_texture;
             }
 
@@ -900,8 +914,8 @@ namespace prep
             {
                 specular(material, out, sets);
                 transmission(material, out, sets);
+                clearcoat(material, out, sets);
                 const std::pair<bool, const char *> ignored[] = {
-                    { material.clearcoat.has_value(), "clearcoat" },
                     { material.sheen.has_value(), "sheen" },
                     { material.volume_scatter.has_value(), "volume scatter" },
                     { material.iridescence.has_value(), "iridescence" },
@@ -943,8 +957,7 @@ namespace prep
                 {
                     return;
                 }
-                const float r = (out.ior - 1.0f) / (out.ior + 1.0f);
-                const float f0 = r * r;
+                const float f0 = f0_of(out.ior);
                 add_layer(
                     out, Layer::Specular,
                     SpecularParams{
@@ -1033,6 +1046,38 @@ namespace prep
                 // thickness already stands for.
                 out.double_sided = false;
                 return true;
+            }
+
+            void clearcoat(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            {
+                if (!material.clearcoat)
+                {
+                    return;
+                }
+                const scene::Clearcoat &source = *material.clearcoat;
+                const scene::Clearcoat defaults;
+                const float factor = unit(source.factor, defaults.factor, "clearcoat");
+                if (factor <= 0.0f)
+                {
+                    return;
+                }
+                const scene::TextureRef &factors = source.texture;
+                const scene::TextureRef &roughnesses = source.roughness_texture;
+                ClearcoatParams params;
+                params.factor_texture = scene_slot(factors, resolve_channel(factors.channel, Channel::R), false, sets);
+                params.roughness_texture =
+                    scene_slot(roughnesses, resolve_channel(roughnesses.channel, Channel::G), false, sets);
+                params.normal_texture = scene_slot(source.normal_texture, Channel::R, false, sets);
+                if (params.normal_texture.present())
+                {
+                    params.normal_texture.scale = finite(source.normal_texture.scale, 1.0f, "clearcoat normal scale");
+                }
+                params.factor = factor;
+                params.roughness = unit(source.roughness, defaults.roughness, "clearcoat roughness");
+                params.f0 = f0_of(ior(source.ior, "clearcoat ior"));
+                const vec3 color = unit3(source.color, defaults.color, "clearcoat color");
+                params.color = { color.x, color.y, color.z };
+                add_layer(out, Layer::Clearcoat, params);
             }
 
             void lightmap(const scene::Material &material, Material &out, std::vector<UvSet> &sets)

@@ -64,6 +64,9 @@ namespace render::cpu
         SpecularWeight,
         Transmission,
         Thickness,
+        Clearcoat,
+        ClearcoatRoughness,
+        ClearcoatNormal,
         Lightmap,
         Count
     };
@@ -121,9 +124,13 @@ namespace render::cpu
         case LayerSlot::SpecularColor:
         case LayerSlot::Lightmap:
             return SlotKind::Color;
+        case LayerSlot::ClearcoatNormal:
+            return SlotKind::NormalMap;
         case LayerSlot::SpecularWeight:
         case LayerSlot::Transmission:
         case LayerSlot::Thickness:
+        case LayerSlot::Clearcoat:
+        case LayerSlot::ClearcoatRoughness:
         case LayerSlot::Count:
             break;
         }
@@ -140,6 +147,8 @@ namespace render::cpu
         Specular,          // F0 of specular-glossiness or the specular layer, and the layer's weight
         Attenuation,       // the volume's color and distance in world units, 0 for infinity
         Volume,            // thickness in mesh units, transmission factor
+        Clearcoat,         // factor, roughness, F0, normal scale
+        ClearcoatColor,    // linear
         Count
     };
     inline constexpr size_t VALUE_ROWS = static_cast<size_t>(ValueRow::Count);

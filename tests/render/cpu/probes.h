@@ -100,6 +100,9 @@ namespace render::cpu::checks
         DepthGuard,
         DielectricRemainder,
         NormalUsable,
+        CoatWeight,
+        CoatDirect,
+        CoatTransmittance,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

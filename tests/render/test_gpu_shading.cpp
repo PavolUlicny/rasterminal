@@ -21,6 +21,7 @@
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/transmission_materials.h"
 
 #include <algorithm>
 #include <array>
@@ -1823,7 +1824,7 @@ TEST(gpu_shading, shade_features)
     ASSERT_TRUE(render::gpu::shade_features({}) == render::gpu::ShadeFeatures{});
     std::vector<MaterialRecord> records(4);
     records[1].flags[0] = render::gpu::MATERIAL_UNLIT;
-    records[2].normal_texture.image = 7;
+    records[2].flags[0] = render::gpu::MATERIAL_NORMAL_MAPPED;
     records[2].flags[1] = 1U;
     records[3].flags[0] = render::gpu::MATERIAL_SPECULAR_GLOSSINESS;
     records[3].occlusion_texture.image = 0;
@@ -2002,8 +2003,8 @@ TEST(gpu_shading, records)
     ASSERT_TRUE((r.emissive_ior == std::array<float, 4>{ 0.5f, 0.6f, 0.7f, 1.4f }));
     ASSERT_TRUE((r.metallic_roughness == std::array<float, 4>{ 0.25f, 0.75f, 0.625f, 0.375f }));
     ASSERT_TRUE((r.specular == std::array<float, 4>{ 0.9f, 0.8f, 0.7f, 0.0f }));
-    const uint32_t flags =
-        gpu::MATERIAL_UNLIT | gpu::MATERIAL_SPECULAR_GLOSSINESS | gpu::MATERIAL_GLOSSINESS_IN_SPECULAR;
+    const uint32_t flags = gpu::MATERIAL_UNLIT | gpu::MATERIAL_SPECULAR_GLOSSINESS |
+                           gpu::MATERIAL_GLOSSINESS_IN_SPECULAR | gpu::MATERIAL_NORMAL_MAPPED;
     ASSERT_TRUE((r.flags == std::array<uint32_t, 4>{ flags, lightmap_bit, 0, 0 }));
     const uint32_t sampler0 = gpu::FIRST_SCENE_SAMPLER;
     const uint32_t sampler1 = gpu::FIRST_SCENE_SAMPLER + 1;
@@ -2052,8 +2053,21 @@ TEST(gpu_shading, records)
     prep::Material apart = m;
     apart.glossiness_texture.transform[2] = 0.5f;
     ASSERT_EQ(
-        gpu::material_record(scene, apart, images).flags[0], gpu::MATERIAL_UNLIT | gpu::MATERIAL_SPECULAR_GLOSSINESS
+        gpu::material_record(scene, apart, images).flags[0],
+        gpu::MATERIAL_UNLIT | gpu::MATERIAL_SPECULAR_GLOSSINESS | gpu::MATERIAL_NORMAL_MAPPED
     );
+
+    // A coat's normal map needs tangents as the base's does.
+    prep::Material coated;
+    render_test::add_layer(coated, prep::Layer::Clearcoat, prep::ClearcoatParams{ .factor = 1.0f }, scene);
+    ASSERT_EQ(gpu::material_record(scene, coated, images).flags[0], 0U);
+    prep::Material mapped;
+    render_test::add_layer(
+        mapped, prep::Layer::Clearcoat, prep::ClearcoatParams{ .normal_texture = { .texture = 1 }, .factor = 1.0f },
+        scene
+    );
+    ASSERT_EQ(gpu::material_record(scene, mapped, images).flags[0], gpu::MATERIAL_NORMAL_MAPPED);
+    ASSERT_EQ(gpu::untextured(gpu::material_record(scene, mapped, images)).flags[0], 0U);
 
     // References preparation never makes: a linear-only image read as sRGB, and a layer block
     // past the table's end.
@@ -2073,7 +2087,7 @@ TEST(gpu_shading, records)
     srgb_of_linear.emissive_texture.texture = 1;
     ASSERT_TRUE(rejects(srgb_of_linear));
     prep::Material past_end = m;
-    past_end.layer_offset = 1;
+    past_end.layer_offset = static_cast<uint32_t>(scene.layer_table.size()) - 1;
     ASSERT_TRUE(rejects(past_end));
 
     // Alpha reads the same through either view, so an alpha slot takes the sRGB view of an image

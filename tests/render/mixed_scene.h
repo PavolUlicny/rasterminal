@@ -309,6 +309,19 @@ namespace mixed_scene
                                   .weight = 0.8f },
             scene
         );
+        // Its normal map is the coat's alone, and glass has a coat too.
+        prep::Material varnished = lit({ 0.5f, 0.2f, 0.1f }, 0.9f, 0.2f);
+        render_test::add_layer(
+            varnished, prep::Layer::Clearcoat,
+            prep::ClearcoatParams{ .factor_texture = slot(rough),
+                                   .roughness_texture = slot(rough, prep::Channel::G),
+                                   .normal_texture = slot(bumps),
+                                   .factor = 1.0f,
+                                   .roughness = 0.5f,
+                                   .f0 = 0.2f,
+                                   .color = { 0.9f, 0.8f, 0.4f } },
+            scene
+        );
         prep::Material plain = lit({ 0.6f, 0.6f, 0.6f }, 1.0f);
         plain.unlit = true;
         prep::Material textured_glass = blended({ 0.9f, 0.9f, 1.0f }, 0.8f, prep::BlendMode::Blend);
@@ -318,6 +331,11 @@ namespace mixed_scene
             render_test::transmissive(lit({ 0.8f, 1.0f, 0.9f }, 0.15f), 0.9f, prep::AlphaClass::Opaque, scene);
         slab = render_test::with_volume(
             slab, { .thickness = 0.7f, .attenuation_distance = 2.0f, .attenuation_color = { 0.5f, 0.9f, 0.8f } }, scene
+        );
+        prep::Material coated_glass =
+            render_test::transmissive(lit({ 0.9f, 0.9f, 1.0f }, 0.3f), 0.8f, prep::AlphaClass::Opaque, scene);
+        render_test::add_layer(
+            coated_glass, prep::Layer::Clearcoat, prep::ClearcoatParams{ .factor = 0.8f, .roughness = 0.1f }, scene
         );
         prep::Material cut_glass = lit({ 1.0f, 1.0f, 1.0f }, 0.5f);
         cut_glass.base_color_texture = slot(leaf);
@@ -385,6 +403,8 @@ namespace mixed_scene
             { 0.3f, -0.8f, -4.6f });
         put(pane, material(slab), { 0.7f, 0.9f, 1.0f }, -0.5f, { 0.9f, 0.4f, -3.9f });
         put(ball, material(satin), round, 0.2f, { -1.3f, 2.6f, -6.5f });
+        put(ball, material(varnished), round, 0.2f, { 0.0f, 2.6f, -6.5f });
+        put(ball, material(coated_glass), round, 0.2f, { 1.3f, 2.6f, -6.5f });
         scene.transmission.max_blur = 0.5f;
         scene.brdf_table = prep::brdf_table(&pool);
         scene.environments.push_back(render_test::environment_of(

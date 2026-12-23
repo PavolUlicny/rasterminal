@@ -17,11 +17,6 @@
 
 namespace shading
 {
-    inline f32v n_dot_v_of(const LayerInputs &in, const Surface &s) noexcept
-    {
-        return wide::clamp(wide::dot(s.normal, in.hit.toward_eye), 1e-4f, 1.0f);
-    }
-
     // Without the specular layer compiled in, the three channels of F0 are one value to the compiler too,
     // and it computes one.
     template <uint32_t Compiled> Dielectric dielectric_of(const Surface &s, const SurfaceLayers &layers) noexcept
@@ -35,20 +30,21 @@ namespace shading
                                                      : s.base_color * (1.0f - s.metallic);
     }
 
-    // The punctual lights, one at a time, those with a shadow map scaled by their visibility. Ambient
-    // lights light the diffuse albedo; they are indirect light, so the surface's occlusion weights
-    // them as it weights image light.
+    // Adds the punctual lights, one at a time, those with a shadow map scaled by their visibility.
+    // Ambient lights light the diffuse albedo; they are indirect light, so the surface's occlusion
+    // weights them as it weights image light.
     template <uint32_t Compiled>
-    real3 direct_light(const LayerInputs &in, const Surface &s, SurfaceLayers &layers) noexcept
+    void direct_light(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, Sent &sent) noexcept
     {
         const FrameInputs &frame = in.frame;
         const real3 &v = in.hit.toward_eye;
         const real3 &n = s.normal;
-        const f32v n_dot_v = n_dot_v_of(in, s);
+        const f32v n_dot_v = n_dot_v_of(in, s.normal);
         const Dielectric d = dielectric_of<Compiled>(s, layers);
-        // Whether light also reaches the lobes from behind the surface.
-        const bool lobes = (LayerRows::lobes<Compiled>() & in.batch.program->layer_mask) != 0;
-        real3 sum(0.0f);
+        const uint32_t mask = Compiled & in.batch.program->layer_mask;
+        const bool lobes = (LayerRows::lobes<Compiled>() & mask) != 0;
+        // Whether light from behind the surface counts too.
+        const bool behind = (TRANSMISSION_LAYER & mask) != 0;
         real3 ambient(0.0f);
         bool ambient_lit = false;
         for (const ShadeLight &light : lights_of(frame, in.tile))
@@ -74,46 +70,44 @@ namespace shading
                           layers.diffuse_weight
                       );
             real3 lit = reflected * radiance * reach.falloff;
-            real3 arriving = radiance * reach.falloff;
+            real3 front = radiance * reach.falloff;
+            real3 either = front;
             if (light.shadow_map != scene::NONE)
             {
-                const f32v facing = wide::dot(in.normal, l);
-                const f32v visible = visibility(frame, light, reach, in.hit.position, in.normal, facing, lobes);
-                arriving = arriving * visible;
-                lit = lit * (lobes ? simd::select(facing > 0.0f, visible, f32v(0.0f)) : visible);
+                const real3 &normal = in.normals.unit;
+                const f32v facing = wide::dot(normal, l);
+                const f32v visible = visibility(frame, light, reach, in.hit.position, normal, facing, behind);
+                const f32v seen = behind ? simd::select(facing > 0.0f, visible, f32v(0.0f)) : visible;
+                lit = lit * seen;
+                front = front * seen;
+                either = either * visible;
             }
-            sum = sum + lit;
+            sent.color = sent.color + lit;
             if (lobes)
             {
-                sum = sum + LayerRows::lobe<Compiled>(in, s, layers, Incident{ light, l, arriving });
+                LayerRows::lobe<Compiled>(in, s, layers, Incident{ light, l, front, either }, sent);
             }
         }
         if (ambient_lit)
         {
-            sum = sum + (ambient * diffuse_albedo(in, s) * (layers.diffuse_weight * s.occlusion));
+            sent.color = sent.color + (ambient * diffuse_albedo(in, s) * (layers.diffuse_weight * s.occlusion));
         }
-        return sum;
     }
 
-    // Split-sum specular and SH diffuse from the frame's environment, weighted by the surface's
+    // Adds split-sum specular and SH diffuse from the frame's environment, weighted by the surface's
     // occlusion. With the derived light's map, the diffuse term is the ambient part's plus the
     // light's part times its visibility.
     template <uint32_t Compiled>
-    real3 image_light(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers) noexcept
+    void image_light(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, Sent &sent) noexcept
     {
         const LightPart &lights = in.frame.lights;
         const ShadeEnvironment &env = *lights.environment;
         const real3 &n = s.normal;
-        const real3 &v = in.hit.toward_eye;
-        const f32v n_dot_v = n_dot_v_of(in, s);
+        const f32v n_dot_v = n_dot_v_of(in, n);
         const Dielectric d = dielectric_of<Compiled>(s, layers);
         // The roughness alpha_of clamps to, which the table and the cube are read at.
         const f32v roughness = simd::max(s.roughness, f32v(0.03f));
-        const real3 reflected = (n * (2.0f * wide::dot(n, v))) - v;
-        constexpr auto last_level = static_cast<float>(prep::SPECULAR_LEVELS - 1);
-        const real3 prefiltered = environment::sample_cube(
-            env, environment::rotate(lights.environment_rows, reflected), roughness * last_level
-        );
+        const real3 prefiltered = environment_reflection(in, n, roughness);
         f32v scale;
         f32v bias;
         environment::brdf_lookup(lights.brdf_table, lights.brdf_size, n_dot_v, roughness, scale, bias);
@@ -122,10 +116,11 @@ namespace shading
         if (lights.derived_map != scene::NONE)
         {
             const ShadeShadowMap &map = lights.shadow_maps[lights.derived_map];
-            const f32v facing = wide::dot(in.normal, -broadcast(map.travel));
+            const real3 &normal = in.normals.unit;
+            const f32v facing = wide::dot(normal, -broadcast(map.travel));
             irradiance = wide::split_irradiance(
                 irradiance, wide::sh_irradiance(environment::sh9(env.ambient), turned),
-                shadow_lookup::shadow_visibility(in.frame, map, in.hit.position, in.normal, facing)
+                shadow_lookup::shadow_visibility(in.frame, map, in.hit.position, normal, facing)
             );
         }
         const f32v intensity(lights.environment_intensity);
@@ -138,7 +133,8 @@ namespace shading
                                       s.base_color, s.metallic, roughness, d.f0, d.weight, n_dot_v, scale, bias,
                                       prefiltered * intensity, irradiance * intensity, layers.diffuse_weight
                                   );
-        return light * s.occlusion;
+        sent.color = sent.color + (light * s.occlusion);
+        LayerRows::image<Compiled>(in, s, layers, sent);
     }
 
     // What a refracting surface asks of the background: its weight, the offset in render pixels to
@@ -184,7 +180,7 @@ namespace shading
     {
         // The table gives the weight with or without image light.
         const LightPart &lights = in.frame.lights;
-        const f32v n_dot_v = n_dot_v_of(in, s);
+        const f32v n_dot_v = n_dot_v_of(in, s.normal);
         const Dielectric d = dielectric_of<Compiled>(s, layers);
         const f32v roughness = simd::max(s.roughness, f32v(0.03f));
         f32v scale;
@@ -220,23 +216,30 @@ namespace shading
             // creases, and both would darken them twice.
             s.occlusion = simd::min(s.occlusion, visibility_of(batch));
         }
-        const LayerInputs in{ frame, tile, batch, triangles, bary, evaluated, hit, normals.unit };
+        const LayerInputs in{ frame, tile, batch, triangles, bary, evaluated, hit, normals };
         SurfaceLayers layers(s);
         LayerRows::surface<Compiled>(in, s, layers);
-        real3 radiance = s.emissive + direct_light<Compiled>(in, s, layers);
+        Sent sent;
+        direct_light<Compiled>(in, s, layers, sent);
+        sent.color = s.emissive + sent.color;
         if (frame.lights.image_light)
         {
-            radiance = radiance + image_light<Compiled>(in, s, layers);
+            image_light<Compiled>(in, s, layers, sent);
         }
-        radiance = LayerRows::result<Compiled>(in, s, layers, radiance);
         if constexpr ((Compiled & TRANSMISSION_LAYERS) != 0)
         {
             if (glass != nullptr)
             {
                 *glass = glass_of<Compiled>(in, s, layers);
+                sent.background = glass->weight;
             }
         }
-        return radiance;
+        LayerRows::result<Compiled>(in, layers, sent);
+        if (glass != nullptr)
+        {
+            glass->weight = sent.background;
+        }
+        return sent.color;
     }
 } // namespace shading
 
