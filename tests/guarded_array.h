@@ -43,10 +43,7 @@ template <class T> class GuardedArray
 
     GuardedArray(std::span<const T> values, Edge edge)
         : m_pages(values.size_bytes()),
-          m_values(
-              reinterpret_cast<T *>(edge == Edge::Start ? m_pages.begin() : m_pages.end() - values.size_bytes()),
-              values.size()
-          )
+          m_values(first(edge == Edge::Start ? m_pages.begin() : m_pages.end() - values.size_bytes()), values.size())
     {
         std::ranges::copy(values, m_values.begin());
     }
@@ -55,6 +52,9 @@ template <class T> class GuardedArray
     [[nodiscard]] std::span<T> values() const noexcept { return m_values; }
 
   private:
+    // Aligned for T: pages are, and an array's size is a multiple of its element's alignment.
+    static T *first(void *at) noexcept { return static_cast<T *>(at); }
+
     GuardedPages m_pages;
     std::span<T> m_values;
 };
