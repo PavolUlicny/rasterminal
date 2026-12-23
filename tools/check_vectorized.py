@@ -60,8 +60,6 @@ HOT = [
      "the seam average sums and encodes eight blocks along a seam at a time"),
     (rf"^render::cpu::{LEVEL}::fxaa_tile\(",
      "FXAA filters eight output pixels of a row at a time"),
-    (rf"^render::cpu::{LEVEL}::post::exact_word\(",
-     "FXAA's words outside its tables encode eight pixels at a time"),
     (rf"^render::cpu::{LEVEL}::fill_word_tables\(",
      "the word tables check eight floats around each boundary at a time"),
     (rf"^render::cpu::{LEVEL}::ao_prepass_tile\(",
@@ -78,6 +76,8 @@ HOT = [
 
 # The same, for functions that count with those of their level they call.
 SPLIT = [
+    (rf"^render::cpu::{LEVEL}::post::exact_word\(",
+     "FXAA's words outside its tables encode eight pixels at a time"),
     (rf"^render::cpu::{LEVEL}::shading::load_corners\(",
      "shading sets up the triangles of eight pixels at a time"),
     (rf"^render::cpu::{LEVEL}::wire_tile\(",
