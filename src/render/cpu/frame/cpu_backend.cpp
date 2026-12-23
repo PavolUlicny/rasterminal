@@ -82,11 +82,6 @@ namespace render
 
         using Clock = std::chrono::steady_clock;
 
-        double ms_between(Clock::time_point from, Clock::time_point to)
-        {
-            return std::chrono::duration<double, std::milli>(to - from).count();
-        }
-
         // Whether the front end binned any record of the visibility raster: a frame without one
         // covers no pixel.
         bool binned_any(const std::vector<cpu::BinChunk> &chunks, size_t tiles)
@@ -153,7 +148,7 @@ namespace render
                 for (prep::Environment &environment : scene.environments)
                 {
                     // Assigning {} would keep the buffer.
-                    std::vector<uint8_t>().swap(environment.specular.texels);
+                    cpu::release(environment.specular.texels);
                 }
                 scene.upload_data_dropped = true;
             }
@@ -305,14 +300,14 @@ namespace render
                 // The shadow maps have a time when the frame rendered one; the back end takes the
                 // rest, so the passes add up to the frame.
                 const Clock::time_point done = Clock::now();
-                m_stats.render_ms = ms_between(start, done);
+                m_stats.render_ms = cpu::ms_between(start, done);
                 m_stats.passes.clear();
-                m_stats.passes.push_back({ .pass = "front end", .ms = ms_between(start, binned) });
+                m_stats.passes.push_back({ .pass = "front end", .ms = cpu::ms_between(start, binned) });
                 if (mapped)
                 {
-                    m_stats.passes.push_back({ .pass = "shadow maps", .ms = ms_between(binned, shadowed) });
+                    m_stats.passes.push_back({ .pass = "shadow maps", .ms = cpu::ms_between(binned, shadowed) });
                 }
-                m_tiles.report(job, ms_between(mapped ? shadowed : binned, done), m_stats);
+                m_tiles.report(job, cpu::ms_between(mapped ? shadowed : binned, done), m_stats);
                 return m_image;
             }
 

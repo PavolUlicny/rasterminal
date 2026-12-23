@@ -26,6 +26,12 @@ namespace render::cpu
 {
     class FrontEnd;
 
+    [[nodiscard]] inline double
+    ms_between(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to)
+    {
+        return std::chrono::duration<double, std::milli>(to - from).count();
+    }
+
     // Tile `tile` of the front end's last run, drawn into `targets`.
     [[nodiscard]] TileJob
     tile_job(const FrontEnd &front_end, size_t tile, TileTargets &targets, const FrameInputs &inputs) noexcept;

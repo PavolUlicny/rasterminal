@@ -42,11 +42,6 @@ namespace render::cpu
             return { .fragments = std::max(a.fragments, b.fragments), .runs = std::max(a.runs, b.runs) };
         }
 
-        double ms_between(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to)
-        {
-            return std::chrono::duration<double, std::milli>(to - from).count();
-        }
-
         const char *name_of(Pass pass)
         {
             switch (pass)
