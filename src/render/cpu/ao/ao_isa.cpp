@@ -1,5 +1,5 @@
 // Ambient occlusion on the CPU: the normal prepass, the GTAO main pass and the denoise, compiled
-// once per CPU level like raster_isa.cpp; kernels_isa.cpp's table exports them. Each pass runs 8
+// once per CPU level like raster_isa.cpp; kernels_isa.cpp's table exports them. Each pass runs LANES
 // pixels of a row per vector. The formulas are the shared ones in
 // src/render/shaders/shared/ao.slang. To save divisions, positions divide by w through its
 // reciprocal and a sample's horizon cosine divides the dot product rather than the offset, so the
@@ -198,7 +198,7 @@ namespace render::cpu::HWY_NAMESPACE
             return simd::load(wide.data());
         }
 
-        // floor(v * 255 + 0.5) of v in [0, 1] into 8 bytes.
+        // floor(v * 255 + 0.5) of v in [0, 1] into LANES bytes.
         void store_codes(uint8_t *codes, const f32v &v) noexcept
         {
             alignas(LANE_ALIGN) std::array<int32_t, LANES> wide{};
