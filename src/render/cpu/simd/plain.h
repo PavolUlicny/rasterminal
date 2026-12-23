@@ -35,10 +35,11 @@ namespace simd
             return r;
         }
 
-        // A value no caller can mistake for a result, different in every lane.
+        // A value no caller can mistake for a result, different in every lane, as a float too: floats of
+        // this size are 128 apart.
         template <class T> constexpr T unset(int lane) noexcept
         {
-            return static_cast<T>(0x4badbad0 + lane);
+            return static_cast<T>(0x4badba00 + (lane * 256));
         }
     } // namespace detail
 
