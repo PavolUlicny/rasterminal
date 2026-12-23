@@ -404,6 +404,11 @@ namespace render::cpu::HWY_NAMESPACE
             }
         }
 
+        // The three planes from `first` on.
+        static_assert(
+            static_cast<size_t>(Plane::Blue) == static_cast<size_t>(Plane::Red) + 2 &&
+            static_cast<size_t>(Plane::TransmittanceB) == static_cast<size_t>(Plane::TransmittanceR) + 2
+        );
         real3 load3(const TilePlanes &planes, Plane first, size_t at) noexcept
         {
             const auto channel = [&planes, first, at](size_t c) SIMD_LAMBDA

@@ -1922,7 +1922,7 @@ TEST(cpu_shading, neighbors_do_not_matter)
 
 // The background's equirect mapping in the kernels, polynomial atan2 included, against double
 // atan2 over directions of every octant, the axes and the poles. The bound is the one
-// environment_sample.h states.
+// texture/environment.h states.
 TEST(cpu_shading, equirect_mapping_accuracy)
 {
     constexpr double bound = 2e-7;
