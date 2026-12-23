@@ -191,7 +191,7 @@ namespace render::cpu
         m_slots.resize(m_pool.concurrency());
         for (SlotScratch &slot : m_slots)
         {
-            slot.begin(*job.plan);
+            slot.begin(*job.plan, job.inputs->scene.program_count);
             const bool mips = job.plan->refracts && job.inputs->backdrop->built_top > 0;
             fit(slot.mip_rows, mips ? MipScratch::floats_for(job.inputs->backdrop->levels.at(1).width) : 0);
         }
@@ -361,7 +361,7 @@ namespace render::cpu
             used &= ~BACKDROP_DEPTHS;
         }
         const TilePlanes gray = scratch.planes(used & ~TRANSPARENCY_PLANES);
-        m_kernels.shade_tile(inputs, tile, gray);
+        m_kernels.shade_tile(inputs, tile, scratch.shade_lists(), gray);
         const Clock::time_point shaded = Clock::now();
 
         Resolved resolved;
@@ -468,7 +468,7 @@ namespace render::cpu
             }
             if (arena.kept > 0)
             {
-                m_kernels.shade_fragments(inputs, tile, arena);
+                m_kernels.shade_fragments(inputs, tile, scratch.shade_lists(), arena);
             }
             // A band without fragments still sets its rows' transmittance planes.
             const bool refracting =

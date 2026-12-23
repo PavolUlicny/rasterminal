@@ -7,6 +7,8 @@
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/scene.h"
+#include "src/render/cpu/data/scratch.h"
+#include "src/render/cpu/data/tile.h"
 
 #include <array>
 #include <cstddef>
@@ -122,6 +124,25 @@ namespace render::cpu::checks
         Cube,             // in x, y, z and a fractional level; out r, g, b
     };
 
+    // The lanes of the batches a tile's surfaces shade in, batch after batch.
+    struct StreamLanes
+    {
+        // Every program may leave a vector unfilled.
+        static constexpr size_t CAPACITY = size_t{ 2 } * TILE_PIXELS * MAX_LANES;
+
+        uint32_t batch[CAPACITY] = {};
+        uint32_t program[CAPACITY] = {};
+        uint32_t instance[CAPACITY] = {};
+        uint32_t primitive[CAPACITY] = {};
+        float px[CAPACITY] = {}; // NDC
+        float py[CAPACITY] = {};
+        uint8_t ao[CAPACITY] = {};
+        bool covered[CAPACITY] = {};
+        size_t count = 0;
+        // Per pixel of the tile, the covered lane whose result it takes; -1 where none has it.
+        float lane_of[TILE_PIXELS] = {};
+    };
+
     struct Probes
     {
         // Evaluate a shared function on every element: one at a time through the scalar
@@ -140,6 +161,14 @@ namespace render::cpu::checks
         // `arrays`: the camera-relative position in channels 0 to 2, the normal before normal
         // mapping in 3 to 5 and the unit direction toward the light in 6 to 8, written to channel 0.
         void (*shadow)(const FrameInputs &frame, uint32_t map, const SharedArrays &arrays) noexcept = nullptr;
+        // Collects the batches in which the tile's surfaces shade for `purpose`.
+        void (*stream)(
+            const FrameInputs &frame,
+            const TileJob &tile,
+            Purpose purpose,
+            const ShadeScratch &scratch,
+            StreamLanes &lanes
+        ) noexcept = nullptr;
     };
 
     // The probes at the level `kernels` belongs to, one of available_kernels().

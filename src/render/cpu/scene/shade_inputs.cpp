@@ -1008,6 +1008,7 @@ namespace render::cpu
         out.scene.srgb_table = shade.srgb_table();
         const ProgramTable &programs = shade.programs();
         out.scene.programs = programs.programs().data();
+        out.scene.program_count = programs.programs().size();
         out.scene.group_sizes = programs.sizes().data();
         out.scene.texels = programs.texels().data();
         out.view.orthographic = view.projection_kind == scene::Projection::Orthographic;

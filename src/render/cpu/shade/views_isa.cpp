@@ -11,6 +11,7 @@
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/scene.h"
+#include "src/render/cpu/data/scratch.h" // IWYU pragma: keep
 #include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/data/triangles.h"
 #include "src/scene/types.h" // IWYU pragma: keep

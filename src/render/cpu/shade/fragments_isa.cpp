@@ -1,22 +1,22 @@
 // The shading of a tile's transparent fragments, in every style.
 
-#include "src/frame/frame_desc.h"
-#include "src/frame/look.h"
-#include "src/math/linalg.h"
+#include "src/frame/frame_desc.h" // IWYU pragma: keep
+#include "src/math/linalg.h"      // IWYU pragma: keep
 #include "src/platform/compiler.h"
-#include "src/prep/environment.h"
+#include "src/prep/environment.h" // IWYU pragma: keep
 #include "src/prep/material.h"
-#include "src/prep/prepared_scene.h"
+#include "src/prep/prepared_scene.h" // IWYU pragma: keep
 #include "src/render/cpu/data/fragments.h"
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/scene.h"
+#include "src/render/cpu/data/scratch.h"
 #include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/data/triangles.h"
-#include "src/render/styles.h"
-#include "src/scene/types.h"
+#include "src/render/styles.h" // IWYU pragma: keep
+#include "src/scene/types.h"   // IWYU pragma: keep
 
-#include <algorithm>
+#include <algorithm> // IWYU pragma: keep
 #include <array>
 #include <bit>
 #include <cmath>
@@ -35,11 +35,12 @@ namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/shade/lighting.h"
 #include "src/render/cpu/shade/shade_isa.h"
+#include "src/render/cpu/shade/stream.h"
 #include "src/render/cpu/shade/styles.h"
 
     namespace
     {
-        using namespace shading;
+        using namespace shading; // NOLINT(google-build-using-namespace): the pass is written in its terms
 
         // What a batch of fragments leaves for the resolve (FragmentPlane). `glass` is set where the
         // program transmits.
@@ -194,14 +195,12 @@ namespace render::cpu::HWY_NAMESPACE
             return out;
         }
 
-        // Stores the lanes `lanes` of LANES fragments from `first` on.
         void store_fragments(
-            const FragmentArena &arena, uint32_t first, uint32_t lanes, const FragmentColor &f, bool transmits
+            const FragmentArena &arena, const Targets &targets, const FragmentColor &f, bool transmits
         ) noexcept
         {
-            const m32v on = simd::lanes_of(lanes);
             const auto store = [&](FragmentPlane plane, const f32v &value) SIMD_LAMBDA
-            { simd::store_masked(arena[plane] + first, on, value); };
+            { targets.store(arena[plane], value); };
             const real3 color = stored(f.color);
             store(FragmentPlane::Red, color.x);
             store(FragmentPlane::Green, color.y);
@@ -233,68 +232,147 @@ namespace render::cpu::HWY_NAMESPACE
             return Purpose::Solid;
         }
 
-        template <ShadeStyle Style>
-        RASTERMINAL_NOINLINE void
-        fragment_runs(const FrameInputs &frame, const TileJob &tile, const FragmentArena &arena) noexcept
+        // Takes the fragments of runs, LANES at a time, from wherever the last call stopped.
+        class RunReader
         {
-            TriangleLanes triangles;
-            const FragmentRun *run_at = arena.runs;
-            uint32_t left = 0; // the pixels of the run before run_at still to shade
-            for (uint32_t first = 0; first < arena.kept; first += LANES)
+          public:
+            // The runs order[first] to order[end - 1] of the arena.
+            RunReader(
+                const FragmentArena &arena, const TileJob &tile, const uint32_t *order, ProgramRange range
+            ) noexcept
+                : m_runs(arena.runs), m_x(tile.x), m_y(tile.y), m_next(order + range.first), m_end(order + range.end)
             {
-                const uint32_t count = std::min<uint32_t>(arena.kept - first, LANES);
-                BatchIds from{};
-                alignas(LANE_ALIGN) std::array<int32_t, LANES> x{};
-                alignas(LANE_ALIGN) std::array<int32_t, LANES> y{};
-                for (uint32_t l = 0; l < count; ++l)
+            }
+
+            // Fills `lanes` and the pixels (x, y) with the next fragments and gives their number, at most
+            // LANES. The lanes past them repeat the first.
+            uint32_t take(Gathered &lanes, i32v &x, i32v &y) noexcept
+            {
+                if (m_left == 0 && m_next == m_end)
                 {
-                    if (left == 0)
-                    {
-                        left = run_at->mask;
-                        ++run_at;
-                    }
-                    const FragmentRun &run = *(run_at - 1);
-                    const uint32_t pixel = (run.group * RUN_PIXELS) + static_cast<uint32_t>(std::countr_zero(left));
-                    left &= left - 1;
-                    from.instance[l] = run.instance;
-                    from.primitive[l] = run.primitive & PRIMITIVE_INDEX;
-                    x[l] = static_cast<int32_t>(tile.x + (pixel % TILE_SIZE));
-                    y[l] = static_cast<int32_t>(tile.y + (pixel / TILE_SIZE));
+                    return 0;
                 }
-                // NDC y as reconstruct::center_y computes it, per lane.
-                const f32v px = reconstruct::center_x(simd::load(x.data()), frame.view.ndc_x);
-                const f32v py = 1.0f - ((simd::to_f32(simd::load(y.data())) + 0.5f) * frame.view.ndc_y);
-                for_programs(
-                    frame, from.instance.data(), (1U << count) - 1, purpose_of(Style),
-                    [&](const ShadeProgram &program, uint32_t lanes) SIMD_LAMBDA
+                if (m_left == 0 && m_runs[*m_next].mask == ALL_LANES)
+                {
+                    const FragmentRun &run = m_runs[*m_next++];
+                    const uint32_t pixel = run.group * RUN_PIXELS;
+                    lanes.ids.instance.fill(run.instance);
+                    lanes.ids.primitive.fill(run.primitive & PRIMITIVE_INDEX);
+                    for (uint32_t l = 0; l < LANES; ++l)
                     {
-                        BatchIds ids;
-                        Batch batch{ .px = px, .py = py, .program = &program, .purpose = purpose_of(Style) };
-                        set_ids(batch, lanes, from.instance.data(), from.primitive.data(), ids);
+                        lanes.target[l] = run.first + l;
+                    }
+                    x = simd::lane_indices() + static_cast<int32_t>(m_x + (pixel % TILE_SIZE));
+                    y = i32v(static_cast<int32_t>(m_y + (pixel / TILE_SIZE)));
+                    return LANES;
+                }
+                alignas(LANE_ALIGN) std::array<int32_t, LANES> xs;
+                alignas(LANE_ALIGN) std::array<int32_t, LANES> ys;
+                uint32_t used = 0;
+                for (; used < LANES && (m_left != 0 || m_next != m_end); ++used)
+                {
+                    if (m_left == 0)
+                    {
+                        m_run = &m_runs[*m_next++];
+                        m_left = m_run->mask;
+                        m_at = m_run->first;
+                    }
+                    const uint32_t pixel =
+                        (m_run->group * RUN_PIXELS) + static_cast<uint32_t>(std::countr_zero(m_left));
+                    m_left &= m_left - 1;
+                    lanes.ids.instance[used] = m_run->instance;
+                    lanes.ids.primitive[used] = m_run->primitive & PRIMITIVE_INDEX;
+                    lanes.target[used] = m_at++;
+                    xs[used] = static_cast<int32_t>(m_x + (pixel % TILE_SIZE));
+                    ys[used] = static_cast<int32_t>(m_y + (pixel / TILE_SIZE));
+                }
+                for (uint32_t l = used; l < LANES; ++l)
+                {
+                    lanes.ids.instance[l] = lanes.ids.instance[0];
+                    lanes.ids.primitive[l] = lanes.ids.primitive[0];
+                    lanes.target[l] = lanes.target[0];
+                    xs[l] = xs[0];
+                    ys[l] = ys[0];
+                }
+                x = simd::load(xs.data());
+                y = simd::load(ys.data());
+                return used;
+            }
+
+          private:
+            const FragmentRun *m_runs;
+            uint32_t m_x;
+            uint32_t m_y;
+            const uint32_t *m_next;
+            const uint32_t *m_end;
+            // The run taken last, its pixels still to take and the next one's fragment.
+            const FragmentRun *m_run = nullptr;
+            uint32_t m_left = 0;
+            uint32_t m_at = 0;
+        };
+
+        template <ShadeStyle Style>
+        RASTERMINAL_NOINLINE void fragment_runs(
+            const FrameInputs &frame, const TileJob &tile, const ShadeScratch &scratch, const FragmentArena &arena
+        ) noexcept
+        {
+            static_assert(RUN_PIXELS == LANES);
+            constexpr Purpose purpose = purpose_of(Style);
+            ProgramOrder order(scratch.programs);
+            for (uint32_t r = 0; r < arena.kept_runs; ++r)
+            {
+                order.count(program_of(frame, arena.runs[r].instance, purpose), 1);
+            }
+            order.place();
+            for (uint32_t r = 0; r < arena.kept_runs; ++r)
+            {
+                scratch.runs[order.take(program_of(frame, arena.runs[r].instance, purpose), 1)] = r;
+            }
+            TriangleLanes triangles;
+            order.each(
+                [&](uint32_t number, const ProgramRange &range) SIMD_LAMBDA
+                {
+                    const ShadeProgram &program = frame.scene.programs[number];
+                    RunReader reader(arena, tile, scratch.runs, range);
+                    Gathered lanes;
+                    i32v x;
+                    i32v y;
+                    for (uint32_t used = reader.take(lanes, x, y); used != 0; used = reader.take(lanes, x, y))
+                    {
+                        Batch batch;
+                        batch.instance = lanes.ids.instance.data();
+                        batch.primitive = lanes.ids.primitive.data();
+                        batch.covered = ALL_LANES >> (LANES - used);
+                        batch.program = &program;
+                        batch.purpose = purpose;
+                        set_centers(frame, x, y, batch);
                         store_fragments(
-                            arena, first, lanes, fragment_color<Style>(frame, tile, batch, triangles), program.transmits
+                            arena, Targets(lanes.target.data(), batch.covered),
+                            fragment_color<Style>(frame, tile, batch, triangles), program.transmits
                         );
                     }
-                );
-            }
+                }
+            );
         }
     } // namespace
 
-    void shade_fragments(const FrameInputs &frame, const TileJob &tile, const FragmentArena &arena) noexcept
+    void shade_fragments(
+        const FrameInputs &frame, const TileJob &tile, const ShadeScratch &scratch, const FragmentArena &arena
+    ) noexcept
     {
         switch (frame.style.shading)
         {
         case ShadeStyle::Pbr:
-            fragment_runs<ShadeStyle::Pbr>(frame, tile, arena);
+            fragment_runs<ShadeStyle::Pbr>(frame, tile, scratch, arena);
             break;
         case ShadeStyle::SolidStudio:
-            fragment_runs<ShadeStyle::SolidStudio>(frame, tile, arena);
+            fragment_runs<ShadeStyle::SolidStudio>(frame, tile, scratch, arena);
             break;
         case ShadeStyle::SolidMatcap:
-            fragment_runs<ShadeStyle::SolidMatcap>(frame, tile, arena);
+            fragment_runs<ShadeStyle::SolidMatcap>(frame, tile, scratch, arena);
             break;
         case ShadeStyle::Unlit:
-            fragment_runs<ShadeStyle::Unlit>(frame, tile, arena);
+            fragment_runs<ShadeStyle::Unlit>(frame, tile, scratch, arena);
             break;
         }
     }

@@ -5,10 +5,11 @@
 #define RT_SHADE_BATCH_H
 #endif
 
-// What a shading pass works on at a time, and where a tile's rows get it from. A pass walks the rows
-// with for_pixels. Where it reads materials, it splits each vector with for_programs, since a batch
-// shows one program.
-// Needs: data/frame.h, data/materials.h, data/scene.h, data/tile.h, <algorithm>, <array>, <bit>
+// What a shading pass works on at a time, where a tile's rows get it from and where the results go.
+// A pass walks the rows with for_pixels. Where it reads materials, it splits each vector with
+// for_programs, since a batch shows one program. PBR shades sorted pixels instead (stream.h).
+// Needs: data/frame.h, data/materials.h, data/scene.h, data/tile.h, src/platform/compiler.h, <algorithm>,
+// Needs: <array>, <bit>
 
 #include "src/render/cpu/geometry/reconstruct.h" // IWYU pragma: export
 #include "src/render/cpu/simd/simd.h"            // IWYU pragma: export
@@ -26,7 +27,7 @@ namespace shading
     using wide::real3;
 
     // LANES bits.
-    inline constexpr uint32_t ALL_LANES = (1U << LANES) - 1;
+    inline constexpr uint32_t ALL_LANES = (1U << static_cast<uint32_t>(LANES)) - 1;
 
     struct Batch
     {
@@ -140,19 +141,65 @@ namespace shading
         }
     }
 
+    // Where a batch's results go: lane l of `covered` to entry to[l] of a plane.
+    class Targets
+    {
+      public:
+        // LANES entries in a row from `first` on.
+        Targets(size_t first, uint32_t covered) noexcept
+            : m_on(simd::lanes_of(covered)), m_first(first), m_covered(covered)
+        {
+        }
+        // Entries anywhere.
+        Targets(const uint32_t *to, uint32_t covered) noexcept
+            : m_on(simd::lanes_of(covered)), m_first(to[0]), m_covered(covered)
+        {
+            const m32v in_a_row = simd::as_i32(simd::loadu(to)) == simd::lane_indices() + static_cast<int32_t>(to[0]);
+            m_to = (simd::bitmask(in_a_row) & covered) == covered ? nullptr : to;
+        }
+
+        void store(float *plane, const f32v &values) const noexcept
+        {
+            if (m_to != nullptr)
+            {
+                alignas(LANE_ALIGN) std::array<float, LANES> lanes;
+                simd::store(lanes.data(), values);
+                for (uint32_t rest = m_covered; rest != 0; rest &= rest - 1)
+                {
+                    const auto l = static_cast<size_t>(std::countr_zero(rest));
+                    plane[m_to[l]] = lanes[l];
+                }
+            }
+            else if (m_covered == ALL_LANES)
+            {
+                simd::storeu(plane + m_first, values);
+            }
+            else
+            {
+                simd::store_masked(plane + m_first, m_on, values);
+            }
+        }
+
+      private:
+        m32v m_on;
+        const uint32_t *m_to = nullptr; // null when the entries lie in a row
+        size_t m_first;
+        uint32_t m_covered;
+    };
+
     // Radiance as the planes hold it: NaN becomes 0, and the rest clamps to the half range.
     inline real3 stored(const real3 &radiance) noexcept
     {
         return wide::min(wide::max(radiance, 0.0f), MAX_HALF);
     }
 
-    // Stores the color of the pixels `lanes`, whose planes start at `offset`.
-    inline void store_pixels(const TilePlanes &planes, size_t offset, uint32_t lanes, const real3 &color) noexcept
+    // Stores the radiance of a batch of pixels.
+    inline void store_pixels(const TilePlanes &planes, const Targets &targets, const real3 &radiance) noexcept
     {
-        const m32v on = simd::lanes_of(lanes);
-        simd::store_masked(planes[Plane::Red] + offset, on, color.x);
-        simd::store_masked(planes[Plane::Green] + offset, on, color.y);
-        simd::store_masked(planes[Plane::Blue] + offset, on, color.z);
+        const real3 color = stored(radiance);
+        targets.store(planes[Plane::Red], color.x);
+        targets.store(planes[Plane::Green], color.y);
+        targets.store(planes[Plane::Blue], color.z);
     }
 } // namespace shading
 

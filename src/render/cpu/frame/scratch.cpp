@@ -43,7 +43,7 @@ namespace render::cpu
         return { .fragments = part(fragments, RUN_PIXELS), .runs = part(runs, 1) };
     }
 
-    void SlotScratch::begin(const FramePlan &plan)
+    void SlotScratch::begin(const FramePlan &plan, size_t program_count)
     {
         const size_t floats = static_cast<size_t>(std::popcount(plan.planes)) * TILE_PIXELS;
         if (plane_buffer.size() != floats)
@@ -60,6 +60,7 @@ namespace render::cpu
         }
         fit(ao_halo, plan.occluded ? AO_HALO_FLOATS : 0);
         fit(ao_codes, plan.occluded ? TILE_PIXELS : 0);
+        fit(programs, program_count);
         truncated = false;
         ms = {};
     }
@@ -107,6 +108,11 @@ namespace render::cpu
             out.planes.at(p) = fragments.data() + (p * plane_stride(room.fragments));
         }
         return out;
+    }
+
+    ShadeScratch SlotScratch::shade_lists() noexcept
+    {
+        return { .stream = &stream, .programs = programs.data(), .runs = run_order.data() };
     }
 
     ResolveScratch SlotScratch::resolve_lists() noexcept

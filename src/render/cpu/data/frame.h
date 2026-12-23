@@ -81,6 +81,7 @@ namespace render::cpu
         // What ShadeMaterial::binding indexes: the programs, the sizes of the texel groups and the
         // words of the texels' images.
         const ShadeProgram *programs = nullptr;
+        size_t program_count = 0;
         const GroupSize *group_sizes = nullptr;
         const int32_t *const *texels = nullptr;
         const float *srgb_table = nullptr; // linear values of the 256 8-bit sRGB codes

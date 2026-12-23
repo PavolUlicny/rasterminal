@@ -108,6 +108,9 @@ namespace render::cpu
         // frames render with AO.
         LaneVector<float> ao_halo;
         LaneVector<uint8_t> ao_codes;
+        // The order the tile's pixels shade in, and per program its share of an order.
+        alignas(sizeof(float) * MAX_LANES) PixelStream stream;
+        std::vector<ProgramRange> programs;
         // The transparent fragments of one tile, `arena_planes` planes of `room` fragments each, their
         // runs and the resolve's lists, sized to the most any tile has had since the scene was
         // uploaded, up to the cap; empty while no frame had blend draws.
@@ -123,8 +126,9 @@ namespace render::cpu
         bool truncated = false;          // this frame dropped fragments of a row past the cap
         std::array<double, PASSES> ms{}; // this frame's, by pass
 
-        // Fits the slot to a frame. Planes the frame does not use are freed.
-        void begin(const FramePlan &plan);
+        // Fits the slot to a frame of a scene with `program_count` programs. Planes the frame does not
+        // use are freed.
+        void begin(const FramePlan &plan, size_t program_count);
 
         // Gives the arena exactly `wanted`, without its contents.
         void fit_arena(const ArenaRoom &wanted, size_t planes);
@@ -133,6 +137,8 @@ namespace render::cpu
         [[nodiscard]] TilePlanes planes(PlaneSet set) const noexcept;
 
         [[nodiscard]] FragmentArena arena(uint32_t row_begin, uint32_t row_end) noexcept;
+        // Shading and the resolve order the arena's runs in the same list, one after the other.
+        [[nodiscard]] ShadeScratch shade_lists() noexcept;
         [[nodiscard]] ResolveScratch resolve_lists() noexcept;
 
         [[nodiscard]] double &time(Pass pass) noexcept { return ms[static_cast<size_t>(pass)]; }

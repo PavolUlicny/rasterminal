@@ -61,12 +61,15 @@ namespace render::cpu
         // threads. The kernels call no function defined elsewhere, which would run at the baseline
         // level and under fast math: `frame` holds everything they read, prepared outside them
         // (scene/shade_inputs.h).
-        void (*shade_tile)(const FrameInputs &frame, const TileJob &job, const TilePlanes &planes) noexcept = nullptr;
+        void (*shade_tile)(
+            const FrameInputs &frame, const TileJob &job, const ShadeScratch &scratch, const TilePlanes &planes
+        ) noexcept = nullptr;
         // Fills in the other planes of the runs raster_blend_tile kept in `arena`, LANES fragments
         // at a time through the code that shades covered pixels, each from its own pixel center and
         // triangle.
-        void (*shade_fragments)(const FrameInputs &frame, const TileJob &job, const FragmentArena &arena) noexcept =
-            nullptr;
+        void (*shade_fragments)(
+            const FrameInputs &frame, const TileJob &job, const ShadeScratch &scratch, const FragmentArena &arena
+        ) noexcept = nullptr;
         // The transparent resolve: composites each pixel's shaded fragments front to back over what
         // shade_tile wrote, in the order of depth, then instance, then primitive, as `mode` says,
         // and writes L and the per-channel T of every pixel of the arena's rows to `planes`, and in

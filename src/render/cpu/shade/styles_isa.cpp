@@ -1,26 +1,24 @@
 // The surfaces of the Solid and Unlit styles, which no light of the scene reaches.
 
-#include "src/frame/frame_desc.h"
-#include "src/frame/look.h"
-#include "src/math/linalg.h"
+#include "src/frame/frame_desc.h" // IWYU pragma: keep
+#include "src/math/linalg.h"      // IWYU pragma: keep
 #include "src/platform/compiler.h"
-#include "src/prep/environment.h"
-#include "src/prep/material.h"
-#include "src/prep/prepared_scene.h"
-#include "src/render/cpu/data/fragments.h"
+#include "src/prep/material.h"             // IWYU pragma: keep
+#include "src/prep/prepared_scene.h"       // IWYU pragma: keep
+#include "src/render/cpu/data/fragments.h" // IWYU pragma: keep
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/materials.h"
-#include "src/render/cpu/data/scene.h"
+#include "src/render/cpu/data/scene.h"   // IWYU pragma: keep
+#include "src/render/cpu/data/scratch.h" // IWYU pragma: keep
 #include "src/render/cpu/data/tile.h"
-#include "src/render/cpu/data/triangles.h"
-#include "src/render/styles.h"
-#include "src/scene/types.h"
+#include "src/render/cpu/data/triangles.h" // IWYU pragma: keep
+#include "src/render/styles.h"             // IWYU pragma: keep
+#include "src/scene/types.h"               // IWYU pragma: keep
 
-#include <algorithm>
-#include <array>
-#include <bit>
+#include <algorithm> // IWYU pragma: keep
+#include <array>     // IWYU pragma: keep
+#include <bit>       // IWYU pragma: keep
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iterator> // IWYU pragma: keep
@@ -40,7 +38,7 @@ namespace render::cpu::HWY_NAMESPACE
 
     namespace
     {
-        using namespace shading;
+        using namespace shading; // NOLINT(google-build-using-namespace): the pass is written in its terms
 
         template <ShadeStyle Style>
         RASTERMINAL_NOINLINE void
@@ -61,7 +59,7 @@ namespace render::cpu::HWY_NAMESPACE
                     load(frame, batch, NEEDS_NORMALS, triangles);
                     const Barycentrics bary = barycentrics(frame, batch, triangles);
                     store_pixels(
-                        planes, at.offset, drawn, stored(solid_radiance<Style>(frame, batch, triangles, bary))
+                        planes, Targets(at.offset, drawn), solid_radiance<Style>(frame, batch, triangles, bary)
                     );
                 }
             );
@@ -100,7 +98,7 @@ namespace render::cpu::HWY_NAMESPACE
                         load(frame, batch, program.needs, triangles);
                         const Barycentrics bary = barycentrics(frame, batch, triangles);
                         const Evaluated evaluated(frame, batch, triangles, bary);
-                        store_pixels(planes, at.offset, lanes, stored(base_color_of(evaluated, bary, triangles)));
+                        store_pixels(planes, Targets(at.offset, lanes), base_color_of(evaluated, bary, triangles));
                     }
                 );
             }

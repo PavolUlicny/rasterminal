@@ -2,7 +2,13 @@
 
 #include "tests/render/cpu/probes.h"
 
+#include "src/platform/compiler.h"
+#include "src/render/cpu/data/scratch.h"
+#include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/kernels.h"
+
+#include <algorithm>
+#include <array>
 
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "tests/render/cpu/probes_isa.cpp"
@@ -17,6 +23,7 @@ namespace render::cpu::HWY_NAMESPACE
 
 #include "src/render/cpu/geometry/reconstruct.h"
 #include "src/render/cpu/shade/shadow_lookup.h"
+#include "src/render/cpu/shade/stream.h"
 #include "src/render/cpu/texture/environment.h"
 
     namespace
@@ -944,14 +951,49 @@ namespace render::cpu::HWY_NAMESPACE
                 }
             }
         }
+
+        void stream_probe(
+            const FrameInputs &frame,
+            const TileJob &tile,
+            Purpose purpose,
+            const ShadeScratch &scratch,
+            checks::StreamLanes &lanes
+        ) noexcept
+        {
+            lanes.count = 0;
+            for (float &lane : lanes.lane_of)
+            {
+                lane = -1.0f;
+            }
+            shading::for_sorted_pixels(
+                frame, tile, purpose, scratch,
+                [&](const shading::Batch &batch, const shading::Targets &targets) SIMD_LAMBDA
+                {
+                    const size_t first = lanes.count;
+                    simd::storeu(lanes.px + first, batch.px);
+                    simd::storeu(lanes.py + first, batch.py);
+                    for (size_t l = 0; l < LANES; ++l)
+                    {
+                        lanes.batch[first + l] = static_cast<uint32_t>(first / LANES);
+                        lanes.program[first + l] = static_cast<uint32_t>(batch.program - frame.scene.programs);
+                        lanes.instance[first + l] = batch.instance[l];
+                        lanes.primitive[first + l] = batch.primitive[l];
+                        lanes.ao[first + l] = batch.ao != nullptr ? batch.ao[l] : 0;
+                        lanes.covered[first + l] = ((batch.covered >> l) & 1U) != 0;
+                    }
+                    targets.store(lanes.lane_of, simd::to_f32(simd::lane_indices() + static_cast<int32_t>(first)));
+                    lanes.count += LANES;
+                }
+            );
+        }
     } // namespace
 
     // HWY_EXPORT needs a name visible outside this namespace, and not noexcept.
     // NOLINTNEXTLINE(misc-use-internal-linkage)
     const checks::Probes *probes()
     {
-        static constexpr checks::Probes table{ &shared_scalar, &shared_wide, &environment_probe, &texture_probe,
-                                               &shadow_probe };
+        static constexpr checks::Probes table{ &shared_scalar, &shared_wide,  &environment_probe,
+                                               &texture_probe, &shadow_probe, &stream_probe };
         return &table;
     }
 } // namespace render::cpu::HWY_NAMESPACE

@@ -1,26 +1,26 @@
 // shade_tile, and the PBR shading of its surfaces.
 
-#include "src/frame/frame_desc.h"
+#include "src/frame/frame_desc.h" // IWYU pragma: keep
 #include "src/frame/look.h"
-#include "src/math/linalg.h"
-#include "src/platform/compiler.h"
-#include "src/prep/environment.h"
-#include "src/prep/material.h"
-#include "src/prep/prepared_scene.h"
-#include "src/render/cpu/data/fragments.h"
+#include "src/math/linalg.h"               // IWYU pragma: keep
+#include "src/platform/compiler.h"         // IWYU pragma: keep
+#include "src/prep/environment.h"          // IWYU pragma: keep
+#include "src/prep/material.h"             // IWYU pragma: keep
+#include "src/prep/prepared_scene.h"       // IWYU pragma: keep
+#include "src/render/cpu/data/fragments.h" // IWYU pragma: keep
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/materials.h"
-#include "src/render/cpu/data/scene.h"
+#include "src/render/cpu/data/scene.h" // IWYU pragma: keep
+#include "src/render/cpu/data/scratch.h"
 #include "src/render/cpu/data/tile.h"
-#include "src/render/cpu/data/triangles.h"
-#include "src/scene/types.h"
+#include "src/render/cpu/data/triangles.h" // IWYU pragma: keep
+#include "src/scene/types.h"               // IWYU pragma: keep
 
-#include <algorithm>
-#include <array>
-#include <bit>
+#include <algorithm> // IWYU pragma: keep
+#include <array>     // IWYU pragma: keep
+#include <bit>       // IWYU pragma: keep
 #include <cmath>
-#include <cstddef>
-#include <cstdint>
+#include <cstdint> // IWYU pragma: keep
 #include <cstring>
 #include <iterator> // IWYU pragma: keep
 #include <utility>  // IWYU pragma: keep
@@ -35,10 +35,11 @@ namespace render::cpu::HWY_NAMESPACE
 #include "src/render/cpu/shade/ground.h"
 #include "src/render/cpu/shade/lighting.h"
 #include "src/render/cpu/shade/shade_isa.h"
+#include "src/render/cpu/shade/stream.h"
 
     namespace
     {
-        using namespace shading;
+        using namespace shading; // NOLINT(google-build-using-namespace): the pass is written in its terms
 
         real3 surface_color(
             const FrameInputs &frame, const TileJob &tile, const Batch &batch, TriangleLanes &triangles
@@ -58,32 +59,23 @@ namespace render::cpu::HWY_NAMESPACE
         }
     } // namespace
 
-    void pbr_tile(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept
+    void pbr_tile(
+        const FrameInputs &frame, const TileJob &tile, const ShadeScratch &scratch, const TilePlanes &planes
+    ) noexcept
     {
         clear_rows(frame, tile, planes);
         TriangleLanes triangles;
-        for_pixels(
-            frame, tile,
-            [&](const Pixels &at) SIMD_LAMBDA
-            {
-                for_programs(
-                    frame, tile.instance + at.offset, at.covered & ~at.ground, Purpose::Lit,
-                    [&](const ShadeProgram &program, uint32_t lanes) SIMD_LAMBDA
-                    {
-                        BatchIds ids;
-                        Batch batch = batch_of(frame, tile, at, lanes, ids);
-                        batch.program = &program;
-                        const real3 color = surface_color(frame, tile, batch, triangles);
-                        store_pixels(planes, at.offset, lanes, stored(color));
-                    }
-                );
-            }
+        for_sorted_pixels(
+            frame, tile, Purpose::Lit, scratch, [&](const Batch &batch, const Targets &targets) SIMD_LAMBDA
+            { store_pixels(planes, targets, surface_color(frame, tile, batch, triangles)); }
         );
     }
 
     // An inspection view, or else the style, picks the tile's surfaces, and edges, the back-face
     // highlight or the Wireframe style's lines go over them.
-    void shade_tile(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept
+    void shade_tile(
+        const FrameInputs &frame, const TileJob &tile, const ShadeScratch &scratch, const TilePlanes &planes
+    ) noexcept
     {
         const OverlayPart &overlay = frame.overlay;
         if (overlay.inspect != frame::Inspect::None)
@@ -95,7 +87,7 @@ namespace render::cpu::HWY_NAMESPACE
             switch (frame.style.shading)
             {
             case ShadeStyle::Pbr:
-                pbr_tile(frame, tile, planes);
+                pbr_tile(frame, tile, scratch, planes);
                 break;
             case ShadeStyle::SolidStudio:
             case ShadeStyle::SolidMatcap:

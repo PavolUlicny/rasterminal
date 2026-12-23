@@ -7,15 +7,21 @@
 
 // What the folder's per-ISA sources call across objects. Each source is its own object because
 // compilers weigh inlining over a whole one, so a pass added to another's object changes its speed.
-// Needs: data/fragments.h, data/frame.h, data/materials.h, data/scene.h, data/tile.h
+// Needs: data/fragments.h, data/frame.h, data/materials.h, data/scene.h, data/scratch.h, data/tile.h
 
 // The kernels, which kernels_isa.cpp puts in the level's table: pbr_isa.cpp and fragments_isa.cpp.
-void shade_tile(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept;
-void shade_fragments(const FrameInputs &frame, const TileJob &tile, const FragmentArena &arena) noexcept;
+void shade_tile(
+    const FrameInputs &frame, const TileJob &tile, const ShadeScratch &scratch, const TilePlanes &planes
+) noexcept;
+void shade_fragments(
+    const FrameInputs &frame, const TileJob &tile, const ShadeScratch &scratch, const FragmentArena &arena
+) noexcept;
 
 // The passes of shade_tile. Those that shade surfaces write the radiance and the transmittance of
 // every pixel: pbr_isa.cpp and styles_isa.cpp.
-void pbr_tile(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept;
+void pbr_tile(
+    const FrameInputs &frame, const TileJob &tile, const ShadeScratch &scratch, const TilePlanes &planes
+) noexcept;
 void solid_tile(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept;
 void unlit_tile(const FrameInputs &frame, const TileJob &tile, const TilePlanes &planes) noexcept;
 // The inspection view in the overlay planes, over surfaces without radiance (views_isa.cpp).

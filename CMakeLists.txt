@@ -1225,6 +1225,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/cpu/test_levels.cpp
     tests/render/cpu/test_shared_math.cpp
     tests/render/cpu/test_simd.cpp
+    tests/render/cpu/test_stream.cpp
     tests/viewer/test_actions.cpp
     tests/viewer/test_options.cpp
     tests/viewer/test_command_line.cpp
