@@ -1110,6 +1110,7 @@ if(RASTERMINAL_BUILD_TESTS)
     ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_TEST_LINK_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
 
   add_executable(rasterminal_tests EXCLUDE_FROM_ALL
+    tests/guarded_array.cpp
     tests/test_main.cpp
     tests/test_assertions.cpp
     tests/platform/test_console.cpp

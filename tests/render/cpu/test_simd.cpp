@@ -2,8 +2,10 @@
 
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
+#include "tests/guarded_array.h"
 #include "tests/render/cpu/simd_checks.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -563,50 +565,41 @@ TEST(simd, mask_reductions_read_every_lanes_sign_bit)
     }
 }
 
-TEST(simd, gather_reads_the_indexed_elements_up_to_the_array_ends)
+// Both read nothing before the array or past it, at whichever end the guard lies.
+TEST(simd, gathers_stay_inside_the_array)
 {
-    // Exactly sized heap arrays, so a read past either end shows under a sanitizer.
-    const std::vector<int32_t> index = { 0, 6, 1, 0, 5, 3, 6, 2 };
-    for (const Kernels *level : render::cpu::available_kernels())
+    const std::array<float, 7> floats = { -0.0f, 1.5f, -2.0f, 3.25f, 1e-40f, 1e30f, -7.0f };
+    const std::array<int32_t, 7> ints = { std::numeric_limits<int32_t>::min(), 1, -2, 3, 4, -5,
+                                          std::numeric_limits<int32_t>::max() };
+    const std::array<int32_t, 8> index = { 0, 6, 1, 0, 5, 3, 6, 2 };
+    // A pair at the highest index ends at the last element.
+    const std::array<int32_t, 8> pair_index = { 0, 5, 1, 0, 4, 3, 5, 2 };
+    for (const Edge edge : { Edge::Start, Edge::End })
     {
-        const SimdOps &ops = simd_ops_at(*level);
-        std::vector<float> floats = { -0.0f, 1.5f, -2.0f, 3.25f, 1e-40f, 1e30f, -7.0f };
-        std::vector<int32_t> ints = { std::numeric_limits<int32_t>::min(), 1, -2, 3, 4, -5,
-                                      std::numeric_limits<int32_t>::max() };
-        std::array<float, 8> got_f{};
-        std::array<int32_t, 8> got_i{};
-        ops.gather_f32(floats.data(), index.data(), got_f.data());
-        ops.gather_i32(ints.data(), index.data(), got_i.data());
-        for (size_t lane = 0; lane < 8; ++lane)
+        const GuardedArray<float> guarded_f(floats, edge);
+        const GuardedArray<int32_t> guarded_i(ints, edge);
+        for (const Kernels *level : render::cpu::available_kernels())
         {
-            const auto at = static_cast<size_t>(index[lane]);
-            ASSERT_EQ(bits(got_f[lane]), bits(floats[at]));
-            ASSERT_EQ(got_i[lane], ints[at]);
-        }
-    }
-}
-
-// Exactly sized heap arrays: the pair at the highest index ends at the last element.
-TEST(simd, gather_pair_reads_each_index_and_the_next_up_to_the_array_ends)
-{
-    const std::vector<int32_t> index = { 0, 5, 1, 0, 4, 3, 5, 2 };
-    for (const Kernels *level : render::cpu::available_kernels())
-    {
-        const SimdOps &ops = simd_ops_at(*level);
-        std::vector<float> floats = { -0.0f, 1.5f, -2.0f, 3.25f, 1e-40f, 1e30f, -7.0f };
-        std::vector<int32_t> ints = { std::numeric_limits<int32_t>::min(), 1, -2, 3, 4, -5,
-                                      std::numeric_limits<int32_t>::max() };
-        std::array<float, 16> got_f{};
-        std::array<int32_t, 16> got_i{};
-        ops.gather_pair_f32(floats.data(), index.data(), got_f.data());
-        ops.gather_pair_i32(ints.data(), index.data(), got_i.data());
-        for (size_t lane = 0; lane < 8; ++lane)
-        {
-            const auto at = static_cast<size_t>(index[lane]);
-            ASSERT_EQ(bits(got_f.at(lane)), bits(floats[at]));
-            ASSERT_EQ(bits(got_f.at(lane + 8)), bits(floats[at + 1]));
-            ASSERT_EQ(got_i.at(lane), ints[at]);
-            ASSERT_EQ(got_i.at(lane + 8), ints[at + 1]);
+            const SimdOps &ops = simd_ops_at(*level);
+            std::array<float, 8> got_f{};
+            std::array<int32_t, 8> got_i{};
+            ops.gather_f32(guarded_f.data(), index.data(), got_f.data());
+            ops.gather_i32(guarded_i.data(), index.data(), got_i.data());
+            std::array<float, 16> pairs_f{};
+            std::array<int32_t, 16> pairs_i{};
+            ops.gather_pair_f32(guarded_f.data(), pair_index.data(), pairs_f.data());
+            ops.gather_pair_i32(guarded_i.data(), pair_index.data(), pairs_i.data());
+            for (size_t lane = 0; lane < 8; ++lane)
+            {
+                const auto at = static_cast<size_t>(index.at(lane));
+                ASSERT_EQ(bits(got_f.at(lane)), bits(floats.at(at)));
+                ASSERT_EQ(got_i.at(lane), ints.at(at));
+                const auto pair = static_cast<size_t>(pair_index.at(lane));
+                ASSERT_EQ(bits(pairs_f.at(lane)), bits(floats.at(pair)));
+                ASSERT_EQ(bits(pairs_f.at(lane + 8)), bits(floats.at(pair + 1)));
+                ASSERT_EQ(pairs_i.at(lane), ints.at(pair));
+                ASSERT_EQ(pairs_i.at(lane + 8), ints.at(pair + 1));
+            }
         }
     }
 }
@@ -665,29 +658,31 @@ TEST(simd, min_max_and_select_keep_nan_and_signed_zero_operands)
     }
 }
 
-// The 24 floats start one float into their heap array, off 32-byte alignment, and end it, so a
-// read past them shows under a sanitizer. NaN payloads and signed zeros pass through unchanged.
+// NaN payloads and signed zeros pass through unchanged.
 TEST(simd, load_deinterleaved3_splits_every_third_float)
 {
-    std::vector<float> floats(25);
+    std::array<float, 24> floats{};
     for (size_t i = 0; i < floats.size(); ++i)
     {
-        floats[i] = static_cast<float>(i) - 12.5f;
+        floats.at(i) = static_cast<float>(i) - 11.5f;
     }
-    floats[4] = -0.0f;
-    floats[9] = std::bit_cast<float>(0x7fc12345u);
-    floats[24] = std::bit_cast<float>(0xffd00001u);
-    const float *p = floats.data() + 1;
-    for (const Kernels *level : render::cpu::available_kernels())
+    floats[3] = -0.0f;
+    floats[8] = std::bit_cast<float>(0x7fc12345u);
+    floats[23] = std::bit_cast<float>(0xffd00001u);
+    for (const Edge edge : { Edge::Start, Edge::End })
     {
-        const SimdOps &ops = simd_ops_at(*level);
-        std::array<float, 24> got{};
-        ops.load_deinterleaved3(p, got.data());
-        for (size_t lane = 0; lane < 8; ++lane)
+        const GuardedArray<float> guarded(floats, edge);
+        for (const Kernels *level : render::cpu::available_kernels())
         {
-            for (size_t k = 0; k < 3; ++k)
+            const SimdOps &ops = simd_ops_at(*level);
+            std::array<float, 24> got{};
+            ops.load_deinterleaved3(guarded.data(), got.data());
+            for (size_t lane = 0; lane < 8; ++lane)
             {
-                ASSERT_EQ(bits(got.at((k * 8) + lane)), bits(p[(3 * lane) + k]));
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    ASSERT_EQ(bits(got.at((k * 8) + lane)), bits(floats.at((3 * lane) + k)));
+                }
             }
         }
     }
@@ -718,15 +713,14 @@ TEST(simd, masked_store_writes_only_the_selected_lanes)
         ASSERT_EQ(dst_f[9], sentinel_f);
         ASSERT_EQ(dst_i[10], sentinel_i);
 
-        // The selected lanes fill an exactly sized array; the others lie past its end, where a
-        // store would show under a sanitizer.
+        // The selected lanes fill the array; the others lie past its end.
         const std::array<int32_t, 8> head = { -1, -1, -1, 0, 0, 0, 0, 0 };
-        std::vector<float> tight_f(3, sentinel_f);
-        std::vector<int32_t> tight_i(3, sentinel_i);
+        const GuardedArray<float> tight_f(std::array{ sentinel_f, sentinel_f, sentinel_f }, Edge::End);
+        const GuardedArray<int32_t> tight_i(std::array{ sentinel_i, sentinel_i, sentinel_i }, Edge::End);
         ops.store_masked_f32(tight_f.data(), head.data(), src_f.data());
         ops.store_masked_i32(tight_i.data(), head.data(), src_i.data());
-        ASSERT_TRUE((tight_f == std::vector<float>{ 1.0f, 2.0f, 3.0f }));
-        ASSERT_TRUE((tight_i == std::vector<int32_t>{ 10, 20, 30 }));
+        ASSERT_TRUE(std::ranges::equal(tight_f.values(), std::array{ 1.0f, 2.0f, 3.0f }));
+        ASSERT_TRUE(std::ranges::equal(tight_i.values(), std::array{ 10, 20, 30 }));
     }
 }
 
