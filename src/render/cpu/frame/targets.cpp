@@ -14,8 +14,7 @@
 
 namespace render::cpu
 {
-    AoFrame
-    AoTargets::fit(const frame::FrameDesc &frame, uint32_t tiles_x, size_t slots, uint32_t slices, uint32_t steps)
+    AoFrame AoTargets::fit(const frame::FrameDesc &frame, uint32_t tiles_x, uint32_t slices, uint32_t steps)
     {
         if (slices == 0 || slices > AO_MAX_SLICES)
         {
@@ -34,7 +33,6 @@ namespace render::cpu
             m_stride = stride;
             m_height = height;
         }
-        m_codes.resize(slots * TILE_PIXELS);
         if (slices != m_slices)
         {
             m_directions = ao_directions(slices);
@@ -71,7 +69,7 @@ namespace render::cpu
         ao.steps = steps;
         for (uint32_t y = 0; y < AO_NOISE_SIZE; ++y)
         {
-            for (uint32_t lane = 0; lane < 8; ++lane)
+            for (uint32_t lane = 0; lane < MAX_LANES; ++lane)
             {
                 const uint32_t index = ao_noise_index(lane % AO_NOISE_SIZE, y);
                 ao.sample_noise[y][lane] = ao_noise(index)[1];
@@ -92,7 +90,6 @@ namespace render::cpu
         std::vector<float>().swap(m_depth);
         std::vector<uint32_t>().swap(m_normal);
         std::vector<uint8_t>().swap(m_raw);
-        std::vector<uint8_t>().swap(m_codes);
         std::vector<std::array<float, 2>>().swap(m_directions);
         m_stride = 0;
         m_height = 0;
@@ -102,6 +99,6 @@ namespace render::cpu
     size_t AoTargets::capacity_bytes() const
     {
         return (m_depth.capacity() * sizeof(float)) + (m_normal.capacity() * sizeof(uint32_t)) + m_raw.capacity() +
-               m_codes.capacity() + (m_directions.capacity() * sizeof(std::array<float, 2>));
+               (m_directions.capacity() * sizeof(std::array<float, 2>));
     }
 } // namespace render::cpu

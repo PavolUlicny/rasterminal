@@ -11,6 +11,15 @@
 
 namespace render::cpu
 {
+    // What a kernel evaluates a material for, which decides the slots it reads: Lit every slot, Unlit
+    // and Solid the few their style shows.
+    enum class Purpose : uint8_t
+    {
+        Lit,
+        Unlit,
+        Solid,
+    };
+
     // A 16384 texel image has 15 levels.
     inline constexpr uint32_t MAX_TEXTURE_LEVELS = 16;
 

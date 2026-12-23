@@ -11,7 +11,7 @@ namespace render::cpu
 {
     // The AO planes hold full rows of tiles, with AO_MARGIN columns on both sides that never hold a
     // surface, so the denoiser reads its 5 x 5 neighbors without a column check.
-    inline constexpr uint32_t AO_MARGIN = 8;
+    inline constexpr uint32_t AO_MARGIN = MAX_LANES;
     // The most slices the AO kernels walk.
     inline constexpr uint32_t AO_MAX_SLICES = 4;
 
@@ -37,18 +37,19 @@ namespace render::cpu
         uint32_t slices = 0; // at most AO_MAX_SLICES
         uint32_t steps = 0;
         // Per row of the noise pattern (y % AO_NOISE_SIZE) and lane of a run that starts at a
-        // multiple of 8 pixels, whose x % AO_NOISE_SIZE is the lane's: the sample noise and each
+        // multiple of MAX_LANES pixels, whose x % AO_NOISE_SIZE is the lane's: the sample noise and each
         // slice's direction (ao_noise and ao_directions in src/render/ao.h).
-        alignas(32) float sample_noise[4][8] = {};
-        alignas(32) float slice_cos[4][AO_MAX_SLICES][8] = {};
-        alignas(32) float slice_sin[4][AO_MAX_SLICES][8] = {};
+        alignas(sizeof(float) * MAX_LANES) float sample_noise[4][MAX_LANES] = {};
+        alignas(sizeof(float) * MAX_LANES) float slice_cos[4][AO_MAX_SLICES][MAX_LANES] = {};
+        alignas(sizeof(float) * MAX_LANES) float slice_sin[4][AO_MAX_SLICES][MAX_LANES] = {};
     };
     // The denoise's scratch: the view-space position and raw code of each pixel of a tile and the
-    // AO_HALO pixels around it, as four planes of AO_HALO_ROWS rows of AO_HALO_STRIDE floats.
+    // AO_HALO pixels around it, as four planes of AO_HALO_SIZE rows of AO_HALO_STRIDE floats. The
+    // stride holds whole runs of any level's lanes.
     inline constexpr uint32_t AO_HALO = 2;
-    inline constexpr uint32_t AO_HALO_STRIDE = 40;
-    inline constexpr uint32_t AO_HALO_ROWS = TILE_SIZE + (2 * AO_HALO);
-    inline constexpr size_t AO_HALO_FLOATS = size_t{ 4 } * AO_HALO_STRIDE * AO_HALO_ROWS;
-    // The scratch is filled in runs of 8 and holds every column the tile's taps read.
-    static_assert(AO_HALO_STRIDE % 8 == 0 && AO_HALO_STRIDE >= TILE_SIZE + (2 * AO_HALO));
+    inline constexpr uint32_t AO_HALO_SIZE = TILE_SIZE + (2 * AO_HALO);
+    inline constexpr uint32_t AO_HALO_STRIDE = (AO_HALO_SIZE + MAX_LANES - 1) / MAX_LANES * MAX_LANES;
+    inline constexpr size_t AO_HALO_FLOATS = size_t{ 4 } * AO_HALO_STRIDE * AO_HALO_SIZE;
+    // A row of the halo reads at most this far past the tile's own columns.
+    static_assert(AO_HALO_STRIDE - AO_HALO - TILE_SIZE <= AO_MARGIN);
 } // namespace render::cpu

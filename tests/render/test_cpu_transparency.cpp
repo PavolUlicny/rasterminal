@@ -1382,13 +1382,14 @@ TEST(cpu_transparency, refraction_cost)
         without.limits.target_bytes_per_pixel + render::BACKDROP_BYTES_PER_PIXEL + sizeof(float)
     );
     // Level 0, the backdrop's depths and the refracting fragments', three new blocks of more than
-    // 4096 bytes; the slots' two depth planes, in a block both frames grow; and a flag per tile.
+    // 4096 bytes; the slot's three depth planes, in a block both frames allocate; and a flag per
+    // tile.
     constexpr size_t pixels = size_t{ refraction_cases::WIDTH } * refraction_cases::HEIGHT;
     const size_t backdrop = with.frames[0] - without.frames[0];
     ASSERT_TRUE(backdrop >= pixels * 16);
     ASSERT_TRUE(
-        backdrop <=
-        (pixels * 16) + (3 * allocations::BIG_BLOCK_EXTRA) + (size_t{ 2 } * render::cpu::TILE_PIXELS * sizeof(float)) + 64
+        backdrop <= (pixels * 16) + (3 * allocations::BIG_BLOCK_EXTRA) +
+                        (size_t{ 3 } * render::cpu::TILE_PIXELS * sizeof(float)) + 64
     );
     ASSERT_EQ(with.frames[1], without.frames[1]);
     ASSERT_EQ(with.kept, without.kept);

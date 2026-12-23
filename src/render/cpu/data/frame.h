@@ -84,10 +84,9 @@ namespace render::cpu
         // Rows x, y and w of projection times view for camera-relative points, row-major.
         float clip_rows[3][4] = {};
         ShadeStyle style = ShadeStyle::Pbr;
-        // The overlay: display colors over the composite, which tiles keep in
-        // TileRadiance::overlay. A frame has one when an inspection view, the back-face highlight
-        // or edges are on, or in the Wireframe style. A view replaces the shading of triangle
-        // pixels, whatever the style.
+        // The overlay: display colors over the composite, which tiles keep in OVERLAY_PLANES. A
+        // frame has one when an inspection view, the back-face highlight or edges are on, or in the
+        // Wireframe style. A view replaces the shading of triangle pixels, whatever the style.
         bool overlay = false;
         // The Wireframe style: no surfaces, and TileJob::wire_chunks' lines composited into the
         // overlay in `wire_color`, a linear display value.

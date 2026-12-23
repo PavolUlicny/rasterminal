@@ -101,18 +101,18 @@ namespace render::cpu::HWY_NAMESPACE
             f32v alpha;
         };
 
-        // Tone mapping, the background blend and the overlay at `overlay` (the run's
-        // part of TileRadiance::overlay, null for none) of one run of LANES samples. A run that is
-        // not tinted has gray transmittance, all of it in t.x. This function and those that call it
-        // are inlined by force: out of line, a run's vectors pass through memory, which costs the
-        // composite 8 to 10%.
+        // Tone mapping, the background blend and the overlay in the planes `overlay` (null for none)
+        // of one run of LANES samples at `offset`. A run that is not tinted has gray transmittance,
+        // all of it in t.x. This function and those that call it are inlined by force: out of line,
+        // a run's vectors pass through memory, which costs the composite 8 to 10%.
         RASTERMINAL_ALWAYS_INLINE Composited composite_values(
             const ShadeFrame &f,
             const real3 &exposed,
             const real3 &t,
             bool tinted,
             const real3 &back,
-            const float *overlay
+            const TilePlanes *overlay,
+            size_t offset
         ) noexcept
         {
             const Background &bg = f.background;
@@ -132,10 +132,10 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 // Premultiplied over: D' = D (1 - a) + c, and alpha' = alpha (1 - a) + a.
                 const real3 c(
-                    simd::loadu(overlay), simd::loadu(overlay + TILE_PIXELS),
-                    simd::loadu(overlay + (size_t{ 2 } * TILE_PIXELS))
+                    simd::loadu((*overlay)[Plane::OverlayR] + offset),
+                    simd::loadu((*overlay)[Plane::OverlayG] + offset), simd::loadu((*overlay)[Plane::OverlayB] + offset)
                 );
-                const f32v a = simd::loadu(overlay + (size_t{ 3 } * TILE_PIXELS));
+                const f32v a = simd::loadu((*overlay)[Plane::OverlayCoverage] + offset);
                 out.color = (out.color * (1.0f - a)) + c;
                 if (bg.mode == BackgroundMode::Transparent)
                 {
@@ -162,13 +162,13 @@ namespace render::cpu::HWY_NAMESPACE
         }
 
         // One run that holds geometry or shows the environment. `covered` holds the lanes of
-        // scene geometry, and `hit` those and the ground catcher's, whose radiance is in
-        // `radiance`; a tinted run has every lane's radiance and its T per channel. A run
-        // that is not empty composites the tile's overlay, if it has one, and so does every run of
-        // a Wireframe frame, whose lines cross empty pixels.
+        // scene geometry, and `hit` those and the ground catcher's, whose radiance is in `planes`; a
+        // tinted run has every lane's radiance and its T per channel. A run that is not empty
+        // composites the tile's overlay, if it has one, and so does every run of a Wireframe frame,
+        // whose lines cross empty pixels.
         RASTERMINAL_ALWAYS_INLINE Composited composite_run(
             const ShadeFrame &f,
-            const TileRadiance &radiance,
+            const TilePlanes &planes,
             size_t offset,
             uint32_t x0,
             uint32_t y,
@@ -187,15 +187,16 @@ namespace render::cpu::HWY_NAMESPACE
             if (!empty)
             {
                 exposed = real3(
-                              simd::loadu(radiance.r + offset), simd::loadu(radiance.g + offset),
-                              simd::loadu(radiance.b + offset)
+                              simd::loadu(planes[Plane::Red] + offset), simd::loadu(planes[Plane::Green] + offset),
+                              simd::loadu(planes[Plane::Blue] + offset)
                           ) *
                           f.exposure;
                 t = tinted ? real3(
-                                 simd::loadu(radiance.tr + offset), simd::loadu(radiance.tg + offset),
-                                 simd::loadu(radiance.tb + offset)
+                                 simd::loadu(planes[Plane::TransmittanceR] + offset),
+                                 simd::loadu(planes[Plane::TransmittanceG] + offset),
+                                 simd::loadu(planes[Plane::TransmittanceB] + offset)
                              )
-                           : real3(simd::loadu(radiance.tr + offset));
+                           : real3(simd::loadu(planes[Plane::TransmittanceR] + offset));
             }
             if (sampled && !simd::all(covered))
             {
@@ -226,9 +227,8 @@ namespace render::cpu::HWY_NAMESPACE
                 exposed = wide::select(covered, exposed, tinted ? through : wide::select(hit, through, behind));
                 t = wide::select(covered, t, real3(0.0f));
             }
-            const float *overlay =
-                (!empty || f.wire) && radiance.overlay != nullptr ? radiance.overlay + offset : nullptr;
-            return composite_values(f, exposed, t, tinted, back, overlay);
+            const bool overlaid = (!empty || f.wire) && planes[Plane::OverlayR] != nullptr;
+            return composite_values(f, exposed, t, tinted, back, overlaid ? &planes : nullptr, offset);
         }
 
         // The composite over the background. In a gray tile a run without geometry holds no
@@ -241,16 +241,15 @@ namespace render::cpu::HWY_NAMESPACE
         // tools/check_vectorized.py finds each. As one loop, or with both inlined into
         // composite_tile, the direct composite ran 6 to 15% slower.
         template <bool Direct>
-        RASTERMINAL_NOINLINE void
-        composite(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
+        RASTERMINAL_NOINLINE void composite(const ShadeFrame &f, const TileJob &tile, const TilePlanes &planes) noexcept
         {
             const Background &bg = f.background;
             const bool sampled = bg.mode == BackgroundMode::Environment && bg.source != EnvironmentSource::None &&
                                  f.environment != nullptr;
             const real3 empty_radiance = real3(0.0f) * f.exposure;
-            const bool tinted = radiance.tg != nullptr;
+            const bool tinted = planes[Plane::TransmittanceG] != nullptr;
             // Empty runs carry the Wireframe overlay too, in a tile a segment reaches.
-            const bool wired = f.wire && radiance.overlay != nullptr;
+            const bool wired = f.wire && planes[Plane::OverlayR] != nullptr;
             [[maybe_unused]] const bool transparent = bg.mode == BackgroundMode::Transparent;
             real3 solid(0.0f);
             if (bg.mode == BackgroundMode::Color)
@@ -309,7 +308,7 @@ namespace render::cpu::HWY_NAMESPACE
                             if (!have_empty)
                             {
                                 cached_empty = encode_composited(
-                                    f, x0, y, composite_values(f, empty_radiance, real3(1.0f), false, back, nullptr)
+                                    f, x0, y, composite_values(f, empty_radiance, real3(1.0f), false, back, nullptr, 0)
                                 );
                                 have_empty = true;
                             }
@@ -320,8 +319,7 @@ namespace render::cpu::HWY_NAMESPACE
                             run = encode_composited(
                                 f, x0, y,
                                 composite_run(
-                                    f, radiance, offset, x0, y, covered, hit, empty, sampled, tinted, empty_radiance,
-                                    back
+                                    f, planes, offset, x0, y, covered, hit, empty, sampled, tinted, empty_radiance, back
                                 )
                             );
                         }
@@ -344,7 +342,8 @@ namespace render::cpu::HWY_NAMESPACE
                         {
                             if (!have_empty)
                             {
-                                cached_empty = composite_values(f, empty_radiance, real3(1.0f), false, back, nullptr);
+                                cached_empty =
+                                    composite_values(f, empty_radiance, real3(1.0f), false, back, nullptr, 0);
                                 have_empty = true;
                             }
                             c = cached_empty;
@@ -352,15 +351,15 @@ namespace render::cpu::HWY_NAMESPACE
                         else
                         {
                             c = composite_run(
-                                f, radiance, offset, x0, y, covered, hit, empty, sampled, tinted, empty_radiance, back
+                                f, planes, offset, x0, y, covered, hit, empty, sampled, tinted, empty_radiance, back
                             );
                         }
-                        simd::storeu(radiance.r + offset, c.color.x);
-                        simd::storeu(radiance.g + offset, c.color.y);
-                        simd::storeu(radiance.b + offset, c.color.z);
+                        simd::storeu(planes[Plane::Red] + offset, c.color.x);
+                        simd::storeu(planes[Plane::Green] + offset, c.color.y);
+                        simd::storeu(planes[Plane::Blue] + offset, c.color.z);
                         if (transparent)
                         {
-                            simd::storeu(radiance.tr + offset, c.alpha);
+                            simd::storeu(planes[Plane::TransmittanceR] + offset, c.alpha);
                         }
                     }
                 }
@@ -368,15 +367,15 @@ namespace render::cpu::HWY_NAMESPACE
         }
     } // namespace
 
-    void composite_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
+    void composite_tile(const ShadeFrame &f, const TileJob &tile, const TilePlanes &planes) noexcept
     {
         if (f.output.supersample == 1 && f.output.alpha == nullptr)
         {
-            composite<true>(f, tile, radiance);
+            composite<true>(f, tile, planes);
         }
         else
         {
-            composite<false>(f, tile, radiance);
+            composite<false>(f, tile, planes);
         }
     }
 

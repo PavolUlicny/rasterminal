@@ -875,8 +875,11 @@ set(RASTERMINAL_RENDER_SOURCES
   src/render/styles.cpp
   src/render/cpu/levels.cpp
   src/render/cpu/frame/cpu_backend.cpp
+  src/render/cpu/frame/frame_plan.cpp
   src/render/cpu/frame/matcap.cpp
+  src/render/cpu/frame/scratch.cpp
   src/render/cpu/frame/targets.cpp
+  src/render/cpu/frame/tile_runner.cpp
   src/render/cpu/front/front_end.cpp
   src/render/cpu/front/shadows.cpp
   src/render/cpu/scene/shade_inputs.cpp
@@ -1110,10 +1113,10 @@ if(RASTERMINAL_BUILD_TESTS)
     ${RASTERMINAL_GC_LINK_OPTS} ${RASTERMINAL_TEST_LINK_OPTS} ${RASTERMINAL_LTO_LINK_OPTS})
 
   add_executable(rasterminal_tests EXCLUDE_FROM_ALL
+    tests/allocations.cpp
     tests/guarded_array.cpp
     tests/test_main.cpp
     tests/test_assertions.cpp
-    tests/allocations.cpp
     tests/platform/test_console.cpp
     tests/platform/test_terminal_session.cpp
     tests/platform/test_file.cpp
@@ -1206,6 +1209,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_cpu_styles.cpp
     tests/render/test_cpu_transparency.cpp
     tests/render/test_cpu_visibility.cpp
+    tests/render/cpu/test_frame_plan.cpp
     tests/render/test_queries.cpp
     tests/render/test_styles.cpp
     tests/render/test_texture_sampling.cpp

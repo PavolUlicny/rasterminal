@@ -522,10 +522,11 @@ namespace render::cpu::HWY_NAMESPACE
             uint32_t channels;
         };
 
-        SamplePlanes sample_planes(const ShadeFrame &f, const TileRadiance &samples) noexcept
+        SamplePlanes sample_planes(const ShadeFrame &f, const TilePlanes &planes) noexcept
         {
             const bool transparent = f.background.mode == BackgroundMode::Transparent;
-            return { { samples.r, samples.g, samples.b, samples.tr }, transparent ? 4U : 3U };
+            return { { planes[Plane::Red], planes[Plane::Green], planes[Plane::Blue], planes[Plane::TransmittanceR] },
+                     transparent ? 4U : 3U };
         }
 
         // Where seam column (row false) or row `seam` starts in the seam planes, and how many of
@@ -627,7 +628,7 @@ namespace render::cpu::HWY_NAMESPACE
         RASTERMINAL_ALWAYS_INLINE void average_blocks(
             const ShadeFrame &f,
             const TileJob &tile,
-            const SamplePlanes &planes,
+            const SamplePlanes &samples,
             uint32_t bx0,
             uint32_t bx1,
             uint32_t by0,
@@ -652,9 +653,9 @@ namespace render::cpu::HWY_NAMESPACE
                             const uint32_t start = x0 + LANES <= bx1 ? x0 : bx1 - LANES;
                             std::array<f32v, 4> sums{};
                             sums.fill(f32v(0.0f));
-                            for (uint32_t c = 0; c < planes.channels; ++c)
+                            for (uint32_t c = 0; c < samples.channels; ++c)
                             {
-                                const float *p = planes.plane[c] + (row - tile_x) + static_cast<int32_t>(start * N);
+                                const float *p = samples.plane[c] + (row - tile_x) + static_cast<int32_t>(start * N);
                                 f32v &sum = sums[c];
                                 for (int32_t j = 0; j < n; ++j)
                                 {
@@ -682,9 +683,9 @@ namespace render::cpu::HWY_NAMESPACE
                     for (int32_t j = 0; j < n; ++j)
                     {
                         const i32v at = first + (j * static_cast<int32_t>(TILE_SIZE));
-                        for (uint32_t c = 0; c < planes.channels; ++c)
+                        for (uint32_t c = 0; c < samples.channels; ++c)
                         {
-                            const float *plane = planes.plane[c];
+                            const float *plane = samples.plane[c];
                             f32v &sum = sums[c];
                             if constexpr (N == 1)
                             {
@@ -715,11 +716,11 @@ namespace render::cpu::HWY_NAMESPACE
 
     // The blocks inside the tile, finished as average_seam finishes the rest, and the tile's part
     // of the blocks across its edges into the seam planes.
-    void average_tile(const ShadeFrame &f, const TileJob &tile, const TileRadiance &samples) noexcept
+    void average_tile(const ShadeFrame &f, const TileJob &tile, const TilePlanes &planes) noexcept
     {
         const Output &o = f.output;
         const uint32_t n = o.supersample;
-        const SamplePlanes planes = sample_planes(f, samples);
+        const SamplePlanes samples = sample_planes(f, planes);
         const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
         const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
         // The render size is a multiple of n, so the last blocks end at end_x and end_y unless a
@@ -731,16 +732,16 @@ namespace render::cpu::HWY_NAMESPACE
         switch (n)
         {
         case 1:
-            average_blocks<1>(f, tile, planes, bx0, bx1, by0, by1);
+            average_blocks<1>(f, tile, samples, bx0, bx1, by0, by1);
             break;
         case 2:
-            average_blocks<2>(f, tile, planes, bx0, bx1, by0, by1);
+            average_blocks<2>(f, tile, samples, bx0, bx1, by0, by1);
             break;
         case 3:
-            average_blocks<3>(f, tile, planes, bx0, bx1, by0, by1);
+            average_blocks<3>(f, tile, samples, bx0, bx1, by0, by1);
             break;
         default:
-            average_blocks<4>(f, tile, planes, bx0, bx1, by0, by1);
+            average_blocks<4>(f, tile, samples, bx0, bx1, by0, by1);
             break;
         }
         if (o.seam_columns == nullptr)
@@ -753,19 +754,19 @@ namespace render::cpu::HWY_NAMESPACE
         const uint32_t edge_y = tile.y / TILE_SIZE;
         if (tile.x % SEAM_FACTOR != 0)
         {
-            copy_seam_column(f, tile, planes, seam_of_edge(edge_x), tile.x, bx0 * n, end_y);
+            copy_seam_column(f, tile, samples, seam_of_edge(edge_x), tile.x, bx0 * n, end_y);
         }
         if (end_x % SEAM_FACTOR != 0)
         {
-            copy_seam_column(f, tile, planes, seam_of_edge(edge_x + 1), bx1 * n, end_x, end_y);
+            copy_seam_column(f, tile, samples, seam_of_edge(edge_x + 1), bx1 * n, end_x, end_y);
         }
         if (tile.y % SEAM_FACTOR != 0)
         {
-            copy_seam_row(f, tile, planes, seam_of_edge(edge_y), bx0 * n, bx1 * n, tile.y, by0 * n);
+            copy_seam_row(f, tile, samples, seam_of_edge(edge_y), bx0 * n, bx1 * n, tile.y, by0 * n);
         }
         if (end_y % SEAM_FACTOR != 0)
         {
-            copy_seam_row(f, tile, planes, seam_of_edge(edge_y + 1), bx0 * n, bx1 * n, by1 * n, end_y);
+            copy_seam_row(f, tile, samples, seam_of_edge(edge_y + 1), bx0 * n, bx1 * n, by1 * n, end_y);
         }
     }
 

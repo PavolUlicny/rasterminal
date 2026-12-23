@@ -432,7 +432,7 @@ namespace render::cpu::HWY_NAMESPACE
 
     void ao_denoise_tile(const AoFrame &ao, const TileJob &job, float *halo, uint8_t *codes) noexcept
     {
-        constexpr size_t plane_floats = size_t{ AO_HALO_STRIDE } * AO_HALO_ROWS;
+        constexpr size_t plane_floats = size_t{ AO_HALO_STRIDE } * AO_HALO_SIZE;
         float *halo_x = halo;
         float *halo_y = halo_x + plane_floats;
         float *halo_z = halo_y + plane_floats;
@@ -463,7 +463,7 @@ namespace render::cpu::HWY_NAMESPACE
             const bool inside = y >= 0 && y < int64_t{ ao.height };
             const f32v ndc_y(inside ? reconstruct::center_y(static_cast<uint32_t>(y), ao.ndc_y) : 0.0f);
             const size_t plane = inside ? (static_cast<size_t>(y) * ao.stride) + AO_MARGIN + job.x - AO_HALO : 0;
-            for (uint32_t column = 0; column < AO_HALO_STRIDE; column += LANES)
+            for (uint32_t column = 0; column < AO_HALO_SIZE; column += LANES)
             {
                 const f32v depth = inside ? simd::loadu(ao.depth + plane + column) : f32v(0.0f);
                 const m32v has = depth != 0.0f;

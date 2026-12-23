@@ -56,55 +56,53 @@ namespace render::cpu
         void (*raster_blend_tile)(const TileJob &job, FragmentArena &arena) noexcept = nullptr;
         // Shades the tile's covered pixels from the visibility targets raster_tile left in `job`
         // and writes the HDR radiance L, clamped to [0, 65504], and the gray transmittance T (0
-        // covered, 1 empty) of every pixel of the tile to radiance.r, g, b and tr. Each pixel
-        // depends only on its own id, so the image does not depend on how tiles are split between
+        // covered, 1 empty) of every pixel of the tile to the color planes and TransmittanceR. Each
+        // pixel depends only on its own id, so the image does not depend on how tiles are split between
         // threads. The kernels call no function defined elsewhere, which would run at the baseline
         // level and under fast math: `frame` holds everything they read, prepared outside them
         // (scene/shade_inputs.h).
-        void (*shade_tile)(const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance) noexcept =
-            nullptr;
+        void (*shade_tile)(const ShadeFrame &frame, const TileJob &job, const TilePlanes &planes) noexcept = nullptr;
         // Fills in the color of the arena's first arena.count fragments, which raster_blend_tile
         // left, LANES at a time through the code that shades covered pixels, each from its own
         // pixel center and triangle.
         void (*shade_fragments)(const ShadeFrame &frame, const TileJob &job, FragmentArena &arena) noexcept = nullptr;
         // The transparent resolve: composites each pixel's shaded fragments front to back over what
         // shade_tile wrote, in the order of depth, then instance, then primitive, as `mode` says,
-        // and writes L and the per-channel T of every pixel of the arena's rows to `radiance`, whose
-        // tg and tb are set, and in the Backdrop mode its backdrop_depth and refracting_depth. Pixels without geometry
-        // start at L = 0, T = 1. Returns whether a pixel has a refracting fragment, which only the
+        // and writes L and the per-channel T of every pixel of the arena's rows to `planes`, and in
+        // the Backdrop mode BackdropDepth and RefractingDepth. Pixels without geometry start at
+        // L = 0, T = 1. Returns whether a pixel has a refracting fragment, which only the
         // Backdrop and Refract modes look for.
         bool (*resolve_fragments)(
             const ShadeFrame &frame,
             const TileJob &job,
             const FragmentArena &arena,
-            const TileRadiance &radiance,
+            const TilePlanes &planes,
             Resolve mode
         ) noexcept = nullptr;
         // Stores the tile's pixels in level 0 of frame.backdrop and their depths: L and T as
         // shade_tile left them, gray with pixels without geometry at L = 0, T = 1 and the depth
-        // raster_tile left, or with radiance.tg set as resolve_fragments left them in the Backdrop
-        // mode. In the environment background the environment joins L through T, scaled by
+        // raster_tile left, or with TransmittanceG set as resolve_fragments left them in the
+        // Backdrop mode. In the environment background the environment joins L through T, scaled by
         // Backdrop::environment_scale, and T becomes 0.
-        void (*store_backdrop)(const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance) noexcept =
+        void (*store_backdrop)(const ShadeFrame &frame, const TileJob &job, const TilePlanes &planes) noexcept =
             nullptr;
         // Fills rows [first, end) of the backdrop's level `level` from the level below, which must
         // be complete, with the tent kernel (tent_downsample_row).
         void (*backdrop_mip_rows)(const Backdrop &backdrop, uint32_t level, uint32_t first, uint32_t end) noexcept =
             nullptr;
-        // Composites the tile's samples from `radiance`: the exposure, the tone mapper and the
-        // background (the environment's radiance through what T lets through). With radiance.tg
-        // null, T is gray in tr and pixels without geometry are empty; with it set,
+        // Composites the tile's samples from `planes`: the exposure, the tone mapper and the
+        // background (the environment's radiance through what T lets through). With TransmittanceG
+        // null, T is gray in TransmittanceR and pixels without geometry are empty; with it set,
         // resolve_fragments wrote every pixel. At supersample 1 without FXAA's alpha plane it
         // writes the encoded pixels, or FXAA's encoded words, to frame.output; otherwise it writes
-        // each sample's display color, or premultiplied color and coverage, back to radiance.r, g,
-        // b and tr for average_tile.
-        void (*composite_tile)(const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance) noexcept =
+        // each sample's display color, or premultiplied color and coverage, back to the
+        // color planes and TransmittanceR for average_tile.
+        void (*composite_tile)(const ShadeFrame &frame, const TileJob &job, const TilePlanes &planes) noexcept =
             nullptr;
         // Averages the blocks of composite_tile's samples that lie inside the tile into
         // frame.output: the pixels without FXAA, the encoded planes with it. At SEAM_FACTOR it
         // copies the samples of the blocks across the tile's edges to the seam planes.
-        void (*average_tile)(const ShadeFrame &frame, const TileJob &job, const TileRadiance &samples) noexcept =
-            nullptr;
+        void (*average_tile)(const ShadeFrame &frame, const TileJob &job, const TilePlanes &planes) noexcept = nullptr;
         // Averages the blocks of seam column `seam`, or seam row with `row`, into the output as
         // average_tile does, from the seam planes every tile's average_tile filled.
         void (*average_seam)(const Output &output, uint32_t seam, bool row) noexcept = nullptr;

@@ -3,6 +3,7 @@
 // One tile of the frame: its size, the ids its pixels hold, the targets the raster draws it into
 // and the planes shading leaves for the composite.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -62,25 +63,46 @@ namespace render::cpu
         const uint8_t *ao = nullptr;
     };
 
-    // A tile's HDR radiance and transmittance between shading and composite, float32 planes of
-    // TILE_PIXELS row-major with a stride of TILE_SIZE. The transmittance is per channel in tr, tg
-    // and tb for tiles with transparent fragments. Other tiles leave tg and tb null and keep the
-    // gray T of opaque shading in tr alone, which spares the planes and their traffic in scenes
-    // without blend draws.
-    struct TileRadiance
+    // What a tile's passes hand on between shading and the composite: float32 planes of TILE_PIXELS,
+    // row-major with a stride of TILE_SIZE.
+    enum class Plane : uint8_t
     {
-        float *r = nullptr;
-        float *g = nullptr;
-        float *b = nullptr;
-        float *tr = nullptr;
-        float *tg = nullptr;
-        float *tb = nullptr;
-        // In frames with an overlay, four more planes: its premultiplied r, g and b, then its
-        // coverage, linear display values. Null otherwise.
-        float *overlay = nullptr;
+        // HDR radiance.
+        Red,
+        Green,
+        Blue,
+        // Transmittance per channel in tiles with transparent fragments. Other tiles have no green
+        // and blue ones and keep the gray T of opaque shading in the red one alone, which spares the
+        // planes and their traffic in scenes without blend draws.
+        TransmittanceR,
+        TransmittanceG,
+        TransmittanceB,
         // In the backdrop resolve (Resolve::Backdrop), the device depth of the backdrop's nearest
-        // content at each pixel, and of its refracting fragment (0 for none). Null otherwise.
-        float *backdrop_depth = nullptr;
-        float *refracting_depth = nullptr;
+        // content at each pixel, and of its refracting fragment (0 for none).
+        BackdropDepth,
+        RefractingDepth,
+        // In the second run of a refracting frame, the depth its transparent fragments must lie in
+        // front of. The kernels read it as TileJob::depth.
+        DepthFloor,
+        // In frames with an overlay, its premultiplied color and its coverage, linear display values.
+        OverlayR,
+        OverlayG,
+        OverlayB,
+        OverlayCoverage,
+        Count
+    };
+    inline constexpr size_t PLANES = static_cast<size_t>(Plane::Count);
+    inline constexpr std::array<Plane, 4> OVERLAY_PLANES = { Plane::OverlayR, Plane::OverlayG, Plane::OverlayB,
+                                                             Plane::OverlayCoverage };
+
+    // A tile's planes. A null one is a fact about the tile that the kernels act on: null
+    // TransmittanceG means gray transmittance, and null OverlayR that the tile has no overlay, as
+    // in a Wireframe tile no line reaches.
+    struct TilePlanes
+    {
+        std::array<float *, PLANES> at{};
+
+        [[nodiscard]] constexpr float *operator[](Plane plane) const noexcept { return at[static_cast<size_t>(plane)]; }
+        [[nodiscard]] constexpr float *&operator[](Plane plane) noexcept { return at[static_cast<size_t>(plane)]; }
     };
 } // namespace render::cpu

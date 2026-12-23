@@ -61,8 +61,8 @@ namespace render::cpu
         Layers,
         // The first run: the fragments behind the pixel's first refracting one, or all of them
         // without one, over the opaque result, with the depth of the nearest one composited, or
-        // else the opaque depth, in TileRadiance::backdrop_depth, and the refracting one's depth,
-        // or else 0, in TileRadiance::refracting_depth.
+        // else the opaque depth, in Plane::BackdropDepth, and the refracting one's depth, or else 0,
+        // in Plane::RefractingDepth.
         Backdrop,
         // The second run: the fragments in front of the first refracting one as layers, then that
         // one over ShadeFrame::backdrop; pixels without one as Layers.

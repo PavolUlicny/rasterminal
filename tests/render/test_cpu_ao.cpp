@@ -318,7 +318,7 @@ namespace
         const uint32_t tiles_x = front.tiles_x();
         const size_t tiles = size_t{ tiles_x } * ((height + render::cpu::TILE_SIZE - 1) / render::cpu::TILE_SIZE);
         render::cpu::AoTargets targets;
-        const render::cpu::AoFrame ao = targets.fit(f, tiles_x, 1, slices, steps);
+        const render::cpu::AoFrame ao = targets.fit(f, tiles_x, slices, steps);
 
         AoCodes out;
         out.width = width;
@@ -925,8 +925,8 @@ TEST(cpu_ao, memory)
 {
     render::cpu::AoTargets targets;
     frame::FrameDesc f = frame_of(100, 70, 0.0f);
-    static_cast<void>(targets.fit(f, 4, 3, 3, 3));
-    ASSERT_TRUE(targets.capacity_bytes() >= size_t{ 128 + 16 } * 70 * 9);
+    static_cast<void>(targets.fit(f, 4, 3, 3));
+    ASSERT_TRUE(targets.capacity_bytes() >= size_t{ 128 + (2 * render::cpu::AO_MARGIN) } * 70 * 9);
     targets.release();
     ASSERT_EQ(targets.capacity_bytes(), size_t{ 0 });
 

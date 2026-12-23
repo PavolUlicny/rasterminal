@@ -20,6 +20,7 @@
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "tests/render/cpu/probes.h"
+#include "tests/render/cpu/tile_planes.h"
 
 #include <algorithm>
 #include <array>
@@ -354,13 +355,7 @@ namespace
         std::vector<float> planes = std::vector<float>(size_t{ render::cpu::TILE_PIXELS } * 4, 0.0f);
         std::vector<uint32_t> instance = std::vector<uint32_t>(render::cpu::TILE_PIXELS, render::cpu::NO_GEOMETRY);
 
-        [[nodiscard]] render::cpu::TileRadiance radiance()
-        {
-            constexpr size_t n = render::cpu::TILE_PIXELS;
-            return {
-                .r = planes.data(), .g = planes.data() + n, .b = planes.data() + (2 * n), .tr = planes.data() + (3 * n)
-            };
-        }
+        [[nodiscard]] render::cpu::TilePlanes tile_planes() { return render::cpu::checks::gray_planes(planes.data()); }
     };
 
     template <class Color, class Covered> TileInput tile_input(Color color, Covered covered)
@@ -414,8 +409,8 @@ namespace
         {
             const render::cpu::TileJob tile{ .instance = in.instance.data() };
             const render::cpu::Kernels &k = kernels();
-            k.composite_tile(frame, tile, in.radiance());
-            k.average_tile(frame, tile, in.radiance());
+            k.composite_tile(frame, tile, in.tile_planes());
+            k.average_tile(frame, tile, in.tile_planes());
         }
 
         [[nodiscard]] Pixel at(uint32_t x, uint32_t y) const
@@ -798,10 +793,7 @@ TEST(cpu_aa, encode_tables_match_shared_encode)
         o.encode_table = table.data();
         tables.use(o);
         const render::cpu::TileJob tile{ .instance = instance.data() };
-        const render::cpu::TileRadiance radiance{ .r = planes.data(),
-                                                  .g = planes.data() + pixels,
-                                                  .b = planes.data() + (pixels * 2),
-                                                  .tr = planes.data() + (pixels * 3) };
+        const render::cpu::TilePlanes radiance = render::cpu::checks::gray_planes(planes.data());
         render::cpu::checks::SharedArrays arrays;
         arrays.in[0] = clamped.data();
         arrays.out[0] = encoded.data();
@@ -950,11 +942,7 @@ TEST(cpu_aa, seams)
                             }
                         }
                     }
-                    constexpr size_t n = render::cpu::TILE_PIXELS;
-                    const render::cpu::TileRadiance samples{ .r = planes.data(),
-                                                             .g = planes.data() + n,
-                                                             .b = planes.data() + (2 * n),
-                                                             .tr = planes.data() + (3 * n) };
+                    const render::cpu::TilePlanes samples = render::cpu::checks::gray_planes(planes.data());
                     const render::cpu::TileJob tile{ .x = tx * TILE, .y = ty * TILE };
                     k.average_tile(f, tile, samples);
                 }

@@ -44,7 +44,7 @@ namespace render::cpu::HWY_NAMESPACE
 
     } // namespace
 
-    void store_backdrop(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
+    void store_backdrop(const ShadeFrame &f, const TileJob &tile, const TilePlanes &planes) noexcept
     {
         const Backdrop &b = *f.backdrop;
         const BackdropLevel &base = b.levels[0];
@@ -52,7 +52,7 @@ namespace render::cpu::HWY_NAMESPACE
         const bool environment = bg.mode == BackgroundMode::Environment;
         // As composite_tile samples the environment background.
         const bool sampled = environment && bg.source != EnvironmentSource::None && f.environment != nullptr;
-        const bool tinted = radiance.tg != nullptr;
+        const bool tinted = planes[Plane::TransmittanceG] != nullptr;
         const uint32_t end_x = tile.x + TILE_SIZE < f.width ? tile.x + TILE_SIZE : f.width;
         const uint32_t end_y = tile.y + TILE_SIZE < f.height ? tile.y + TILE_SIZE : f.height;
         for (uint32_t y = tile.y; y < end_y; ++y)
@@ -61,7 +61,8 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 const size_t offset = (size_t{ y - tile.y } * TILE_SIZE) + (x0 - tile.x);
                 real3 l(
-                    simd::loadu(radiance.r + offset), simd::loadu(radiance.g + offset), simd::loadu(radiance.b + offset)
+                    simd::loadu(planes[Plane::Red] + offset), simd::loadu(planes[Plane::Green] + offset),
+                    simd::loadu(planes[Plane::Blue] + offset)
                 );
                 real3 t;
                 f32v depth;
@@ -69,18 +70,19 @@ namespace render::cpu::HWY_NAMESPACE
                 if (tinted)
                 {
                     t = real3(
-                        simd::loadu(radiance.tr + offset), simd::loadu(radiance.tg + offset),
-                        simd::loadu(radiance.tb + offset)
+                        simd::loadu(planes[Plane::TransmittanceR] + offset),
+                        simd::loadu(planes[Plane::TransmittanceG] + offset),
+                        simd::loadu(planes[Plane::TransmittanceB] + offset)
                     );
-                    depth = simd::loadu(radiance.backdrop_depth + offset);
-                    refracting = simd::loadu(radiance.refracting_depth + offset);
+                    depth = simd::loadu(planes[Plane::BackdropDepth] + offset);
+                    refracting = simd::loadu(planes[Plane::RefractingDepth] + offset);
                 }
                 else
                 {
                     // shade_tile writes no radiance to a pixel without geometry.
                     const m32v hit = simd::loadu(tile.instance + offset) != simd::u32v(NO_GEOMETRY);
                     l = wide::select(hit, l, real3(0.0f));
-                    t = real3(simd::select(hit, simd::loadu(radiance.tr + offset), f32v(1.0f)));
+                    t = real3(simd::select(hit, simd::loadu(planes[Plane::TransmittanceR] + offset), f32v(1.0f)));
                     depth = simd::loadu(tile.depth + offset);
                 }
                 if (environment)

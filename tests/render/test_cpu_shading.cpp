@@ -28,9 +28,10 @@
 #include "tests/parity/image_diff.h"
 #include "tests/render/cpu/probes.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/cpu/tile_planes.h"
 #include "tests/render/gpu_test.h"
-
 #include "tests/render/transmission_materials.h"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1673,10 +1674,7 @@ namespace
         f.output.stride = size_t{ size } * 4;
         f.output.encode_table = table.data();
         const render::cpu::TileJob tile{ .instance = instance.data() };
-        const render::cpu::TileRadiance radiance{ .r = planes.data(),
-                                                  .g = planes.data() + pixels,
-                                                  .b = planes.data() + (pixels * 2),
-                                                  .tr = planes.data() + (pixels * 3) };
+        const render::cpu::TilePlanes radiance = render::cpu::checks::gray_planes(planes.data());
         k.composite_tile(f, tile, radiance);
         return image;
     }
@@ -3141,6 +3139,8 @@ TEST(cpu_shading, material_runs_do_not_matter)
     {
         scene.meshes.push_back(mesh_of(std::move(p)));
     }
+    add_material_textures(scene);
+    add_feature_materials(scene);
     const auto opaque = static_cast<uint32_t>(scene.materials.size());
     for (const float amount : { 0.4f, 0.9f })
     {
@@ -3153,25 +3153,23 @@ TEST(cpu_shading, material_runs_do_not_matter)
             scene
         ));
     }
-    add_material_textures(scene);
-    add_feature_materials(scene);
     scene.environments.push_back(sky_environment());
     scene.brdf_table = prepared_brdf();
     platform::ThreadPool pool(4);
-    const auto class_of = [&](uint32_t m) { return m < opaque ? frame::DrawClass::Opaque : frame::DrawClass::Blend; };
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
+    const auto class_of = [&](uint32_t m) { return m < opaque ? frame::DrawClass::Opaque : frame::DrawClass::Blend; };
     const auto image_of = [&](uint32_t left, std::optional<uint32_t> right)
     {
-        f.look.background_colors = { vec3{ 0.5f, 0.6f, 0.7f }, vec3{ 0.5f, 0.6f, 0.7f } };
         frame::FrameDesc f = frame_of(width, height);
-        f.draws.back().draw_class = class_of(left);
         f.look.environment = 0;
+        f.look.background_colors = { vec3{ 0.5f, 0.6f, 0.7f }, vec3{ 0.5f, 0.6f, 0.7f } };
         add_draw(f, 0, left, identity());
+        f.draws.back().draw_class = class_of(left);
         if (right)
-            f.draws.back().draw_class = class_of(*right);
         {
             add_draw(f, 1, *right, identity());
+            f.draws.back().draw_class = class_of(*right);
         }
         f.lights.push_back(directional({ 0.2f, -0.3f, -1.0f }, 2.0f));
         f.lights.push_back(ambient(0.4f));

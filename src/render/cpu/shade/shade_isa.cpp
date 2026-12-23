@@ -1601,9 +1601,9 @@ namespace render::cpu::HWY_NAMESPACE
         }
 
         // The overlay of the `drawn` lanes of `run`, composited with `over` from (0, 0) and stored
-        // into TileRadiance::overlay's planes at `offset`: the inspection view's colors `view` at
-        // full coverage when not null, then the back-face highlight on back-facing lanes and edges
-        // as the frame has them. Other lanes get (0, 0). `lanes` holds the edge functions of the
+        // into the overlay's planes at `offset`: the inspection view's colors `view` at full
+        // coverage when not null, then the back-face highlight on back-facing lanes and edges as
+        // the frame has them. Other lanes get (0, 0). `lanes` holds the edge functions of the
         // run's triangles, whose keys are in `lane_keys`. Out of line, so every variant shares one
         // copy.
         RASTERMINAL_NOINLINE void put_overlay(
@@ -1613,7 +1613,7 @@ namespace render::cpu::HWY_NAMESPACE
             const Lanes &lanes,
             const std::array<uint64_t, LANES> &lane_keys,
             const real3 *view,
-            float *overlay,
+            const TilePlanes &planes,
             size_t offset
         ) noexcept
         {
@@ -1642,6 +1642,8 @@ namespace render::cpu::HWY_NAMESPACE
                     f32v sum(0.0f);
                     for (const auto &edge : lanes.edge)
                     {
+                        // GCC compiles std::accumulate at the baseline, where it cannot take vectors.
+                        // cppcheck-suppress useStlAlgorithm
                         sum =
                             sum + (simd::load(edge[0]) * run.px) + (simd::load(edge[1]) * run.py) + simd::load(edge[2]);
                     }
@@ -1672,18 +1674,18 @@ namespace render::cpu::HWY_NAMESPACE
                 }
             }
             const m32v on = lanes_of(drawn);
-            simd::storeu(overlay + offset, simd::select(on, c.x, f32v(0.0f)));
-            simd::storeu(overlay + TILE_PIXELS + offset, simd::select(on, c.y, f32v(0.0f)));
-            simd::storeu(overlay + (size_t{ 2 } * TILE_PIXELS) + offset, simd::select(on, c.z, f32v(0.0f)));
-            simd::storeu(overlay + (size_t{ 3 } * TILE_PIXELS) + offset, simd::select(on, a, f32v(0.0f)));
+            simd::storeu(planes[Plane::OverlayR] + offset, simd::select(on, c.x, f32v(0.0f)));
+            simd::storeu(planes[Plane::OverlayG] + offset, simd::select(on, c.y, f32v(0.0f)));
+            simd::storeu(planes[Plane::OverlayB] + offset, simd::select(on, c.z, f32v(0.0f)));
+            simd::storeu(planes[Plane::OverlayCoverage] + offset, simd::select(on, a, f32v(0.0f)));
         }
 
         // An overlay of (0, 0) for the run at `offset`.
-        void clear_overlay(float *overlay, size_t offset) noexcept
+        void clear_overlay(const TilePlanes &planes, size_t offset) noexcept
         {
-            for (size_t plane = 0; plane < 4; ++plane)
+            for (const Plane plane : OVERLAY_PLANES)
             {
-                simd::storeu(overlay + (plane * TILE_PIXELS) + offset, f32v(0.0f));
+                simd::storeu(planes[plane] + offset, f32v(0.0f));
             }
         }
 
@@ -1795,7 +1797,7 @@ namespace render::cpu::HWY_NAMESPACE
         // GCC keeps a function this large out of line even where it has one caller.
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_ALWAYS_INLINE void
-        shade_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+        shade_rows(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
         {
             const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
             // The triangle each lane of `lanes` holds and the last one set up, by (instance,
@@ -1854,10 +1856,10 @@ namespace render::cpu::HWY_NAMESPACE
                             on_ground, ground_transmittance(frame, tile, offset, tile.x + column, tile.y + row, ao), t
                         );
                     }
-                    simd::storeu(radiance.r + offset, l.x);
-                    simd::storeu(radiance.g + offset, l.y);
-                    simd::storeu(radiance.b + offset, l.z);
-                    simd::storeu(radiance.tr + offset, t);
+                    simd::storeu(planes[Plane::Red] + offset, l.x);
+                    simd::storeu(planes[Plane::Green] + offset, l.y);
+                    simd::storeu(planes[Plane::Blue] + offset, l.z);
+                    simd::storeu(planes[Plane::TransmittanceR] + offset, t);
                 }
             }
         }
@@ -2019,9 +2021,9 @@ namespace render::cpu::HWY_NAMESPACE
         // each tile variant by its symbol.
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_NOINLINE void
-        shade_tile_variant(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+        shade_tile_variant(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
         {
-            shade_rows<Style, Flat>(frame, tile, radiance);
+            shade_rows<Style, Flat>(frame, tile, planes);
         }
 
         template <ShadeStyle Style, bool Flat>
@@ -2037,7 +2039,7 @@ namespace render::cpu::HWY_NAMESPACE
         // no radiance, and the ground its transmittance.
         template <frame::Inspect View, bool Flat>
         RASTERMINAL_NOINLINE void
-        overlay_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+        overlay_rows(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
         {
             constexpr bool view = View != frame::Inspect::None;
             const uint32_t end_y = tile.y + TILE_SIZE < frame.height ? TILE_SIZE : frame.height - tile.y;
@@ -2062,7 +2064,7 @@ namespace render::cpu::HWY_NAMESPACE
                     // with transparent fragments it reads the overlay of every run.
                     if (covered == 0)
                     {
-                        clear_overlay(radiance.overlay, offset);
+                        clear_overlay(planes, offset);
                         continue;
                     }
                     const m32v on_ground = ids == simd::u32v(GROUND_INSTANCE);
@@ -2075,17 +2077,17 @@ namespace render::cpu::HWY_NAMESPACE
                         {
                             const real3 color =
                                 view_color<View, Flat>(frame, run, drawn, lanes, lane_keys, cached, cached_key);
-                            put_overlay(frame, run, drawn, lanes, lane_keys, &color, radiance.overlay, offset);
+                            put_overlay(frame, run, drawn, lanes, lane_keys, &color, planes, offset);
                         }
                         else
                         {
                             load_edges(frame, run, drawn, lanes, lane_keys, cached.element);
-                            put_overlay(frame, run, drawn, lanes, lane_keys, nullptr, radiance.overlay, offset);
+                            put_overlay(frame, run, drawn, lanes, lane_keys, nullptr, planes, offset);
                         }
                     }
                     else
                     {
-                        clear_overlay(radiance.overlay, offset);
+                        clear_overlay(planes, offset);
                     }
                     if constexpr (view)
                     {
@@ -2098,10 +2100,10 @@ namespace render::cpu::HWY_NAMESPACE
                                 t
                             );
                         }
-                        simd::storeu(radiance.r + offset, f32v(0.0f));
-                        simd::storeu(radiance.g + offset, f32v(0.0f));
-                        simd::storeu(radiance.b + offset, f32v(0.0f));
-                        simd::storeu(radiance.tr + offset, t);
+                        simd::storeu(planes[Plane::Red] + offset, f32v(0.0f));
+                        simd::storeu(planes[Plane::Green] + offset, f32v(0.0f));
+                        simd::storeu(planes[Plane::Blue] + offset, f32v(0.0f));
+                        simd::storeu(planes[Plane::TransmittanceR] + offset, t);
                     }
                 }
             }
@@ -2393,10 +2395,9 @@ namespace render::cpu::HWY_NAMESPACE
         // coverage alone and the color planes follow from it, which changes only rounding. Runs of
         // up to LANES entries of one draw-instance are set up together.
         RASTERMINAL_NOINLINE void
-        wire_rows(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+        wire_rows(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
         {
-            float *overlay = radiance.overlay;
-            float *coverage = overlay + (size_t{ 3 } * TILE_PIXELS);
+            float *coverage = planes[Plane::OverlayCoverage];
             for (size_t i = 0; i < TILE_PIXELS; i += LANES)
             {
                 simd::storeu(coverage + i, f32v(0.0f));
@@ -2456,9 +2457,9 @@ namespace render::cpu::HWY_NAMESPACE
             for (size_t i = 0; i < TILE_PIXELS; i += LANES)
             {
                 const f32v a = simd::loadu(coverage + i);
-                simd::storeu(overlay + i, color.x * a);
-                simd::storeu(overlay + TILE_PIXELS + i, color.y * a);
-                simd::storeu(overlay + (size_t{ 2 } * TILE_PIXELS) + i, color.z * a);
+                simd::storeu(planes[Plane::OverlayR] + i, color.x * a);
+                simd::storeu(planes[Plane::OverlayG] + i, color.y * a);
+                simd::storeu(planes[Plane::OverlayB] + i, color.z * a);
             }
         }
     } // namespace
@@ -2466,27 +2467,27 @@ namespace render::cpu::HWY_NAMESPACE
     // An inspection view, or else the style and flat shading, pick the variant per tile, and edges
     // and the back-face highlight add the overlay pass, or the Wireframe style its lines. Unlit and
     // the base color and UV checker views have no flat variant, as they read no shading normal.
-    void shade_tile(const ShadeFrame &frame, const TileJob &tile, const TileRadiance &radiance) noexcept
+    void shade_tile(const ShadeFrame &frame, const TileJob &tile, const TilePlanes &planes) noexcept
     {
         switch (frame.inspect)
         {
         case frame::Inspect::None:
             break;
         case frame::Inspect::BaseColor:
-            overlay_rows<frame::Inspect::BaseColor, false>(frame, tile, radiance);
+            overlay_rows<frame::Inspect::BaseColor, false>(frame, tile, planes);
             return;
         case frame::Inspect::Normals:
             if (frame.flat_shading)
             {
-                overlay_rows<frame::Inspect::Normals, true>(frame, tile, radiance);
+                overlay_rows<frame::Inspect::Normals, true>(frame, tile, planes);
             }
             else
             {
-                overlay_rows<frame::Inspect::Normals, false>(frame, tile, radiance);
+                overlay_rows<frame::Inspect::Normals, false>(frame, tile, planes);
             }
             return;
         case frame::Inspect::UvChecker:
-            overlay_rows<frame::Inspect::UvChecker, false>(frame, tile, radiance);
+            overlay_rows<frame::Inspect::UvChecker, false>(frame, tile, planes);
             return;
         }
         const bool flat = frame.flat_shading;
@@ -2495,48 +2496,48 @@ namespace render::cpu::HWY_NAMESPACE
         case ShadeStyle::Pbr:
             if (flat)
             {
-                shade_tile_variant<ShadeStyle::Pbr, true>(frame, tile, radiance);
+                shade_tile_variant<ShadeStyle::Pbr, true>(frame, tile, planes);
             }
             else
             {
-                shade_rows<ShadeStyle::Pbr, false>(frame, tile, radiance);
+                shade_rows<ShadeStyle::Pbr, false>(frame, tile, planes);
             }
             break;
         case ShadeStyle::SolidStudio:
             if (flat)
             {
-                shade_tile_variant<ShadeStyle::SolidStudio, true>(frame, tile, radiance);
+                shade_tile_variant<ShadeStyle::SolidStudio, true>(frame, tile, planes);
             }
             else
             {
-                shade_tile_variant<ShadeStyle::SolidStudio, false>(frame, tile, radiance);
+                shade_tile_variant<ShadeStyle::SolidStudio, false>(frame, tile, planes);
             }
             break;
         case ShadeStyle::SolidMatcap:
             if (flat)
             {
-                shade_tile_variant<ShadeStyle::SolidMatcap, true>(frame, tile, radiance);
+                shade_tile_variant<ShadeStyle::SolidMatcap, true>(frame, tile, planes);
             }
             else
             {
-                shade_tile_variant<ShadeStyle::SolidMatcap, false>(frame, tile, radiance);
+                shade_tile_variant<ShadeStyle::SolidMatcap, false>(frame, tile, planes);
             }
             break;
         case ShadeStyle::Unlit:
-            shade_tile_variant<ShadeStyle::Unlit, false>(frame, tile, radiance);
+            shade_tile_variant<ShadeStyle::Unlit, false>(frame, tile, planes);
             break;
         }
         if (frame.wire)
         {
-            // Null in a tile no Wireframe segment reaches (cpu_backend.cpp).
-            if (radiance.overlay != nullptr)
+            // Null in a tile no Wireframe segment reaches (tile_runner.cpp).
+            if (planes[Plane::OverlayR] != nullptr)
             {
-                wire_rows(frame, tile, radiance);
+                wire_rows(frame, tile, planes);
             }
         }
         else if (frame.overlay)
         {
-            overlay_rows<frame::Inspect::None, false>(frame, tile, radiance);
+            overlay_rows<frame::Inspect::None, false>(frame, tile, planes);
         }
     }
 
@@ -2680,11 +2681,7 @@ namespace render::cpu::HWY_NAMESPACE
     // W adds Tf a S and scales Tf by (1 - a) + a W; then L = Lf + Tf L and T = Tf T. There is no
     // early exit on opacity, so every fragment counts whatever the depth of the pixel's list.
     bool resolve_fragments(
-        const ShadeFrame &frame,
-        const TileJob &tile,
-        const FragmentArena &arena,
-        const TileRadiance &radiance,
-        Resolve mode
+        const ShadeFrame &frame, const TileJob &tile, const FragmentArena &arena, const TilePlanes &planes, Resolve mode
     ) noexcept
     {
         const uint32_t end_y =
@@ -2698,17 +2695,25 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 const size_t offset = (size_t{ row } * TILE_SIZE) + column;
                 const m32v hit = simd::loadu(tile.instance + offset) != simd::u32v(NO_GEOMETRY);
-                const f32v t = simd::select(hit, simd::loadu(radiance.tr + offset), f32v(1.0f));
-                simd::storeu(radiance.r + offset, simd::select(hit, simd::loadu(radiance.r + offset), f32v(0.0f)));
-                simd::storeu(radiance.g + offset, simd::select(hit, simd::loadu(radiance.g + offset), f32v(0.0f)));
-                simd::storeu(radiance.b + offset, simd::select(hit, simd::loadu(radiance.b + offset), f32v(0.0f)));
-                simd::storeu(radiance.tr + offset, t);
-                simd::storeu(radiance.tg + offset, t);
-                simd::storeu(radiance.tb + offset, t);
+                const f32v t = simd::select(hit, simd::loadu(planes[Plane::TransmittanceR] + offset), f32v(1.0f));
+                simd::storeu(
+                    planes[Plane::Red] + offset, simd::select(hit, simd::loadu(planes[Plane::Red] + offset), f32v(0.0f))
+                );
+                simd::storeu(
+                    planes[Plane::Green] + offset,
+                    simd::select(hit, simd::loadu(planes[Plane::Green] + offset), f32v(0.0f))
+                );
+                simd::storeu(
+                    planes[Plane::Blue] + offset,
+                    simd::select(hit, simd::loadu(planes[Plane::Blue] + offset), f32v(0.0f))
+                );
+                simd::storeu(planes[Plane::TransmittanceR] + offset, t);
+                simd::storeu(planes[Plane::TransmittanceG] + offset, t);
+                simd::storeu(planes[Plane::TransmittanceB] + offset, t);
                 if (mode == Resolve::Backdrop)
                 {
-                    simd::storeu(radiance.backdrop_depth + offset, simd::loadu(tile.depth + offset));
-                    simd::storeu(radiance.refracting_depth + offset, f32v(0.0f));
+                    simd::storeu(planes[Plane::BackdropDepth] + offset, simd::loadu(tile.depth + offset));
+                    simd::storeu(planes[Plane::RefractingDepth] + offset, f32v(0.0f));
                 }
             }
         }
@@ -2834,8 +2839,9 @@ namespace render::cpu::HWY_NAMESPACE
                 }
             }
             any_refracting = any_refracting || refracting != nullptr;
-            float *const l[3] = { radiance.r + p, radiance.g + p, radiance.b + p };
-            float *const t[3] = { radiance.tr + p, radiance.tg + p, radiance.tb + p };
+            float *const l[3] = { planes[Plane::Red] + p, planes[Plane::Green] + p, planes[Plane::Blue] + p };
+            float *const t[3] = { planes[Plane::TransmittanceR] + p, planes[Plane::TransmittanceG] + p,
+                                  planes[Plane::TransmittanceB] + p };
             if (mode == Resolve::Refract && refracting != nullptr)
             {
                 std::array<float, 3> lr{};
@@ -2844,11 +2850,11 @@ namespace render::cpu::HWY_NAMESPACE
                     *frame.backdrop, *refracting, *refracting_extras, tile.x + static_cast<uint32_t>(p % TILE_SIZE),
                     tile.y + static_cast<uint32_t>(p / TILE_SIZE), lf, tf, lr, tr
                 );
-                if (radiance.overlay != nullptr)
+                if (planes[Plane::OverlayR] != nullptr)
                 {
-                    for (size_t plane = 0; plane < 4; ++plane)
+                    for (const Plane plane : OVERLAY_PLANES)
                     {
-                        radiance.overlay[(plane * TILE_PIXELS) + p] *= dim;
+                        planes[plane][p] *= dim;
                     }
                 }
                 for (size_t c = 0; c < 3; ++c)
@@ -2863,21 +2869,21 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 if (first != nullptr)
                 {
-                    radiance.backdrop_depth[p] = first->depth;
+                    planes[Plane::BackdropDepth][p] = first->depth;
                 }
                 if (refracting != nullptr)
                 {
-                    radiance.refracting_depth[p] = refracting->depth;
+                    planes[Plane::RefractingDepth][p] = refracting->depth;
                 }
             }
             // Glass in front dims the overlay opaque shading wrote. A tile with a refracting
             // fragment in the backdrop resolve composites again in the second run.
-            if (radiance.overlay != nullptr && refracting == nullptr)
+            if (planes[Plane::OverlayR] != nullptr && refracting == nullptr)
             {
                 const float mean_tf = (tf[0] + tf[1] + tf[2]) * (1.0f / 3.0f);
-                for (size_t plane = 0; plane < 4; ++plane)
+                for (const Plane plane : OVERLAY_PLANES)
                 {
-                    radiance.overlay[(plane * TILE_PIXELS) + p] *= mean_tf;
+                    planes[plane][p] *= mean_tf;
                 }
             }
             for (size_t c = 0; c < 3; ++c)
