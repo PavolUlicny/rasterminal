@@ -131,24 +131,27 @@ float3 transformed(Instance t, float3 p)
 
 // The cofactor matrix of an instance's 3x3, which carries normals through non-uniform scale. The 3x3
 // is first scaled by a power of two that takes its largest element to [1, 2), so that the normals'
-// lengths do not follow the instance's scale out of a float's range.
+// lengths do not follow the instance's scale out of a float's range. Axes whose scales differ by
+// more than about 1e9 still can.
 struct Cofactors
 {
     float3 rows[3];
+    float scale; // the power of two
 };
 
 Cofactors cofactors_of(Instance instance)
 {
     const float3 largest = max(abs(instance.rows[0].xyz), max(abs(instance.rows[1].xyz), abs(instance.rows[2].xyz)));
     const uint exponent = asuint(max(largest.x, max(largest.y, largest.z))) & 0x7F800000;
-    const float unit = asfloat(0x7F000000 - min(exponent, 0x7E800000));
-    const float3 r0 = instance.rows[0].xyz * unit;
-    const float3 r1 = instance.rows[1].xyz * unit;
-    const float3 r2 = instance.rows[2].xyz * unit;
+    const float scale = asfloat(0x7F000000 - min(exponent, 0x7E800000));
+    const float3 r0 = instance.rows[0].xyz * scale;
+    const float3 r1 = instance.rows[1].xyz * scale;
+    const float3 r2 = instance.rows[2].xyz * scale;
     Cofactors out;
     out.rows[0] = cross(r1, r2);
     out.rows[1] = cross(r2, r0);
     out.rows[2] = cross(r0, r1);
+    out.scale = scale;
     return out;
 }
 

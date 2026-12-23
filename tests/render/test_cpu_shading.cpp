@@ -2347,51 +2347,6 @@ TEST(cpu_shading, short_vertex_normals)
     }
 }
 
-// An instance's scale does not reach the shading normal, on either backend.
-TEST(cpu_shading, normals_at_any_scale)
-{
-    const gpu_test::GpuBackend gpu;
-    platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-    const vec3 tilted = normalize(vec3{ 0.6f, 0.3f, 1.0f });
-    const auto images = [&](float scale)
-    {
-        prep::PreparedScene scene;
-        scene.meshes.push_back(mesh_of(quad(-2.0f, 1.0f)));
-        scene.materials.emplace_back();
-        prep::PreparedPrimitive &primitive = scene.meshes[0].primitives[0];
-        primitive.normals.assign(4, tilted);
-        for (vec3 &p : primitive.positions)
-        {
-            p = p * (1.0f / scale);
-        }
-        frame::FrameDesc f = frame_of(48, 48);
-        const frame::InstanceTransform placed = {
-            { { { scale, 0.0f, 0.0f, 0.0f }, { 0.0f, scale, 0.0f, 0.0f }, { 0.0f, 0.0f, scale, 0.0f } } }
-        };
-        add_draw(f, 0, 0, placed);
-        f.lights.push_back(directional({ -0.7f, -0.3f, -0.5f }, 2.0f));
-        frame::FrameDesc occluded = f;
-        occluded.look.ao = true;
-        occluded.ao_radius = 0.5f;
-        upload(*cpu, scene);
-        upload(*gpu, scene);
-        return std::array{ bytes_of(cpu->render(f)), bytes_of(gpu->render(f)), bytes_of(cpu->render(occluded)),
-                           bytes_of(gpu->render(occluded)) };
-    };
-    const auto unscaled = images(1.0f);
-    for (const float scale : { 1e-12f, 1e-8f, 1e10f, 1e15f })
-    {
-        const auto scaled = images(scale);
-        for (size_t i = 0; i < scaled.size(); ++i)
-        {
-            ASSERT_TRUE(std::ranges::equal(
-                scaled.at(i), unscaled.at(i), [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }
-            ));
-        }
-    }
-}
-
 namespace
 {
     // A one-level RGBA8 image of `size` texels square, every one `texel`.
@@ -2722,6 +2677,91 @@ TEST(cpu_shading, normal_map_mirrored_instance)
         );
     }
     ASSERT_TRUE(!parity::within(compare(2), parity::PARITY_LIMITS));
+}
+
+// The same quad through instances of extreme scales, with its mesh scaled the other way, draws the
+// same image on both backends: plain and normal-mapped, mirrored and with axes that differ, and its
+// AO reads the same normals.
+TEST(cpu_shading, normals_at_any_scale)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    const vec3 tilted = normalize(vec3{ 0.6f, 0.3f, 1.0f });
+    const vec3 across = normalize(vec3{ 1.0f, 0.0f, -0.6f });
+    const auto times_each = [](const vec3 &a, const vec3 &b) { return vec3{ a.x * b.x, a.y * b.y, a.z * b.z }; };
+    // Its largest component to 1 first, so that no length on the way leaves a float's range.
+    const auto unit = [](const vec3 &v)
+    { return normalize(v * (1.0f / std::max({ std::abs(v.x), std::abs(v.y), std::abs(v.z) }))); };
+    const auto images = [&](const vec3 &scale)
+    {
+        const bool mirrored = (scale.x < 0.0f) != ((scale.y < 0.0f) != (scale.z < 0.0f));
+        prep::PreparedPrimitive quad = tangent_quad(-2.0f, 1.0f, mirrored ? -1.0f : 1.0f);
+        const vec3 inverse = { 1.0f / scale.x, 1.0f / scale.y, 1.0f / scale.z };
+        for (vec3 &p : quad.positions)
+        {
+            p = times_each(p, inverse);
+        }
+        std::ranges::fill(quad.normals, unit(times_each(tilted, scale)));
+        for (vec4 &t : quad.tangents)
+        {
+            t = vec4(unit(times_each(across, inverse)), t.w);
+        }
+        if (mirrored)
+        {
+            for (size_t i = 0; i < quad.indices.size(); i += 3)
+            {
+                std::swap(quad.indices[i + 1], quad.indices[i + 2]);
+            }
+        }
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(std::move(quad)));
+        scene.materials.push_back(material({ 0.8f, 0.5f, 0.3f }, 0.0f, 0.4f));
+        scene.materials.push_back(scene.materials[0]);
+        scene.materials[1].normal_texture.texture = add_texture(scene, constant_image({ 200, 90, 230, 255 }));
+        upload(*cpu, scene);
+        upload(*gpu, scene);
+        std::vector<std::vector<uint8_t>> out;
+        for (const uint32_t m : { 0U, 1U })
+        {
+            frame::FrameDesc f = frame_of(48, 48);
+            add_draw(
+                f, 0, m,
+                rows_of(
+                    { { { scale.x, 0.0f, 0.0f, 0.0f }, { 0.0f, scale.y, 0.0f, 0.0f }, { 0.0f, 0.0f, scale.z, 0.0f } } }
+                ),
+                mirrored
+            );
+            f.lights.push_back(directional({ -0.7f, -0.3f, -0.5f }, 2.0f));
+            f.lights.push_back(ambient(0.3f));
+            f.look.ao = true;
+            f.ao_radius = 0.5f;
+            out.push_back(bytes_of(cpu->render(f)));
+            out.push_back(bytes_of(gpu->render(f)));
+        }
+        return out;
+    };
+    const auto exponent = [](float v) { return "1e" + std::to_string(std::lround(std::log10(std::abs(v)))); };
+    const auto unscaled = images({ 1.0f, 1.0f, 1.0f });
+    ASSERT_FALSE(unscaled[0] == unscaled[2]);
+    for (const vec3 &scale : { vec3{ 1e-17f, 1e-17f, 1e-17f }, vec3{ 1e-8f, 1e-8f, 1e-8f }, vec3{ 1e10f, 1e10f, 1e10f },
+                               vec3{ 1e17f, 1e17f, 1e17f }, vec3{ -1e-17f, 1e-17f, 1e-17f },
+                               vec3{ -1e17f, 1e17f, 1e17f }, vec3{ 1.0f, 1.0f, 1e8f }, vec3{ 1e-3f, 1e-3f, 1e5f } })
+    {
+        const auto scaled = images(scale);
+        for (size_t i = 0; i < scaled.size(); ++i)
+        {
+            if (!std::ranges::equal(
+                    scaled[i], unscaled[i], [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }
+                ))
+            {
+                ASSERT_FAIL(
+                    "image " + std::to_string(i) + " at scales of x " + exponent(scale.x) + " and z " +
+                    exponent(scale.z)
+                );
+            }
+        }
+    }
 }
 
 // An occlusion texel of 64 / 255 at strengths 1 and 0.5 weights the ambient light and the image

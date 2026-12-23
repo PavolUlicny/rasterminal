@@ -606,7 +606,9 @@ float3 mapped_normal(Triangle t, Material m, VertexNormal normal, float3 n)
         const float3 r0 = t.instance.rows[0].xyz;
         const float3 r1 = t.instance.rows[1].xyz;
         const float3 r2 = t.instance.rows[2].xyz;
-        const float handed = dot(r0, cofactors_of(t.instance).rows[0]) < 0.0 ? -1.0 : 1.0;
+        const Cofactors cofactors = cofactors_of(t.instance);
+        // Scaled as the normals are, so its length stays in range.
+        const float handed = dot(r0, cofactors.rows[0]) < 0.0 ? -cofactors.scale : cofactors.scale;
         const float3 turned = float3(dot(r0, tangent.xyz), dot(r1, tangent.xyz), dot(r2, tangent.xyz)) * handed;
         // MikkTSpace's per-pixel form reads the interpolated normal and tangent at their lengths in
         // the mesh, so the instance's matrices may turn them but not scale them. Flat shading's

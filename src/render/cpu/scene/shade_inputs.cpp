@@ -482,7 +482,7 @@ namespace render::cpu
             b = b * scale;
             c = c * scale;
             const std::array<vec3, 3> cofactor = { cross(b, c), cross(c, a), cross(a, b) };
-            s.determinant_sign = dot(a, cofactor[0]) < 0.0f ? -1.0f : 1.0f;
+            s.tangent_scale = dot(a, cofactor[0]) < 0.0f ? -scale : scale;
             for (size_t r = 0; r < 3; ++r)
             {
                 const auto component = [r](const vec3 &v) { return r == 0 ? v.x : (r == 1 ? v.y : v.z); };

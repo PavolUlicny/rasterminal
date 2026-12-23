@@ -173,13 +173,14 @@ namespace shading
             // w_f = d w: under a mirror cross(n_f, t_f) reverses against the mirrored bitangent
             // M b. Shading wants normal_mapped(n_f, t_f, w_f) times the facing f = sign d, and
             // negating all three arguments negates the result, so the frame here is
-            // f n_f = sign C n, f t_f = sign d M t and f w_f = sign w.
-            alignas(LANE_ALIGN) std::array<float, LANES> mirror;
+            // f n_f = sign C n, f t_f = sign d M t and f w_f = sign w. The tangent also takes C's power
+            // of two, before it is normalized.
+            alignas(LANE_ALIGN) std::array<float, LANES> scale;
             for (size_t l = 0; l < LANES; ++l)
             {
-                mirror[l] = t.in[l]->determinant_sign;
+                scale[l] = t.in[l]->tangent_scale;
             }
-            turn = sign * simd::load(mirror.data());
+            turn = sign * simd::load(scale.data());
         }
         const m32v has_normals = simd::lanes_of(smooth);
         const m32v has_frame = simd::lanes_of(framed);

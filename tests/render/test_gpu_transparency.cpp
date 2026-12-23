@@ -978,6 +978,12 @@ TEST(gpu_transparency, refraction_shift)
     refraction_cases::shift(*owned);
 }
 
+TEST(gpu_transparency, refraction_any_scale)
+{
+    const GpuBackend owned;
+    refraction_cases::any_scale(*owned);
+}
+
 // In an orthographic view a slab refracts only where it tilts: the ray bends toward the slab's
 // normal, sideways on the screen by the same amount everywhere on it.
 TEST(gpu_transparency, refraction_orthographic)

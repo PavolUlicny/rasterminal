@@ -409,6 +409,42 @@ namespace refraction_cases
         return f;
     }
 
+    // A volume's thickness is in mesh units, so a slab whose mesh and thickness shrink as its instance
+    // grows refracts the same, also where the instance's squared scale would leave a float's range.
+    inline void any_scale(render::Backend &backend)
+    {
+        platform::ThreadPool pool(1);
+        const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
+        const auto image_at = [&](float scale)
+        {
+            prep::PreparedScene scene;
+            add_wall(scene, -4.0, 0.5, { 0.25, 0.5, 0.75 }, { 0.75, 0.5, 0.25 });
+            scene.meshes.push_back(square(-2.0));
+            for (vec3 &p : scene.meshes.back().primitives[0].positions)
+            {
+                p = p * (1.0f / scale);
+            }
+            const double thickness = 3.0 / static_cast<double>(scale);
+            scene.materials.push_back(with_volume(dielectric(WHITE), thickness, scene, { 0.5f, 0.75f, 1.0f }, 6.0));
+            scene.brdf_table = table;
+            upload(backend, scene);
+            frame::FrameDesc f = frame_of(BACKGROUND);
+            add_all(f, scene);
+            f.instances.back().rows = { vec4{ scale, 0.0f, 0.0f, 0.0f }, vec4{ 0.0f, scale, 0.0f, 0.0f },
+                                        vec4{ 0.0f, 0.0f, scale, 0.0f } };
+            return pixels_of(backend.render(f));
+        };
+        const Pixels unscaled = image_at(1.0f);
+        ASSERT_TRUE(ran(backend, "backdrop"));
+        for (const float scale : { 1e-15f, 1e-8f, 1e10f, 1e15f })
+        {
+            const Pixels scaled = image_at(scale);
+            ASSERT_TRUE(std::ranges::equal(
+                scaled.rgba, unscaled.rgba, [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }
+            ));
+        }
+    }
+
     // A smooth slab with a volume shows the backdrop where its refracted ray leaves, projected to the
     // screen. Off the axis the ray bends toward it, so pixels over one wall half show the other near
     // the split. The weight carries the volume's attenuation over the thickness, and a frame with the

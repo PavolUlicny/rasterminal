@@ -104,6 +104,12 @@ TEST(cpu_refraction, shift)
     refraction_cases::shift(*cpu_backend(pool));
 }
 
+TEST(cpu_refraction, any_scale)
+{
+    platform::ThreadPool pool(4);
+    refraction_cases::any_scale(*cpu_backend(pool));
+}
+
 TEST(cpu_refraction, orthographic)
 {
     platform::ThreadPool pool(4);
