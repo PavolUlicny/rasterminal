@@ -31,14 +31,14 @@
 //   store_rows8(to, column) writes lane i of the 8 columns to the 32 bytes from to(i) on, a void *.
 //   Where two rows overlap, the order of their writes is unspecified.
 // - store_interleaved2(p, a, b) writes a's lane i to p[2 i] and b's to p[2 i + 1], and
-//   load_interleaved2(p) reads them back as `first` and `second`. p needs no alignment.
+//   load_interleaved2(p) reads them back as `first` and `second`. load_interleaved3(p) does so for
+//   p[3 i], p[3 i + 1] and p[3 i + 2]. p needs no alignment.
 // - store_compressed(p, a, m) writes the lanes m selects from p on, in order. It may write up to
 //   LANES elements whatever m is.
 // - load_expanded(p, m) reads the elements from p on into the lanes m selects, in order, and gives 0
 //   in the others. It may read up to LANES elements whatever m is.
 // - lanes_of(bits) is the mask whose bitmask is `bits`, below 2^LANES.
 // - Lane i of gather_pair(base, index) is base[index[i]] in `first` and base[index[i] + 1] in `second`.
-//   Lane i of load_deinterleaved3(p) is p[3 i], p[3 i + 1] and p[3 i + 2]; p needs no alignment.
 
 #define SIMD_INLINE inline __attribute__((always_inline))
 // Follows the parameters of every lambda that touches vectors. A lambda does not inherit the level

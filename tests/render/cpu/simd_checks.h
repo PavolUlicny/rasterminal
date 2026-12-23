@@ -157,13 +157,12 @@ namespace render::cpu::checks
         void (*gather_f32)(const float *base, const int32_t *index, float *out) noexcept = nullptr;
         void (*gather_i32)(const int32_t *base, const int32_t *index, int32_t *out) noexcept = nullptr;
         // Eight lanes: out[i] = base[index[i]] and out[i + 8] = base[index[i] + 1].
-        void (*gather_pair_f32)(const float *base, const int32_t *index, float *out) noexcept = nullptr;
-        void (*gather_pair_i32)(const int32_t *base, const int32_t *index, int32_t *out) noexcept = nullptr;
+        void (*gather_pair)(const int32_t *base, const int32_t *index, int32_t *out) noexcept = nullptr;
         // Eight lanes: dst[i] = src[i] where mask[i] < 0.
         void (*store_masked_f32)(float *dst, const int32_t *mask, const float *src) noexcept = nullptr;
         void (*store_masked_i32)(int32_t *dst, const int32_t *mask, const int32_t *src) noexcept = nullptr;
         // Lane i of out, out + 8 and out + 16 is p[3 i], p[3 i + 1] and p[3 i + 2].
-        void (*load_deinterleaved3)(const float *p, float *out) noexcept = nullptr;
+        void (*load_interleaved3)(const float *p, float *out) noexcept = nullptr;
         // Lane i of out + 8 c is rows[i][c].
         void (*load_rows3)(const float *const *rows, float *out) noexcept = nullptr;
         void (*load_rows4)(const float *const *rows, float *out) noexcept = nullptr;

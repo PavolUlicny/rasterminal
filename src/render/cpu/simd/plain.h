@@ -384,7 +384,7 @@ namespace simd
     }
 
     // Memory.
-    SIMD_INLINE Triple<f32v> load_deinterleaved3(const float *p) noexcept
+    SIMD_INLINE Triple<f32v> load_interleaved3(const float *p) noexcept
     {
         return { detail::lanes<f32v>([p](int i) { return p[3 * i]; }),
                  detail::lanes<f32v>([p](int i) { return p[(3 * i) + 1]; }),
@@ -417,10 +417,6 @@ namespace simd
     SIMD_INLINE i32v gather(const int32_t *base, const i32v &index) noexcept
     {
         return detail::gather<i32v>(base, index);
-    }
-    SIMD_INLINE Pair<f32v> gather_pair(const float *base, const i32v &index) noexcept
-    {
-        return { gather(base, index), gather(base + 1, index) };
     }
     SIMD_INLINE Pair<i32v> gather_pair(const int32_t *base, const i32v &index) noexcept
     {

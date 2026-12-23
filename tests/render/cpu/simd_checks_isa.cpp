@@ -265,13 +265,7 @@ namespace render::cpu::HWY_NAMESPACE
         {
             simd::storeu(out, simd::gather(base, simd::loadu(index)));
         }
-        void gather_pair_f32(const float *base, const int32_t *index, float *out) noexcept
-        {
-            const simd::Pair<simd::f32v> pair = simd::gather_pair(base, simd::loadu(index));
-            simd::storeu(out, pair.first);
-            simd::storeu(out + 8, pair.second);
-        }
-        void gather_pair_i32(const int32_t *base, const int32_t *index, int32_t *out) noexcept
+        void gather_pair(const int32_t *base, const int32_t *index, int32_t *out) noexcept
         {
             const simd::Pair<simd::i32v> pair = simd::gather_pair(base, simd::loadu(index));
             simd::storeu(out, pair.first);
@@ -286,9 +280,9 @@ namespace render::cpu::HWY_NAMESPACE
             simd::store_masked(dst, simd::loadu(mask) < 0, simd::loadu(src));
         }
 
-        void load_deinterleaved3(const float *p, float *out) noexcept
+        void load_interleaved3(const float *p, float *out) noexcept
         {
-            const simd::Triple<simd::f32v> t = simd::load_deinterleaved3(p);
+            const simd::Triple<simd::f32v> t = simd::load_interleaved3(p);
             simd::storeu(out, t.first);
             simd::storeu(out + 8, t.second);
             simd::storeu(out + 16, t.third);
@@ -541,11 +535,10 @@ namespace render::cpu::HWY_NAMESPACE
             .apply = &apply,
             .gather_f32 = &gather_f32,
             .gather_i32 = &gather_i32,
-            .gather_pair_f32 = &gather_pair_f32,
-            .gather_pair_i32 = &gather_pair_i32,
+            .gather_pair = &gather_pair,
             .store_masked_f32 = &store_masked_f32,
             .store_masked_i32 = &store_masked_i32,
-            .load_deinterleaved3 = &load_deinterleaved3,
+            .load_interleaved3 = &load_interleaved3,
             .load_rows3 = &load_rows3,
             .load_rows4 = &load_rows4,
             .sum_triples = &sum_triples,

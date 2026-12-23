@@ -588,20 +588,16 @@ TEST(simd, gathers_stay_inside_the_array)
             std::array<int32_t, 8> got_i{};
             ops.gather_f32(guarded_f.data(), index.data(), got_f.data());
             ops.gather_i32(guarded_i.data(), index.data(), got_i.data());
-            std::array<float, 16> pairs_f{};
-            std::array<int32_t, 16> pairs_i{};
-            ops.gather_pair_f32(guarded_f.data(), pair_index.data(), pairs_f.data());
-            ops.gather_pair_i32(guarded_i.data(), pair_index.data(), pairs_i.data());
+            std::array<int32_t, 16> pairs{};
+            ops.gather_pair(guarded_i.data(), pair_index.data(), pairs.data());
             for (size_t lane = 0; lane < 8; ++lane)
             {
                 const auto at = static_cast<size_t>(index.at(lane));
                 ASSERT_EQ(bits(got_f.at(lane)), bits(floats.at(at)));
                 ASSERT_EQ(got_i.at(lane), ints.at(at));
                 const auto pair = static_cast<size_t>(pair_index.at(lane));
-                ASSERT_EQ(bits(pairs_f.at(lane)), bits(floats.at(pair)));
-                ASSERT_EQ(bits(pairs_f.at(lane + 8)), bits(floats.at(pair + 1)));
-                ASSERT_EQ(pairs_i.at(lane), ints.at(pair));
-                ASSERT_EQ(pairs_i.at(lane + 8), ints.at(pair + 1));
+                ASSERT_EQ(pairs.at(lane), ints.at(pair));
+                ASSERT_EQ(pairs.at(lane + 8), ints.at(pair + 1));
             }
         }
     }
@@ -662,7 +658,7 @@ TEST(simd, min_max_and_select_keep_nan_and_signed_zero_operands)
 }
 
 // NaN payloads and signed zeros pass through unchanged.
-TEST(simd, load_deinterleaved3_splits_every_third_float)
+TEST(simd, load_interleaved3_splits_every_third_float)
 {
     std::array<float, 24> floats{};
     for (size_t i = 0; i < floats.size(); ++i)
@@ -679,7 +675,7 @@ TEST(simd, load_deinterleaved3_splits_every_third_float)
         {
             const SimdOps &ops = simd_ops_at(*level);
             std::array<float, 24> got{};
-            ops.load_deinterleaved3(guarded.data(), got.data());
+            ops.load_interleaved3(guarded.data(), got.data());
             for (size_t lane = 0; lane < 8; ++lane)
             {
                 for (size_t k = 0; k < 3; ++k)

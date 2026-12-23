@@ -605,7 +605,7 @@ namespace render::cpu::HWY_NAMESPACE
         }
 
         // Lane l is p[S l], from one unaligned load per lane and selects, which cost less than a
-        // gather. It reads no further than the last lane's float, where load_deinterleaved3 reads
+        // gather. It reads no further than the last lane's float, where load_interleaved3 reads
         // two more.
         template <int32_t S> f32v strided(const float *p) noexcept
         {
@@ -616,6 +616,33 @@ namespace render::cpu::HWY_NAMESPACE
                 r = simd::select(lane == i32v(l), simd::loadu(p + (static_cast<ptrdiff_t>(S - 1) * l)), r);
             }
             return r;
+        }
+
+        // `sum` plus the row of samples from p on of LANES adjacent blocks of N x N, each block's added
+        // left to right.
+        template <uint32_t N> f32v add_block_rows(const f32v &sum, const float *p) noexcept
+        {
+            if constexpr (N == 1)
+            {
+                return sum + simd::loadu(p);
+            }
+            else if constexpr (N == 2)
+            {
+                const simd::Pair<f32v> of = simd::load_interleaved2(p);
+                return (sum + of.first) + of.second;
+            }
+            else if constexpr (N == 3)
+            {
+                const simd::Triple<f32v> of = simd::load_interleaved3(p);
+                return ((sum + of.first) + of.second) + of.third;
+            }
+            else
+            {
+                static_assert(N == 4);
+                f32v of[4];
+                simd::load_rows4([p](int lane) { return p + (ptrdiff_t{ lane } * 4); }, of);
+                return (((sum + of[0]) + of[1]) + of[2]) + of[3];
+            }
         }
 
         // The blocks of output rows [by0, by1) and columns [bx0, bx1), which lie inside the tile, LANES
@@ -633,81 +660,52 @@ namespace render::cpu::HWY_NAMESPACE
             uint32_t by1
         ) noexcept
         {
-            const auto n = static_cast<int32_t>(N);
-            const auto tile_x = static_cast<int32_t>(tile.x);
-            const auto tile_y = static_cast<int32_t>(tile.y);
             for (uint32_t by = by0; by < by1; ++by)
             {
-                const int32_t row = ((static_cast<int32_t>(by) * n) - tile_y) * static_cast<int32_t>(TILE_SIZE);
-                for (uint32_t x0 = bx0; x0 < bx1; x0 += LANES)
+                const i32v y(static_cast<int32_t>(by));
+                const size_t row = size_t{ (by * N) - tile.y } * TILE_SIZE;
+                const auto finish = [&](const std::array<f32v, 4> &sums, const i32v &x) SIMD_LAMBDA
+                { return finish_blocks(f.output, real3(sums[0], sums[1], sums[2]), sums[3], x, y); };
+                std::array<f32v, 4> sums{};
+                if (bx1 - bx0 >= LANES)
                 {
-                    if constexpr (N == 3)
+                    for (uint32_t x0 = bx0; x0 < bx1; x0 += LANES)
                     {
-                        // Runs of LANES whole blocks, each row of their samples read deinterleaved. The
-                        // last run moves back to end at bx1, finishing again blocks the run before
+                        // The last run moves back to end at bx1, finishing again blocks the run before
                         // finished, to the same pixels.
-                        if (bx1 - bx0 >= LANES)
-                        {
-                            const uint32_t start = x0 + LANES <= bx1 ? x0 : bx1 - LANES;
-                            std::array<f32v, 4> sums{};
-                            sums.fill(f32v(0.0f));
-                            for (uint32_t c = 0; c < samples.channels; ++c)
-                            {
-                                const float *p = samples.plane[c] + (row - tile_x) + static_cast<int32_t>(start * N);
-                                f32v &sum = sums[c];
-                                for (int32_t j = 0; j < n; ++j)
-                                {
-                                    const float *q =
-                                        p + (static_cast<ptrdiff_t>(j) * static_cast<ptrdiff_t>(TILE_SIZE));
-                                    const simd::Triple<f32v> block = simd::load_deinterleaved3(q);
-                                    sum = ((sum + block.first) + block.second) + block.third;
-                                }
-                            }
-                            const i32v xs = simd::lane_indices() + static_cast<int32_t>(start);
-                            const Finished done = finish_blocks(
-                                f.output, real3(sums[0], sums[1], sums[2]), sums[3], xs, i32v(static_cast<int32_t>(by))
-                            );
-                            store_row(f.output, start, by, LANES, done);
-                            continue;
-                        }
-                    }
-                    const uint32_t count = bx1 - x0 < LANES ? bx1 - x0 : LANES;
-                    // Lanes past the last block repeat it, so every read stays in the tile.
-                    const i32v x =
-                        simd::min(simd::lane_indices() + static_cast<int32_t>(x0), i32v(static_cast<int32_t>(bx1 - 1)));
-                    const i32v first = (x * n) + (row - tile_x);
-                    std::array<f32v, 4> sums{};
-                    sums.fill(f32v(0.0f));
-                    for (int32_t j = 0; j < n; ++j)
-                    {
-                        const i32v at = first + (j * static_cast<int32_t>(TILE_SIZE));
+                        const uint32_t start = x0 + LANES <= bx1 ? x0 : bx1 - LANES;
+                        sums.fill(f32v(0.0f));
                         for (uint32_t c = 0; c < samples.channels; ++c)
                         {
-                            const float *plane = samples.plane[c];
-                            f32v &sum = sums[c];
-                            if constexpr (N == 1)
+                            const float *p = samples.plane[c] + row + ((start * N) - tile.x);
+                            for (uint32_t j = 0; j < N; ++j)
                             {
-                                sum = sum + simd::loadu(plane + (row - tile_x) + static_cast<int32_t>(x0));
-                            }
-                            else
-                            {
-                                for (int32_t i = 0; i + 1 < n; i += 2)
-                                {
-                                    const simd::Pair<f32v> pair = simd::gather_pair(plane, at + i);
-                                    sum = (sum + pair.first) + pair.second;
-                                }
-                                if constexpr (N % 2 != 0)
-                                {
-                                    sum = sum + simd::gather(plane, at + (n - 1));
-                                }
+                                sums[c] = add_block_rows<N>(sums[c], p + (size_t{ j } * TILE_SIZE));
                             }
                         }
+                        const i32v x = simd::lane_indices() + static_cast<int32_t>(start);
+                        store_row(f.output, start, by, LANES, finish(sums, x));
                     }
-                    const Finished done = finish_blocks(
-                        f.output, real3(sums[0], sums[1], sums[2]), sums[3], x, i32v(static_cast<int32_t>(by))
-                    );
-                    store_row(f.output, x0, by, count, done);
+                    continue;
                 }
+                // Fewer than LANES blocks, at the image's right edge or in a narrow image. Lanes past the
+                // last repeat it, so every read stays in the tile.
+                const i32v x =
+                    simd::min(simd::lane_indices() + static_cast<int32_t>(bx0), i32v(static_cast<int32_t>(bx1) - 1));
+                const i32v first = (x * static_cast<int32_t>(N)) - static_cast<int32_t>(tile.x);
+                sums.fill(f32v(0.0f));
+                for (uint32_t c = 0; c < samples.channels; ++c)
+                {
+                    for (uint32_t j = 0; j < N; ++j)
+                    {
+                        const float *p = samples.plane[c] + row + (size_t{ j } * TILE_SIZE);
+                        for (uint32_t i = 0; i < N; ++i)
+                        {
+                            sums[c] = sums[c] + simd::gather(p + i, first);
+                        }
+                    }
+                }
+                store_row(f.output, bx0, by, bx1 - bx0, finish(sums, x));
             }
         }
     } // namespace
@@ -814,9 +812,7 @@ namespace render::cpu::HWY_NAMESPACE
                         const float *line = j < part.near ? near + (j * along) : beyond + ((j - part.near) * along);
                         if (whole)
                         {
-                            const float *q = line + (size_t{ b0 } * SEAM_FACTOR);
-                            const simd::Triple<f32v> block = simd::load_deinterleaved3(q);
-                            sum = ((sum + block.first) + block.second) + block.third;
+                            sum = add_block_rows<SEAM_FACTOR>(sum, line + (size_t{ b0 } * SEAM_FACTOR));
                             continue;
                         }
                         for (int32_t i = 0; i < static_cast<int32_t>(SEAM_FACTOR); ++i)

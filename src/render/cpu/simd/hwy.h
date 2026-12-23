@@ -290,7 +290,7 @@ namespace simd
     }
 
     // Memory.
-    SIMD_INLINE Triple<f32v> load_deinterleaved3(const float *p) noexcept
+    SIMD_INLINE Triple<f32v> load_interleaved3(const float *p) noexcept
     {
         Triple<f32v> r;
         for (int k = 0; k < detail::PARTS; ++k)
@@ -356,15 +356,6 @@ namespace simd
         r.first.v[0] = hn::InterleaveEven(detail::di, even, odd);
         r.second.v[0] = hn::InterleaveOdd(detail::di, even, odd);
         return r;
-#else
-        return { gather(base, index), gather(base + 1, index) };
-#endif
-    }
-    SIMD_INLINE Pair<f32v> gather_pair(const float *base, const i32v &index) noexcept
-    {
-#if HWY_ARCH_X86 && HWY_MAX_BYTES >= 32
-        const Pair<i32v> r = gather_pair(reinterpret_cast<const int32_t *>(base), index);
-        return { as_f32(r.first), as_f32(r.second) };
 #else
         return { gather(base, index), gather(base + 1, index) };
 #endif
