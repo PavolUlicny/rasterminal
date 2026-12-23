@@ -334,7 +334,12 @@ class UpdateReferencesTest(unittest.TestCase):
         fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_rasterminal.py"}" "$@"\n')
         fake.chmod(0o755)
         (self.build / "rasterminal_compare").symlink_to(COMPARE)
+        self.configure()
         self.references = self.tmp / "reference"
+
+    def configure(self, build_type="Release", portable="ON"):
+        (self.build / "CMakeCache.txt").write_text(
+            f"CMAKE_BUILD_TYPE:STRING={build_type}\nRASTERMINAL_PORTABLE:BOOL={portable}\n")
 
     def run_script(self, level):
         log = self.tmp / "log.jsonl"
@@ -348,8 +353,8 @@ class UpdateReferencesTest(unittest.TestCase):
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         return proc, calls
 
-    def test_refuses_a_level_other_than_avx2(self):
-        for level in ("baseline", "native", "neon"):
+    def test_refuses_another_level(self):
+        for level in ("SSE4", "SSE2", "NEON", "plain"):
             with self.subTest(level=level):
                 proc, calls = self.run_script(level)
                 self.assertEqual(proc.returncode, 2, proc.stderr)
@@ -357,8 +362,17 @@ class UpdateReferencesTest(unittest.TestCase):
                 self.assertEqual([c for c in calls if "--output" in c["args"]], [])
                 self.assertFalse(self.references.exists())
 
-    def test_writes_references_at_avx2(self):
-        proc, calls = self.run_script("avx2")
+    def test_refuses_another_build(self):
+        for settings in ({"build_type": "Debug"}, {"portable": "OFF"}):
+            with self.subTest(settings=settings):
+                self.configure(**settings)
+                proc, calls = self.run_script("AVX2")
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn("is not a Release build with RASTERMINAL_PORTABLE=ON", proc.stderr)
+                self.assertEqual(calls, [])
+
+    def test_writes_references(self):
+        proc, calls = self.run_script("AVX2")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("--bench-json", calls[0]["args"])
         self.assertEqual([p.name for p in self.references.iterdir()], ["points.png"])

@@ -1,4 +1,9 @@
-#pragma once
+#if defined(RT_GEOMETRY_RECONSTRUCT_H) == defined(HWY_TARGET_TOGGLE)
+#ifdef RT_GEOMETRY_RECONSTRUCT_H
+#undef RT_GEOMETRY_RECONSTRUCT_H
+#else
+#define RT_GEOMETRY_RECONSTRUCT_H
+#endif
 
 // The pixel reconstruction that the masked raster, shading and the AO normal prepass run, so a
 // masked pixel's opacity reads the barycentrics, derivatives and texels shading would, and AO the
@@ -698,3 +703,5 @@ namespace reconstruct
         return quad & (((dx * dx) + (dy * dy)) <= f32v(e.half * e.half));
     }
 } // namespace reconstruct
+
+#endif

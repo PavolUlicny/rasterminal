@@ -891,8 +891,7 @@ namespace
         return f;
     }
 
-    // `f` over busy_scene at 1, 3 and 16 threads, and at the baseline level within the last bits
-    // of the shared math.
+    // `f` over busy_scene at 1, 3 and 16 threads, and at the baseline level.
     void expect_threads_and_levels(const frame::FrameDesc &f, const std::string &name)
     {
         const prep::PreparedScene scene = busy_scene();
@@ -915,21 +914,14 @@ namespace
         platform::ThreadPool pool(4);
         const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
         upload(*baseline, scene);
-        const std::vector<uint8_t> low = bytes_of(baseline->render(f));
-        int worst = 0;
-        for (size_t i = 0; i < low.size(); ++i)
+        if (bytes_of(baseline->render(f)) != reference)
         {
-            worst = std::max(worst, std::abs(static_cast<int>(low[i]) - static_cast<int>(reference[i])));
-        }
-        if (worst > 1)
-        {
-            ASSERT_FAIL(name + " at the baseline level: " + std::to_string(worst) + " codes");
+            ASSERT_FAIL(name + " at the baseline level");
         }
     }
 } // namespace
 
-// Edges, the highlight and each view are identical at every thread count, and the baseline level
-// differs from the best one only in the last bits of the shared math.
+// Edges, the highlight and each view are identical at every thread count and at the baseline level.
 TEST(cpu_overlay, threads_and_levels)
 {
     const frame::FrameDesc base = busy_frame(211, 137);

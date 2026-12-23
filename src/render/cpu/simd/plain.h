@@ -1,0 +1,426 @@
+// The SIMD types as arrays, for targets without vectors that fit simd.h's types, and for tests. Each
+// operation is written as simd.h states it, so this file is also the reference the other
+// implementations are tested against. simd.h alone includes it, so it needs no guard.
+//
+// Every loop runs over all lanes without a branch where it can, which compilers turn into vector
+// code on CPUs that have vectors of another kind.
+//
+// RASTERMINAL_CPU_ALL_LEVELS builds check the rules the types cannot enforce: an unset vector holds
+// values no code expects, and a conversion out of range or a gather below the array stops the program.
+
+namespace simd
+{
+    namespace detail
+    {
+#ifdef RASTERMINAL_CPU_ALL_LEVELS
+        inline constexpr bool CHECKED = true;
+#else
+        inline constexpr bool CHECKED = false;
+#endif
+        inline void require(bool condition) noexcept
+        {
+            if (CHECKED && !condition)
+            {
+                __builtin_trap();
+            }
+        }
+
+        template <class R, class F> SIMD_INLINE R lanes(F f) noexcept
+        {
+            R r;
+            for (int i = 0; i < LANES; ++i)
+            {
+                r.v[i] = f(i);
+            }
+            return r;
+        }
+
+        // A value no caller can mistake for a result, different in every lane.
+        template <class T> constexpr T unset(int lane) noexcept
+        {
+            return static_cast<T>(0x4badbad0 + lane);
+        }
+    } // namespace detail
+
+    // A lane is all ones or all zeros.
+    struct alignas(LANE_ALIGN) m32v
+    {
+        int32_t v[LANES];
+
+#ifdef RASTERMINAL_CPU_ALL_LEVELS
+        m32v() noexcept
+        {
+            for (int i = 0; i < LANES; ++i)
+            {
+                v[i] = i % 3 == 0 ? -1 : 0;
+            }
+        }
+#else
+        m32v() = default;
+#endif
+    };
+
+    // NOLINTBEGIN(google-explicit-constructor, hicpp-explicit-conversions)
+#ifdef RASTERMINAL_CPU_ALL_LEVELS
+#define SIMD_UNSET(V, T)                                                                                               \
+    V() noexcept                                                                                                       \
+    {                                                                                                                  \
+        for (int i = 0; i < LANES; ++i)                                                                                \
+        {                                                                                                              \
+            v[i] = detail::unset<T>(i);                                                                                \
+        }                                                                                                              \
+    }
+#else
+#define SIMD_UNSET(V, T) V() = default;
+#endif
+
+    struct alignas(LANE_ALIGN) f32v
+    {
+        float v[LANES];
+        SIMD_UNSET(f32v, float)
+        // cppcheck-suppress noExplicitConstructor
+        SIMD_INLINE f32v(float s) noexcept
+        {
+            for (float &lane : v)
+            {
+                lane = s;
+            }
+        }
+    };
+    struct alignas(LANE_ALIGN) i32v
+    {
+        int32_t v[LANES];
+        SIMD_UNSET(i32v, int32_t)
+        // cppcheck-suppress noExplicitConstructor
+        template <std::integral T> SIMD_INLINE i32v(T s) noexcept
+        {
+            for (int32_t &lane : v)
+            {
+                lane = static_cast<int32_t>(s);
+            }
+        }
+    };
+    struct alignas(LANE_ALIGN) u32v
+    {
+        uint32_t v[LANES];
+        SIMD_UNSET(u32v, uint32_t)
+        // cppcheck-suppress noExplicitConstructor
+        template <std::integral T> SIMD_INLINE u32v(T s) noexcept
+        {
+            for (uint32_t &lane : v)
+            {
+                lane = static_cast<uint32_t>(s);
+            }
+        }
+    };
+    // NOLINTEND(google-explicit-constructor, hicpp-explicit-conversions)
+#undef SIMD_UNSET
+
+    namespace detail
+    {
+        // Chooses on whole arrays of integers: some compilers turn a ? : on floats into instructions
+        // that treat NaN and -0 otherwise, and 32-bit x86 may move a lone float through the x87 stack.
+        template <class V> SIMD_INLINE V choose(const m32v &m, const V &a, const V &b) noexcept
+        {
+            uint32_t x[LANES];
+            uint32_t y[LANES];
+            std::memcpy(x, a.v, sizeof x);
+            std::memcpy(y, b.v, sizeof y);
+            for (int i = 0; i < LANES; ++i)
+            {
+                const auto k = static_cast<uint32_t>(m.v[i]);
+                x[i] = (x[i] & k) | (y[i] & ~k);
+            }
+            V r;
+            std::memcpy(r.v, x, sizeof x);
+            return r;
+        }
+        template <class To, class From> SIMD_INLINE To cast(const From &a) noexcept
+        {
+            To r;
+            std::memcpy(r.v, a.v, sizeof r.v);
+            return r;
+        }
+        template <class V, class T> SIMD_INLINE V load(const T *p) noexcept
+        {
+            V r;
+            std::memcpy(r.v, p, sizeof r.v);
+            return r;
+        }
+        template <class V, class T> SIMD_INLINE V gather(const T *base, const i32v &index) noexcept
+        {
+            return lanes<V>(
+                [&](int i)
+                {
+                    require(index.v[i] >= 0);
+                    return base[index.v[i]];
+                }
+            );
+        }
+    } // namespace detail
+
+    // `x` and `y` are the lanes of a and b in `expression`, and `lane` that of a.
+#define SIMD_UNARY(R, name, V, expression)                                                                             \
+    SIMD_INLINE R name(const V &a) noexcept                                                                            \
+    {                                                                                                                  \
+        return detail::lanes<R>(                                                                                       \
+            [&](int i)                                                                                                 \
+            {                                                                                                          \
+                const auto x = a.v[i];                                                                                 \
+                return expression;                                                                                     \
+            }                                                                                                          \
+        );                                                                                                             \
+    }
+#define SIMD_BINARY(R, name, V, expression)                                                                            \
+    SIMD_INLINE R name(const V &a, const V &b) noexcept                                                                \
+    {                                                                                                                  \
+        return detail::lanes<R>(                                                                                       \
+            [&](int i)                                                                                                 \
+            {                                                                                                          \
+                const auto x = a.v[i];                                                                                 \
+                const auto y = b.v[i];                                                                                 \
+                return expression;                                                                                     \
+            }                                                                                                          \
+        );                                                                                                             \
+    }
+    // What the three kinds of lanes share.
+#define SIMD_COMMON(V, T)                                                                                              \
+    SIMD_BINARY(m32v, operator==, V, x == y ? -1 : 0)                                                                  \
+    SIMD_BINARY(m32v, operator!=, V, x != y ? -1 : 0)                                                                  \
+    SIMD_BINARY(m32v, operator<, V, x < y ? -1 : 0)                                                                    \
+    SIMD_BINARY(m32v, operator<=, V, x <= y ? -1 : 0)                                                                  \
+    SIMD_BINARY(m32v, operator>, V, x > y ? -1 : 0)                                                                    \
+    SIMD_BINARY(m32v, operator>=, V, x >= y ? -1 : 0)                                                                  \
+    SIMD_INLINE V select(const m32v &m, const V &a, const V &b) noexcept                                               \
+    {                                                                                                                  \
+        return detail::choose(m, a, b);                                                                                \
+    }                                                                                                                  \
+    SIMD_INLINE V min(const V &a, const V &b) noexcept                                                                 \
+    {                                                                                                                  \
+        return detail::choose(a < b, a, b);                                                                            \
+    }                                                                                                                  \
+    SIMD_INLINE V max(const V &a, const V &b) noexcept                                                                 \
+    {                                                                                                                  \
+        return detail::choose(a > b, a, b);                                                                            \
+    }                                                                                                                  \
+    SIMD_INLINE V load(const T *p) noexcept                                                                            \
+    {                                                                                                                  \
+        return detail::load<V>(p);                                                                                     \
+    }                                                                                                                  \
+    SIMD_INLINE V loadu(const T *p) noexcept                                                                           \
+    {                                                                                                                  \
+        return detail::load<V>(p);                                                                                     \
+    }                                                                                                                  \
+    SIMD_INLINE void store(T *p, const V &a) noexcept                                                                  \
+    {                                                                                                                  \
+        std::memcpy(p, a.v, sizeof a.v);                                                                               \
+    }                                                                                                                  \
+    SIMD_INLINE void storeu(T *p, const V &a) noexcept                                                                 \
+    {                                                                                                                  \
+        std::memcpy(p, a.v, sizeof a.v);                                                                               \
+    }
+
+    // Masks.
+    SIMD_BINARY(m32v, operator&, m32v, (x & y))
+    SIMD_BINARY(m32v, operator|, m32v, x | y)
+    SIMD_BINARY(m32v, operator^, m32v, x ^ y)
+    SIMD_UNARY(m32v, operator~, m32v, ~x)
+
+    SIMD_INLINE uint32_t bitmask(const m32v &m) noexcept
+    {
+        uint32_t bits = 0;
+        for (int i = 0; i < LANES; ++i)
+        {
+            bits |= (static_cast<uint32_t>(m.v[i]) >> 31U) << i;
+        }
+        return bits;
+    }
+    SIMD_INLINE bool any(const m32v &m) noexcept
+    {
+        int32_t r = 0;
+        for (const int32_t lane : m.v)
+        {
+            r |= lane;
+        }
+        return r != 0;
+    }
+    SIMD_INLINE bool all(const m32v &m) noexcept
+    {
+        int32_t r = -1;
+        for (const int32_t lane : m.v)
+        {
+            r &= lane;
+        }
+        return r != 0;
+    }
+
+    SIMD_COMMON(f32v, float)
+    SIMD_COMMON(i32v, int32_t)
+    SIMD_COMMON(u32v, uint32_t)
+
+    // Bit casts and conversions.
+    SIMD_INLINE f32v as_f32(const i32v &a) noexcept
+    {
+        return detail::cast<f32v>(a);
+    }
+    SIMD_INLINE f32v as_f32(const u32v &a) noexcept
+    {
+        return detail::cast<f32v>(a);
+    }
+    SIMD_INLINE i32v as_i32(const f32v &a) noexcept
+    {
+        return detail::cast<i32v>(a);
+    }
+    SIMD_INLINE i32v as_i32(const u32v &a) noexcept
+    {
+        return detail::cast<i32v>(a);
+    }
+    SIMD_INLINE u32v as_u32(const f32v &a) noexcept
+    {
+        return detail::cast<u32v>(a);
+    }
+    SIMD_INLINE u32v as_u32(const i32v &a) noexcept
+    {
+        return detail::cast<u32v>(a);
+    }
+
+    SIMD_UNARY(f32v, to_f32, i32v, static_cast<float>(x))
+
+    namespace detail
+    {
+        SIMD_INLINE int32_t to_int(float x) noexcept
+        {
+            const bool in_range = x >= -2147483648.0f && x < 2147483648.0f;
+            require(in_range);
+            // C++ leaves the conversion of any other value undefined.
+            return in_range ? static_cast<int32_t>(x) : std::numeric_limits<int32_t>::min();
+        }
+        // The nearest integer, ties to even. From 2^23 up, and for NaN, the value itself.
+        SIMD_INLINE float nearest(float x) noexcept
+        {
+            // The sum has no fraction bits left, and the rounding mode is the default.
+            const float shift = std::copysign(8388608.0f, x);
+            return std::fabs(x) < 8388608.0f ? (x + shift) - shift : x;
+        }
+        // The sign of -0 stays.
+        SIMD_INLINE float floor(float x) noexcept
+        {
+            const bool small = std::fabs(x) < 8388608.0f;
+            const auto whole = static_cast<float>(static_cast<int32_t>(small ? x : 0.0f));
+            return small ? std::copysign(whole > x ? whole - 1.0f : whole, x) : x;
+        }
+    } // namespace detail
+
+    SIMD_UNARY(i32v, trunc_to_i32, f32v, detail::to_int(x))
+    SIMD_UNARY(i32v, round_to_i32, f32v, detail::to_int(detail::nearest(x)))
+
+    // Floats.
+    SIMD_BINARY(f32v, operator+, f32v, x + y)
+    SIMD_BINARY(f32v, operator-, f32v, x - y)
+    SIMD_BINARY(f32v, operator*, f32v, (x * y))
+    SIMD_BINARY(f32v, operator/, f32v, x / y)
+    SIMD_UNARY(f32v, operator-, f32v, -x)
+    SIMD_UNARY(f32v, abs, f32v, std::fabs(x))
+    SIMD_UNARY(f32v, floor, f32v, detail::floor(x))
+    SIMD_UNARY(f32v, sqrt, f32v, std::sqrt(x))
+
+    namespace detail
+    {
+        // Lanes that wrap, as unsigned arithmetic does.
+        template <class T> SIMD_INLINE T sum(T x, T y) noexcept
+        {
+            return static_cast<T>(static_cast<uint32_t>(x) + static_cast<uint32_t>(y));
+        }
+        template <class T> SIMD_INLINE T difference(T x, T y) noexcept
+        {
+            return static_cast<T>(static_cast<uint32_t>(x) - static_cast<uint32_t>(y));
+        }
+        template <class T> SIMD_INLINE T product(T x, T y) noexcept
+        {
+            return static_cast<T>(static_cast<uint32_t>(x) * static_cast<uint32_t>(y));
+        }
+        template <class T> SIMD_INLINE T shifted_left(T x, int count) noexcept
+        {
+            return static_cast<T>(static_cast<uint32_t>(x) << count);
+        }
+    } // namespace detail
+
+    // Integers.
+#define SIMD_INTEGER(V)                                                                                                \
+    SIMD_BINARY(V, operator+, V, detail::sum(x, y))                                                                    \
+    SIMD_BINARY(V, operator-, V, detail::difference(x, y))                                                             \
+    SIMD_BINARY(V, operator*, V, detail::product(x, y))                                                                \
+    SIMD_BINARY(V, operator&, V, (x & y))                                                                              \
+    SIMD_BINARY(V, operator|, V, x | y)                                                                                \
+    SIMD_BINARY(V, operator^, V, x ^ y)                                                                                \
+    SIMD_UNARY(V, operator~, V, ~x)                                                                                    \
+    SIMD_INLINE V operator<<(const V &a, int count) noexcept                                                           \
+    {                                                                                                                  \
+        return detail::lanes<V>([&](int i) { return detail::shifted_left(a.v[i], count); });                           \
+    }                                                                                                                  \
+    SIMD_INLINE V operator>>(const V &a, int count) noexcept                                                           \
+    {                                                                                                                  \
+        return detail::lanes<V>([&](int i) { return a.v[i] >> count; });                                               \
+    }
+    SIMD_INTEGER(i32v)
+    SIMD_INTEGER(u32v)
+    SIMD_UNARY(i32v, operator-, i32v, static_cast<int32_t>(0U - static_cast<uint32_t>(x)))
+    SIMD_UNARY(i32v, abs, i32v, static_cast<int32_t>(x < 0 ? 0U - static_cast<uint32_t>(x) : static_cast<uint32_t>(x)))
+#undef SIMD_INTEGER
+#undef SIMD_COMMON
+#undef SIMD_BINARY
+#undef SIMD_UNARY
+
+    // Memory.
+    template <class V> struct Pair
+    {
+        V first, second;
+    };
+    template <class V> struct Triple
+    {
+        V first, second, third;
+    };
+
+    SIMD_INLINE Triple<f32v> load_deinterleaved3(const float *p) noexcept
+    {
+        return { detail::lanes<f32v>([p](int i) { return p[3 * i]; }),
+                 detail::lanes<f32v>([p](int i) { return p[(3 * i) + 1]; }),
+                 detail::lanes<f32v>([p](int i) { return p[(3 * i) + 2]; }) };
+    }
+    SIMD_INLINE void store_masked(float *p, const m32v &m, const f32v &a) noexcept
+    {
+        for (int i = 0; i < LANES; ++i)
+        {
+            if (m.v[i] != 0)
+            {
+                p[i] = a.v[i];
+            }
+        }
+    }
+    SIMD_INLINE void store_masked(int32_t *p, const m32v &m, const i32v &a) noexcept
+    {
+        for (int i = 0; i < LANES; ++i)
+        {
+            if (m.v[i] != 0)
+            {
+                p[i] = a.v[i];
+            }
+        }
+    }
+    SIMD_INLINE f32v gather(const float *base, const i32v &index) noexcept
+    {
+        return detail::gather<f32v>(base, index);
+    }
+    SIMD_INLINE i32v gather(const int32_t *base, const i32v &index) noexcept
+    {
+        return detail::gather<i32v>(base, index);
+    }
+    SIMD_INLINE Pair<f32v> gather_pair(const float *base, const i32v &index) noexcept
+    {
+        return { gather(base, index), gather(base + 1, index) };
+    }
+    SIMD_INLINE Pair<i32v> gather_pair(const int32_t *base, const i32v &index) noexcept
+    {
+        return { gather(base, index), gather(base + 1, index) };
+    }
+} // namespace simd

@@ -2,7 +2,6 @@
 
 #include "src/math/linalg.h"
 #include "src/render/cpu/kernels.h"
-#include "src/render/cpu/levels.h"
 #include "src/render/styles.h"
 
 #include <array>
@@ -10,9 +9,12 @@
 #include <cstdint>
 #include <cstring>
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "src/render/cpu/kernels_isa.cpp"
+#include "hwy/foreach_target.h"
 #include "src/render/cpu/simd/begin.h"
 
-namespace render::cpu::RASTERMINAL_ISA
+namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/ao/ao_isa.h"
 #include "src/render/cpu/math/shared_math.h"
@@ -27,16 +29,6 @@ namespace render::cpu::RASTERMINAL_ISA
     {
         using simd::LANE_ALIGN;
         using simd::LANES;
-
-#ifdef RASTERMINAL_ISA_AVX2
-        constexpr Level this_level = Level::Avx2;
-#elif defined(RASTERMINAL_ISA_NEON)
-        constexpr Level this_level = Level::Neon;
-#elif defined(RASTERMINAL_ISA_NATIVE)
-        constexpr Level this_level = Level::Native;
-#else
-        constexpr Level this_level = Level::Baseline;
-#endif
 
         alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
@@ -892,13 +884,37 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    constinit const Kernels kernels{ this_level,         &shared_scalar,     &shared_wide,      &transform_triangles,
-                                     &setup_triangles,   &bin_elements,      &raster_tile,      &raster_depth_tile,
-                                     &raster_blend_tile, &shade_tile,        &shade_fragments,  &resolve_fragments,
-                                     &store_backdrop,    &backdrop_mip_rows, &composite_tile,   &average_tile,
-                                     &average_seam,      &fxaa_tile,         &ao_prepass_tile,  &ao_tile,
-                                     &ao_denoise_tile,   &fill_encode_table, &fill_word_tables, &fill_matcap,
-                                     &environment_probe, &texture_probe,     &shadow_probe };
-} // namespace render::cpu::RASTERMINAL_ISA
+    // HWY_EXPORT needs a name visible outside this namespace, and not noexcept.
+    // NOLINTNEXTLINE(misc-use-internal-linkage)
+    const Kernels *level_kernels()
+    {
+        static constexpr Kernels kernels{
+            HWY_TARGET,         simd::PLAIN,      &shared_scalar,     &shared_wide,       &transform_triangles,
+            &setup_triangles,   &bin_elements,    &raster_tile,       &raster_depth_tile, &raster_blend_tile,
+            &shade_tile,        &shade_fragments, &resolve_fragments, &store_backdrop,    &backdrop_mip_rows,
+            &composite_tile,    &average_tile,    &average_seam,      &fxaa_tile,         &ao_prepass_tile,
+            &ao_tile,           &ao_denoise_tile, &fill_encode_table, &fill_word_tables,  &fill_matcap,
+            &environment_probe, &texture_probe,   &shadow_probe
+        };
+        return &kernels;
+    }
+} // namespace render::cpu::HWY_NAMESPACE
 
 #include "src/render/cpu/simd/end.h"
+
+#if HWY_ONCE
+namespace render::cpu
+{
+    HWY_EXPORT(level_kernels);
+
+    const Kernels *dispatched_kernels()
+    {
+        return HWY_DYNAMIC_DISPATCH(level_kernels)();
+    }
+
+    int64_t compiled_targets() noexcept
+    {
+        return HWY_TARGETS;
+    }
+} // namespace render::cpu
+#endif

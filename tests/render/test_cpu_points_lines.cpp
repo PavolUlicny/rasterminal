@@ -34,6 +34,7 @@
 #include <numbers>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -501,6 +502,38 @@ TEST(cpu_points_lines, dropped_points)
                 if (!black(pixel_of(image, 64, x, y)) || cpu->id_at(x, y).has_value())
                 {
                     ASSERT_FAIL(std::string(c.name) + " at " + at_pixel(x, y));
+                }
+            }
+        }
+    }
+}
+
+// A point with a clip w of 0 projects to no finite place. It is dropped before any of its coordinates
+// becomes an integer, which has no result every CPU agrees on. Builds with every level stop there.
+TEST(cpu_points, in_the_eye_plane)
+{
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(points({ { 0.01f, 0.01f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { -3.0f, 0.5f, 0.0f } })));
+    scene.materials = { unlit({ 1.0f, 1.0f, 1.0f }) };
+    platform::ThreadPool pool(1);
+    for (const render::cpu::Kernels *level : render::cpu::available_kernels())
+    {
+        const std::string_view name = render::cpu::level_name(*level);
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool, render::CpuIsa{ name });
+        upload(*cpu, scene);
+        for (const frame::PointShape shape : { frame::PointShape::Circle, frame::PointShape::Sphere })
+        {
+            frame::FrameDesc f = frame_of(64, 64, false);
+            add_draw(f, 0, 0, moved(0.0f, 0.0f, 0.0f), frame::DrawClass::Points, 9.0f, shape);
+            const std::vector<uint8_t> image = bytes_of(cpu->render(f));
+            for (uint32_t y = 0; y < 64; ++y)
+            {
+                for (uint32_t x = 0; x < 64; ++x)
+                {
+                    if (!black(pixel_of(image, 64, x, y)) || cpu->id_at(x, y).has_value())
+                    {
+                        ASSERT_FAIL(std::string(name) + " at " + at_pixel(x, y));
+                    }
                 }
             }
         }
@@ -1264,15 +1297,11 @@ TEST(cpu_points_lines, elements_outside_the_frame_reach_nothing)
         Case{ "lines", render::cpu::ElementKind::Lines, &ends, pairs.data(), points.size(), 1 },
         Case{ "wireframe", render::cpu::ElementKind::Wire, &corners, triangles.data(), 3 * points.size(), 3 }
     };
-    for (const render::cpu::Kernels *kernels : render::cpu::compiled_kernels())
+    for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
     {
-        if (!render::cpu::level_runs(kernels->level))
-        {
-            continue;
-        }
         for (const Case &c : cases)
         {
-            const std::string name = std::string(render::cpu::level_name(kernels->level)) + " " + c.name;
+            const std::string name = std::string(render::cpu::level_name(*kernels)) + " " + c.name;
             std::vector<uint32_t> counts(tiles + 1 + spare, 0);
             std::vector<uint32_t> reached(c.elements, 0);
             const render::cpu::ElementJob job{ .kind = c.kind,

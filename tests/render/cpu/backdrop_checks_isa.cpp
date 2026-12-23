@@ -3,14 +3,18 @@
 
 #include "tests/render/cpu/backdrop_checks.h"
 
+#include "src/render/cpu/kernels.h"
 #include "src/render/backdrop.h"
 
 #include <algorithm>
 #include <array>
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "tests/render/cpu/backdrop_checks_isa.cpp"
+#include "hwy/foreach_target.h"
 #include "src/render/cpu/simd/begin.h"
 
-namespace render::cpu::RASTERMINAL_ISA
+namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/simd/simd.h"
 
@@ -49,7 +53,28 @@ namespace render::cpu::RASTERMINAL_ISA
         }
     } // namespace
 
-    constinit const checks::BackdropOps backdrop_ops{ &pack, &downsample, &sample };
-} // namespace render::cpu::RASTERMINAL_ISA
+    // HWY_EXPORT needs a name visible outside this namespace, and not noexcept.
+    // NOLINTNEXTLINE(misc-use-internal-linkage)
+    const checks::BackdropOps *backdrop_ops()
+    {
+        static constexpr checks::BackdropOps ops{ &pack, &downsample, &sample };
+        return &ops;
+    }
+} // namespace render::cpu::HWY_NAMESPACE
 
 #include "src/render/cpu/simd/end.h"
+
+#if HWY_ONCE
+namespace render::cpu
+{
+    HWY_EXPORT(backdrop_ops);
+
+    const checks::BackdropOps &checks::backdrop_ops_at(const Kernels &kernels)
+    {
+        hwy::SetSupportedTargetsForTest(kernels.target);
+        const BackdropOps *ops = HWY_DYNAMIC_DISPATCH(backdrop_ops)();
+        hwy::SetSupportedTargetsForTest(0);
+        return *ops;
+    }
+} // namespace render::cpu
+#endif

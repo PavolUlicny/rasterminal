@@ -24,9 +24,12 @@
 #include <iterator> // IWYU pragma: keep
 #include <utility>  // IWYU pragma: keep
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "src/render/cpu/ao/ao_isa.cpp"
+#include "hwy/foreach_target.h"
 #include "src/render/cpu/simd/begin.h"
 
-namespace render::cpu::RASTERMINAL_ISA
+namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/ao/ao_isa.h"
 #include "src/render/cpu/geometry/reconstruct.h"
@@ -516,6 +519,6 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
     }
-} // namespace render::cpu::RASTERMINAL_ISA
+} // namespace render::cpu::HWY_NAMESPACE
 
 #include "src/render/cpu/simd/end.h"

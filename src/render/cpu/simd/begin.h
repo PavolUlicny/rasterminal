@@ -1,7 +1,14 @@
-// Opens a per-ISA region. A per-ISA source, compiled once per level by rasterminal_cpu_isa() in
-// CMakeLists.txt, includes every standard and project header it needs, then this file, then opens
-// `namespace render::cpu::RASTERMINAL_ISA` and includes the region headers inside it, and ends with
-// end.h.
+// Opens a per-ISA region. Highway (vendor/highway) compiles a per-ISA source once per level: its
+// foreach_target.h includes the source again for every level but the one the compiler's flags
+// allow everywhere, whose copy is the source itself. Each source is laid out as
+//
+//   the standard and project headers it needs
+//   #undef HWY_TARGET_INCLUDE
+//   #define HWY_TARGET_INCLUDE "<path of the source itself>"
+//   #include "hwy/foreach_target.h"
+//   #include "src/render/cpu/simd/begin.h"
+//   namespace render::cpu::HWY_NAMESPACE { region headers, code }
+//   #include "src/render/cpu/simd/end.h"
 //
 // Everything defined between this file and end.h is compiled for the level's ISA, header
 // functions and template instantiations included. A header included in the region would put
@@ -13,17 +20,11 @@
 // Region headers (each folder of src/render/cpu/ but data/, scene/, front/ and frame/) are included
 // inside the level's namespace and include each other there. They must not include any other header,
 // which would land inside that namespace: a `Needs:` line in their opening comment names those they
-// use, and the per-ISA source includes them above this file. tools/check_layers.py checks both.
+// use, and the per-ISA source includes them above foreach_target.h. Their guards test
+// HWY_TARGET_TOGGLE, which changes with every level, because #pragma once would leave the second
+// level without them. tools/check_layers.py checks all of it.
 //
-// No include guard: a per-ISA source includes it once.
-
-// The guard tests the level macros, not RASTERMINAL_ISA: cppcheck would also analyze a
-// configuration with RASTERMINAL_ISA defined empty, which leaves the level namespace unnamed.
-// cppcheck defines neither and reads the namespace as one named RASTERMINAL_ISA.
-#if !defined(__CPPCHECK__) && !defined(RASTERMINAL_ISA_BASELINE) && !defined(RASTERMINAL_ISA_AVX2) &&                  \
-    !defined(RASTERMINAL_ISA_NEON) && !defined(RASTERMINAL_ISA_NATIVE)
-#error "per-ISA sources are compiled through rasterminal_cpu_isa() in CMakeLists.txt"
-#endif
+// No include guard: a per-ISA source includes it once per level.
 
 // What src/render/cpu/simd/ and src/render/cpu/math/ use, included at baseline.
 // IWYU pragma: begin_exports
@@ -36,6 +37,18 @@
 #include <limits>
 #include <numbers>
 
+// cppcheck cannot read Highway's headers in reasonable time. Without them it sees one level, whose
+// namespace is named HWY_NAMESPACE.
+#ifdef __cppcheck__
+#define HWY_BEFORE_NAMESPACE() static_assert(true)
+#define HWY_AFTER_NAMESPACE() static_assert(true)
+#else
+#include "hwy/highway.h"
+#if HWY_MAJOR != 1 || HWY_MINOR != 4 || HWY_PATCH != 0
+#error "This is not the Highway of vendor/highway: a system copy comes first on the include path"
+#endif
+#endif
+
 #if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
 #elif defined(__aarch64__)
@@ -43,22 +56,16 @@
 #endif
 // IWYU pragma: end_exports
 
-// The implementation simd.h selects. AVX2 here means AVX2 and FMA, which the SIMD code uses; the
-// avx2 level also enables F16C. A native build on an AVX2 machine takes them from the compiler's
-// target; the avx2 level raises them below.
-#if defined(RASTERMINAL_ISA_AVX2) || (defined(__AVX2__) && defined(__FMA__))
+// The implementation simd_vec.h compiles.
+#undef RASTERMINAL_SIMD_AVX2
+#undef RASTERMINAL_SIMD_SSE2
+#undef RASTERMINAL_SIMD_NEON
+#if HWY_TARGET == HWY_AVX2
 #define RASTERMINAL_SIMD_AVX2
-#elif defined(__SSE2__)
+#elif HWY_ARCH_X86
 #define RASTERMINAL_SIMD_SSE2
-#elif defined(__aarch64__)
+#elif HWY_ARCH_ARM_A64
 #define RASTERMINAL_SIMD_NEON
 #endif
 
-#ifdef RASTERMINAL_ISA_AVX2
-#ifdef __clang__
-#pragma clang attribute push(__attribute__((target("avx2,fma,f16c"))), apply_to = function)
-#else
-#pragma GCC push_options
-#pragma GCC target("avx2,fma,f16c")
-#endif
-#endif
+HWY_BEFORE_NAMESPACE();

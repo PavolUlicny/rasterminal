@@ -1071,12 +1071,8 @@ namespace
     probe_texture(const render::cpu::ShadeTexture &texture, const float *srgb, const ProbeCoords &coords)
     {
         std::vector<std::array<std::vector<float>, 3>> results;
-        for (const render::cpu::Kernels *k : render::cpu::compiled_kernels())
+        for (const render::cpu::Kernels *k : render::cpu::available_kernels())
         {
-            if (!render::cpu::level_runs(k->level))
-            {
-                continue;
-            }
             std::array<std::vector<float>, 3> out;
             for (std::vector<float> &o : out)
             {
@@ -1707,12 +1703,8 @@ TEST(cpu_shading, encode_table_matches_shared_encode)
         values.push_back(x);
     }
 
-    for (const Kernels *k : render::cpu::compiled_kernels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
-        if (!render::cpu::level_runs(k->level))
-        {
-            continue;
-        }
         // The lowest float of each code by bisection on the bit pattern, and two floats either side.
         std::vector<float> cases = values;
         for (int code = 1; code <= 255; ++code)
@@ -1751,9 +1743,8 @@ TEST(cpu_shading, encode_table_matches_shared_encode)
                 if (got != want[first + i])
                 {
                     std::fprintf(
-                        stderr, "%s: %a encodes to %d, want %d\n",
-                        std::string(render::cpu::level_name(k->level)).c_str(), static_cast<double>(cases[first + i]),
-                        got, want[first + i]
+                        stderr, "%s: %a encodes to %d, want %d\n", std::string(render::cpu::level_name(*k)).c_str(),
+                        static_cast<double>(cases[first + i]), got, want[first + i]
                     );
                 }
                 ASSERT_EQ(got, want[first + i]);
@@ -1814,12 +1805,8 @@ TEST(cpu_shading, composite_tone_maps_as_the_shared_formula)
         }
     }
 
-    for (const Kernels *k : render::cpu::compiled_kernels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
-        if (!render::cpu::level_runs(k->level))
-        {
-            continue;
-        }
         std::array<std::vector<float>, 3> mapped;
         render::cpu::SharedArrays arrays;
         for (size_t c = 0; c < 3; ++c)

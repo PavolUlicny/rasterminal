@@ -6,8 +6,8 @@ NEON levels.
   check_simd_codegen.py --self-test
 
 MANIFEST is the cpu_isa_objects_<config>.txt that CMake writes (tools/check_isa_objects.py). The
-check disassembles its baseline and neon objects and reads the probe functions in namespace
-codegen of tests/render/cpu/simd_checks_isa.cpp, which apply the operations of
+check disassembles the object of tests/render/cpu/simd_checks_isa.cpp, which holds every level, and
+reads the probe functions in namespace codegen of these two: they apply the operations of
 src/render/cpu/simd/ to memory. Both levels hold a vector in two 128-bit registers, and a compiler
 that finds no 256-bit operation may expand it lane by lane instead of in halves. The check fails
 when a probe holds
@@ -40,8 +40,9 @@ SETCC_ALLOWED = ("reductions",)
 PACK_ALLOWED = ("reductions",)
 PACK = re.compile(r"^packss(dw|wb)$")
 
-# The level whose objects a manifest line names, and the instruction set its probes are read as.
-LEVELS = {"baseline": "x86", "neon": "arm64"}
+# The object with the probes, and the levels to read with the instruction set of each.
+PROBE_OBJECT = "simd_checks_isa"
+LEVELS = {"N_SSE2": "x86", "N_NEON_WITHOUT_AES": "arm64"}
 
 FUNC = re.compile(r"^([0-9a-f]+) <(.+)>:$")
 SECTION = re.compile(r"^Disassembly of section (\S+):$")
@@ -49,7 +50,7 @@ SECTION = re.compile(r"^Disassembly of section (\S+):$")
 TEMPORARY = re.compile(r"^ltmp\d+$")
 SYMBOL = re.compile(r"^([0-9a-f]+)\s.*?\s(\S+)\s+(?:[0-9a-f]+\s+)?(render::cpu::.*)$")
 INSN = re.compile(r"^\s*[0-9a-f]+:\s+(\S+)\s*(.*)$")
-PROBE = re.compile(r"^render::cpu::(?:baseline|neon)::.*\bcodegen::(\w+)\(")
+PROBE = re.compile(r"^render::cpu::(?:N_SSE2|N_NEON_WITHOUT_AES)::.*\bcodegen::(\w+)\(")
 
 X86_FORBIDDEN = [
     (re.compile(r"^u?comiss$|^cmp\w*ss$"), "scalar float compare"),
@@ -221,32 +222,28 @@ def check_functions(functions, isa):
 
 
 def check_manifest(objdump, manifest):
-    functions = {}
-    isa = None
-    for line in Path(manifest).read_text().splitlines():
-        if not line.strip():
-            continue
-        level, _, obj = line.split(None, 2)
-        if level not in LEVELS:
-            continue
-        isa = LEVELS[level]
-        def run(*flags):
-            return subprocess.run([objdump, *flags, "-C", obj], capture_output=True, text=True, check=True).stdout
+    objects = [line.strip() for line in Path(manifest).read_text().splitlines() if PROBE_OBJECT in Path(line).name]
+    if len(objects) != 1:
+        return [f"the manifest names {len(objects)} objects of {PROBE_OBJECT}.cpp"]
 
-        functions.update(parse(run("-d", "--no-show-raw-insn"), isa, symbols(run("-t"))))
+    def run(*flags):
+        return subprocess.run([objdump, *flags, "-C", objects[0]], capture_output=True, text=True, check=True).stdout
+
+    table = run("-t")
+    isa = next((isa for level, isa in LEVELS.items() if f"render::cpu::{level}::" in table), None)
     if isa is None:
-        return ["the manifest names no baseline or neon objects"]
-    return check_functions(functions, isa)
+        return [f"{objects[0]} has none of the levels {', '.join(LEVELS)}"]
+    return check_functions(parse(run("-d", "--no-show-raw-insn"), isa, symbols(table)), isa)
 
 
 # Excerpts of real probe disassembly, cut to the lines that decide the verdict.
 GNU_VECTOR = """
-0000000000000000 <render::cpu::baseline::(anonymous namespace)::codegen::compares_f32(unsigned int const*, unsigned int const*, unsigned int*)>:
+0000000000000000 <render::cpu::N_SSE2::(anonymous namespace)::codegen::compares_f32(unsigned int const*, unsigned int const*, unsigned int*)>:
    0:	endbr64
    4:	movups (%rsi),%xmm0
    7:	cmpeqps (%rdi),%xmm0
    b:	movmskps %xmm0,%eax
-   e:	movss  0x0(%rip),%xmm6        # 16 <render::cpu::baseline::(anonymous namespace)::codegen::compares_f32(unsigned int const*, unsigned int const*, unsigned int*)+0x16>
+   e:	movss  0x0(%rip),%xmm6        # 16 <render::cpu::N_SSE2::(anonymous namespace)::codegen::compares_f32(unsigned int const*, unsigned int const*, unsigned int*)+0x16>
   16:	pslld  $0x1f,%xmm1
   1b:	psrad  $0x1f,%xmm2
   20:	pslld  $0x1f,%xmm4
@@ -255,7 +252,7 @@ GNU_VECTOR = """
   20:	movd   %eax,%xmm3
   24:	ret
 
-0000000000000000 <render::cpu::baseline::(anonymous namespace)::codegen::reductions(unsigned int const*, unsigned int const*, unsigned int*)>:
+0000000000000000 <render::cpu::N_SSE2::(anonymous namespace)::codegen::reductions(unsigned int const*, unsigned int const*, unsigned int*)>:
    0:	movmskps %xmm0,%eax
    3:	setne  %r9b
    7:	packssdw %xmm3,%xmm2
@@ -264,7 +261,7 @@ GNU_VECTOR = """
   13:	ret
 """
 GNU_LANES = """
-0000000000000000 <render::cpu::baseline::(anonymous namespace)::codegen::compares_f32(unsigned int const*, unsigned int const*, unsigned int*)>:
+0000000000000000 <render::cpu::N_SSE2::(anonymous namespace)::codegen::compares_f32(unsigned int const*, unsigned int const*, unsigned int*)>:
    0:	ucomiss %xmm1,%xmm0
    3:	setnp  %al
    6:	cmovne %edx,%eax
@@ -274,7 +271,7 @@ GNU_LANES = """
   14:	ret
 """
 LLVM_NARROWED = """
-0000000000000000 <render::cpu::baseline::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)>:
+0000000000000000 <render::cpu::N_SSE2::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)>:
        0:      	packssdw	%xmm1, %xmm0
        4:      	punpcklwd	%xmm0, %xmm2
        8:      	pslld	$0x1f, %xmm2
@@ -285,19 +282,19 @@ LLVM_NARROWED = """
       1c:      	retq
 """
 LLVM_VECTOR = """
-0000000000000000 <render::cpu::baseline::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)>:
+0000000000000000 <render::cpu::N_SSE2::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)>:
        0:      	movups	(%rdi), %xmm0
        3:      	cmpltps	%xmm4, %xmm2
        7:      	pcmpgtd	%xmm1, %xmm0
        b:      	shll	$0x4, %ecx
-       e:      	movaps	(%rip), %xmm4           # 0x15 <render::cpu::baseline::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)+0x15>
+       e:      	movaps	(%rip), %xmm4           # 0x15 <render::cpu::N_SSE2::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)+0x15>
       15:      	retq
 """
 
 # arm64 excerpts in GNU objdump's layout. The vector one is real Clang output; the fmov after
 # sminv moves a reduction's result and passes, the one after the ldp reloads the register first.
 ARM64_VECTOR = """
-0000000000000000 <render::cpu::neon::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)>:
+0000000000000000 <render::cpu::N_NEON_WITHOUT_AES::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)>:
    0:	ldp	q0, q3, [x0]
    4:	movi	v4.4s, #0x8
    8:	fcmgt	v16.4s, v1.4s, v0.4s
@@ -305,13 +302,13 @@ ARM64_VECTOR = """
   10:	smin	v6.4s, v4.4s, v5.4s
   14:	sminv	s6, v6.4s
   18:	fmov	w8, s6
-  1c:	tbz	w8, #31, 30 <render::cpu::neon::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)+0x30>
+  1c:	tbz	w8, #31, 30 <render::cpu::N_NEON_WITHOUT_AES::(anonymous namespace)::codegen::masks(unsigned int const*, unsigned int const*, unsigned int*)+0x30>
   20:	bit	v0.16b, v1.16b, v4.16b
   24:	stp	q0, q1, [x2, #32]
   28:	fmov	v5.4s, #1.000000000000000000e+00
   2c:	ret
 
-0000000000000030 <render::cpu::neon::(anonymous namespace)::codegen::reductions(unsigned int const*, unsigned int const*, unsigned int*)>:
+0000000000000030 <render::cpu::N_NEON_WITHOUT_AES::(anonymous namespace)::codegen::reductions(unsigned int const*, unsigned int const*, unsigned int*)>:
   30:	ushl	v0.4s, v0.4s, v3.4s
   34:	addv	s0, v0.4s
   38:	str	s0, [x2]
@@ -324,7 +321,7 @@ ARM64_VECTOR = """
 # hides behind the section's temporary label.
 APPLE_SYMBOLS = """
 0000000000000000 l     F __TEXT,__text ltmp0
-0000000000000000 l     F __TEXT,__text render::cpu::neon::(anonymous namespace)::codegen::reductions(unsigned int const*, unsigned int const*, unsigned int*)
+0000000000000000 l     F __TEXT,__text render::cpu::N_NEON_WITHOUT_AES::(anonymous namespace)::codegen::reductions(unsigned int const*, unsigned int const*, unsigned int*)
 """
 APPLE_VECTOR = """
 Disassembly of section __TEXT,__text:
@@ -345,7 +342,7 @@ Disassembly of section __TEXT,__text:
        4:      	ret
 """
 ARM64_LANES = """
-0000000000000000 <render::cpu::neon::(anonymous namespace)::codegen::compares_f32(unsigned int const*, unsigned int const*, unsigned int*)>:
+0000000000000000 <render::cpu::N_NEON_WITHOUT_AES::(anonymous namespace)::codegen::compares_f32(unsigned int const*, unsigned int const*, unsigned int*)>:
    0:	fcmp	s0, s1
    4:	cset	w8, mi
    8:	csel	w9, w8, w10, ne

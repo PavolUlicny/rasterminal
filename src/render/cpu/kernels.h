@@ -11,7 +11,6 @@
 #include "src/render/cpu/data/output.h"
 #include "src/render/cpu/data/scene.h"
 #include "src/render/cpu/data/tile.h"
-#include "src/render/cpu/levels.h"
 
 #include <array>
 #include <cstddef>
@@ -125,7 +124,8 @@ namespace render::cpu
 
     struct Kernels
     {
-        Level level = Level::Baseline;
+        int64_t target = 0; // Highway's bit for the level
+        bool plain = false; // the level computes with simd/plain.h
         // Evaluate a shared function on every element: one at a time through the scalar
         // compilation of the shared math, or LANES at a time through the wide one.
         void (*shared_scalar)(SharedFn fn, const SharedArrays &arrays) noexcept = nullptr;
@@ -260,21 +260,10 @@ namespace render::cpu
         void (*shadow_probe)(const ShadeFrame &frame, uint32_t map, const SharedArrays &arrays) noexcept = nullptr;
     };
 
-    // One table per level, defined by that level's kernels_isa.cpp; only the compiled levels exist.
-    namespace baseline
-    {
-        extern const Kernels kernels;
-    }
-    namespace avx2
-    {
-        extern const Kernels kernels;
-    }
-    namespace neon
-    {
-        extern const Kernels kernels;
-    }
-    namespace native
-    {
-        extern const Kernels kernels;
-    }
+    // The table of the level Highway picks, which is the best one this CPU runs unless levels.cpp has
+    // told Highway otherwise.
+    [[nodiscard]] const Kernels *dispatched_kernels();
+
+    // Highway's bits of the levels in this build.
+    [[nodiscard]] int64_t compiled_targets() noexcept;
 } // namespace render::cpu

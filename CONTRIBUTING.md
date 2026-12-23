@@ -113,7 +113,7 @@ take in the same way.
 
 | Variable | Effect |
 | --- | --- |
-| `RASTERMINAL_CPU_ISA=baseline` | The CPU backend runs its baseline kernels instead of the best level the CPU supports. |
+| `RASTERMINAL_CPU_ISA=LEVEL` | The CPU backend runs this level instead of the best one the CPU supports: a name `--bench` prints, such as `SSE4`, or `baseline` for the lowest with vectors. `plain` is the level without, in builds that have it. |
 | `RASTERMINAL_GPU_DEVICE=N` | The device the GPU tests use, as `--gpu` takes it. Default `0`. |
 | `RASTERMINAL_REQUIRE_GPU=1` | GPU tests fail instead of skipping when no device is found. |
 | `RASTERMINAL_GPU_LOSE_AFTER=N` | Each GPU backend renders N frames, then acts as if the device was lost: its next render, and every render, upload and pixel query after it, reports the loss. The device itself is not harmed. |
@@ -155,7 +155,7 @@ both. The rest of the GPU backend reaches either API through `src/render/gpu/lay
 device selection, which lists and creates devices through each API's `create.h`.
 
 The CPU backend is two programs. Host code in `scene/`, `front/` and `frame/` compiles once: it
-converts the scene, bins triangles and runs the passes. Region code compiles once per ISA level. It
+converts the scene, bins triangles and runs the passes. Region code compiles once per CPU level. It
 is one folder per pass (`setup/`, `raster/`, `shade/`, `ao/`, `transparency/`, `post/`) over the
 shared `simd/`, `math/`, `texture/` and `geometry/`. The two meet only at the plain structs in
 `data/` and the kernel table in `kernels.h`. No pass includes another. `CPU_FOLDERS` in
@@ -258,7 +258,10 @@ A constant both backends use lives in one header, never in two places.
    `src/render/gpu/metal/` calls Metal; the passes record through `src/render/gpu/layer.h`, so
    they run on both.
 4. Implement the CPU half in `src/render/cpu/`. Hot loops go in the `*_isa.cpp` files, which
-   build once per ISA level (baseline, AVX2, NEON). In optimized builds the test suite runs
+   compile once per CPU level (SSE2, SSE4 and AVX2 on x86, NEON on arm64). Every level must draw
+   the same bytes. Test that with `-DRASTERMINAL_CPU_ALL_LEVELS=ON` and `-DRASTERMINAL_PORTABLE=ON`,
+   which add a level of plain arrays that stops the program when a conversion or a gather gets a
+   value whose result differs between CPUs. In optimized builds the test suite runs
    `tools/check_isa_objects.py`, which fails when raised code leaks out of its level, and
    `tools/check_simd_codegen.py`; CI also runs `tools/check_vectorized.py`, which fails when
    a hot function stops vectorizing.

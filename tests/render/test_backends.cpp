@@ -1073,7 +1073,7 @@ TEST(backends, limits_and_info)
     const render::Info cpu_info = cpu->info();
     ASSERT_TRUE(cpu_info.kind == render::BackendKind::Cpu);
     const render::cpu::Kernels *kernels = *render::cpu::select_kernels(render::CpuIsa::Best);
-    ASSERT_TRUE(cpu_info.device == render::cpu::level_name(kernels->level));
+    ASSERT_TRUE(cpu_info.device == render::cpu::level_name(*kernels));
     ASSERT_EQ(cpu_info.threads, 3u);
     (void)cpu->render(frame_of(8, 8, look_of(frame::Background::Color)));
     ASSERT_FALSE(cpu->id_at(1, 1).has_value());

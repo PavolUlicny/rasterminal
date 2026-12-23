@@ -1,4 +1,9 @@
-#pragma once
+#if defined(RT_SHADE_LAYERS_H) == defined(HWY_TARGET_TOGGLE)
+#ifdef RT_SHADE_LAYERS_H
+#undef RT_SHADE_LAYERS_H
+#else
+#define RT_SHADE_LAYERS_H
+#endif
 
 // The CPU side of the shading layers: each prep::Layer's hooks, and the table that runs them in
 // prep::LAYERS order. shade_isa.cpp includes it inside its level's anonymous namespace, after the
@@ -187,3 +192,5 @@ constexpr uint32_t VOLUME_LAYER = 1u << static_cast<uint32_t>(prep::Layer::Volum
 constexpr uint32_t TRANSMISSION_LAYERS = TRANSMISSION_LAYER | VOLUME_LAYER;
 // The layers an opaque or masked material can have.
 constexpr uint32_t OPAQUE_LAYERS = ALL_LAYERS & ~TRANSMISSION_LAYERS;
+
+#endif

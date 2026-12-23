@@ -139,16 +139,6 @@ namespace
         return std::ranges::any_of(stats.passes, [&name](const render::PassTime &p) { return p.pass == name; });
     }
 
-    int worst_difference(const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
-    {
-        int worst = 0;
-        for (size_t i = 0; i < a.size(); ++i)
-        {
-            worst = std::max(worst, std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])));
-        }
-        return worst;
-    }
-
     std::optional<size_t> heap_bytes()
     {
 #ifdef RASTERMINAL_TEST_SANITIZED_HEAP
@@ -782,12 +772,8 @@ TEST(cpu_aa, encode_tables_match_shared_encode)
     const auto first = std::bit_cast<uint32_t>(render::cpu::WORD_RG_TABLE.floor);
     const auto last = std::bit_cast<uint32_t>(1.0f);
 
-    for (const Kernels *k : render::cpu::compiled_kernels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
-        if (!render::cpu::level_runs(k->level))
-        {
-            continue;
-        }
         const WordTables tables(*k);
         std::vector<int32_t> table(render::cpu::ENCODE_BUCKETS);
         k->fill_encode_table(table.data());
@@ -860,7 +846,7 @@ TEST(cpu_aa, encode_tables_match_shared_encode)
                 const uint32_t want = rg | (rg << 11U) | (b << 22U);
                 const auto code = static_cast<uint8_t>(std::floor((encoded[i] * 255.0f) + 0.5f));
                 const auto input = [&] {
-                    return std::string(render::cpu::level_name(k->level)) + ": " +
+                    return std::string(render::cpu::level_name(*k)) + ": " +
                            std::to_string(std::bit_cast<uint32_t>(planes[i]));
                 };
                 for (const int32_t word : { composited[i], averaged[i] })
@@ -1147,12 +1133,8 @@ TEST(cpu_aa, fxaa_unfiltered_codes)
     o.pixels = image.data();
     o.stride = size_t{ width } * 4;
     o.encoded = plane.data();
-    for (const render::cpu::Kernels *k : render::cpu::compiled_kernels())
+    for (const render::cpu::Kernels *k : render::cpu::available_kernels())
     {
-        if (!render::cpu::level_runs(k->level))
-        {
-            continue;
-        }
         // Pass p gives the texel at column j and row y the value (j + y + 64 p) % 256, offset per
         // channel, so every column meets all 256 in each channel over the passes.
         for (int32_t pass = -1; pass < 4; ++pass)
@@ -1203,8 +1185,8 @@ TEST(cpu_aa, fxaa_unfiltered_codes)
                     if (image[(i * 4) + c] != static_cast<uint8_t>(want[(c * count) + i]))
                     {
                         ASSERT_FAIL(
-                            std::string(render::cpu::level_name(k->level)) + ": pixel " + std::to_string(i) +
-                            " channel " + std::to_string(c) + " pass " + std::to_string(pass) + " gives " +
+                            std::string(render::cpu::level_name(*k)) + ": pixel " + std::to_string(i) + " channel " +
+                            std::to_string(c) + " pass " + std::to_string(pass) + " gives " +
                             std::to_string(image[(i * 4) + c]) + ", not " + std::to_string(want[(c * count) + i])
                         );
                     }
@@ -1408,8 +1390,7 @@ TEST(cpu_aa, plane_freed)
     }
 }
 
-// The busy scene at factor 3 with FXAA at 1, 3 and 16 threads, and at the baseline level within
-// the last bits of the shared math.
+// The busy scene at factor 3 with FXAA at 1, 3 and 16 threads, and at the baseline level.
 TEST(cpu_aa, threads_and_levels)
 {
     const prep::PreparedScene scene = busy_scene();
@@ -1432,5 +1413,5 @@ TEST(cpu_aa, threads_and_levels)
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
     upload(*baseline, scene);
-    ASSERT_TRUE(worst_difference(bytes_of(baseline->render(f)), reference) <= 1);
+    ASSERT_TRUE(bytes_of(baseline->render(f)) == reference);
 }

@@ -46,3 +46,6 @@ CheckOptions:
   # The Vulkan headers reach the layer through volk (src/render/gpu/vulkan/vk.h), which must be
   # included instead of them.
   misc-include-cleaner.IgnoreHeaders: 'vulkan/.*;sys/poll\.h'
+  # Highway includes each per-ISA source again by the name in HWY_TARGET_INCLUDE. The SIMD_ macros
+  # define src/render/cpu/simd's operations for each type and level.
+  cppcoreguidelines-macro-usage.AllowedRegexp: '^(HWY_TARGET_INCLUDE|SIMD_[A-Z_]+)$'

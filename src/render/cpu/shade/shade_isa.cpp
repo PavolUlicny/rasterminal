@@ -34,9 +34,12 @@
 #include <type_traits>
 #include <utility> // IWYU pragma: keep
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "src/render/cpu/shade/shade_isa.cpp"
+#include "hwy/foreach_target.h"
 #include "src/render/cpu/simd/begin.h"
 
-namespace render::cpu::RASTERMINAL_ISA
+namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/simd/simd.h"
 #include "src/render/cpu/math/shared_math.h"
@@ -3515,6 +3518,6 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
     }
-} // namespace render::cpu::RASTERMINAL_ISA
+} // namespace render::cpu::HWY_NAMESPACE
 
 #include "src/render/cpu/simd/end.h"

@@ -1,4 +1,9 @@
-#pragma once
+#if defined(RT_TRANSPARENCY_BACKDROP_H) == defined(HWY_TARGET_TOGGLE)
+#ifdef RT_TRANSPARENCY_BACKDROP_H
+#undef RT_TRANSPARENCY_BACKDROP_H
+#else
+#define RT_TRANSPARENCY_BACKDROP_H
+#endif
 
 // The refraction backdrop's buffer accesses on the CPU around the shared formulas of
 // src/render/shaders/shared/backdrop.slang; src/render/shaders/backdrop.slang holds the GPU's,
@@ -123,3 +128,5 @@ backdrop_sample(const uint32_t *texels, const BackdropLevel *levels, uint32_t to
     const BackdropTexel b = backdrop_bilinear_at(texels, levels[upper], upper, x, y);
     return { scalar::lerp(a.radiance, b.radiance, mix.y), scalar::lerp(a.transmittance, b.transmittance, mix.y) };
 }
+
+#endif

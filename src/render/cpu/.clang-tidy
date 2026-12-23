@@ -1,0 +1,6 @@
+# A SIMD vector or mask is unset until it is assigned (src/render/cpu/simd/simd.h), and so are the structs and
+# arrays that hold them. Builds with every CPU level fill such vectors with garbage, which tests then compare.
+InheritParentConfig: true
+Checks: >-
+  -cppcoreguidelines-pro-type-member-init,
+  -hicpp-member-init

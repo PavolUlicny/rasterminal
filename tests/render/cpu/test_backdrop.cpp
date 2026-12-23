@@ -2,6 +2,7 @@
 
 #include "src/prep/material.h"
 #include "src/render/backdrop.h"
+#include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
 #include "tests/render/cpu/backdrop_checks.h"
 
@@ -16,41 +17,10 @@
 namespace
 {
     using render::BackdropLevel;
-    using render::cpu::Level;
+    using render::cpu::Kernels;
+    using render::cpu::checks::backdrop_ops_at;
     using render::cpu::checks::BackdropOps;
     using Texel = std::array<float, 6>; // radiance, then transmittance
-
-    struct LevelOps
-    {
-        Level level;
-        const BackdropOps *ops;
-    };
-
-    std::vector<LevelOps> runnable_levels()
-    {
-        std::vector<LevelOps> all;
-#ifdef RASTERMINAL_CPU_LEVEL_BASELINE
-        all.push_back({ Level::Baseline, &render::cpu::baseline::backdrop_ops });
-#endif
-#ifdef RASTERMINAL_CPU_LEVEL_AVX2
-        all.push_back({ Level::Avx2, &render::cpu::avx2::backdrop_ops });
-#endif
-#ifdef RASTERMINAL_CPU_LEVEL_NEON
-        all.push_back({ Level::Neon, &render::cpu::neon::backdrop_ops });
-#endif
-#ifdef RASTERMINAL_CPU_LEVEL_NATIVE
-        all.push_back({ Level::Native, &render::cpu::native::backdrop_ops });
-#endif
-        std::vector<LevelOps> runnable;
-        for (const LevelOps &l : all)
-        {
-            if (render::cpu::level_runs(l.level))
-            {
-                runnable.push_back(l);
-            }
-        }
-        return runnable;
-    }
 
     // A full chain over a width x height level 0 in a buffer of its own size.
     struct Chain
@@ -106,7 +76,7 @@ namespace
         }
     };
 
-    std::string where(Level level, const std::string &what)
+    std::string where(const Kernels &level, const std::string &what)
     {
         return std::string(render::cpu::level_name(level)) + ": " + what;
     }
@@ -223,23 +193,24 @@ TEST(backdrop, tent_reaches_the_last_row_and_column_of_odd_levels)
 {
     // A bright texel in the far corner of a 5 x 3 level: the 2 x 1 level above takes 1/64 of it
     // into its last texel through the outer taps, and the 1 x 1 top half of that.
-    for (const LevelOps &l : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const BackdropOps &ops = backdrop_ops_at(*level);
         Chain c(5, 3);
-        c.put(*l.ops, 0, 4, 2, { 64.0f, 64.0f, 64.0f, 1.0f, 1.0f, 1.0f });
-        c.build_mips(*l.ops);
+        c.put(ops, 0, 4, 2, { 64.0f, 64.0f, 64.0f, 1.0f, 1.0f, 1.0f });
+        c.build_mips(ops);
         const float code = std::floor((1023.0f / 64.0f) + 0.5f) / 1023.0f;
-        const Texel first = c.at(*l.ops, 1, 0, 0);
-        const Texel last = c.at(*l.ops, 1, 1, 0);
-        const Texel top = c.at(*l.ops, 2, 0, 0);
+        const Texel first = c.at(ops, 1, 0, 0);
+        const Texel last = c.at(ops, 1, 1, 0);
+        const Texel top = c.at(ops, 2, 0, 0);
         ASSERT_TRUE(near(first, { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, 0.0f));
         if (!near(last, { 1.0f, 1.0f, 1.0f, code, code, code }, 1e-6f))
         {
-            ASSERT_FAIL(where(l.level, "level 1's last texel"));
+            ASSERT_FAIL(where(*level, "level 1's last texel"));
         }
         if (!near(top, { 0.5f, 0.5f, 0.5f, 0.5f * code, 0.5f * code, 0.5f * code }, 0.5f / 1023.0f))
         {
-            ASSERT_FAIL(where(l.level, "the top texel"));
+            ASSERT_FAIL(where(*level, "the top texel"));
         }
     }
 }
@@ -251,8 +222,9 @@ TEST(backdrop, tent_matches_a_double_reference_on_odd_and_one_texel_levels)
     const std::array<std::array<uint32_t, 2>, 6> sizes = {
         { { 5, 3 }, { 7, 5 }, { 1, 5 }, { 3, 1 }, { 9, 9 }, { 2, 7 } }
     };
-    for (const LevelOps &l : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const BackdropOps &ops = backdrop_ops_at(*level);
         for (const std::array<uint32_t, 2> &size : sizes)
         {
             Chain c(size[0], size[1]);
@@ -260,10 +232,10 @@ TEST(backdrop, tent_matches_a_double_reference_on_odd_and_one_texel_levels)
             {
                 for (uint32_t x = 0; x < size[0]; ++x)
                 {
-                    c.put(*l.ops, 0, x, y, pattern(x, y));
+                    c.put(ops, 0, x, y, pattern(x, y));
                 }
             }
-            c.build_mips(*l.ops);
+            c.build_mips(ops);
             for (uint32_t k = 1; k <= c.top(); ++k)
             {
                 const BackdropLevel &source = c.layout.levels[k - 1];
@@ -280,14 +252,14 @@ TEST(backdrop, tent_matches_a_double_reference_on_odd_and_one_texel_levels)
                             {
                                 const uint32_t sx = std::min(std::max((2 * x) + i, 1U) - 1, source.width - 1);
                                 const uint32_t sy = std::min(std::max((2 * y) + j, 1U) - 1, source.height - 1);
-                                const Texel t = c.at(*l.ops, k - 1, sx, sy);
+                                const Texel t = c.at(ops, k - 1, sx, sy);
                                 for (size_t ch = 0; ch < 6; ++ch)
                                 {
                                     want[ch] += weights[i] * weights[j] * static_cast<double>(t[ch]) / 64.0;
                                 }
                             }
                         }
-                        const Texel got = c.at(*l.ops, k, x, y);
+                        const Texel got = c.at(ops, k, x, y);
                         const double largest = std::max({ want[0], want[1], want[2] });
                         for (size_t ch = 0; ch < 6; ++ch)
                         {
@@ -296,10 +268,10 @@ TEST(backdrop, tent_matches_a_double_reference_on_odd_and_one_texel_levels)
                             if (!(std::abs(static_cast<double>(got[ch]) - want[ch]) <= bound))
                             {
                                 ASSERT_FAIL(where(
-                                    l.level, std::to_string(size[0]) + " x " + std::to_string(size[1]) + " level " +
-                                                 std::to_string(k) + " texel " + std::to_string(x) + ", " +
-                                                 std::to_string(y) + " channel " + std::to_string(ch) + ": got " +
-                                                 std::to_string(got[ch]) + ", want " + std::to_string(want[ch])
+                                    *level, std::to_string(size[0]) + " x " + std::to_string(size[1]) + " level " +
+                                                std::to_string(k) + " texel " + std::to_string(x) + ", " +
+                                                std::to_string(y) + " channel " + std::to_string(ch) + ": got " +
+                                                std::to_string(got[ch]) + ", want " + std::to_string(want[ch])
                                 ));
                             }
                         }
@@ -312,28 +284,29 @@ TEST(backdrop, tent_matches_a_double_reference_on_odd_and_one_texel_levels)
 
 TEST(backdrop, sample_at_level_boundaries)
 {
-    for (const LevelOps &l : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const BackdropOps &ops = backdrop_ops_at(*level);
         Chain c(7, 5);
         for (uint32_t y = 0; y < 5; ++y)
         {
             for (uint32_t x = 0; x < 7; ++x)
             {
-                c.put(*l.ops, 0, x, y, pattern(x, y));
+                c.put(ops, 0, x, y, pattern(x, y));
             }
         }
-        c.build_mips(*l.ops);
+        c.build_mips(ops);
         ASSERT_EQ(c.top(), 2U);
-        const Texel level0 = c.sample(*l.ops, 2.25f, 1.5f, 0.0f);
-        const Texel level1 = c.sample(*l.ops, 2.25f, 1.5f, 1.0f);
-        const Texel level2 = c.sample(*l.ops, 2.25f, 1.5f, 2.0f);
+        const Texel level0 = c.sample(ops, 2.25f, 1.5f, 0.0f);
+        const Texel level1 = c.sample(ops, 2.25f, 1.5f, 1.0f);
+        const Texel level2 = c.sample(ops, 2.25f, 1.5f, 2.0f);
         // A whole lod reads its level alone. (2.25, 1.5) is (0.875, 0.5) on level 1's texel grid,
         // and anywhere on the 1 x 1 level 2.
         Texel bilinear{};
-        const Texel c00 = c.at(*l.ops, 1, 0, 0);
-        const Texel c10 = c.at(*l.ops, 1, 1, 0);
-        const Texel c01 = c.at(*l.ops, 1, 0, 1);
-        const Texel c11 = c.at(*l.ops, 1, 1, 1);
+        const Texel c00 = c.at(ops, 1, 0, 0);
+        const Texel c10 = c.at(ops, 1, 1, 0);
+        const Texel c01 = c.at(ops, 1, 0, 1);
+        const Texel c11 = c.at(ops, 1, 1, 1);
         for (size_t ch = 0; ch < bilinear.size(); ++ch)
         {
             const float top = c00[ch] + ((c10[ch] - c00[ch]) * 0.875f);
@@ -341,12 +314,12 @@ TEST(backdrop, sample_at_level_boundaries)
             bilinear[ch] = top + ((bottom - top) * 0.5f);
         }
         ASSERT_TRUE(near(level1, bilinear, 1e-6f));
-        ASSERT_TRUE(near(level2, c.at(*l.ops, 2, 0, 0), 0.0f));
+        ASSERT_TRUE(near(level2, c.at(ops, 2, 0, 0), 0.0f));
         // The lod clamps to [0, top].
-        ASSERT_TRUE(near(c.sample(*l.ops, 2.25f, 1.5f, -1.0f), level0, 0.0f));
-        ASSERT_TRUE(near(c.sample(*l.ops, 2.25f, 1.5f, 5.0f), level2, 0.0f));
+        ASSERT_TRUE(near(c.sample(ops, 2.25f, 1.5f, -1.0f), level0, 0.0f));
+        ASSERT_TRUE(near(c.sample(ops, 2.25f, 1.5f, 5.0f), level2, 0.0f));
         // Between levels, a linear mix.
-        const Texel quarter = c.sample(*l.ops, 2.25f, 1.5f, 1.25f);
+        const Texel quarter = c.sample(ops, 2.25f, 1.5f, 1.25f);
         Texel mix{};
         for (size_t ch = 0; ch < mix.size(); ++ch)
         {
@@ -354,11 +327,11 @@ TEST(backdrop, sample_at_level_boundaries)
         }
         ASSERT_TRUE(near(quarter, mix, 1e-6f));
         // With only level 0 built, no lod reads past it.
-        ASSERT_TRUE(near(c.sample(*l.ops, 2.25f, 1.5f, 3.0f, 0), level0, 0.0f));
-        ASSERT_TRUE(near(c.sample(*l.ops, 2.25f, 1.5f, 0.5f, 0), level0, 0.0f));
+        ASSERT_TRUE(near(c.sample(ops, 2.25f, 1.5f, 3.0f, 0), level0, 0.0f));
+        ASSERT_TRUE(near(c.sample(ops, 2.25f, 1.5f, 0.5f, 0), level0, 0.0f));
         // Positions past the image clamp to its edge texels.
-        ASSERT_TRUE(near(c.sample(*l.ops, -5.0f, -5.0f, 0.0f), c.at(*l.ops, 0, 0, 0), 0.0f));
-        ASSERT_TRUE(near(c.sample(*l.ops, 100.0f, 100.0f, 1.0f), c.at(*l.ops, 1, 2, 1), 0.0f));
+        ASSERT_TRUE(near(c.sample(ops, -5.0f, -5.0f, 0.0f), c.at(ops, 0, 0, 0), 0.0f));
+        ASSERT_TRUE(near(c.sample(ops, 100.0f, 100.0f, 1.0f), c.at(ops, 1, 2, 1), 0.0f));
     }
 }
 
@@ -367,11 +340,12 @@ TEST(backdrop, sample_reaches_a_bright_texel_at_the_far_edge_of_an_odd_level)
     // Level 1 of a 7 x 5 chain is 3 x 2 and lines up with level 0's first 6 x 4 pixels only.
     // Positions past its last texel centers clamp to them, so a bright last texel reaches level
     // 0's far row and column at full value.
-    for (const LevelOps &l : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const BackdropOps &ops = backdrop_ops_at(*level);
         Chain c(7, 5);
-        c.put(*l.ops, 1, 2, 1, { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f });
-        const auto radiance = [&](float x, float y) { return c.sample(*l.ops, x, y, 1.0f)[0]; };
+        c.put(ops, 1, 2, 1, { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f });
+        const auto radiance = [&](float x, float y) { return c.sample(ops, x, y, 1.0f)[0]; };
         ASSERT_EQ(radiance(6.0f, 4.0f), 1.0f);
         ASSERT_EQ(radiance(5.0f, 3.0f), 1.0f);
         ASSERT_EQ(radiance(4.0f, 4.0f), 0.75f);

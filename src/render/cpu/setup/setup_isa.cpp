@@ -21,9 +21,12 @@
 #include <numeric>
 #include <utility>
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "src/render/cpu/setup/setup_isa.cpp"
+#include "hwy/foreach_target.h"
 #include "src/render/cpu/simd/begin.h"
 
-namespace render::cpu::RASTERMINAL_ISA
+namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/setup/setup_isa.h"
 #include "src/render/cpu/simd/simd.h"
@@ -962,7 +965,10 @@ namespace render::cpu::RASTERMINAL_ISA
                 const f32v tall = simd::min(to_y, f32v(rows - 1.0f)) - first_y;
                 // Without `hits` the clamped span can be negative, and first_x or first_y off the grid.
                 const m32v square = hits & (wide <= 1.0f) & (tall <= 1.0f);
-                const i32v code = ((simd::trunc_to_i32(first_y) * i32v(frame.tiles_x)) + simd::trunc_to_i32(first_x)) |
+                // The other lanes may hold a tile outside the grid, an infinity or a NaN.
+                const i32v tile_x = simd::trunc_to_i32(simd::select(square, first_x, f32v(0.0f)));
+                const i32v tile_y = simd::trunc_to_i32(simd::select(square, first_y, f32v(0.0f)));
+                const i32v code = ((tile_y * i32v(frame.tiles_x)) + tile_x) |
                                   simd::select(wide == 1.0f, i32v(REACH_WIDE), i32v(0)) |
                                   simd::select(tall == 1.0f, i32v(REACH_TALL), i32v(0));
                 alignas(LANE_ALIGN) std::array<uint32_t, LANES> reached{};
@@ -1011,6 +1017,6 @@ namespace render::cpu::RASTERMINAL_ISA
             break;
         }
     }
-} // namespace render::cpu::RASTERMINAL_ISA
+} // namespace render::cpu::HWY_NAMESPACE
 
 #include "src/render/cpu/simd/end.h"

@@ -756,9 +756,18 @@ Locate the configuration file; see
 .BR CONFIGURATION .
 .TP
 .B RASTERMINAL_CPU_ISA
+Names the instructions the CPU backend uses instead of the best ones the
+processor has:
+.BR SSE2 ,
+.B SSE4
+or
+.B AVX2
+on x86, for example, or
 .B baseline
-makes the CPU backend use its baseline kernels instead of the widest vector
-instructions the processor supports. Any other non-empty value is an error.
+for the lowest level of any processor.
+.B \-\-bench
+names the level in use. A name that this build or this processor lacks is an
+error that lists the others.
 .SH EXAMPLES
 .TP
 View a model:

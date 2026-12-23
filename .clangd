@@ -32,13 +32,12 @@ CompileFlags:
   Add:
     - -DRASTERMINAL_GPU
 ---
-# Per-ISA sources compile once per CPU level; the editor reads them at the baseline level.
+# Per-ISA sources compile once per CPU level; the editor reads them at the lowest one.
 If:
   PathMatch: src/render/cpu/(.*_isa\.cpp|simd/(begin|end)\.h)|tests/render/cpu/.*_isa\.cpp
 CompileFlags:
   Add:
-    - -DRASTERMINAL_ISA=baseline
-    - -DRASTERMINAL_ISA_BASELINE
+    - -DHWY_COMPILE_ONLY_STATIC
 ---
 # These headers compile only inside the level namespace a per-ISA source opens, which clangd cannot
 # rebuild when it opens one alone. The per-ISA sources that include them are checked instead.

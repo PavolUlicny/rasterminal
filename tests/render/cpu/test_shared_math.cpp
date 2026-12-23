@@ -38,19 +38,6 @@ namespace
         std::array<std::vector<float>, 3> channels;
     };
 
-    std::vector<const Kernels *> runnable_levels()
-    {
-        std::vector<const Kernels *> levels;
-        for (const Kernels *k : render::cpu::compiled_kernels())
-        {
-            if (render::cpu::level_runs(k->level))
-            {
-                levels.push_back(k);
-            }
-        }
-        return levels;
-    }
-
     // Evaluates fn on every input through one of the table's entry points.
     Outputs evaluate(void (*entry)(SharedFn, const SharedArrays &) noexcept, SharedFn fn, const std::vector<Input> &in)
     {
@@ -130,7 +117,7 @@ namespace
 
     std::string where(const Kernels &k, bool wide, const std::string &what)
     {
-        return std::string(render::cpu::level_name(k.level)) + (wide ? " wide: " : " scalar: ") + what;
+        return std::string(render::cpu::level_name(k)) + (wide ? " wide: " : " scalar: ") + what;
     }
 
     // Packed words cross the harness as their low and high 16 bits.
@@ -164,7 +151,7 @@ namespace
 
 TEST(shared_math, every_function_is_within_its_bound_of_the_double_reference)
 {
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const shared_math_cases::Case &c : shared_math_cases::cases())
         {
@@ -181,7 +168,7 @@ TEST(shared_math, every_function_is_within_its_bound_of_the_double_reference)
                         if (!shared_math_cases::within(c, got, want[ch]))
                         {
                             ASSERT_FAIL(
-                                std::string(render::cpu::level_name(k->level)) + (wide ? " wide " : " scalar ") +
+                                std::string(render::cpu::level_name(*k)) + (wide ? " wide " : " scalar ") +
                                 std::string(c.name) + ": " +
                                 shared_math_cases::describe(in[i], c.inputs, ch, got, want[ch])
                             );
@@ -197,7 +184,7 @@ TEST(shared_math, wide_lanes_equal_the_scalar_evaluation_bit_for_bit)
 {
     // The bounds above allow error; this allows none within a level (shared_math.h). The odd
     // count leaves a partial group, which the wide entry evaluates through a masked store.
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const shared_math_cases::Case &c : shared_math_cases::cases())
         {
@@ -214,7 +201,7 @@ TEST(shared_math, wide_lanes_equal_the_scalar_evaluation_bit_for_bit)
                     if (!same_bits(s, w))
                     {
                         ASSERT_FAIL(
-                            std::string(render::cpu::level_name(k->level)) + " " + std::string(c.name) + ": " +
+                            std::string(render::cpu::level_name(*k)) + " " + std::string(c.name) + ": " +
                             shared_math_cases::describe(in[i], c.inputs, ch, w, static_cast<double>(s)) + " (scalar)"
                         );
                     }
@@ -226,7 +213,7 @@ TEST(shared_math, wide_lanes_equal_the_scalar_evaluation_bit_for_bit)
 
 TEST(shared_math, srgb_encode_of_decode_round_trips_every_8_bit_value)
 {
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -242,7 +229,7 @@ TEST(shared_math, srgb_encode_of_decode_round_trips_every_8_bit_value)
 
 TEST(shared_math, tone_mappers_map_black_to_black)
 {
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const SharedFn fn :
              { SharedFn::TonemapKhronosNeutral, SharedFn::TonemapAgx, SharedFn::TonemapAces, SharedFn::TonemapNone })
@@ -266,7 +253,7 @@ TEST(shared_math, khronos_neutral_below_its_knee_only_subtracts_the_offset)
         { 0.3f, 0.2f, 0.12f },
         { 0.5f, 0.5f, 0.5f },
     } };
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const Color &c : colors)
         {
@@ -304,7 +291,7 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
                            pi, 1.0f });
         }
     }
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -316,7 +303,7 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
                     if (!(std::abs(channel[i] - 1.0f) <= 0.02f))
                     {
                         ASSERT_FAIL(
-                            std::string(render::cpu::level_name(k->level)) + ": " +
+                            std::string(render::cpu::level_name(*k)) + ": " +
                             shared_math_cases::describe(in[i], 16, 0, channel[i], 1.0)
                         );
                     }
@@ -374,7 +361,7 @@ TEST(shared_math, sh_irradiance_equals_prep_irradiance_at)
         normals.push_back(n);
         in.push_back(v);
     }
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -390,7 +377,7 @@ TEST(shared_math, sh_irradiance_equals_prep_irradiance_at)
                     if (!(std::abs(got - wants[ch]) <= 1e-5f * wants[ch]))
                     {
                         ASSERT_FAIL(
-                            std::string(render::cpu::level_name(k->level)) + ": " +
+                            std::string(render::cpu::level_name(*k)) + ": " +
                             shared_math_cases::describe(in[i], 30, ch, got, static_cast<double>(wants[ch]))
                         );
                     }
@@ -419,7 +406,7 @@ TEST(shared_math, range_window_and_spot_cone_meet_their_edges_exactly)
     {
         sweep.push_back({ 0.65f + (0.3f * static_cast<float>(i) / 1000.0f), 0.7f, 0.9f });
     }
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -469,7 +456,7 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
         ibl_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13],
                                  d[14] });
     }
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -491,8 +478,8 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
                         if (!same_bits(got[i], want[i]))
                         {
                             ASSERT_FAIL(
-                                std::string(render::cpu::level_name(k->level)) + (wide ? " wide" : " scalar") +
-                                " element " + std::to_string(i) + " channel " + std::to_string(ch) + ": got " +
+                                std::string(render::cpu::level_name(*k)) + (wide ? " wide" : " scalar") + " element " +
+                                std::to_string(i) + " channel " + std::to_string(ch) + ": got " +
                                 std::to_string(got[i]) + ", want " + std::to_string(want[i])
                             );
                         }
@@ -514,7 +501,7 @@ TEST(shared_math, transmission_lobe_is_finite_in_the_mirror_direction)
     std::vector<Input> in = { lobe(1.0f), lobe(0.0f), lobe(std::nextafter(1.0f, 2.0f)), lobe(1.5f) };
     // Off the mirror direction too: no lobe at ior 1 anywhere.
     in.push_back({ 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.6f, 0.0f, -0.8f });
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -551,7 +538,7 @@ TEST(shared_math, volume_attenuation_at_its_edges)
         { 0.0f, 0.70710678f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f },
         { 1.0f, 1.0f, 1.0f },        { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f },
     };
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -591,7 +578,7 @@ TEST(shared_math, backdrop_lod_at_160_1024_and_3840_wide)
         { 3840, 12.0f, { 0.0f, 1.87944f, 6.50496f, 11.53737f } },
     } };
     const std::array<float, 4> roughness = { 0.0f, 0.1f, 0.5f, 1.0f };
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -640,7 +627,7 @@ TEST(shared_math, r_min_is_where_backdrop_lod_reaches_the_minimum)
             { static_cast<float>(row.r_min) / 255.0f, scale, static_cast<float>(top) },
             { static_cast<float>(row.r_min - 1) / 255.0f, scale, static_cast<float>(top) },
         };
-        for (const Kernels *k : runnable_levels())
+        for (const Kernels *k : render::cpu::available_kernels())
         {
             for (const bool wide : { false, true })
             {
@@ -690,7 +677,7 @@ TEST(shared_math, rgb9e5_round_trips_and_bounds_its_error)
         powers.push_back({ p, p, p });
         powers.push_back({ p, 0.0f, 0.0f });
     }
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -754,7 +741,7 @@ TEST(shared_math, unorm10x3_round_trips_every_code)
         const float x = static_cast<float>(i) / 4096.0f;
         values.push_back({ x, 1.0f - x, x * x });
     }
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -847,7 +834,7 @@ TEST(shared_math, world_thickness_under_rotated_scale_mirroring_and_a_flattened_
         want.push_back(thickness / std::sqrt(length2));
     }
     ASSERT_TRUE(want[0] == want[1] && want[2] == 0.0);
-    for (const Kernels *k : runnable_levels())
+    for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
@@ -895,7 +882,7 @@ TEST(shared_math, depth_guard_under_each_projection)
         {
             in.push_back({ node, b, g.terms[0], g.terms[1], g.terms[2], g.terms[3], g.eps_scale, g.eps_offset });
         }
-        for (const Kernels *k : runnable_levels())
+        for (const Kernels *k : render::cpu::available_kernels())
         {
             for (const bool wide : { false, true })
             {

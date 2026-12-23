@@ -3,13 +3,17 @@
 
 #include "tests/render/cpu/simd_checks.h"
 
+#include "src/render/cpu/kernels.h"
 #include "src/math/dlinalg.h"
 
 #include <array>
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "tests/render/cpu/simd_checks_isa.cpp"
+#include "hwy/foreach_target.h"
 #include "src/render/cpu/simd/begin.h"
 
-namespace render::cpu::RASTERMINAL_ISA
+namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/simd/simd.h"
 
@@ -372,11 +376,32 @@ namespace render::cpu::RASTERMINAL_ISA
 #endif
     } // namespace
 
-    constinit const checks::SimdOps simd_ops{
-        &apply,           &gather_f32,       &gather_i32,       &gather_pair_f32,
-        &gather_pair_i32, &store_masked_f32, &store_masked_i32, &load_deinterleaved3,
-        &lengths,
-    };
-} // namespace render::cpu::RASTERMINAL_ISA
+    // HWY_EXPORT needs a name visible outside this namespace, and not noexcept.
+    // NOLINTNEXTLINE(misc-use-internal-linkage)
+    const checks::SimdOps *simd_ops()
+    {
+        static constexpr checks::SimdOps ops{
+            &apply,           &gather_f32,       &gather_i32,       &gather_pair_f32,
+            &gather_pair_i32, &store_masked_f32, &store_masked_i32, &load_deinterleaved3,
+            &lengths,
+        };
+        return &ops;
+    }
+} // namespace render::cpu::HWY_NAMESPACE
 
 #include "src/render/cpu/simd/end.h"
+
+#if HWY_ONCE
+namespace render::cpu
+{
+    HWY_EXPORT(simd_ops);
+
+    const checks::SimdOps &checks::simd_ops_at(const Kernels &kernels)
+    {
+        hwy::SetSupportedTargetsForTest(kernels.target);
+        const SimdOps *ops = HWY_DYNAMIC_DISPATCH(simd_ops)();
+        hwy::SetSupportedTargetsForTest(0);
+        return *ops;
+    }
+} // namespace render::cpu
+#endif

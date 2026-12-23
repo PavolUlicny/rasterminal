@@ -1,5 +1,6 @@
 #include "src/render/backdrop.h"
 #include "src/render/cpu/kernels.h"
+#include "src/render/cpu/levels.h"
 #include "src/render/gpu/layer.h"
 #include "tests/render/cpu/backdrop_checks.h"
 #include "tests/render/cpu/shared_math_cases.h"
@@ -205,16 +206,10 @@ TEST(gpu_shared_math, r_min_is_where_backdrop_lod_reaches_the_minimum)
 
 namespace
 {
-    // The CPU's backdrop accesses at the level every build compiles and every CPU runs.
+    // The CPU's backdrop accesses at the lowest level, which every CPU runs.
     const render::cpu::checks::BackdropOps &cpu_backdrop()
     {
-#ifdef RASTERMINAL_CPU_LEVEL_BASELINE
-        return render::cpu::baseline::backdrop_ops;
-#elif defined(RASTERMINAL_CPU_LEVEL_NEON)
-        return render::cpu::neon::backdrop_ops;
-#else
-        return render::cpu::native::backdrop_ops;
-#endif
+        return render::cpu::checks::backdrop_ops_at(*render::cpu::available_kernels().front());
     }
 
     // The decoded texel at `word`: radiance, then transmittance.

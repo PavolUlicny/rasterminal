@@ -597,12 +597,8 @@ TEST(cpu_styles, solid_matcap)
 TEST(cpu_styles, matcap_image)
 {
     constexpr uint32_t size = render::MATCAP_SIZE;
-    for (const render::cpu::Kernels *k : render::cpu::compiled_kernels())
+    for (const render::cpu::Kernels *k : render::cpu::available_kernels())
     {
-        if (!render::cpu::level_runs(k->level))
-        {
-            continue;
-        }
         const std::vector<float> texels = render::cpu::matcap_image(*k);
         ASSERT_EQ(texels.size(), size_t{ size } * size * 2);
         size_t outside = 0;

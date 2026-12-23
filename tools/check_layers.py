@@ -5,10 +5,12 @@ The module table is the USES list of each rasterminal_module() call in CMakeList
 this check cannot disagree. Header-only use links nothing, which is why this check exists.
 
 The CPU backend has a table of its own, CPU_FOLDERS. Host code is compiled once; region code is
-compiled once per ISA level, inside the level's namespace. They meet only at plain data (data/) and
+compiled once per CPU level, inside the level's namespace. They meet only at plain data (data/) and
 the kernel table (kernels.h). A region header therefore includes nothing but region headers, and
 names what else it uses in `// Needs:` lines of its opening comment, which every per-ISA source that
-reaches it must include before the region.
+reaches it must include before the region. Its include guard tests HWY_TARGET_TOGGLE, and a per-ISA
+source names itself for hwy/foreach_target.h, which includes it once per level
+(src/render/cpu/simd/begin.h).
 Exits 1 and lists each violation.
 
   check_layers.py              check src/
@@ -50,7 +52,7 @@ _SAMPLING = ("simd/", "math/", "data/")
 _PASS = (*_SAMPLING, "texture/", "geometry/")
 CPU_FOLDERS = {
     "data/": ("data", ()),
-    "kernels.h": ("border", ("data/", "levels.h")),
+    "kernels.h": ("border", ("data/",)),
     "levels.h": ("border", ("data/",)),
     "levels.cpp": ("border", ("data/", "kernels.h", "levels.h")),
     "simd/": (CPU_REGION, ()),
@@ -63,7 +65,7 @@ CPU_FOLDERS = {
     "ao/": (CPU_REGION, _PASS),
     "transparency/": (CPU_REGION, _PASS),
     "post/": (CPU_REGION, _PASS),
-    "kernels_isa.cpp": (CPU_REGION, (*_PASS, "kernels.h", "levels.h", "setup/", "raster/", "shade/", "ao/",
+    "kernels_isa.cpp": (CPU_REGION, (*_PASS, "kernels.h", "setup/", "raster/", "shade/", "ao/",
                                      "transparency/", "post/")),
     "scene/": ("host", ("data/", "kernels.h")),
     "front/": ("host", ("data/", "kernels.h", "scene/")),
@@ -83,8 +85,12 @@ CPU_EXCEPTIONS = {
 # shared_math.h, and layers.h uses names of the anonymous namespace shade_isa.cpp includes it in.
 CPU_FRAME = ("simd/begin.h", "simd/end.h")
 CPU_NESTED = {"math/shared_math_body.h": "math/shared_math.h", "shade/layers.h": "shade/shade_isa.cpp"}
+# Compiled more than once per level, or once per level by a header that has the guard.
+CPU_UNGUARDED = ("math/shared_math_body.h", "simd/plain.h", "simd/simd_vec.h")
 # What the shared math headers may include inside the region besides region headers.
 CPU_SHARED_MATH = "src/render/shaders/shared/"
+
+FOREACH_TARGET = "hwy/foreach_target.h"
 
 ANY_INCLUDE = re.compile(r'^\s*#\s*(?:include|import)\s*([<"])([^>"]+)[>"]')
 NEEDS = re.compile(r"^\s*// Needs: (.*)$")
@@ -155,6 +161,26 @@ def cpu_needs(text):
     return [n.strip() for m in lines if m for n in m.group(1).split(",") if n.strip()]
 
 
+def level_guard(rel, text):
+    """What is wrong with a region header's include guard, or None. `#pragma once` and a plain guard would
+    leave every level but the first without the header."""
+    name = "RT_" + re.sub(r"\W", "_", rel[len(CPU_DIR):]).upper()
+    guard = (f"#if defined({name}) == defined(HWY_TARGET_TOGGLE)\n#ifdef {name}\n#undef {name}\n#else\n"
+             f"#define {name}\n#endif\n")
+    if not text.startswith(guard) or not text.endswith("\n#endif\n"):
+        return f"has no per-level include guard, which starts with {guard.splitlines()[0]}"
+    return None
+
+
+def source_frame(rel, text):
+    """What is wrong with the lines that have foreach_target.h compile a per-ISA source once per level."""
+    lines = ["#undef HWY_TARGET_INCLUDE", f'#define HWY_TARGET_INCLUDE "{rel}"', f'#include "{FOREACH_TARGET}"',
+             f'#include "{CPU_DIR}simd/begin.h"']
+    if "\n".join(lines) + "\n" not in text:
+        return "does not open its region with these lines: " + "; ".join(lines)
+    return None
+
+
 def check_cpu(files, exists):
     """Returns the violations of the CPU backend's folder rules; files maps paths to their text."""
     errors = []
@@ -199,8 +225,16 @@ def check_cpu(files, exists):
             errors.append(f"{rel}: a source in a region folder ends in _isa.cpp")
         if not region and sub.endswith("_isa.cpp"):
             errors.append(f"{rel}: a per-ISA source belongs in a region folder")
+        if header and sub not in CPU_UNGUARDED and (wrong := level_guard(rel, text)):
+            errors.append(f"{rel}: {wrong}")
+        if source and (wrong := source_frame(rel, text)):
+            errors.append(f"{rel}: {wrong}")
         above, opened, closed = set(), False, False
         for n, quote, target in includes(text):
+            if target == FOREACH_TARGET:
+                if not source:
+                    errors.append(f"{rel}:{n}: only a per-ISA source includes {FOREACH_TARGET}")
+                continue
             name = target[len(CPU_DIR):] if target.startswith(CPU_DIR) else None
             to = cpu_folder(target) if name else None
             to_region = to is not None and CPU_FOLDERS[to][0] == CPU_REGION
@@ -271,14 +305,26 @@ SAMPLES = [
 ]
 
 
-# A CPU backend that passes check_cpu, and changes to it that each must fail: a path, its
-# text and part of the message.
-_ISA = ('#include "src/render/cpu/data/frame.h"\n#include <algorithm>\n#include "src/render/cpu/simd/begin.h"\n'
-        "namespace render::cpu::RASTERMINAL_ISA\n{{\n{}}}\n"
-        '#include "src/render/cpu/simd/end.h"\n')
+# A CPU backend that passes check_cpu, and changes to it that each must fail: a path, its text and part of
+# the message. Region files are written without what _framed adds.
+def _framed(path, text):
+    """A region header's text inside its include guard, a per-ISA source's inside its region."""
+    if path.endswith("_isa.cpp"):
+        return (f'#include "src/render/cpu/data/frame.h"\n#include <algorithm>\n#undef HWY_TARGET_INCLUDE\n'
+                f'#define HWY_TARGET_INCLUDE "{CPU_DIR}{path}"\n#include "hwy/foreach_target.h"\n'
+                f'#include "src/render/cpu/simd/begin.h"\nnamespace render::cpu::HWY_NAMESPACE\n{{\n{text}}}\n'
+                '#include "src/render/cpu/simd/end.h"\n')
+    folder = CPU_FOLDERS.get(path.split("/")[0] + "/")
+    if not folder or folder[0] != CPU_REGION or not path.endswith(".h") or path in (*CPU_FRAME, *CPU_UNGUARDED):
+        return text
+    name = "RT_" + re.sub(r"\W", "_", path).upper()
+    return (f"#if defined({name}) == defined(HWY_TARGET_TOGGLE)\n#ifdef {name}\n#undef {name}\n#else\n"
+            f"#define {name}\n#endif\n\n{text}\n#endif\n")
+
+
 _SHADE = "".join(f'#include "src/render/cpu/{h}"\n' for h in
                  ("shade/shade_isa.h", "post/encode.h", "transparency/backdrop.h", "shade/layers.h"))
-CPU_GOOD = {
+CPU_GOOD = {path: _framed(path, text) for path, text in {
     "data/frame.h": "#include <cstdint>\n#include \"src/scene/types.h\"\n",
     "kernels.h": '#include "src/render/cpu/data/frame.h"\n',
     "simd/begin.h": "#include <bit>\n",
@@ -289,29 +335,26 @@ CPU_GOOD = {
     "math/shared_math_body.h": "",
     "geometry/reconstruct.h": '// Needs: data/frame.h, <algorithm>, <bit>\n#include "src/render/cpu/simd/simd.h"\n',
     "raster/raster_isa.h": "// Needs: data/frame.h\n",
-    "raster/raster_isa.cpp": _ISA.format('#include "src/render/cpu/geometry/reconstruct.h"\n'
-                                         '#include "src/render/cpu/raster/raster_isa.h"\n'),
+    "raster/raster_isa.cpp": '#include "src/render/cpu/geometry/reconstruct.h"\n'
+                             '#include "src/render/cpu/raster/raster_isa.h"\n',
     "post/encode.h": "",
     "transparency/backdrop.h": "",
     "shade/layers.h": "",
     "shade/shade_isa.h": "// Needs: kernels.h\n",
-    "shade/shade_isa.cpp": '#include "src/render/cpu/kernels.h"\n' + _ISA.format(_SHADE),
+    "shade/shade_isa.cpp": _SHADE,
     "scene/inputs.cpp": '#include "src/render/cpu/data/frame.h"\n#include "src/render/background.h"\n',
     "front/front_end.cpp": '#include "src/render/cpu/kernels.h"\n#include "src/render/cpu/scene/inputs.h"\n',
-}
-CPU_BAD = [
+}.items()}
+CPU_GOOD["shade/shade_isa.cpp"] = '#include "src/render/cpu/kernels.h"\n' + CPU_GOOD["shade/shade_isa.cpp"]
+CPU_BAD = [(path, _framed(path, text), message) for path, text, message in (
     ("misc/x.h", "", "not in a folder"),
     ("data/frame.h", '#include "src/render/cpu/kernels.h"\n', "data/ may not include kernels.h"),
     ("scene/inputs.cpp", '#include "src/render/cpu/front/front_end.h"\n', "scene/ may not include front/front_end.h"),
     ("scene/inputs.cpp", '#include "src/render/cpu/geometry/reconstruct.h"\n', "only inside a per-ISA region"),
-    ("scene/x_isa.cpp", _ISA.format(""), "belongs in a region folder"),
+    ("scene/x_isa.cpp", "", "belongs in a region folder"),
     ("raster/x.cpp", "", "ends in _isa.cpp"),
-    ("raster/x_isa.cpp", _ISA.format('#include "src/render/cpu/post/encode.h"\n'), "raster/ may not include post/encode.h"),
-    ("raster/x_isa.cpp", _ISA.format("#include <vector>\n"), "would land inside"),
-    ("raster/x_isa.cpp", _ISA.format("").replace("end.h", "begin.h"), "ends with simd/end.h"),
-    ("raster/x_isa.cpp", _ISA.format('#include "src/render/cpu/geometry/reconstruct.h"\n').replace(
-        "#include <algorithm>\n", ""), "geometry/reconstruct.h needs <algorithm>"),
-    ("raster/x_isa.cpp", _ISA.format("").replace("data/frame.h", "simd/simd.h"), "only inside a per-ISA region"),
+    ("raster/x_isa.cpp", '#include "src/render/cpu/post/encode.h"\n', "raster/ may not include post/encode.h"),
+    ("raster/x_isa.cpp", "#include <vector>\n", "would land inside"),
     ("geometry/reconstruct.h", "#include <algorithm>\n", "would land inside"),
     ("geometry/reconstruct.h", '#include "src/math/linalg.h"\n', "would land inside"),
     ("geometry/reconstruct.h", '#include "src/render/cpu/data/frame.h"\n', "would land inside"),
@@ -323,7 +366,19 @@ CPU_BAD = [
     ("geometry/reconstruct.h", "// Needs: src/none.h\n", "does not exist"),
     ("simd/simd.h", "// Needs: data/frame.h\n", "simd/ may not need data/frame.h"),
     ("data/frame.h", "// Needs: <bit>\n", "only region headers have Needs lines"),
-    ("shade/shade_isa.cpp", _ISA.format(""), "is unused; remove it"),
+    ("data/frame.h", '#include "hwy/foreach_target.h"\n', "only a per-ISA source includes"),
+    ("shade/shade_isa.cpp", "", "is unused; remove it"),
+)]
+_SOURCE = _framed("raster/x_isa.cpp", "")
+CPU_BAD += [
+    ("raster/x_isa.cpp", _SOURCE.replace("end.h", "begin.h"), "ends with simd/end.h"),
+    ("raster/x_isa.cpp", _framed("raster/x_isa.cpp", '#include "src/render/cpu/geometry/reconstruct.h"\n').replace(
+        "#include <algorithm>\n", ""), "geometry/reconstruct.h needs <algorithm>"),
+    ("raster/x_isa.cpp", _SOURCE.replace("data/frame.h", "simd/simd.h"), "only inside a per-ISA region"),
+    ("raster/x_isa.cpp", _SOURCE.replace("x_isa.cpp", "raster_isa.cpp"), "does not open its region"),
+    ("raster/x_isa.cpp", _SOURCE.replace("#undef HWY_TARGET_INCLUDE\n", ""), "does not open its region"),
+    ("geometry/reconstruct.h", "#pragma once\n", "per-level include guard"),
+    ("geometry/reconstruct.h", CPU_GOOD["simd/simd.h"], "per-level include guard"),
 ]
 
 

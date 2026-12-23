@@ -68,7 +68,7 @@ namespace render
     struct Info
     {
         BackendKind kind = BackendKind::Cpu;
-        std::string device;    // "<GPU name> (<API>)", or the CPU ISA level in use ("avx2", "neon", "baseline")
+        std::string device;    // "<GPU name> (<API>)", or the CPU level in use ("AVX2", "NEON")
         uint32_t threads = 0;  // CPU workers; 0 on the GPU backend
         bool software = false; // a GPU backend on a CPU-type device (lavapipe)
     };
@@ -155,19 +155,25 @@ namespace render
         Backend() = default;
     };
 
-    enum class CpuIsa : uint8_t
+    // A level of the CPU backend by name: one Info::device gives, or `baseline` for the lowest
+    // that uses the CPU's vectors. Empty asks for the best level the CPU runs.
+    struct CpuIsa
     {
-        Best,     // the best level the CPU supports
-        Baseline, // forced, for tests (RASTERMINAL_CPU_ISA=baseline)
+        std::string_view name;
+
+        static const CpuIsa Best;
+        static const CpuIsa Baseline;
     };
+    inline constexpr CpuIsa CpuIsa::Best{ .name = "" };
+    inline constexpr CpuIsa CpuIsa::Baseline{ .name = "baseline" };
 
     struct CpuOptions
     {
         CpuIsa isa = CpuIsa::Best;
     };
 
-    // Fails when RASTERMINAL_CPU_ISA holds anything but `baseline`, naming the value; it never
-    // falls back to another level.
+    // RASTERMINAL_CPU_ISA names the level when `options` asks for the best one. Fails, naming the
+    // value, for a level the build does not have or the CPU does not run.
     [[nodiscard]] platform::Expected<std::unique_ptr<Backend>, std::string>
     create_cpu_backend(platform::ThreadPool &pool, const CpuOptions &options);
 

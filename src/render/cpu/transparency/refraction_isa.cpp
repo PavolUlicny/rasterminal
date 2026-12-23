@@ -17,13 +17,16 @@
 #include <cstdint>
 #include <cstring>
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "src/render/cpu/transparency/refraction_isa.cpp"
+#include "hwy/foreach_target.h"
 #include "src/render/cpu/simd/begin.h"
 
 // Arrays here index with [] rather than at(): where the compiler cannot prove an index in range,
 // libc++ keeps at()'s throw helper as a weak symbol outside the level's namespace, which
 // tools/check_isa_objects.py rejects.
 
-namespace render::cpu::RASTERMINAL_ISA
+namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/math/shared_math.h"
 #include "src/render/cpu/simd/simd.h"
@@ -139,6 +142,6 @@ namespace render::cpu::RASTERMINAL_ISA
             tent_downsample_row(b.texels, b.levels[level - 1], b.levels[level], y, lanes);
         }
     }
-} // namespace render::cpu::RASTERMINAL_ISA
+} // namespace render::cpu::HWY_NAMESPACE
 
 #include "src/render/cpu/simd/end.h"

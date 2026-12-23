@@ -1,4 +1,9 @@
-#pragma once
+#if defined(RT_TEXTURE_SAMPLE_H) == defined(HWY_TARGET_TOGGLE)
+#ifdef RT_TEXTURE_SAMPLE_H
+#undef RT_TEXTURE_SAMPLE_H
+#else
+#define RT_TEXTURE_SAMPLE_H
+#endif
 
 // Texture sampling for the CPU shading kernel, LANES at a time, with the rules of the Vulkan
 // specification's "Image Operations" chapter that the GPU samples with: level of detail from the
@@ -311,3 +316,5 @@ namespace texture
         return { sum.x / count, sum.y / count, sum.z / count, sum.w / count };
     }
 } // namespace texture
+
+#endif

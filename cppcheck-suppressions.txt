@@ -22,6 +22,12 @@ missingInclude:src/render/gpu/transparency.cpp
 missingInclude:src/render/gpu/visibility.cpp
 missingInclude:src/render/gpu/wire_lines.cpp
 
+// cppcheck cannot read Highway's headers in reasonable time, so its include path leaves them out.
+// simd/begin.h stands in for what the per-ISA sources use.
+missingInclude:src/render/cpu/levels.cpp
+missingInclude:src/render/cpu/*_isa.cpp
+missingInclude:src/render/cpu/simd/begin.h
+
 // MikkTSpace calls these through the function pointers in its interface struct.
 unusedFunction:src/prep/mikktspace.cpp
 
@@ -29,6 +35,13 @@ unusedFunction:src/prep/mikktspace.cpp
 unmatchedSuppression:src/output/kitty/kitty_presenter.cpp
 
 // Header suppressions have no unmatched pair because headers are not primary inputs.
+
+// Plain arrays of lanes: an unset vector is part of the interface, and compilers vectorize the loops.
+uninitMemberVar:src/render/cpu/simd/plain.h
+useStlAlgorithm:src/render/cpu/simd/plain.h
+
+// Two words, passed like the std::string_view it wraps.
+passedByValue:src/render/cpu/levels.cpp
 
 // Keep these explicit loops; some must remain constexpr.
 useStlAlgorithm:src/platform/control.h

@@ -3,10 +3,13 @@
 // The SIMD operations of each compiled CPU level, exposed lane by lane so test_simd.cpp can
 // compare them with scalar references. simd_checks_isa.cpp defines one table per level.
 
-#include "src/render/cpu/levels.h"
-
 #include <cstddef>
 #include <cstdint>
+
+namespace render::cpu
+{
+    struct Kernels;
+}
 
 namespace render::cpu::checks
 {
@@ -130,21 +133,7 @@ namespace render::cpu::checks
         // through the shared math's scalar and wide length, called from the same namespace.
         void (*lengths)(double *global, float *shared_scalar, float *shared_wide) noexcept = nullptr;
     };
-} // namespace render::cpu::checks
 
-namespace render::cpu::baseline
-{
-    extern const checks::SimdOps simd_ops;
-}
-namespace render::cpu::avx2
-{
-    extern const checks::SimdOps simd_ops;
-}
-namespace render::cpu::neon
-{
-    extern const checks::SimdOps simd_ops;
-}
-namespace render::cpu::native
-{
-    extern const checks::SimdOps simd_ops;
-}
+    // The operations at the level `kernels` belongs to, one of available_kernels().
+    [[nodiscard]] const SimdOps &simd_ops_at(const Kernels &kernels);
+} // namespace render::cpu::checks

@@ -1,4 +1,9 @@
-#pragma once
+#if defined(RT_POST_ENCODE_H) == defined(HWY_TARGET_TOGGLE)
+#ifdef RT_POST_ENCODE_H
+#undef RT_POST_ENCODE_H
+#else
+#define RT_POST_ENCODE_H
+#endif
 
 // The encode to 8-bit codes and to FXAA's words by table, and the dither's noise, which the
 // composite and the output passes share.
@@ -76,3 +81,5 @@ namespace post
         return simd::to_f32((texels >> shift) & 0xff);
     }
 } // namespace post
+
+#endif

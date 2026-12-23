@@ -4,9 +4,12 @@
 // tests. backdrop_checks_isa.cpp defines one table per level.
 
 #include "src/render/backdrop.h"
-#include "src/render/cpu/levels.h"
-
 #include <cstdint>
+
+namespace render::cpu
+{
+    struct Kernels;
+}
 
 namespace render::cpu::checks
 {
@@ -22,21 +25,7 @@ namespace render::cpu::checks
             const uint32_t *texels, const BackdropLevel *levels, uint32_t top, float x, float y, float lod, float *out
         ) noexcept = nullptr;
     };
-} // namespace render::cpu::checks
 
-namespace render::cpu::baseline
-{
-    extern const checks::BackdropOps backdrop_ops;
-}
-namespace render::cpu::avx2
-{
-    extern const checks::BackdropOps backdrop_ops;
-}
-namespace render::cpu::neon
-{
-    extern const checks::BackdropOps backdrop_ops;
-}
-namespace render::cpu::native
-{
-    extern const checks::BackdropOps backdrop_ops;
-}
+    // The operations at the level `kernels` belongs to, one of available_kernels().
+    [[nodiscard]] const BackdropOps &backdrop_ops_at(const Kernels &kernels);
+} // namespace render::cpu::checks

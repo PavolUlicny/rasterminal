@@ -1,5 +1,6 @@
 #include "tests/test.h"
 
+#include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
 #include "tests/render/cpu/simd_checks.h"
 
@@ -15,41 +16,10 @@
 
 namespace
 {
-    using render::cpu::Level;
+    using render::cpu::Kernels;
+    using render::cpu::checks::simd_ops_at;
     using render::cpu::checks::SimdOp;
     using render::cpu::checks::SimdOps;
-
-    struct LevelOps
-    {
-        Level level;
-        const SimdOps *ops;
-    };
-
-    std::vector<LevelOps> runnable_levels()
-    {
-        std::vector<LevelOps> all;
-#ifdef RASTERMINAL_CPU_LEVEL_BASELINE
-        all.push_back({ Level::Baseline, &render::cpu::baseline::simd_ops });
-#endif
-#ifdef RASTERMINAL_CPU_LEVEL_AVX2
-        all.push_back({ Level::Avx2, &render::cpu::avx2::simd_ops });
-#endif
-#ifdef RASTERMINAL_CPU_LEVEL_NEON
-        all.push_back({ Level::Neon, &render::cpu::neon::simd_ops });
-#endif
-#ifdef RASTERMINAL_CPU_LEVEL_NATIVE
-        all.push_back({ Level::Native, &render::cpu::native::simd_ops });
-#endif
-        std::vector<LevelOps> runnable;
-        for (const LevelOps &l : all)
-        {
-            if (render::cpu::level_runs(l.level))
-            {
-                runnable.push_back(l);
-            }
-        }
-        return runnable;
-    }
 
     uint32_t bits(float f)
     {
@@ -133,6 +103,15 @@ namespace
         return out;
     }
 
+    // The ones an int32 holds, which is all a conversion may be given: past them CPUs disagree.
+    std::vector<uint32_t> convertible_inputs()
+    {
+        std::vector<uint32_t> out = float_inputs();
+        std::erase_if(out, [](uint32_t u) { return !(as_float(u) >= -0x1p31f && as_float(u) < 0x1p31f); });
+        out.resize(out.size() - (out.size() % 8));
+        return out;
+    }
+
     // Both ends of the int32 range and their neighbours, bit patterns, shift boundaries, and
     // integers that do not fit a float's 24-bit mantissa.
     std::vector<uint32_t> int_inputs()
@@ -164,33 +143,6 @@ namespace
     Expect float_result(float f)
     {
         return std::isnan(f) ? Expect{ 0, true } : Expect{ bits(f), false };
-    }
-
-    // Float to int32: x86 gives INT32_MIN for NaN and out-of-range values; NEON saturates and
-    // gives 0 for NaN.
-    uint32_t to_int(double rounded)
-    {
-        constexpr int32_t min = std::numeric_limits<int32_t>::min();
-#ifdef __aarch64__
-        if (std::isnan(rounded))
-        {
-            return 0;
-        }
-        if (rounded >= 2147483648.0)
-        {
-            return std::bit_cast<uint32_t>(std::numeric_limits<int32_t>::max());
-        }
-        if (rounded < -2147483648.0)
-        {
-            return std::bit_cast<uint32_t>(min);
-        }
-#else
-        if (std::isnan(rounded) || rounded >= 2147483648.0 || rounded < -2147483648.0)
-        {
-            return std::bit_cast<uint32_t>(min);
-        }
-#endif
-        return std::bit_cast<uint32_t>(static_cast<int32_t>(rounded));
     }
 
     Expect reference(SimdOp op, uint32_t m, uint32_t a, uint32_t b, int shift)
@@ -235,9 +187,9 @@ namespace
         case SimdOp::GeF:
             return { mask(fa >= fb) };
         case SimdOp::TruncF:
-            return { to_int(std::trunc(static_cast<double>(fa))) };
+            return { std::bit_cast<uint32_t>(static_cast<int32_t>(std::trunc(fa))) };
         case SimdOp::RoundF:
-            return { to_int(std::nearbyint(static_cast<double>(fa))) };
+            return { std::bit_cast<uint32_t>(static_cast<int32_t>(std::nearbyint(fa))) };
         case SimdOp::AsI32F:
         case SimdOp::AsU32F:
         case SimdOp::AsF32I:
@@ -381,6 +333,7 @@ namespace
     enum class Operands : uint8_t
     {
         Float,
+        Convertible,
         Int,
     };
 
@@ -413,8 +366,8 @@ namespace
             { SimdOp::LeF, "<= f32", O::Float },
             { SimdOp::GtF, "> f32", O::Float },
             { SimdOp::GeF, ">= f32", O::Float },
-            { SimdOp::TruncF, "trunc_to_i32", O::Float },
-            { SimdOp::RoundF, "round_to_i32", O::Float },
+            { SimdOp::TruncF, "trunc_to_i32", O::Convertible },
+            { SimdOp::RoundF, "round_to_i32", O::Convertible },
             { SimdOp::AsI32F, "as_i32 f32", O::Float },
             { SimdOp::AsU32F, "as_u32 f32", O::Float },
             { SimdOp::ToF32I, "to_f32", O::Int },
@@ -499,15 +452,19 @@ namespace
 TEST(simd, every_operation_matches_its_scalar_definition)
 {
     const std::vector<uint32_t> floats = float_inputs();
+    const std::vector<uint32_t> convertible = convertible_inputs();
     const std::vector<uint32_t> ints = int_inputs();
     ASSERT_EQ(floats.size() % 8, size_t{ 0 });
     ASSERT_EQ(ints.size() % 8, size_t{ 0 });
     constexpr std::array<int, 5> shifts = { 0, 1, 7, 16, 31 };
-    for (const LevelOps &level : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const SimdOps &ops = simd_ops_at(*level);
         for (const OpCase &c : op_cases())
         {
-            const std::vector<uint32_t> &a = c.operands == Operands::Float ? floats : ints;
+            const std::vector<uint32_t> &a = c.operands == Operands::Float         ? floats
+                                             : c.operands == Operands::Convertible ? convertible
+                                                                                   : ints;
             const size_t n = a.size();
             std::vector<uint32_t> out(n);
             // Pairing a with every rotation of itself covers every pair of inputs; the masks
@@ -522,7 +479,7 @@ TEST(simd, every_operation_matches_its_scalar_definition)
                     {
                         continue;
                     }
-                    level.ops->apply(c.op, m.data(), a.data(), b.data(), out.data(), n, shift);
+                    ops.apply(c.op, m.data(), a.data(), b.data(), out.data(), n, shift);
                     for (size_t g = 0; g < n; g += 8)
                     {
                         std::array<Expect, 8> want{};
@@ -544,8 +501,8 @@ TEST(simd, every_operation_matches_its_scalar_definition)
                             if (!ok)
                             {
                                 ASSERT_FAIL(
-                                    std::string(render::cpu::level_name(level.level)) + " " + std::string(c.name) +
-                                    " of " + hex(a[g + lane]) + ", " + hex(b[g + lane]) + " mask " + hex(m[g + lane]) +
+                                    std::string(render::cpu::level_name(*level)) + " " + std::string(c.name) + " of " +
+                                    hex(a[g + lane]) + ", " + hex(b[g + lane]) + " mask " + hex(m[g + lane]) +
                                     " shift " + std::to_string(shift) + ": got " + hex(got) + ", want " +
                                     (want[lane].any_nan ? std::string("NaN") : hex(want[lane].bits))
                                 );
@@ -587,11 +544,12 @@ TEST(simd, mask_reductions_read_every_lanes_sign_bit)
         add(one_non_negative);
     }
     std::vector<uint32_t> out(a.size());
-    for (const LevelOps &level : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const SimdOps &ops = simd_ops_at(*level);
         for (const SimdOp op : { SimdOp::BitmaskM, SimdOp::AnyM, SimdOp::AllM })
         {
-            level.ops->apply(op, a.data(), a.data(), a.data(), out.data(), a.size(), 0);
+            ops.apply(op, a.data(), a.data(), a.data(), out.data(), a.size(), 0);
             for (size_t g = 0; g < a.size(); g += 8)
             {
                 std::array<Expect, 8> want{};
@@ -609,15 +567,16 @@ TEST(simd, gather_reads_the_indexed_elements_up_to_the_array_ends)
 {
     // Exactly sized heap arrays, so a read past either end shows under a sanitizer.
     const std::vector<int32_t> index = { 0, 6, 1, 0, 5, 3, 6, 2 };
-    for (const LevelOps &level : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const SimdOps &ops = simd_ops_at(*level);
         std::vector<float> floats = { -0.0f, 1.5f, -2.0f, 3.25f, 1e-40f, 1e30f, -7.0f };
         std::vector<int32_t> ints = { std::numeric_limits<int32_t>::min(), 1, -2, 3, 4, -5,
                                       std::numeric_limits<int32_t>::max() };
         std::array<float, 8> got_f{};
         std::array<int32_t, 8> got_i{};
-        level.ops->gather_f32(floats.data(), index.data(), got_f.data());
-        level.ops->gather_i32(ints.data(), index.data(), got_i.data());
+        ops.gather_f32(floats.data(), index.data(), got_f.data());
+        ops.gather_i32(ints.data(), index.data(), got_i.data());
         for (size_t lane = 0; lane < 8; ++lane)
         {
             const auto at = static_cast<size_t>(index[lane]);
@@ -631,15 +590,16 @@ TEST(simd, gather_reads_the_indexed_elements_up_to_the_array_ends)
 TEST(simd, gather_pair_reads_each_index_and_the_next_up_to_the_array_ends)
 {
     const std::vector<int32_t> index = { 0, 5, 1, 0, 4, 3, 5, 2 };
-    for (const LevelOps &level : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const SimdOps &ops = simd_ops_at(*level);
         std::vector<float> floats = { -0.0f, 1.5f, -2.0f, 3.25f, 1e-40f, 1e30f, -7.0f };
         std::vector<int32_t> ints = { std::numeric_limits<int32_t>::min(), 1, -2, 3, 4, -5,
                                       std::numeric_limits<int32_t>::max() };
         std::array<float, 16> got_f{};
         std::array<int32_t, 16> got_i{};
-        level.ops->gather_pair_f32(floats.data(), index.data(), got_f.data());
-        level.ops->gather_pair_i32(ints.data(), index.data(), got_i.data());
+        ops.gather_pair_f32(floats.data(), index.data(), got_f.data());
+        ops.gather_pair_i32(ints.data(), index.data(), got_i.data());
         for (size_t lane = 0; lane < 8; ++lane)
         {
             const auto at = static_cast<size_t>(index[lane]);
@@ -681,18 +641,18 @@ TEST(simd, min_max_and_select_keep_nan_and_signed_zero_operands)
         b.at(lane) = cases.at(lane)[1];
     }
     const std::array<uint32_t, 8> mask = { ~0u, 0u, ~0u, 0u, ~0u, 0u, ~0u, 0u };
-    for (const LevelOps &level : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const SimdOps &ops = simd_ops_at(*level);
         std::array<uint32_t, 8> low{};
         std::array<uint32_t, 8> high{};
         std::array<uint32_t, 8> chosen{};
-        level.ops->apply(SimdOp::MinF, mask.data(), a.data(), b.data(), low.data(), 8, 0);
-        level.ops->apply(SimdOp::MaxF, mask.data(), a.data(), b.data(), high.data(), 8, 0);
-        level.ops->apply(SimdOp::SelectF, mask.data(), a.data(), b.data(), chosen.data(), 8, 0);
+        ops.apply(SimdOp::MinF, mask.data(), a.data(), b.data(), low.data(), 8, 0);
+        ops.apply(SimdOp::MaxF, mask.data(), a.data(), b.data(), high.data(), 8, 0);
+        ops.apply(SimdOp::SelectF, mask.data(), a.data(), b.data(), chosen.data(), 8, 0);
         for (size_t lane = 0; lane < 8; ++lane)
         {
-            const std::string where =
-                std::string(render::cpu::level_name(level.level)) + " lane " + std::to_string(lane);
+            const std::string where = std::string(render::cpu::level_name(*level)) + " lane " + std::to_string(lane);
             if (low.at(lane) != cases.at(lane)[2] || high.at(lane) != cases.at(lane)[3])
             {
                 ASSERT_FAIL(where + ": min " + hex(low.at(lane)) + ", max " + hex(high.at(lane)));
@@ -718,10 +678,11 @@ TEST(simd, load_deinterleaved3_splits_every_third_float)
     floats[9] = std::bit_cast<float>(0x7fc12345u);
     floats[24] = std::bit_cast<float>(0xffd00001u);
     const float *p = floats.data() + 1;
-    for (const LevelOps &level : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const SimdOps &ops = simd_ops_at(*level);
         std::array<float, 24> got{};
-        level.ops->load_deinterleaved3(p, got.data());
+        ops.load_deinterleaved3(p, got.data());
         for (size_t lane = 0; lane < 8; ++lane)
         {
             for (size_t k = 0; k < 3; ++k)
@@ -739,13 +700,14 @@ TEST(simd, masked_store_writes_only_the_selected_lanes)
     const std::array<int32_t, 8> src_i = { 10, 20, 30, 40, 50, 60, 70, 80 };
     constexpr float sentinel_f = -99.0f;
     constexpr int32_t sentinel_i = -99;
-    for (const LevelOps &level : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const SimdOps &ops = simd_ops_at(*level);
         // Lanes from an unaligned offset, with sentinels on both sides of the eight.
         std::vector<float> dst_f(11, sentinel_f);
         std::vector<int32_t> dst_i(11, sentinel_i);
-        level.ops->store_masked_f32(dst_f.data() + 1, mask.data(), src_f.data());
-        level.ops->store_masked_i32(dst_i.data() + 1, mask.data(), src_i.data());
+        ops.store_masked_f32(dst_f.data() + 1, mask.data(), src_f.data());
+        ops.store_masked_i32(dst_i.data() + 1, mask.data(), src_i.data());
         ASSERT_EQ(dst_f[0], sentinel_f);
         ASSERT_EQ(dst_i[0], sentinel_i);
         for (size_t lane = 0; lane < 8; ++lane)
@@ -761,8 +723,8 @@ TEST(simd, masked_store_writes_only_the_selected_lanes)
         const std::array<int32_t, 8> head = { -1, -1, -1, 0, 0, 0, 0, 0 };
         std::vector<float> tight_f(3, sentinel_f);
         std::vector<int32_t> tight_i(3, sentinel_i);
-        level.ops->store_masked_f32(tight_f.data(), head.data(), src_f.data());
-        level.ops->store_masked_i32(tight_i.data(), head.data(), src_i.data());
+        ops.store_masked_f32(tight_f.data(), head.data(), src_f.data());
+        ops.store_masked_i32(tight_i.data(), head.data(), src_i.data());
         ASSERT_TRUE((tight_f == std::vector<float>{ 1.0f, 2.0f, 3.0f }));
         ASSERT_TRUE((tight_i == std::vector<int32_t>{ 10, 20, 30 }));
     }
@@ -772,12 +734,13 @@ TEST(simd, global_and_shared_length_resolve_side_by_side)
 {
     // src/math/dlinalg.h's global length and the shared math's length coexist in per-ISA code:
     // the namespaces keep them apart.
-    for (const LevelOps &level : runnable_levels())
+    for (const Kernels *level : render::cpu::available_kernels())
     {
+        const SimdOps &ops = simd_ops_at(*level);
         double global = 0.0;
         float scalar = 0.0f;
         float wide = 0.0f;
-        level.ops->lengths(&global, &scalar, &wide);
+        ops.lengths(&global, &scalar, &wide);
         ASSERT_EQ(global, 13.0);
         ASSERT_EQ(scalar, 13.0f);
         ASSERT_EQ(wide, 13.0f);

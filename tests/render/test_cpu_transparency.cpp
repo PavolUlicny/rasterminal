@@ -572,19 +572,6 @@ namespace
         return out;
     }
 
-    std::vector<const render::cpu::Kernels *> runnable_kernels()
-    {
-        std::vector<const render::cpu::Kernels *> out;
-        for (const render::cpu::Kernels *k : render::cpu::compiled_kernels())
-        {
-            if (render::cpu::level_runs(k->level))
-            {
-                out.push_back(k);
-            }
-        }
-        return out;
-    }
-
     bool has_pass(const render::FrameStats &stats, const std::string &name)
     {
         return std::ranges::any_of(stats.passes, [&name](const render::PassTime &p) { return p.pass == name; });
@@ -642,7 +629,7 @@ TEST(cpu_transparency, behind_opaque)
     add_draw(both, 1, 1, frame::DrawClass::Blend);
 
     platform::ThreadPool pool(4);
-    for (const render::cpu::Kernels *k : runnable_kernels())
+    for (const render::cpu::Kernels *k : render::cpu::available_kernels())
     {
         ASSERT_EQ(fragments_of(scene, both, *k, pool).total(), size_t{ 0 });
     }
@@ -812,7 +799,7 @@ TEST(cpu_transparency, deep_pixel)
         add_draw(f, i, i, frame::DrawClass::Blend);
     }
     platform::ThreadPool pool(4);
-    for (const render::cpu::Kernels *k : runnable_kernels())
+    for (const render::cpu::Kernels *k : render::cpu::available_kernels())
     {
         ASSERT_EQ(fragments_of(scene, f, *k, pool).of(20, 20).size(), size_t{ layers });
     }
@@ -906,7 +893,7 @@ TEST(cpu_transparency, tile_seams)
         }
     }
     ASSERT_TRUE(inside > 2000);
-    for (const render::cpu::Kernels *k : runnable_kernels())
+    for (const render::cpu::Kernels *k : render::cpu::available_kernels())
     {
         const FragmentLists lists = fragments_of(scene, blend, *k, pool);
         for (uint32_t y = 0; y < height; ++y)
@@ -945,7 +932,7 @@ TEST(cpu_transparency, compact)
     add_draw(f, 0, 0, frame::DrawClass::Blend);
 
     platform::ThreadPool pool(4);
-    for (const render::cpu::Kernels *k : runnable_kernels())
+    for (const render::cpu::Kernels *k : render::cpu::available_kernels())
     {
         const FragmentLists lists = fragments_of(scene, f, *k, pool);
         ASSERT_EQ(lists.compact_entries, size_t{ 1 });

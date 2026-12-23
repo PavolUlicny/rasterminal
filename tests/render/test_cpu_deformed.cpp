@@ -805,8 +805,8 @@ TEST(cpu_deformed, stream_sizes_checked)
 }
 
 // The overlays read the deformed triangles too: edges, and the back-face highlight of a single-
-// sided wall turned to show its back. Supersampled, and the same for every thread count and within
-// a code at the baseline level.
+// sided wall turned to show its back. Supersampled, and the same for every thread count and at
+// the baseline level.
 TEST(cpu_deformed, overlays_supersampling_and_threads)
 {
     prep::PreparedScene scene;
@@ -836,13 +836,7 @@ TEST(cpu_deformed, overlays_supersampling_and_threads)
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
     upload(*baseline, scene);
-    const std::vector<uint8_t> low = bytes_of(baseline->render(f));
-    int worst = 0;
-    for (size_t i = 0; i < low.size(); ++i)
-    {
-        worst = std::max(worst, std::abs(static_cast<int>(low[i]) - static_cast<int>(image[i])));
-    }
-    ASSERT_TRUE(worst <= 1);
+    ASSERT_TRUE(bytes_of(baseline->render(f)) == image);
 }
 
 // A deformed scene on the CPU and the GPU backend within the parity limits: skinned-like and

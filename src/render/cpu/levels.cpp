@@ -4,154 +4,135 @@
 #include "src/render/backend.h"
 #include "src/render/cpu/kernels.h"
 
-#include <array>
+#include "hwy/detect_compiler_arch.h"
+#include "hwy/detect_targets.h"
+#include "hwy/targets.h"
+#include "hwy/x86_cpuid.h" // IWYU pragma: keep
+
+#include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstdlib>
 #include <span>
 #include <string>
 #include <string_view>
-
-#if defined(__x86_64__) || defined(__i386__)
-#include <cpuid.h>
-#include <immintrin.h>
-#endif
+#include <vector>
 
 namespace render::cpu
 {
     namespace
     {
-#if defined(__x86_64__) || defined(__i386__)
-        struct Cpuid
+        // Highway's sets of targets are signed.
+        constexpr uint64_t bits(int64_t targets) noexcept
         {
-            uint32_t eax, ebx, ecx, edx;
-        };
-        Cpuid cpuid(uint32_t leaf) noexcept
-        {
-            Cpuid r{};
-            __cpuid_count(leaf, 0, r.eax, r.ebx, r.ecx, r.edx);
-            return r;
-        }
-        // GCC and Clang compile _xgetbv only for targets with XSAVE. detect() calls this only
-        // after CPUID reports OSXSAVE. GCC declares the result signed on 32-bit targets.
-        __attribute__((target("xsave"))) uint64_t xcr0() noexcept
-        {
-            return static_cast<uint64_t>(_xgetbv(0));
-        }
-#endif
-
-        Level detect() noexcept
-        {
-#if defined(__x86_64__) || defined(__i386__)
-            if (cpuid(0).eax < 7)
-            {
-                return Level::Baseline;
-            }
-            const uint32_t features = cpuid(1).ecx;
-            const bool osxsave = (features & (1u << 27u)) != 0;
-            // xgetbv faults unless the OS enabled XSAVE. XCR0 bits 1 and 2: the OS saves XMM
-            // and YMM registers on a context switch, without which AVX code loses state.
-            if (!osxsave || (xcr0() & 6u) != 6u)
-            {
-                return Level::Baseline;
-            }
-            // Every extension the avx2 level's target("avx2,fma,f16c") enables, implied ones
-            // included: SSE3, SSSE3, FMA, SSE4.1, SSE4.2, POPCNT, AVX and F16C. The compiler turns
-            // bit-counting loops into POPCNT there, and a virtual CPU can report AVX2 without it.
-            constexpr uint32_t avx2_level = (1u << 0u) | (1u << 9u) | (1u << 12u) | (1u << 19u) | (1u << 20u) |
-                                            (1u << 23u) | (1u << 28u) | (1u << 29u);
-            const bool avx2 = (cpuid(7).ebx & (1u << 5u)) != 0;
-            return avx2 && (features & avx2_level) == avx2_level ? Level::Avx2 : Level::Baseline;
-#elif defined(__aarch64__)
-            return Level::Neon;
-#else
-            return Level::Baseline;
-#endif
+            return static_cast<uint64_t>(targets);
         }
 
-        constexpr std::array tables = {
-#ifdef RASTERMINAL_CPU_LEVEL_BASELINE
-            &baseline::kernels,
+        constexpr uint64_t PLAIN_TARGETS = bits(HWY_SCALAR) | bits(HWY_EMU128);
+
+        // The levels Highway would pick on this CPU although it lacks an instruction their code has.
+        // Compilers turn bit-counting loops into POPCNT from SSE4 up, and Highway does not look for
+        // it. Real CPUs with SSE4 have it, but a virtual one can report AVX2 without it.
+        int64_t broken_targets() noexcept
+        {
+#if HWY_ARCH_X86
+            uint32_t leaf[4];
+            hwy::x86::Cpuid(1, 0, leaf);
+            constexpr int POPCNT = 23;
+            if (!hwy::x86::IsBitSet(leaf[2], POPCNT))
+            {
+                return HWY_SSE4 | (HWY_SSE4 - 1); // a better target has a lower bit
+            }
 #endif
-#ifdef RASTERMINAL_CPU_LEVEL_AVX2
-            &avx2::kernels,
-#endif
-#ifdef RASTERMINAL_CPU_LEVEL_NEON
-            &neon::kernels,
-#endif
-#ifdef RASTERMINAL_CPU_LEVEL_NATIVE
-            &native::kernels,
-#endif
-        };
+            return 0;
+        }
+
+        const Kernels *best_kernels()
+        {
+            static const Kernels *const kernels = []
+            {
+                // Nothing may ask Highway for its supported targets between these two: that would
+                // undo the disabling.
+                hwy::DisableTargets(broken_targets());
+                return dispatched_kernels();
+            }();
+            return kernels;
+        }
+
+        std::string names(std::span<const Kernels *const> levels)
+        {
+            std::string list = "baseline";
+            for (const Kernels *k : levels)
+            {
+                list.append(", ").append(level_name(*k));
+            }
+            return list;
+        }
     } // namespace
 
-    Level detect_level() noexcept
+    std::span<const Kernels *const> available_kernels()
     {
-        static const Level level = detect();
-        return level;
-    }
-
-    bool level_runs(Level level) noexcept
-    {
-        switch (level)
+        static const std::vector<const Kernels *> levels = []
         {
-        case Level::Baseline:
-        case Level::Native:
-            return true;
-        case Level::Avx2:
-        case Level::Neon:
-            return detect_level() == level;
-        }
-        return false;
-    }
-
-    // cppcheck-suppress unusedFunction -- only tests call it, to run every compiled level.
-    std::span<const Kernels *const> compiled_kernels() noexcept
-    {
-        return tables;
+            const Kernels *best = best_kernels(); // before Highway's choice is forced below
+            std::vector<const Kernels *> found;
+            for (uint64_t targets = bits(hwy::SupportedTargets()) & bits(compiled_targets()); targets != 0;)
+            {
+                const uint64_t lowest_level = std::bit_floor(targets);
+                targets ^= lowest_level;
+                hwy::SetSupportedTargetsForTest(static_cast<int64_t>(lowest_level));
+                found.push_back(dispatched_kernels());
+            }
+            hwy::SetSupportedTargetsForTest(0);
+            return found.empty() ? std::vector{ best } : found;
+        }();
+        return levels;
     }
 
     platform::Expected<const Kernels *, std::string> select_kernels(CpuIsa requested)
     {
-        bool lowest = requested == CpuIsa::Baseline;
+        std::string_view name = requested.name;
+        std::string source;
         // Read when the backend is created, before any thread that could change the environment.
-        const char *forced = std::getenv("RASTERMINAL_CPU_ISA"); // NOLINT(concurrency-mt-unsafe)
+        const char *variable = std::getenv("RASTERMINAL_CPU_ISA"); // NOLINT(concurrency-mt-unsafe)
         // Empty counts as unset: Windows cannot tell the two apart.
-        if (forced != nullptr && *forced != '\0')
+        if (name.empty() && variable != nullptr && *variable != '\0')
         {
-            if (std::string_view(forced) != "baseline")
-            {
-                return platform::Unexpected{ "RASTERMINAL_CPU_ISA=" + std::string(forced) +
-                                             ": the only level it can force is baseline" };
-            }
-            lowest = true;
+            name = variable;
+            source = "RASTERMINAL_CPU_ISA=";
         }
-        if (lowest)
+        if (name.empty())
         {
-            return tables.front();
+            return best_kernels();
         }
-        for (size_t i = tables.size(); i-- > 0;)
+        const std::span<const Kernels *const> levels = available_kernels();
+        const auto found = std::ranges::find_if(
+            levels,
+            [name](const Kernels *k) { return name == CpuIsa::Baseline.name ? !k->plain : name == level_name(*k); }
+        );
+        if (found != levels.end())
         {
-            if (level_runs(tables[i]->level))
-            {
-                return tables[i];
-            }
+            return *found;
         }
-        return tables.front();
+        if (name == CpuIsa::Baseline.name)
+        {
+            return levels.front();
+        }
+        return platform::Unexpected{ source.append(name) + ": not a level this build has and this CPU runs (" +
+                                     names(levels) + ")" };
     }
 
-    std::string_view level_name(Level level) noexcept
+    std::string_view level_name(const Kernels &kernels) noexcept
     {
-        switch (level)
+        return kernels.plain ? target_name(HWY_SCALAR) : target_name(kernels.target);
+    }
+
+    std::string_view target_name(int64_t target) noexcept
+    {
+        if ((bits(target) & PLAIN_TARGETS) != 0)
         {
-        case Level::Baseline:
-            return "baseline";
-        case Level::Avx2:
-            return "avx2";
-        case Level::Neon:
-            return "neon";
-        case Level::Native:
-            return "native";
+            return "plain";
         }
-        return "unknown";
+        return (bits(target) & bits(HWY_ALL_NEON)) != 0 ? "NEON" : hwy::TargetName(target);
     }
 } // namespace render::cpu

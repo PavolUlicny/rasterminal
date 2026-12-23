@@ -1,5 +1,3 @@
-#pragma once
-
 // The SIMD types on GCC and Clang vector extensions (simd.h states the semantics). Bit casts use
 // the builtin rather than std::bit_cast: that template is defined before the per-ISA region, so
 // in the avx2 level Clang rejects passing it 256-bit vectors across the ABI difference. Intrinsics

@@ -1,8 +1,8 @@
 #pragma once
 
-// CPU ISA levels and the choice between them. The hot code is compiled once per level into
-// render::cpu::<level>, each level exporting one table of kernels (kernels.h); this picks the table
-// the CPU can run.
+// The CPU levels and the choice between them. The hot code is compiled once per level, into
+// render::cpu::N_<level>, each level with one table of kernels (kernels.h). Highway compiles the
+// levels and picks the best one the CPU runs; this takes its choice or a level asked for by name.
 
 #include "src/platform/expected.h"
 
@@ -13,40 +13,24 @@
 
 namespace render
 {
-    enum class CpuIsa : uint8_t;
+    struct CpuIsa;
 }
 
 namespace render::cpu
 {
-    // Portable builds compile Baseline and Avx2 on x86-64, Baseline on 32-bit x86 and other
-    // architectures, and Neon on arm64. Developer builds (-march=native) compile only Native.
-    enum class Level : uint8_t
-    {
-        Baseline,
-        Avx2,
-        Neon,
-        Native,
-    };
-
     struct Kernels;
 
-    // The best level this CPU and OS run: on x86, Avx2 when the CPU has AVX2, FMA, F16C and the
-    // extensions they imply, POPCNT included, and the OS saves YMM state, else Baseline; Neon on
-    // arm64; Baseline elsewhere. Detected once.
-    [[nodiscard]] Level detect_level() noexcept;
+    // The tables of the levels in this build that this CPU runs, lowest level first: `plain` below
+    // the others where a build has both. At least one.
+    [[nodiscard]] std::span<const Kernels *const> available_kernels();
 
-    // Whether code compiled for `level` runs here. Native always does: the build targets this
-    // machine.
-    [[nodiscard]] bool level_runs(Level level) noexcept;
-
-    // The kernel tables in this build, lowest level first.
-    [[nodiscard]] std::span<const Kernels *const> compiled_kernels() noexcept;
-
-    // The table to use: the highest compiled level that runs here, or the lowest compiled one
-    // when `requested` is CpuIsa::Baseline or RASTERMINAL_CPU_ISA is `baseline`. Any other
-    // nonempty value of the variable is an error naming it.
+    // The table `requested` names, or the one RASTERMINAL_CPU_ISA names when it asks for the best
+    // level. An error names the value and the levels available: nothing falls back to another level.
     [[nodiscard]] platform::Expected<const Kernels *, std::string> select_kernels(CpuIsa requested);
 
-    // "baseline", "avx2", "neon" or "native", for --bench and --info.
-    [[nodiscard]] std::string_view level_name(Level level) noexcept;
+    // The name users see: Highway's, but `NEON` for any of its NEON targets, and `plain` for a level
+    // that computes with simd/plain.h, whatever its target.
+    [[nodiscard]] std::string_view level_name(const Kernels &kernels) noexcept;
+    // The same for one bit of compiled_targets().
+    [[nodiscard]] std::string_view target_name(int64_t target) noexcept;
 } // namespace render::cpu

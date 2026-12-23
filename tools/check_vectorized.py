@@ -7,12 +7,11 @@ the hot loops of code built for the baseline ISA.
 Release builds link with LTO, so object files hold compiler IR rather than machine code; the check
 disassembles the linked binary instead. Each entry in HOT names a demangled function by regular
 expression. Every function matching it must contain at least MIN_PACKED packed instructions: on
-x86-64, single-precision or integer AVX instructions on ymm registers in the avx2 level; on arm64,
-NEON instructions on full 128-bit registers in the neon level. Every entry must match at least
+x86-64, single-precision or integer AVX instructions on ymm registers in the AVX2 level; on arm64,
+NEON instructions on full 128-bit registers in the NEON level. Every entry must match at least
 one function, so a renamed or fully inlined kernel fails the check instead of passing it silently.
 Mark listed kernels noinline so they keep a symbol. Kernels a level's table exports keep one
-anyway. Developer builds (-march=native) compile the native level instead, and are checked the
-same way. BASELINE functions build for the target's baseline (SSE2 in portable x86-64 builds,
+anyway. Developer builds (-march=native) have the best level alone, and are checked the same way. BASELINE functions build for the target's baseline (SSE2 in portable x86-64 builds,
 AVX2 or wider with -march=native, NEON on arm64), so they count packed single-precision
 arithmetic on any register width.
 """
@@ -22,51 +21,54 @@ import shutil
 import subprocess
 import sys
 
+# The levels whose vectors fill a register the check counts: 32 bytes on x86-64, 16 on arm64.
+LEVEL = "N_(?:AVX2|NEON_WITHOUT_AES)"
+
 # (demangled name regex, why it must vectorize)
 HOT = [
-    (r"^render::cpu::(avx2|neon|native)::transform_triangles\(",
+    (rf"^render::cpu::{LEVEL}::transform_triangles\(",
      "the front end transforms, projects and snaps eight vertices at a time"),
-    (r"^render::cpu::(avx2|neon|native)::setup_triangles\(",
+    (rf"^render::cpu::{LEVEL}::setup_triangles\(",
      "the front end rejects and classifies eight triangles at a time"),
-    (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::bin_kind<",
+    (rf"^void render::cpu::{LEVEL}::\(anonymous namespace\)::bin_kind<",
      "the front end clips and bins eight points or segments at a time"),
-    (r"^render::cpu::(avx2|neon|native)::raster_tile\(",
+    (rf"^render::cpu::{LEVEL}::raster_tile\(",
      "the tile raster tests and writes eight pixels at a time"),
-    (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::raster_element<",
+    (rf"^void render::cpu::{LEVEL}::\(anonymous namespace\)::raster_element<",
      "points and segments cover and depth-test eight pixels at a time"),
-    (r"^render::cpu::(avx2|neon|native)::shade_tile\(",
+    (rf"^render::cpu::{LEVEL}::shade_tile\(",
      "shading reconstructs, samples and lights eight pixels at a time"),
-    (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::shade_tile_variant<",
+    (rf"^void render::cpu::{LEVEL}::\(anonymous namespace\)::shade_tile_variant<",
      "the other shading variants (flat shading, Solid, Unlit) shade eight pixels at a time"),
-    (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::overlay_rows<",
+    (rf"^void render::cpu::{LEVEL}::\(anonymous namespace\)::overlay_rows<",
      "the overlay pass and the inspection views shade eight pixels at a time"),
-    (r"^render::cpu::(avx2|neon|native)::\(anonymous namespace\)::put_overlay\(",
+    (rf"^render::cpu::{LEVEL}::\(anonymous namespace\)::put_overlay\(",
      "edges and the back-face highlight cover eight pixels at a time"),
-    (r"^render::cpu::(avx2|neon|native)::\(anonymous namespace\)::wire_rows\(",
+    (rf"^render::cpu::{LEVEL}::\(anonymous namespace\)::wire_rows\(",
      "the Wireframe style's lines cover and composite eight pixels at a time"),
-    (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::composite<true>\(",
+    (rf"^void render::cpu::{LEVEL}::\(anonymous namespace\)::composite<true>\(",
      "the composite tone-maps and encodes eight pixels at a time"),
-    (r"^void render::cpu::(avx2|neon|native)::\(anonymous namespace\)::composite<false>\(",
+    (rf"^void render::cpu::{LEVEL}::\(anonymous namespace\)::composite<false>\(",
      "the composite tone-maps eight samples at a time"),
-    (r"^render::cpu::(avx2|neon|native)::average_tile\(",
+    (rf"^render::cpu::{LEVEL}::average_tile\(",
      "the supersample average sums and encodes eight output pixels' blocks at a time"),
-    (r"^render::cpu::(avx2|neon|native)::average_seam\(",
+    (rf"^render::cpu::{LEVEL}::average_seam\(",
      "the seam average sums and encodes eight blocks along a seam at a time"),
-    (r"^render::cpu::(avx2|neon|native)::fxaa_tile\(",
+    (rf"^render::cpu::{LEVEL}::fxaa_tile\(",
      "FXAA filters eight output pixels of a row at a time"),
-    (r"^render::cpu::(avx2|neon|native)::post::exact_word\(",
+    (rf"^render::cpu::{LEVEL}::post::exact_word\(",
      "FXAA's words outside its tables encode eight pixels at a time"),
-    (r"^render::cpu::(avx2|neon|native)::fill_word_tables\(",
+    (rf"^render::cpu::{LEVEL}::fill_word_tables\(",
      "the word tables check eight floats around each boundary at a time"),
-    (r"^render::cpu::(avx2|neon|native)::ao_prepass_tile\(",
+    (rf"^render::cpu::{LEVEL}::ao_prepass_tile\(",
      "the ambient occlusion prepass interpolates and encodes eight normals at a time"),
-    (r"^render::cpu::(avx2|neon|native)::ao_tile\(",
+    (rf"^render::cpu::{LEVEL}::ao_tile\(",
      "ambient occlusion marches the slices of eight pixels at a time"),
-    (r"^render::cpu::(avx2|neon|native)::ao_denoise_tile\(",
+    (rf"^render::cpu::{LEVEL}::ao_denoise_tile\(",
      "the ambient occlusion denoise weighs eight pixels' neighbors at a time"),
-    (r"^render::cpu::(avx2|neon|native)::store_backdrop\(",
+    (rf"^render::cpu::{LEVEL}::store_backdrop\(",
      "the backdrop resolve packs eight pixels' radiance and transmittance at a time"),
-    (r"^render::cpu::(avx2|neon|native)::tent_downsample_row\(",
+    (rf"^render::cpu::{LEVEL}::tent_downsample_row\(",
      "the backdrop's mips filter eight texels at a time"),
 ]
 
@@ -77,8 +79,8 @@ BASELINE = [
 ]
 
 MIN_PACKED = 4
-# Integer kernels such as the triangle setup compare through AVX-512 mask registers on the native
-# level, which leaves them few single-precision instructions. Moves, broadcasts and zeroing do not
+# Integer kernels such as the triangle setup compare through AVX-512 mask registers in builds for a
+# machine that has them, which leaves them few single-precision instructions. Moves, broadcasts and zeroing do not
 # count: a scalar kernel still clears and copies its arrays through ymm registers.
 X86_PACKED = re.compile(r"\bv(?!p?(mask)?mov|pbroadcast)(\w+ps|p\w+)\b.*%ymm")
 X86_ARITHMETIC = re.compile(r"\bv?(add|sub|mul|div|min|max|sqrt|fn?m(add|sub)\d*)ps\b")

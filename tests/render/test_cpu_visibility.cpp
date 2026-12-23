@@ -40,6 +40,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1062,7 +1063,6 @@ TEST(cpu_visibility, threads_identical)
     ASSERT_TRUE(covered > runs[0].ids.size() / 4);
 }
 
-// Coverage is fixed point, so every level finds the same ids; depth may differ in the last bits.
 TEST(cpu_visibility, levels_agree)
 {
     prep::PreparedScene scene;
@@ -1075,17 +1075,7 @@ TEST(cpu_visibility, levels_agree)
     upload(*best, scene);
     const Targets low = targets_of(*baseline, f);
     const Targets high = targets_of(*best, f);
-    ASSERT_TRUE(low.image.rgba == high.image.rgba);
-    ASSERT_TRUE(low.ids == high.ids);
-    for (size_t i = 0; i < low.depth.size(); ++i)
-    {
-        if (std::isinf(low.depth[i]))
-        {
-            ASSERT_TRUE(std::isinf(high.depth[i]));
-            continue;
-        }
-        ASSERT_NEAR(high.depth[i], low.depth[i], static_cast<double>(std::abs(low.depth[i])) * 1e-6);
-    }
+    ASSERT_TRUE(low == high);
 }
 
 TEST(cpu_visibility, gpu_agreement)
@@ -1235,19 +1225,6 @@ namespace
         const frame::View &view = c.frame.view;
         front.run(c.frame, c.scene.get(), view.output_width, view.output_height, pool);
         return draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels);
-    }
-
-    std::vector<const render::cpu::Kernels *> runnable_kernels()
-    {
-        std::vector<const render::cpu::Kernels *> out;
-        for (const render::cpu::Kernels *k : render::cpu::compiled_kernels())
-        {
-            if (render::cpu::level_runs(k->level))
-            {
-                out.push_back(k);
-            }
-        }
-        return out;
     }
 
     std::shared_ptr<const prep::PreparedScene> shared(prep::PreparedScene scene)
@@ -1613,7 +1590,7 @@ namespace
 TEST(cpu_front_end, matches_reference)
 {
     platform::ThreadPool pool(16);
-    const std::vector<const render::cpu::Kernels *> levels = runnable_kernels();
+    const std::span<const render::cpu::Kernels *const> levels = render::cpu::available_kernels();
     ASSERT_TRUE(!levels.empty());
     for (const FrontCase &c : front_cases())
     {
@@ -1623,7 +1600,7 @@ TEST(cpu_front_end, matches_reference)
             const Visibility actual = front_end(c, *kernels, pool);
             if (!actual.same_as(expected))
             {
-                ASSERT_FAIL(c.name + " differs at level " + std::string(render::cpu::level_name(kernels->level)));
+                ASSERT_FAIL(c.name + " differs at level " + std::string(render::cpu::level_name(*kernels)));
             }
         }
     }
@@ -1635,7 +1612,7 @@ TEST(cpu_front_end, slivers_skip_tiles_they_miss)
 {
     platform::ThreadPool pool(4);
     const FrontCase c = sliver_case();
-    for (const render::cpu::Kernels *kernels : runnable_kernels())
+    for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
     {
         const Visibility expected = reference(c, *kernels, pool);
         const Visibility actual = front_end(c, *kernels, pool);
@@ -1660,7 +1637,7 @@ TEST(cpu_front_end, compact_records)
             add_draw(f, { .instances = { place({ 0.0f, 0.0f, -2.2f }) }, .nodes = { node } });
         }
         const FrontCase c{ .name = "sub-pixel sphere", .scene = shared_scene, .frame = f };
-        for (const render::cpu::Kernels *kernels : runnable_kernels())
+        for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
         {
             const Visibility actual = front_end(c, *kernels, pool);
             ASSERT_TRUE(actual.same_as(reference(c, *kernels, pool)));
@@ -1709,7 +1686,7 @@ TEST(cpu_front_end, rejects)
     frame::FrameDesc f = pixel_frame();
     add_draw(f, { .instances = { place({}) }, .nodes = { 0 }, .cull_back = true });
     platform::ThreadPool pool(4);
-    for (const render::cpu::Kernels *kernels : runnable_kernels())
+    for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
     {
         render::cpu::FrontEnd front;
         front.run(f, &scene, PIXEL_FRAME, PIXEL_FRAME, *kernels, pool);
@@ -1730,7 +1707,7 @@ TEST(cpu_front_end, threads_identical)
     add_draw(f, { .instances = { place({ 0.3f, -0.2f, -3.0f }) }, .nodes = { 0 } });
     add_draw(f, { .instances = { place({ -0.4f, 0.1f, -0.5f }) }, .nodes = { 1 }, .cull_back = true });
     const FrontCase c{ .name = "sphere", .scene = shared(std::move(scene)), .frame = f };
-    for (const render::cpu::Kernels *kernels : runnable_kernels())
+    for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
     {
         std::vector<Visibility> runs;
         for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
@@ -1852,7 +1829,7 @@ TEST(cpu_front_end, wide_vertex_windows)
         add_draw(f, { .primitive = p, .instances = { place({ 0.3f, -0.2f, -3.0f }) }, .nodes = { 0 } });
         add_draw(f, { .primitive = p, .instances = { place({ -0.4f, 0.1f, -0.5f }) }, .nodes = { 1 } });
         const FrontCase c{ .name = "wide windows", .scene = shared_scene, .frame = f };
-        for (const render::cpu::Kernels *kernels : runnable_kernels())
+        for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
         {
             const Visibility actual = front_end(c, *kernels, pool);
             ASSERT_TRUE(actual.same_as(reference(c, *kernels, pool)));
@@ -1874,7 +1851,7 @@ TEST(cpu_front_end, wide_primitive_index_bounds)
     const render::cpu::FrontFrame frame{
         .width = 320, .height = 200, .tiles_x = 10, .guard_x = 52.2f, .guard_y = 82.9f
     };
-    for (const render::cpu::Kernels *kernels : runnable_kernels())
+    for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
     {
         std::array<render::cpu::SetupJob, 2> jobs;
         std::array<std::vector<int32_t>, 2> xs;
@@ -2606,8 +2583,7 @@ TEST(cpu_masked, deterministic)
     const std::unique_ptr<render::Backend> baseline = cpu_backend(loader, render::CpuIsa::Baseline);
     upload(*baseline, scene);
     const Targets low = targets_of(*baseline, f);
-    ASSERT_TRUE(low.image.rgba == runs[0].image.rgba);
-    ASSERT_TRUE(low.ids == runs[0].ids);
+    ASSERT_TRUE(low == runs[0]);
 
     // The disc masks part of what the unmasked terrain covers, and the tied copy never shows.
     frame::FrameDesc opaque = terrain_frame(301, 197);
@@ -2648,7 +2624,7 @@ TEST(cpu_masked, compact_records)
             draw.draw_class = frame::DrawClass::Opaque;
         }
         const frame::View &view = f.view;
-        for (const render::cpu::Kernels *kernels : runnable_kernels())
+        for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
         {
             render::cpu::FrontEnd front;
             front.run(f, &scene, view.output_width, view.output_height, *kernels, pool);

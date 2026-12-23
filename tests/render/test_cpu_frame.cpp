@@ -8,6 +8,8 @@
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
+#include "src/render/cpu/kernels.h"
+#include "src/render/cpu/levels.h"
 #include "src/render/image.h"
 #include "tests/render/mixed_scene.h"
 
@@ -17,6 +19,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,10 +31,10 @@ namespace
     constexpr uint32_t WIDTH = 200;
     constexpr uint32_t HEIGHT = 150;
 
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool)
+    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
     {
         platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{});
+            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
         if (!made)
         {
             ASSERT_FAIL(made.error());
@@ -255,5 +258,64 @@ TEST(cpu_frame, tiles_without_fragments)
             }
         }
         ASSERT_TRUE(inside > 200);
+    }
+}
+
+// Every level draws the same bytes: no pixel depends on which CPU drew it.
+TEST(cpu_levels, images_match)
+{
+    platform::ThreadPool pool(4);
+    const mixed_scene::Scene scene = mixed_scene::build(pool);
+    std::vector<NamedLook> all = looks();
+    for (const frame::Style style :
+         { frame::Style::Pbr, frame::Style::Unlit, frame::Style::Solid, frame::Style::Wireframe })
+    {
+        for (const frame::Inspect view :
+             { frame::Inspect::None, frame::Inspect::BaseColor, frame::Inspect::Normals, frame::Inspect::UvChecker })
+        {
+            NamedLook n{ "style " + std::to_string(static_cast<int>(style)) + ", view " +
+                             std::to_string(static_cast<int>(view)),
+                         {},
+                         1 };
+            n.look.style = style;
+            n.look.inspect = view;
+            all.push_back(std::move(n));
+        }
+    }
+    {
+        NamedLook n{ "environment background, dithered", {}, 1 };
+        n.look.background = frame::Background::Environment;
+        n.look.tone_mapper = frame::ToneMapper::Agx;
+        n.look.environment_rotation = 0.7f;
+        n.look.exposure = 0.5f;
+        n.look.dither = true;
+        all.push_back(n);
+        n = { "transparent background, supersampled", {}, 3 };
+        n.look.transparent_background = true;
+        n.look.fxaa = true;
+        n.look.edges = true;
+        all.push_back(n);
+    }
+    std::vector<std::vector<uint8_t>> reference;
+    for (const render::cpu::Kernels *level : render::cpu::available_kernels())
+    {
+        const std::string_view name = render::cpu::level_name(*level);
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool, render::CpuIsa{ name });
+        ASSERT_TRUE(cpu->info().device == name);
+        upload(*cpu, scene.prepared);
+        for (size_t i = 0; i < all.size(); ++i)
+        {
+            const NamedLook &n = all[i];
+            std::vector<uint8_t> image =
+                bytes_of(cpu->render(mixed_scene::frame_of(scene, n.look, WIDTH, HEIGHT, n.supersample)));
+            if (i == reference.size())
+            {
+                reference.push_back(std::move(image));
+            }
+            else
+            {
+                expect_same(image, reference[i], n.name + " at " + std::string(name));
+            }
+        }
     }
 }

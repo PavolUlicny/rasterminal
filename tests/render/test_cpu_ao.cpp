@@ -498,16 +498,6 @@ namespace
         return std::memcmp(a.data() + (i * 4), b.data() + (i * 4), 4) == 0;
     }
 
-    int worst_difference(const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
-    {
-        int worst = 0;
-        for (size_t i = 0; i < a.size(); ++i)
-        {
-            worst = std::max(worst, std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])));
-        }
-        return worst;
-    }
-
     // Bytes the heap holds allocated, where the C library or the sanitizer reports them.
     std::optional<size_t> heap_bytes()
     {
@@ -963,8 +953,7 @@ TEST(cpu_ao, memory)
     }
 }
 
-// Tiles go to threads in any split, and the baseline level differs from the best one only in the
-// last bits of the shared math.
+// Tiles go to threads in any split, and every split and level draws the same bytes.
 TEST(cpu_ao, threads_and_levels)
 {
     std::vector<std::pair<prep::PreparedScene, frame::FrameDesc>> cases;
@@ -1000,7 +989,7 @@ TEST(cpu_ao, threads_and_levels)
         platform::ThreadPool pool(4);
         const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
         upload(*baseline, scene);
-        ASSERT_TRUE(worst_difference(bytes_of(baseline->render(f)), reference) <= 1);
+        ASSERT_TRUE(bytes_of(baseline->render(f)) == reference);
     }
 }
 

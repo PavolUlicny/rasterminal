@@ -444,7 +444,7 @@ def plan(args, backends, scenes, variants, pending, out):
         if args.baseline_check:
             r = add_render(f"{key}.cpu-baseline", cpu_backend, scene_args, variant_flags, model,
                            env={"RASTERMINAL_CPU_ISA": "baseline"})
-            comparisons.append(Comparison(scene_key, variant_name, "cpu/cpu-baseline", cpu, r, limits="reference",
+            comparisons.append(Comparison(scene_key, variant_name, "cpu/cpu-baseline", cpu, r,
                                           diff=diff_dir / f"{key}.baseline.png"))
 
     for scene in scenes:
@@ -595,7 +595,8 @@ def parse_args(argv):
     p.add_argument("--threads-check", action="store_true",
                    help="also render the CPU base images with -j 1, 3 and 16 and require identical images")
     p.add_argument("--baseline-check", action="store_true",
-                   help="also render the CPU base images with RASTERMINAL_CPU_ISA=baseline")
+                   help="also render the CPU base images with RASTERMINAL_CPU_ISA=baseline and require "
+                        "identical images")
     p.add_argument("--no-strips-check", action="store_false", dest="strips_check",
                    help="skip rendering the GPU base images again with the transparency pool capped")
     p.add_argument("-j", type=int, default=1, dest="jobs", help="renders run at once (default 1)")

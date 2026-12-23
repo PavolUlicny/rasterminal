@@ -16,7 +16,7 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
 #### Rendering
 
 - A GPU backend on Vulkan 1.2 and, on Macs with Apple silicon, on Metal, with shaders written in Slang and compiled into the binary. rasterminal loads Vulkan at run time, so the same binary starts on machines without a Vulkan loader. On Vulkan the backend needs descriptor indexing, so Raspberry Pi 4 and 5, PowerVR, Mali Bifrost GPUs such as the G52, and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend. Drivers without geometry shaders, such as Mesa's PanVK on the Mali-G57, G610 and G720, also run it, with more vertex work on dense meshes. Drivers without dynamic rendering, such as the last ones for NVIDIA Kepler and AMD GCN 1 to 3, run it through classic render passes. On Metal it needs Apple silicon and macOS 13.3 or newer; Intel Macs may run it on Vulkan through MoltenVK, untested on their GPUs.
-- A CPU backend that rasterizes in tiles on every thread and shades eight pixels at a time. Release builds carry baseline and AVX2 kernels on x86-64 and NEON kernels on arm64, and pick the best one the CPU runs.
+- A CPU backend that rasterizes in tiles on every thread and shades eight pixels at a time. Release builds carry SSE2, SSE4 and AVX2 code on x86 and NEON code on arm64, and pick the best one the CPU runs. Builds for Power, LoongArch and IBM Z use the vector instructions of those CPUs.
 - `--backend auto|gpu|cpu` chooses the backend. `auto`, the default, uses the first hardware GPU and falls back to the CPU backend with a note that says why. `--gpu` picks a device by index into one list of every API's devices, Metal's first, by part of its name, or by API with `metal` or `vulkan`. Software Vulkan devices such as lavapipe run only when `--gpu` selects them.
 - When the GPU device is lost, rasterminal reloads the scene on a new device. After a second loss, or when no new device comes up, it continues on the CPU backend. Textures that do not fit the GPU's memory budget shrink to fit, with a note.
 - Physically based shading for glTF metallic-roughness and specular-glossiness materials, with normal, occlusion and emissive maps, `KHR_materials_emissive_strength`, `KHR_materials_ior` and unlit materials. Phong materials from OBJ, FBX and Assimp formats are converted to the same model. Lightmaps that Assimp formats such as Collada store multiply the lit surface.
@@ -90,7 +90,7 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
   - `O` toggles spinning; `Space` plays and pauses animation.
   - The arrow keys orbit; `W`, `A`, `S` and `D` move only in first-person mode.
   - `L` toggles the headlight, `C` switches cameras, `B` cycles the background fill and `S` toggles shadows.
-- On x86-64, the release binary chooses between baseline and AVX2 code at run time.
+- On x86, the release binary chooses between SSE2, SSE4 and AVX2 code at run time.
 - Building needs a C++20 compiler and, for the GPU backend, slangc 2026.22.1. `-DRASTERMINAL_GPU=OFF` builds without the GPU backend and without slangc, and 32-bit builds always do.
 - On Windows, building needs clang-cl, a component of Visual Studio, or MinGW-w64. MSVC's own compiler, `cl.exe`, no longer builds rasterminal. The Windows release binary is built with clang-cl.
 - Linux release binaries run on glibc 2.28 and newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. They needed the glibc of the machine that built them, a recent Ubuntu.

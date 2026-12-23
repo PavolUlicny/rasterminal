@@ -1,4 +1,9 @@
-#pragma once
+#if defined(RT_TEXTURE_ENVIRONMENT_H) == defined(HWY_TARGET_TOGGLE)
+#ifdef RT_TEXTURE_ENVIRONMENT_H
+#undef RT_TEXTURE_ENVIRONMENT_H
+#else
+#define RT_TEXTURE_ENVIRONMENT_H
+#endif
 
 // Environment lookups for the CPU shading and composite kernels, LANES at a time: the bordered
 // specular cube (ShadeEnvironment) with seamless bilinear and trilinear reads, the split-sum table,
@@ -206,3 +211,5 @@ namespace environment
         bias = wide::lerp(wide::lerp(t00.second, t10.second, fx), wide::lerp(t01.second, t11.second, fx), fy);
     }
 } // namespace environment
+
+#endif

@@ -1,4 +1,9 @@
-#pragma once
+#if defined(RT_MATH_SHARED_MATH_H) == defined(HWY_TARGET_TOGGLE)
+#ifdef RT_MATH_SHARED_MATH_H
+#undef RT_MATH_SHARED_MATH_H
+#else
+#define RT_MATH_SHARED_MATH_H
+#endif
 
 // The shared shading math on the CPU: the aliases the shared files are written in, the standard
 // functions of the subset, and the shared files themselves, compiled twice: over float in `scalar`
@@ -168,3 +173,5 @@ namespace wide
 #include "src/render/shaders/shared/backdrop.slang"     // IWYU pragma: export
     // NOLINTEND(readability-duplicate-include)
 } // namespace wide
+
+#endif

@@ -38,6 +38,8 @@ vendor/tinyexr
 -isystem
 vendor/mikktspace
 -isystem
+vendor/highway
+-isystem
 vendor/vulkan-headers/include
 -isystem
 vendor/volk
@@ -47,4 +49,3 @@ vendor/vma
 -Ibuild/generated/rasterminal_import
 -Ibuild/generated/rasterminal_render
 -Ibuild/generated/rasterminal_tests
--DRASTERMINAL_CPU_LEVEL_BASELINE

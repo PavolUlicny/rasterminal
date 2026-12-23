@@ -565,23 +565,80 @@ function(rasterminal_enable_ipo target)
   endif()
 endfunction()
 
-# CPU ISA levels. The CPU backend's hot sources compile once per level into render::cpu::<level>,
-# every copy at the baseline flags; a level raises the ISA only inside its namespace
-# (src/render/cpu/simd/begin.h), and src/render/cpu/levels.cpp picks a level at run time. Developer
-# builds (-march=native, RASTERMINAL_PORTABLE off) compile one variant, native, at the global flags:
-# the compiler already targets this machine, so dispatch has nothing to choose and more variants
-# would only add compile time. Shipped builds compile every level of the target.
-if(RASTERMINAL_NATIVE_OPT)
-  set(RASTERMINAL_CPU_LEVELS native)
-elseif(RASTERMINAL_TARGET_X86_64)
-  set(RASTERMINAL_CPU_LEVELS baseline avx2)
-elseif(RASTERMINAL_TARGET_ARM64)
-  set(RASTERMINAL_CPU_LEVELS neon)
-else()
-  set(RASTERMINAL_CPU_LEVELS baseline)
+# CPU levels. Highway (vendor/highway) compiles the CPU backend's hot sources, *_isa.cpp, once per
+# level inside each object, every copy at the baseline flags: a level raises the ISA only inside its
+# namespace (src/render/cpu/simd/begin.h). Highway also picks the level at run time.
+#
+# Highway knows which levels each processor family and compiler has. What the build says:
+# - The levels left out. AVX-512 is no faster with vectors of 8 lanes. Nearly every CPU with SSSE3 has
+#   SSE4. The NEON variants would be the same code again. SVE and RISC-V vectors have no size, so a
+#   struct cannot hold them.
+# - Highway wants AES for SSE4, and BMI2 and FMA for AVX2. The renderer uses none of them, and some CPUs
+#   and virtual machines lack them.
+# - Highway takes AVX2 for broken on 32-bit x86 with Clang and older GCC. The renderer's tests pass there.
+option(RASTERMINAL_CPU_ALL_LEVELS
+       "For tests: compile every CPU level, plain arrays included, and check what they are given" OFF)
+set(RASTERMINAL_HWY_DEFS
+  "HWY_DISABLED_TARGETS=(HWY_SSSE3|HWY_AVX3|HWY_AVX3_DL|HWY_AVX3_ZEN4|HWY_AVX3_SPR|HWY_AVX10_2|HWY_NEON|HWY_NEON_BF16|HWY_ALL_SVE|HWY_RVV)"
+  HWY_DISABLE_PCLMUL_AES HWY_DISABLE_BMI2_FMA HWY_BROKEN_32BIT=0)
+check_cxx_source_compiles(
+  "#if !defined(__s390x__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_S390X)
+check_cxx_source_compiles(
+  "#if !defined(__powerpc__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_POWER)
+# IBM Z compiles vector code from z14 on, and only with this flag, which changes how vectors pass
+# between functions, so every file that sees Highway's types needs it.
+set(RASTERMINAL_HWY_OPTS "")
+if(RASTERMINAL_TARGET_S390X)
+  check_cxx_source_compiles("#if __ARCH__ < 12\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_Z14)
+  check_cxx_source_compiles("#if __ARCH__ < 13\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_Z15)
+  if(RASTERMINAL_TARGET_Z14)
+    set(RASTERMINAL_HWY_OPTS -mzvector)
+  else()
+    message(WARNING "The CPU backend uses vectors from z14 on. Pass -march=z14 or newer in CMAKE_CXX_FLAGS "
+                    "for a build that needs no older machine.")
+  endif()
 endif()
-# Levels whose code runs only after dispatch checked the CPU.
-set(RASTERMINAL_CPU_RAISED_LEVELS avx2)
+# One level where the compiler's flags already allow the best one the build could have: arm64, where
+# every CPU has NEON; developer builds, which target this machine; Debug builds that are not portable,
+# to compile faster; IBM Z from z15 on; and Power outside Linux, where Highway cannot ask the CPU.
+# Highway's attributes would lower the target below such flags, and GCC then refuses to inline memcpy
+# into its functions.
+set(RASTERMINAL_ONE_LEVEL OFF)
+if(RASTERMINAL_TARGET_ARM64 OR RASTERMINAL_TARGET_Z15 OR
+   (RASTERMINAL_TARGET_POWER AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+  set(RASTERMINAL_ONE_LEVEL ON)
+endif()
+if(RASTERMINAL_CPU_ALL_LEVELS)
+  if(NOT RASTERMINAL_PORTABLE)
+    message(FATAL_ERROR "RASTERMINAL_CPU_ALL_LEVELS=ON needs RASTERMINAL_PORTABLE=ON: the compiler would "
+                        "use this machine's instructions in every level.")
+  endif()
+  # HWY_COMPILE_ONLY_STATIC would override the first without an error.
+  list(APPEND RASTERMINAL_HWY_DEFS HWY_COMPILE_ALL_ATTAINABLE RASTERMINAL_CPU_ALL_LEVELS)
+  if(RASTERMINAL_TARGET_ARM64)
+    list(APPEND RASTERMINAL_HWY_DEFS HWY_DISABLE_ATTR)
+  endif()
+elseif(RASTERMINAL_ONE_LEVEL)
+  list(APPEND RASTERMINAL_HWY_DEFS HWY_COMPILE_ONLY_STATIC HWY_DISABLE_ATTR)
+elseif(NOT RASTERMINAL_PORTABLE)
+  # Debug builds leave RASTERMINAL_NATIVE_OPT out. Without it, a release build is for another
+  # processor family than this machine's, and gets the portable levels.
+  if(RASTERMINAL_NATIVE_OPT)
+    list(APPEND RASTERMINAL_HWY_DEFS HWY_COMPILE_ONLY_STATIC HWY_DISABLE_ATTR)
+  else()
+    list(APPEND RASTERMINAL_HWY_DEFS $<$<CONFIG:Debug>:HWY_COMPILE_ONLY_STATIC> $<$<CONFIG:Debug>:HWY_DISABLE_ATTR>)
+  endif()
+endif()
+
+# Highway's run-time half. Everything that includes a Highway header links it, so all of them agree
+# on the levels. For C++ alone: MinGW's resource compiler passes definitions through a shell, which
+# stops at the mask's `|`.
+add_library(rasterminal_hwy STATIC
+  vendor/highway/hwy/abort.cc vendor/highway/hwy/per_target.cc vendor/highway/hwy/targets.cc)
+target_include_directories(rasterminal_hwy SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vendor/highway)
+target_compile_definitions(rasterminal_hwy PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${RASTERMINAL_HWY_DEFS}>")
+target_compile_options(rasterminal_hwy PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${RASTERMINAL_HWY_OPTS}>")
+target_link_libraries(rasterminal_hwy PRIVATE rasterminal_release_opts)
 
 # Alpine's GCC fortifies by default through fortify-headers, whose checked libc wrappers are
 # always_inline functions. Through them a memcpy of a SIMD vector keeps GCC from holding the vector
@@ -610,27 +667,26 @@ list(APPEND RASTERMINAL_ISA_OPTS
   $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-math-errno;-fno-exceptions;-Wno-psabi>
   $<$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>:-U_FORTIFY_SOURCE>)
 
+# GCC 15's vectorizer draws wrong pixels on RISC-V, from the loops of src/render/cpu/simd/plain.h.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv")
+  list(APPEND RASTERMINAL_ISA_OPTS -fno-tree-vectorize -fno-tree-slp-vectorize)
+endif()
+
 # rasterminal_cpu_isa(<target> SOURCES <file>...)
 #
-# Compiles the sources once per level in RASTERMINAL_CPU_LEVELS into an object library
-# <target>_isa_<level>, adds its objects to <target>, and defines RASTERMINAL_CPU_LEVEL_<LEVEL> for
-# <target>. Each copy sees RASTERMINAL_ISA=<level> (its namespace) and RASTERMINAL_ISA_<LEVEL>.
-# The objects stay out of LTO so the leak check reads machine code; dispatch reaches them through
-# function pointers, which LTO could not inline anyway.
+# Compiles per-ISA sources (src/render/cpu/simd/begin.h) into an object library <target>_isa and adds
+# its objects to <target>. They stay out of LTO so the leak check reads machine code; dispatch reaches
+# them through function pointers, which LTO could not inline anyway.
 function(rasterminal_cpu_isa target)
   cmake_parse_arguments(PARSE_ARGV 1 I "" "" "SOURCES")
-  foreach(level IN LISTS RASTERMINAL_CPU_LEVELS)
-    string(TOUPPER "${level}" upper)
-    set(lib ${target}_isa_${level})
-    add_library(${lib} OBJECT ${I_SOURCES})
-    target_include_directories(${lib} PRIVATE ${PROJECT_SOURCE_DIR})
-    target_compile_definitions(${lib} PRIVATE RASTERMINAL_ISA=${level} RASTERMINAL_ISA_${upper})
-    target_compile_options(${lib} PRIVATE ${RASTERMINAL_ISA_OPTS})
-    target_link_libraries(${lib} PRIVATE rasterminal_warnings)
-    rasterminal_disable_ipo(${lib})
-    target_sources(${target} PRIVATE $<TARGET_OBJECTS:${lib}>)
-    target_compile_definitions(${target} PRIVATE RASTERMINAL_CPU_LEVEL_${upper})
-  endforeach()
+  set(lib ${target}_isa)
+  add_library(${lib} OBJECT ${I_SOURCES})
+  target_include_directories(${lib} PRIVATE ${PROJECT_SOURCE_DIR})
+  target_compile_options(${lib} PRIVATE ${RASTERMINAL_ISA_OPTS})
+  target_link_libraries(${lib} PRIVATE rasterminal_warnings rasterminal_hwy)
+  rasterminal_disable_ipo(${lib})
+  target_sources(${target} PRIVATE $<TARGET_OBJECTS:${lib}>)
+  target_link_libraries(${target} PRIVATE rasterminal_hwy)
 endfunction()
 
 # meshoptimizer serves import (glTF meshopt decoding) and prep (vertex cache order), so it is one
@@ -1105,7 +1161,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_texture_sampling.cpp
     tests/render/cpu/reference_front_end.cpp
     tests/render/cpu/test_backdrop.cpp
-    tests/render/cpu/test_isa.cpp
+    tests/render/cpu/test_levels.cpp
     tests/render/cpu/test_shared_math.cpp
     tests/render/cpu/test_simd.cpp
     tests/viewer/test_actions.cpp
@@ -1150,6 +1206,11 @@ if(RASTERMINAL_BUILD_TESTS)
     "$<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object;-Wno-stringop-overflow>")
   rasterminal_enable_ipo(rasterminal_tests)
   rasterminal_cpu_isa(rasterminal_tests SOURCES tests/render/cpu/simd_checks_isa.cpp tests/render/cpu/backdrop_checks_isa.cpp)
+  # What cpu_levels.expected cannot see: a build that takes one level of several.
+  if(NOT RASTERMINAL_PORTABLE)
+    set_property(SOURCE tests/render/cpu/test_levels.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+      $<$<OR:$<BOOL:${RASTERMINAL_NATIVE_OPT}>,$<CONFIG:Debug>>:RASTERMINAL_TEST_DEVELOPER_BUILD>)
+  endif()
   # Their references and comparisons need IEEE results, NaN and signed zeros included.
   rasterminal_strict_fp(
     tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp tests/render/cpu/test_backdrop.cpp
@@ -1247,17 +1308,7 @@ if(RASTERMINAL_BUILD_TESTS)
     endforeach()
   endif()
   if(Python3_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND CMAKE_NM AND CMAKE_OBJDUMP)
-    set(isa_manifest "")
-    foreach(level IN LISTS RASTERMINAL_CPU_LEVELS)
-      set(kind baseline)
-      if(level IN_LIST RASTERMINAL_CPU_RAISED_LEVELS)
-        set(kind raised)
-      endif()
-      foreach(isa_target rasterminal_render rasterminal_tests)
-        string(APPEND isa_manifest
-          "${level} ${kind} $<JOIN:$<TARGET_OBJECTS:${isa_target}_isa_${level}>,\n${level} ${kind} >\n")
-      endforeach()
-    endforeach()
+    set(isa_manifest "$<JOIN:$<TARGET_OBJECTS:rasterminal_render_isa>;$<TARGET_OBJECTS:rasterminal_tests_isa>,\n>\n")
     file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/cpu_isa_objects_$<CONFIG>.txt" CONTENT "${isa_manifest}")
     set(isa_tools --nm "${CMAKE_NM}" --objdump "${CMAKE_OBJDUMP}")
     add_test(NAME cpu_isa_objects_self_test
@@ -1275,8 +1326,7 @@ if(RASTERMINAL_BUILD_TESTS)
     # The SIMD operations at the x86-64 baseline and arm64 NEON levels must stay in vector
     # registers (tools/check_simd_codegen.py, which reads ELF and Mach-O).
     if(NOT WIN32 AND
-       ((RASTERMINAL_TARGET_X86_64 AND "baseline" IN_LIST RASTERMINAL_CPU_LEVELS) OR
-        (RASTERMINAL_TARGET_ARM64 AND "neon" IN_LIST RASTERMINAL_CPU_LEVELS)))
+       (RASTERMINAL_TARGET_ARM64 OR (RASTERMINAL_TARGET_X86_64 AND NOT RASTERMINAL_NATIVE_OPT)))
       add_test(NAME cpu_simd_codegen_self_test
                COMMAND Python3::Interpreter tools/check_simd_codegen.py --self-test
                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

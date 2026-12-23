@@ -544,7 +544,7 @@ namespace render
             [[nodiscard]] Info info() const override
             {
                 return { .kind = BackendKind::Cpu,
-                         .device = std::string(cpu::level_name(m_kernels.level)),
+                         .device = std::string(cpu::level_name(m_kernels)),
                          .threads = static_cast<uint32_t>(m_pool.concurrency()),
                          .software = false };
             }

@@ -1,10 +1,4 @@
-// Closes the per-ISA region begin.h opened. No include guard: a per-ISA source includes it
-// once, after closing its level namespace.
+// Closes the per-ISA region begin.h opened. No include guard: a per-ISA source includes it once per
+// level, after closing its level namespace.
 
-#ifdef RASTERMINAL_ISA_AVX2
-#ifdef __clang__
-#pragma clang attribute pop
-#else
-#pragma GCC pop_options
-#endif
-#endif
+HWY_AFTER_NAMESPACE();

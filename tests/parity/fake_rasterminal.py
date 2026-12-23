@@ -9,7 +9,7 @@ Reads a JSON config named by $FAKE_RASTERMINAL_CONFIG:
 
 Each run appends its arguments, RASTERMINAL_CPU_ISA and RASTERMINAL_GPU_POOL_LIMIT as one JSON
 line to the log. `--info` prints `Cameras: N`. `--bench-json` prints a bench JSON with `level`
-(default avx2) as the CPU backend's device; with `--backend gpu` it reports `nodes` (default 0)
+(default AVX2) as the CPU backend's device; with `--backend gpu` it reports `nodes` (default 0)
 transparent nodes, and with the pool limit set `strips` (default 2) strips and `truncated_frames`
 (default 0). `--output PATH --size WxH` writes a mid-grey opaque PNG, changed by every rule whose
 `when` sequences all appear in the arguments in order, whose `model` text is in the last argument
@@ -59,7 +59,7 @@ def main():
         print(f"Cameras: {config.get('cameras', 0)}")
         return 0
     if "--bench-json" in args:
-        report = {"backend": "cpu", "device": config.get("level", "avx2"), "threads": 1}
+        report = {"backend": "cpu", "device": config.get("level", "AVX2"), "threads": 1}
         if contains(args, ["--backend", "gpu"]):
             report = {"backend": "gpu", "device": "fake", "threads": 0, "transparent_nodes": config.get("nodes", 0),
                       "strips": config.get("strips", 2) if pool else 0,

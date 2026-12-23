@@ -100,7 +100,7 @@ ctest --preset release
 | Preset | Configuration |
 | --- | --- |
 | `release` | Release build tuned for the build machine |
-| `portable` | Release build without `-march=native`; on x86-64 it picks baseline or AVX2 kernels at run time |
+| `portable` | Release build without `-march=native`; on x86-64 it picks SSE2, SSE4 or AVX2 code at run time |
 | `dist` | Portable release with static libstdc++ and libgcc on Linux |
 | `debug` | Debug build |
 | `reldbg` | Optimized build with debug symbols |
@@ -258,7 +258,7 @@ Two backends render that frame, and both use a visibility buffer: they first dra
 
 - The GPU backend runs on Metal on Macs with Apple silicon and on Vulkan 1.2. Its shaders are written in Slang, compiled at build time to SPIR-V for Vulkan and to Metal libraries for Metal, and built into the binary. On Vulkan it needs descriptor indexing, so Raspberry Pi 4 and 5, PowerVR, Mali Bifrost GPUs such as the G52, and Intel Ivy Bridge to Broadwell GPUs on Linux use the CPU backend. Drivers without geometry shaders, such as Mesa's PanVK on the Mali-G57, G610 and G720, also run it, with more vertex work on dense meshes. Drivers without dynamic rendering, such as the last ones for NVIDIA Kepler and AMD GCN 1 to 3, run it through classic render passes. On Metal it needs macOS 13.3 or newer. When a Mac has both, the device list puts the Metal device before the Vulkan one, and `--gpu` picks a device by index, by part of its name, or by API with `metal` or `vulkan`. Transparent surfaces go into per-pixel fragment lists that are sorted before blending.
 - Glass refracts in screen space, as the Khronos glTF Sample Viewer does: a refracting surface shows the image of what lies behind it, shifted by its volume's thickness and blurred by its roughness through a mip chain. It cannot show what is off screen or hidden behind another surface, and glass behind glass is seen without refraction.
-- The CPU backend bins triangles into tiles, rasterizes and shades them on every thread, eight pixels at a time, with AVX2 or NEON where the CPU has them. Transparent surfaces are sorted exactly per pixel, as on the GPU.
+- The CPU backend bins triangles into tiles, rasterizes and shades them on every thread, eight pixels at a time, with the CPU's vector instructions: SSE2, SSE4 or AVX2 on x86, NEON on arm64, and those of Power8 and newer, LoongArch and IBM z14 and newer. `--bench` names the ones in use. Transparent surfaces are sorted exactly per pixel, as on the GPU.
 
 The shading formulas are written once, in a subset of Slang that also compiles as C++, so both backends share the same BRDF, light, shadow, tone mapping and anti-aliasing math. Parity tests render a fixed set of scenes on both backends and compare the images. The two match apart from small differences in edge coverage, texture filtering and floating-point precision.
 
