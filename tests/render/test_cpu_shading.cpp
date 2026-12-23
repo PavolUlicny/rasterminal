@@ -30,6 +30,7 @@
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 
+#include "tests/render/transmission_materials.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1872,7 +1873,7 @@ TEST(cpu_shading, threads_and_levels)
 // to it, inside the same runs of eight pixels, changes none of its pixels.
 TEST(cpu_shading, neighbors_do_not_matter)
 {
-    constexpr uint32_t width = 64;
+    constexpr uint32_t width = 70; // the quads meet at pixel 35, inside a run
     constexpr uint32_t height = 48;
     prep::PreparedScene scene;
     prep::PreparedPrimitive halves;
@@ -2885,7 +2886,7 @@ namespace
 // shares with one that has it.
 TEST(cpu_shading, lightmap)
 {
-    constexpr uint32_t width = 64;
+    constexpr uint32_t width = 70; // the quads meet at pixel 35, inside a run
     constexpr uint32_t height = 48;
     constexpr double depth = 3.0;
     constexpr float blue = 0.75f;
@@ -3131,26 +3132,44 @@ namespace
 // material in a tile that compiles the layer hooks.
 TEST(cpu_shading, material_runs_do_not_matter)
 {
-    constexpr uint32_t width = 64;
-    constexpr uint32_t height = 48;
+    // The quads meet at pixel 35, inside a run. In the lower tiles the left one covers 3 by 15 pixels,
+    // so its last fragments share a run with the right one's.
+    constexpr uint32_t width = 70;
+    constexpr uint32_t height = 47;
     prep::PreparedScene scene;
     for (prep::PreparedPrimitive &p : halves())
     {
         scene.meshes.push_back(mesh_of(std::move(p)));
+    }
+    const auto opaque = static_cast<uint32_t>(scene.materials.size());
+    for (const float amount : { 0.4f, 0.9f })
+    {
+        const prep::Material glass = render_test::transmissive(
+            material({ 0.9f, 0.8f, 0.7f }, 0.0f, 0.3f), amount, prep::AlphaClass::Opaque, scene
+        );
+        scene.materials.push_back(render_test::with_volume(
+            glass,
+            { .thickness = amount, .attenuation_distance = 1.0f - amount, .attenuation_color = { amount, 0.5f, 0.2f } },
+            scene
+        ));
     }
     add_material_textures(scene);
     add_feature_materials(scene);
     scene.environments.push_back(sky_environment());
     scene.brdf_table = prepared_brdf();
     platform::ThreadPool pool(4);
+    const auto class_of = [&](uint32_t m) { return m < opaque ? frame::DrawClass::Opaque : frame::DrawClass::Blend; };
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
     const auto image_of = [&](uint32_t left, std::optional<uint32_t> right)
     {
+        f.look.background_colors = { vec3{ 0.5f, 0.6f, 0.7f }, vec3{ 0.5f, 0.6f, 0.7f } };
         frame::FrameDesc f = frame_of(width, height);
+        f.draws.back().draw_class = class_of(left);
         f.look.environment = 0;
         add_draw(f, 0, left, identity());
         if (right)
+            f.draws.back().draw_class = class_of(*right);
         {
             add_draw(f, 1, *right, identity());
         }
@@ -3163,7 +3182,8 @@ TEST(cpu_shading, material_runs_do_not_matter)
     {
         for (uint32_t right = 0; right < count; ++right)
         {
-            if (left != right &&
+            // Glass shows an opaque neighbor through its rough surface.
+            if (left != right && (left < opaque || right >= opaque) &&
                 !same_left(image_of(left, std::nullopt), image_of(left, right), width, (width / 2) - 1))
             {
                 ASSERT_FAIL("material " + std::to_string(left) + " beside " + std::to_string(right));
