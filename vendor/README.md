@@ -32,6 +32,7 @@ cmake --build build --target check -j
 | ufbx | v0.23.1 | `26a482ae66871d7de36eb722aa060bce95bce274` | <https://github.com/ufbx/ufbx> | MIT / Unlicense, dual-licensed |
 | jsmn | master, post-v1.1.0 | `25647e692c7906b96ffd2b05ca54c097948e879c` | <https://github.com/zserge/jsmn> | MIT |
 | bcdec | v0.985, untagged | `80859ed3b7afb1c527a2a99d70c61457bea72d0c` | <https://github.com/iOrange/bcdec> | MIT / Unlicense, dual-licensed |
+| Highway, dispatch and operations only, `vendor/highway/` | 1.4.0 | `2607d3b5b0113992fe84d3848859eae13b3b52c1` | <https://github.com/google/highway> | Apache-2.0 OR BSD-3-Clause |
 | tinyexr, single header | v3.4.0 | `9b565f64599fe25accf6ba41245c07587c4fa7f4` | <https://github.com/syoyo/tinyexr> | BSD-3-Clause, with OpenEXR code under its BSD-3-Clause license |
 | MikkTSpace, Blender's C++ port, `vendor/mikktspace/` | Blender v5.3.0 | `02f0899d78e374b63e7181d9061e1f7ab03419cc` | <https://projects.blender.org/blender/blender> (`intern/mikktspace/`) | Apache-2.0 |
 | Vulkan Memory Allocator | v3.3.0 | `1d8f600fd424278486eade7ed3e877c99f0846b1` | <https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator> | MIT |
@@ -367,6 +368,36 @@ done
 curl -fsSL "https://raw.githubusercontent.com/blender/blender/${TAG}/doc/license/Apache2-license.txt" -o vendor/mikktspace/LICENSE
 git ls-remote https://github.com/blender/blender "refs/tags/${TAG}"
 ```
+
+### Highway
+
+The CPU backend's vectors and the choice between its levels. The recipe takes the headers that
+`highway.h` includes, without those of the targets `CMakeLists.txt` disables for having no fixed size
+(SVE, RISC-V), and the three sources of the run-time dispatch. After an update:
+
+- Set the version in `src/render/cpu/simd/begin.h`, which refuses any other copy on the include path.
+- See whether `CMakeLists.txt` must name new targets in `HWY_DISABLED_TARGETS`, and add them to
+  `tests/render/cpu/test_levels.cpp`.
+- Compare the images of every level with those of the old version. An operation may keep its
+  documented result and still change one the renderer relies on, such as which zero `Min` returns.
+
+```bash
+TAG=1.4.0
+curl -fL "https://github.com/google/highway/archive/refs/tags/${TAG}.tar.gz" -o /tmp/highway.tar.gz
+sha256sum /tmp/highway.tar.gz
+rm -rf /tmp/highway && mkdir /tmp/highway && tar -xzf /tmp/highway.tar.gz --strip-components=1 -C /tmp/highway
+rm -rf vendor/highway && mkdir -p vendor/highway/hwy/ops
+cp /tmp/highway/LICENSE vendor/highway/
+cp /tmp/highway/hwy/{abort,base,detect_compiler_arch,detect_targets,foreach_target,highway,highway_export}.h \
+    /tmp/highway/hwy/{per_target,targets,x86_cpuid}.h /tmp/highway/hwy/{abort,per_target,targets}.cc vendor/highway/hwy/
+for f in generic_ops inside set_macros shared scalar emu128 x86_128 x86_256 x86_512 x86_avx3 arm_neon ppc_vsx \
+    loongarch_lsx loongarch_lasx wasm_128; do
+    cp "/tmp/highway/hwy/ops/$f-inl.h" vendor/highway/hwy/ops/
+done
+git ls-remote https://github.com/google/highway "refs/tags/${TAG}" "refs/tags/${TAG}^{}"
+```
+
+Archive SHA-256 at `1.4.0`: `e72241ac9524bb653ae52ced768b508045d4438726a303f10181a38f764a453c`.
 
 ### tinyexr
 
