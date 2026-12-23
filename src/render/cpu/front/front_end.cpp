@@ -377,15 +377,8 @@ namespace render::cpu
         }
         m_frame.guard_x = 1.0f + ((2.0f * GUARD_PIXELS) / static_cast<float>(width));
         m_frame.guard_y = 1.0f + ((2.0f * GUARD_PIXELS) / static_cast<float>(height));
-        m_scratch.resize(pool.concurrency());
-        for (Scratch &scratch : m_scratch)
-        {
-            scratch.x.resize(RING_VERTICES);
-            scratch.y.resize(RING_VERTICES);
-            scratch.depth.resize(RING_VERTICES);
-        }
-
         size_t chunk_count = 0;
+        size_t most_elements = 0; // in one chunk of a pass with points or lines
         for (Pass *pass : passes)
         {
             pass->per_chunk = std::max(MIN_CHUNK_TRIANGLES, (pass->elements + MAX_CHUNKS - 1) / MAX_CHUNKS);
@@ -395,6 +388,19 @@ namespace render::cpu
                 pass->chunks.resize(pass->chunk_count);
             }
             chunk_count += pass->chunk_count;
+            if (!pass->draws.empty())
+            {
+                most_elements = std::max(most_elements, std::min(pass->elements, pass->per_chunk));
+            }
+        }
+        // For the largest chunk, since the pool hands chunks to slots in no fixed order.
+        m_scratch.resize(pool.concurrency());
+        for (Scratch &scratch : m_scratch)
+        {
+            scratch.x.resize(RING_VERTICES);
+            scratch.y.resize(RING_VERTICES);
+            scratch.depth.resize(RING_VERTICES);
+            scratch.reached.resize(std::max(scratch.reached.size(), most_elements));
         }
         // Every pass's chunks in one call, so the later passes' chunks do not wait for the last of
         // an earlier one.
@@ -666,7 +672,7 @@ namespace render::cpu
         const size_t tiles = size_t{ m_frame.tiles_x } * m_tiles_y;
         chunk.tile_start.assign(tiles + 1, 0);
         chunk.spans.clear();
-        scratch.ends.clear();
+        chunk.ends.clear();
         SetupBins bins{ .tile_counts = chunk.tile_start.data() };
         make_room(chunk, bins);
 
@@ -693,7 +699,6 @@ namespace render::cpu
             if (job->kind != ElementKind::Triangles)
             {
                 const Span span{ .job = &*job, .first = g - copy_first, .end = local_end, .base = copy_first };
-                scratch.reached.resize(std::max(scratch.reached.size(), end - first));
                 uint32_t *reached = scratch.reached.data() + (g - first);
                 kernels.bin_elements(
                     m_frame, { .kind = job->kind,
@@ -721,7 +726,7 @@ namespace render::cpu
                         continue;
                     }
                     element_tiles(*job, ends, [&chunk](size_t tile) { ++chunk.tile_start[tile + 1]; });
-                    scratch.ends.push_back(ends);
+                    chunk.ends.push_back(ends);
                 }
                 chunk.spans.push_back(span);
             }
@@ -810,7 +815,7 @@ namespace render::cpu
                     if (code == REACH_OTHER)
                     {
                         element_tiles(
-                            *span.job, scratch.ends[other++],
+                            *span.job, chunk.ends[other++],
                             [&chunk, entry](size_t tile) { chunk.entries[chunk.cursor[tile]++] = entry; }
                         );
                         continue;

@@ -106,6 +106,9 @@ namespace render::cpu
             size_t base = 0;
         };
 
+        // Render pixels: a point's center twice, or a segment's clipped ends, x first.
+        using Ends = std::array<float, 4>;
+
         // Storage grows to the largest frame seen and is reused across frames; the owner frees it
         // by replacing the FrontEnd.
         struct Chunk
@@ -117,6 +120,7 @@ namespace render::cpu
             std::vector<uint32_t> cursor;     // per tile, while scattering
             std::vector<uint32_t> entries;
             std::vector<Span> spans;
+            std::vector<Ends> ends; // of the elements coded REACH_OTHER, in order
         };
 
         // The jobs of one set of bins, the opaque and masked triangle draws and the point and line
@@ -132,19 +136,15 @@ namespace render::cpu
             std::vector<BinChunk> bins;
         };
 
-        // Render pixels: a point's center twice, or a segment's clipped ends, x first.
-        using Ends = std::array<float, 4>;
-
         // Where a pool slot's blocks keep their vertices, as Kernels::transform_triangles writes
-        // them; where its chunk's elements keep their REACH codes (Kernels::bin_elements) between
-        // counting and scattering, and the Ends of those coded REACH_OTHER, in order.
+        // them, and where its chunk's elements keep their REACH codes (Kernels::bin_elements) between
+        // counting and scattering.
         struct Scratch
         {
             std::vector<int32_t> x;
             std::vector<int32_t> y;
             std::vector<float> depth;
             std::vector<uint32_t> reached;
-            std::vector<Ends> ends;
         };
 
         // The draw's job, its Wire job with `wire`, or one with no primitive when it bins nothing;

@@ -11,6 +11,7 @@
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
 #include "src/render/image.h"
+#include "tests/allocations.h"
 #include "tests/render/mixed_scene.h"
 
 #include <array>
@@ -205,6 +206,38 @@ TEST(cpu_frame, switching_looks)
             );
         }
     }
+}
+
+// A repeated frame finds every buffer at its size, whichever thread draws which tile. The second one
+// may still grow the front end's, which keeps what the first left.
+TEST(cpu_frame, repeat_allocates_nothing)
+{
+#if RASTERMINAL_COUNTS_ALLOCATIONS
+    for (const size_t threads : { size_t{ 1 }, size_t{ 4 } })
+    {
+        platform::ThreadPool pool(threads);
+        const mixed_scene::Scene scene = mixed_scene::build(pool);
+        for (const NamedLook &n : looks())
+        {
+            const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+            upload(*cpu, scene.prepared);
+            const frame::FrameDesc f = mixed_scene::frame_of(scene, n.look, WIDTH, HEIGHT, n.supersample);
+            static_cast<void>(cpu->render(f));
+            static_cast<void>(cpu->render(f));
+            allocations::start();
+            static_cast<void>(cpu->render(f));
+            const size_t count = allocations::stop();
+            if (count != 0)
+            {
+                ASSERT_FAIL(
+                    n.name + " on " + std::to_string(threads) + " threads: " + std::to_string(count) + " allocations"
+                );
+            }
+        }
+    }
+#else
+    SKIP("a sanitizer runtime defines the global operator new");
+#endif
 }
 
 // On one thread every tile uses the same storage. Glass in one tile leaves its fragments and

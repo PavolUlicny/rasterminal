@@ -15,6 +15,9 @@ namespace platform
     {
         const size_t workers = std::max<size_t>(concurrency, 1) - 1;
         m_workers.reserve(workers);
+        // Room for a job per thread and one nested in it, so a frame does not allocate when more of
+        // its jobs overlap than in the frames before it.
+        m_jobs.reserve(2 * (workers + 1));
         try
         {
             for (size_t i = 0; i < workers; i++)
