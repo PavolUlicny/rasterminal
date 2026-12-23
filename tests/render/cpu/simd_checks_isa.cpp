@@ -16,6 +16,7 @@
 namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/simd/simd.h"
+#include "src/render/cpu/simd/texel.h"
 
 #include "src/render/cpu/math/shared_math.h"
 
@@ -361,6 +362,60 @@ namespace render::cpu::HWY_NAMESPACE
         {
             simd::storeu(out, simd::pack16(simd::loadu(a), simd::loadu(b)));
         }
+        void unpack16(const int32_t *pairs, int32_t *out) noexcept
+        {
+            const simd::Pair<i32v> values = simd::unpack16(simd::loadu(pairs));
+            simd::storeu(out, values.first);
+            simd::storeu(out + 8, values.second);
+        }
+        void dot16(const int32_t *a, const int32_t *b, int32_t *out) noexcept
+        {
+            simd::storeu(out, simd::dot16(simd::loadu(a), simd::loadu(b)));
+        }
+        void texel_sums(const checks::TexelQuads &quads, checks::TexelSums &out) noexcept
+        {
+            const auto words = [&quads](int /*lane*/) { return quads.words; };
+            simd::LinearSum linear;
+            simd::SrgbSum srgb;
+            linear.clear();
+            srgb.clear();
+            simd::ChannelSum channel[4] = { simd::ChannelSum(0), simd::ChannelSum(1), simd::ChannelSum(2),
+                                            simd::ChannelSum(3) };
+            for (size_t k = 0; k < quads.count; ++k)
+            {
+                simd::TexelQuad quad;
+                quad.top = simd::loadu(quads.left[k][0].data());
+                quad.bottom = simd::loadu(quads.left[k][1].data());
+                const i32v top_right = simd::loadu(quads.right[k][0].data());
+                const i32v bottom_right = simd::loadu(quads.right[k][1].data());
+                quad.split = (top_right != quad.top + 1) | (bottom_right != quad.bottom + 1);
+                quad.any_split = simd::any(quad.split);
+                if (quad.any_split)
+                {
+                    quad.top_right = top_right;
+                    quad.bottom_right = bottom_right;
+                }
+                quad.across = simd::loadu(quads.across[k].data());
+                quad.high = simd::loadu(quads.weight[k][0].data());
+                quad.low = simd::loadu(quads.weight[k][1].data());
+                linear.add(words, quad, simd::LinearSum::Weights(quad));
+                srgb.add(words, quad, simd::SrgbSum::Weights(quad));
+                for (simd::ChannelSum &sum : channel)
+                {
+                    sum.add(words, quad);
+                }
+            }
+            f32v of_linear[4];
+            f32v of_srgb[4];
+            linear.result(of_linear);
+            srgb.result(of_srgb);
+            for (size_t c = 0; c < 4; ++c)
+            {
+                simd::storeu(out.linear[c].data(), of_linear[c]);
+                simd::storeu(out.srgb[c].data(), of_srgb[c]);
+                simd::storeu(out.channel[c].data(), channel[c].result());
+            }
+        }
         void doubles(const int32_t *a, const float *b, checks::F64Results &out) noexcept
         {
             using simd::f64v;
@@ -484,6 +539,9 @@ namespace render::cpu::HWY_NAMESPACE
             .store_compressed_f32 = &store_compressed_f32,
             .load_expanded = &load_expanded,
             .pack16 = &pack16,
+            .unpack16 = &unpack16,
+            .dot16 = &dot16,
+            .texel_sums = &texel_sums,
             .doubles = &doubles,
             .lengths = &lengths,
         };

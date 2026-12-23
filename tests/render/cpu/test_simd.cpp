@@ -3,6 +3,7 @@
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
 #include "tests/guarded_array.h"
+#include "tests/random.h"
 #include "tests/render/cpu/simd_checks.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <limits>
 #include <numeric>
+#include <random>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -855,6 +857,188 @@ TEST(simd, interleaved_and_packed_pairs)
             const auto pair = std::bit_cast<std::array<uint16_t, 2>>(packed.at(lane));
             ASSERT_EQ(static_cast<int32_t>(pair[0]), a.at(lane));
             ASSERT_EQ(static_cast<int32_t>(pair[1]), b.at(lane));
+        }
+    }
+}
+
+TEST(simd, products_and_values_of_16_bit_pairs)
+{
+    const auto pairs = [](const std::array<std::array<int16_t, 2>, 8> &values)
+    {
+        std::array<int32_t, 8> out{};
+        std::ranges::transform(
+            values, out.begin(), [](const std::array<int16_t, 2> &v) { return std::bit_cast<int32_t>(v); }
+        );
+        return out;
+    };
+    const std::array<std::array<int16_t, 2>, 8> a = { { { 0, 0 },
+                                                        { 32767, 32767 },
+                                                        { -32768, 32767 },
+                                                        { 1, -1 },
+                                                        { -32768, -1 },
+                                                        { 255, 128 },
+                                                        { 300, 7 },
+                                                        { -5, 9 } } };
+    const std::array<std::array<int16_t, 2>, 8> b = { { { 5, 6 },
+                                                        { 32767, 32767 },
+                                                        { 32767, -32768 },
+                                                        { 1, 1 },
+                                                        { 1, -32768 },
+                                                        { 128, -255 },
+                                                        { -7, 300 },
+                                                        { 0, -9 } } };
+    for (const Kernels *level : render::cpu::available_kernels())
+    {
+        const SimdOps &ops = simd_ops_at(*level);
+        std::array<int32_t, 8> products{};
+        std::array<int32_t, 16> values{};
+        ops.dot16(pairs(a).data(), pairs(b).data(), products.data());
+        ops.unpack16(pairs(a).data(), values.data());
+        for (size_t lane = 0; lane < 8; ++lane)
+        {
+            ASSERT_EQ(products.at(lane), (a.at(lane)[0] * b.at(lane)[0]) + (a.at(lane)[1] * b.at(lane)[1]));
+            ASSERT_EQ(values.at(lane), int32_t{ static_cast<uint16_t>(a.at(lane)[0]) });
+            ASSERT_EQ(values.at(lane + 8), int32_t{ static_cast<uint16_t>(a.at(lane)[1]) });
+        }
+    }
+}
+
+namespace
+{
+    // What texel.h's sums give for lane `lane` and channel `c`, by its formulas in whole numbers.
+    struct TexelReference
+    {
+        int64_t linear = 0;  // LinearSum's sum
+        double srgb = 0.0;   // in exact linear values
+        int64_t channel = 0; // ChannelSum's sum
+
+        TexelReference(const render::cpu::checks::TexelQuads &quads, size_t lane, size_t c)
+        {
+            const auto rounded = [](double x) { return static_cast<int64_t>(std::nearbyint(x)); };
+            const auto code = [&quads, c](int32_t word)
+            { return int64_t{ std::bit_cast<std::array<uint8_t, 4>>(quads.words[word]).at(c) }; };
+            const auto decoded = [c](int64_t value)
+            {
+                const double x = static_cast<double>(value) / 255.0;
+                return c == 3 ? x : (x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4));
+            };
+            for (size_t k = 0; k < quads.count; ++k)
+            {
+                const int64_t across = quads.across[k].at(lane);
+                const int64_t of_255 = across - (across >= 128 ? 1 : 0);
+                for (size_t row = 0; row < 2; ++row)
+                {
+                    const int64_t weight = quads.weight[k].at(row).at(lane);
+                    const int64_t left = code(quads.left[k].at(row).at(lane));
+                    const int64_t right = code(quads.right[k].at(row).at(lane));
+                    linear += (((((left - 128) * (255 - of_255)) + ((right - 128) * of_255)) * weight) + 16384) >> 15;
+                    const int64_t right_weight = rounded(static_cast<double>(weight * across) / 256.0);
+                    channel += (left * (weight - right_weight)) + (right * right_weight);
+                    srgb += ((decoded(left) * static_cast<double>(weight - right_weight)) +
+                             (decoded(right) * static_cast<double>(right_weight))) /
+                            32767.0;
+                }
+            }
+        }
+    };
+} // namespace
+
+// Codes at their ends with full weights reach the ends of the 16-bit sums. The words end at a page the
+// process may not read, right after the last texel's neighbor.
+TEST(simd, texel_sums)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): the same texels every run
+    std::mt19937 random(5);
+    constexpr uint32_t texels = 40;
+    const auto below = [&random](uint32_t end) { return static_cast<int32_t>(random_below(random, end)); };
+    for (int32_t round = 0; round < 600; ++round)
+    {
+        std::array<std::array<uint8_t, 4>, texels> image{};
+        for (std::array<uint8_t, 4> &texel : image)
+        {
+            for (uint8_t &code : texel)
+            {
+                // Rounds of black, of white, of both and of any code.
+                const std::array<int32_t, 4> kinds = { 0, 255, 255 * below(2), below(256) };
+                code = static_cast<uint8_t>(kinds.at(static_cast<size_t>(round % 4)));
+            }
+        }
+        const GuardedArray<int32_t> words(std::bit_cast<std::array<int32_t, texels>>(image), Edge::End);
+        const auto count = size_t{ 1 } + random_below(random, 5);
+        std::array<std::array<std::array<int32_t, 8>, 2>, 5> left{};
+        std::array<std::array<std::array<int32_t, 8>, 2>, 5> right{};
+        std::array<std::array<std::array<int32_t, 8>, 2>, 5> weight{};
+        std::array<std::array<int32_t, 8>, 5> across{};
+        for (size_t lane = 0; lane < 8; ++lane)
+        {
+            int32_t rest = 32767;
+            for (size_t k = 0; k < count; ++k)
+            {
+                // Lanes that split: none, one or any.
+                const bool split =
+                    round % 3 == 1 ? lane == static_cast<size_t>(round % 8) : round % 3 == 2 && below(2) == 0;
+                for (size_t row = 0; row < 2; ++row)
+                {
+                    left.at(k).at(row).at(lane) = below(texels - 1);
+                    right.at(k).at(row).at(lane) = split ? below(texels - 1) : left.at(k).at(row).at(lane) + 1;
+                }
+                across.at(k).at(lane) = below(8) == 0 ? 0 : below(256);
+                const int32_t all = k + 1 == count ? rest : below(static_cast<uint32_t>(rest) + 1);
+                rest -= all;
+                const int32_t low = below(8) == 0 ? all : below(static_cast<uint32_t>(all) + 1);
+                weight.at(k).at(0).at(lane) = all - low;
+                weight.at(k).at(1).at(lane) = low;
+            }
+        }
+        const render::cpu::checks::TexelQuads quads{ .words = words.data(),
+                                                     .count = count,
+                                                     .left = left.data(),
+                                                     .right = right.data(),
+                                                     .across = across.data(),
+                                                     .weight = weight.data() };
+        render::cpu::checks::TexelSums first;
+        const auto levels = render::cpu::available_kernels();
+        for (const Kernels *level : levels)
+        {
+            render::cpu::checks::TexelSums got;
+            simd_ops_at(*level).texel_sums(quads, got);
+            if (level == levels.front())
+            {
+                first = got;
+            }
+            for (size_t c = 0; c < 4; ++c)
+            {
+                for (size_t lane = 0; lane < 8; ++lane)
+                {
+                    const TexelReference want(quads, lane, c);
+                    const auto linear = static_cast<double>(got.linear.at(c).at(lane));
+                    const auto srgb = static_cast<double>(got.srgb.at(c).at(lane));
+                    const auto channel = static_cast<double>(got.channel.at(c).at(lane));
+                    // A unit of LinearSum's sum is 2e-5.
+                    ASSERT_NEAR(
+                        linear,
+                        std::clamp(
+                            (static_cast<double>(want.linear) * 32768.0 / (32767.0 * 65025.0)) + (128.0 / 255.0), 0.0,
+                            1.0
+                        ),
+                        1e-6
+                    );
+                    ASSERT_NEAR(channel, static_cast<double>(want.channel) / (255.0 * 32767.0), 2e-7);
+                    // The polynomial's error and half a unit for each of the texels' products.
+                    ASSERT_NEAR(srgb, want.srgb, (0.015 / 255.0) + (2.0 * static_cast<double>(count) / 32767.0));
+                    ASSERT_EQ(bits(got.linear.at(c).at(lane)), bits(first.linear.at(c).at(lane)));
+                    ASSERT_EQ(bits(got.srgb.at(c).at(lane)), bits(first.srgb.at(c).at(lane)));
+                    ASSERT_EQ(bits(got.channel.at(c).at(lane)), bits(first.channel.at(c).at(lane)));
+                    if (round % 4 < 2)
+                    {
+                        // A black or white image stays exactly so, but for LinearSum's rounded rows.
+                        const auto flat = static_cast<double>(round % 4);
+                        ASSERT_TRUE(linear >= 0.0 && linear <= 1.0);
+                        ASSERT_EQ(srgb, flat);
+                        ASSERT_EQ(channel, flat);
+                    }
+                }
+            }
         }
     }
 }

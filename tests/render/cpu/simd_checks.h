@@ -3,6 +3,7 @@
 // The SIMD operations of each compiled CPU level, exposed lane by lane so test_simd.cpp can
 // compare them with scalar references. simd_checks_isa.cpp defines one table per level.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -125,6 +126,26 @@ namespace render::cpu::checks
         int32_t equal[8];
     };
 
+    // Eight lanes of simd::TexelQuad over one image, one bilinear sample of `count`.
+    struct TexelQuads
+    {
+        const int32_t *words = nullptr;
+        size_t count = 0;
+        // Per sample and then per lane, as TexelQuad names them; `right` holds the top and bottom rows'
+        // right texels and `left` their left ones.
+        const std::array<std::array<int32_t, 8>, 2> *left = nullptr;
+        const std::array<std::array<int32_t, 8>, 2> *right = nullptr;
+        const std::array<int32_t, 8> *across = nullptr;
+        const std::array<std::array<int32_t, 8>, 2> *weight = nullptr; // high and low
+    };
+    // By channel and lane.
+    struct TexelSums
+    {
+        std::array<std::array<float, 8>, 4> linear{};
+        std::array<std::array<float, 8>, 4> srgb{};
+        std::array<std::array<float, 8>, 4> channel{};
+    };
+
     struct SimdOps
     {
         // out[i] = op(m[i], a[i], b[i]) for `count` lanes, a multiple of 8. The pointers need no
@@ -164,6 +185,11 @@ namespace render::cpu::checks
         void (*load_expanded)(const float *p, uint32_t bits, float *out) noexcept = nullptr;
         // out[i] = a[i] and b[i] as the 16-bit pair {a, b} in memory.
         void (*pack16)(const int32_t *a, const int32_t *b, int32_t *out) noexcept = nullptr;
+        // unpack16 of what pack16 gave; out + 8 takes the second values.
+        void (*unpack16)(const int32_t *pairs, int32_t *out) noexcept = nullptr;
+        void (*dot16)(const int32_t *a, const int32_t *b, int32_t *out) noexcept = nullptr;
+        // LinearSum, SrgbSum and the four ChannelSums of the quads.
+        void (*texel_sums)(const TexelQuads &quads, TexelSums &out) noexcept = nullptr;
         // f64v on eight lanes made from the int32_t a and the float b.
         void (*doubles)(const int32_t *a, const float *b, F64Results &out) noexcept = nullptr;
         // The length of (3, 4, 12) through the global double ::length of src/math/dlinalg.h and

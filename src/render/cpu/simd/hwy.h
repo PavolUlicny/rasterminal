@@ -277,6 +277,13 @@ namespace simd
     SIMD_INTEGER(u32v)
     SIMD_UNARY(i32v, operator-, hn::Neg)
     SIMD_UNARY(i32v, abs, hn::Abs)
+    SIMD_INLINE i32v dot16(const i32v &a, const i32v &b) noexcept
+    {
+        const hn::Repartition<int16_t, detail::DI> halves;
+        return i32v(
+            SIMD_EACH(hn::WidenMulPairwiseAdd(detail::di, hn::BitCast(halves, a.v[k]), hn::BitCast(halves, b.v[k])))
+        );
+    }
     SIMD_INLINE i32v lane_indices() noexcept
     {
         return i32v(SIMD_EACH(hn::Iota(detail::di, detail::lane(k))));

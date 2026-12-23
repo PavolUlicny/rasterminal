@@ -370,6 +370,14 @@ namespace simd
 #undef SIMD_INTEGER
 #undef SIMD_COMMON
 
+    namespace detail
+    {
+        SIMD_INLINE int32_t low16(int32_t x) noexcept
+        {
+            return static_cast<int16_t>(x);
+        }
+    } // namespace detail
+    SIMD_BINARY(i32v, dot16, i32v, detail::sum((detail::low16(x) * detail::low16(y)), ((x >> 16) * (y >> 16))))
     SIMD_INLINE i32v lane_indices() noexcept
     {
         return detail::lanes<i32v>([](int i) { return i; });

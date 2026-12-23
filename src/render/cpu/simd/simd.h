@@ -19,6 +19,7 @@
 // - Loads and stores without a `u` need LANE_ALIGN. A masked store writes only the lanes the mask
 //   selects and touches no other memory. Gathers read only the indexed elements, and paired
 //   gathers those and the elements after them. No index is negative.
+// - dot16(a, b) is per lane the sum of the products of the two signed 16-bit halves of a and b.
 // - f64v holds LANES doubles, for sums that must not round to f32's precision. Its max is f32v's.
 // - A function argument `at` or `to` gives the address of each lane's row:
 //   load_rows4(at, out) puts at(i)[c] in lane i of out[c], for floats.
@@ -67,16 +68,12 @@ namespace simd
 // for the property, not the CPU, so it holds for targets Highway adds later. cppcheck reads the arrays.
 #if defined(__cppcheck__) || HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_EMU128 || HWY_HAVE_SCALABLE ||              \
     !HWY_HAVE_FLOAT64
-namespace simd
-{
-    inline constexpr bool PLAIN = true;
-}
+#undef SIMD_PLAIN
+#define SIMD_PLAIN true
 #include "src/render/cpu/simd/plain.h" // IWYU pragma: export
 #else
-namespace simd
-{
-    inline constexpr bool PLAIN = false;
-}
+#undef SIMD_PLAIN
+#define SIMD_PLAIN false
 #include "src/render/cpu/simd/hwy.h"   // IWYU pragma: export
 #include "src/render/cpu/simd/shape.h" // IWYU pragma: export
 #endif
@@ -100,6 +97,20 @@ namespace simd
         else
         {
             return second | (first << 16);
+        }
+    }
+    // pack16's values back, for any lane.
+    SIMD_INLINE Pair<i32v> unpack16(const i32v &pair) noexcept
+    {
+        const i32v low = pair & 0xffff;
+        const i32v high = as_i32(as_u32(pair) >> 16);
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            return { low, high };
+        }
+        else
+        {
+            return { high, low };
         }
     }
 } // namespace simd

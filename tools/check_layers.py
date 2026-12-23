@@ -78,7 +78,9 @@ CPU_FOLDERS = {
 CPU_FRAME = ("simd/begin.h", "simd/end.h")
 CPU_NESTED = {"math/shared_math_body.h": "math/shared_math.h"}
 # Compiled more than once per level, or once per level by a header that has the guard.
-CPU_UNGUARDED = ("math/shared_math_body.h", "simd/plain.h", "simd/hwy.h", "simd/shape.h")
+CPU_UNGUARDED = (
+    "math/shared_math_body.h", "simd/plain.h", "simd/hwy.h", "simd/shape.h", "simd/texel_plain.h", "simd/texel_hwy.h"
+)
 # What the shared math headers may include inside the region besides region headers.
 CPU_SHARED_MATH = "src/render/shaders/shared/"
 

@@ -69,7 +69,7 @@ namespace render::cpu::HWY_NAMESPACE
     const Kernels *level_kernels()
     {
         static constexpr Kernels kernels{
-            HWY_TARGET,         simd::PLAIN,        &transform_triangles, &setup_triangles, &bin_elements,
+            HWY_TARGET,         SIMD_PLAIN,         &transform_triangles, &setup_triangles, &bin_elements,
             &raster_tile,       &raster_depth_tile, &raster_blend_tile,   &shade_tile,      &shade_fragments,
             &resolve_fragments, &store_backdrop,    &backdrop_mip_rows,   &composite_tile,  &average_tile,
             &average_seam,      &fxaa_tile,         &ao_prepass_tile,     &ao_tile,         &ao_denoise_tile,
