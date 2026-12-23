@@ -120,15 +120,16 @@ namespace simd
     {
         // Chooses on whole arrays of integers: some compilers turn a ? : on floats into instructions
         // that treat NaN and -0 otherwise, and 32-bit x86 may move a lone float through the x87 stack.
-        template <class V> SIMD_INLINE V choose(const m32v &m, const V &a, const V &b) noexcept
+        // `Bits` is an unsigned integer of a lane's size.
+        template <class Bits = uint32_t, class V> SIMD_INLINE V choose(const m32v &m, const V &a, const V &b) noexcept
         {
-            uint32_t x[LANES];
-            uint32_t y[LANES];
+            Bits x[LANES];
+            Bits y[LANES];
             std::memcpy(x, a.v, sizeof x);
             std::memcpy(y, b.v, sizeof y);
             for (int i = 0; i < LANES; ++i)
             {
-                const auto k = static_cast<uint32_t>(m.v[i]);
+                const auto k = static_cast<Bits>(m.v[i]);
                 x[i] = (x[i] & k) | (y[i] & ~k);
             }
             V r;
@@ -535,7 +536,10 @@ namespace simd
     SIMD_BINARY(f64v, operator/, f64v, x / y)
     SIMD_BINARY(m32v, operator==, f64v, x == y ? -1 : 0)
     SIMD_BINARY(m32v, operator<, f64v, x < y ? -1 : 0)
-    SIMD_BINARY(f64v, max, f64v, x > y ? x : y)
+    SIMD_INLINE f64v max(const f64v &a, const f64v &b) noexcept
+    {
+        return detail::choose<uint64_t>(b < a, a, b);
+    }
     SIMD_UNARY(f64v, abs, f64v, std::fabs(x))
     SIMD_UNARY(f32v, to_f32, f64v, static_cast<float>(x))
 #undef SIMD_BINARY

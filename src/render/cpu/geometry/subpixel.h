@@ -62,6 +62,20 @@ namespace subpixel
     {
         return (snapped - i32v(SUBPIXEL_HALF)) >> 8;
     }
+
+    // How far the center of pixel index `pixel` is from the snapped `origin` along one axis, in
+    // pixels. Pixel indices stay below 2^14 and snapped coordinates within 2^23, so the difference
+    // in 1/256 pixel is an integer below 2^24 and converts to float exactly.
+    inline float from_origin(int32_t pixel, int32_t origin) noexcept
+    {
+        return static_cast<float>((pixel * SUBPIXEL_ONE) + SUBPIXEL_HALF - origin) *
+               (1.0f / static_cast<float>(SUBPIXEL_ONE));
+    }
+    inline f32v from_origin(const i32v &pixel, const i32v &origin) noexcept
+    {
+        return simd::to_f32((pixel * SUBPIXEL_ONE) + SUBPIXEL_HALF - origin) *
+               (1.0f / static_cast<float>(SUBPIXEL_ONE));
+    }
 } // namespace subpixel
 
 #endif

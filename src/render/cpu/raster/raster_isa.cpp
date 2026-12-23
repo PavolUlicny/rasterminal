@@ -38,17 +38,10 @@ namespace render::cpu::HWY_NAMESPACE
     {
         using simd::LANE_ALIGN;
         using simd::LANES;
+        using subpixel::from_origin;
 
-        // The pixel center's offset from the triangle's depth origin along one axis, in pixels.
-        // Pixel indices stay below 2^14 and snapped coordinates within 2^23, so the difference in
-        // 1/256 pixel is an integer below 2^24 and converts to float exactly.
-        float from_origin(int32_t pixel, int32_t origin) noexcept
-        {
-            return static_cast<float>((pixel * SUBPIXEL_ONE) + SUBPIXEL_HALF - origin) *
-                   (1.0f / static_cast<float>(SUBPIXEL_ONE));
-        }
-
-        // The same three float operations as the wide evaluation in raster_triangle.
+        // The same float operations as the wide evaluation in raster_triangle. Each rounds
+        // monotonically in px and in py, so over a block the result is largest at a corner.
         float plane_depth(const PackedTriangle &t, int32_t px, int32_t py) noexcept
         {
             return (t.depth + (t.depth_dx * from_origin(px, t.x[0]))) + (t.depth_dy * from_origin(py, t.y[0]));
@@ -83,13 +76,6 @@ namespace render::cpu::HWY_NAMESPACE
             uint32_t stale = 0; // the blocks written to since their floor was taken, a bit each
         };
         static_assert(TILE_BLOCKS <= 32);
-
-        // The lanes' x distances from the triangle's depth origin, in pixels, at pixels `x`.
-        simd::f32v from_origin(const simd::i32v &x, int32_t origin) noexcept
-        {
-            return simd::to_f32((x * SUBPIXEL_ONE) + SUBPIXEL_HALF - simd::i32v(origin)) *
-                   (1.0f / static_cast<float>(SUBPIXEL_ONE));
-        }
 
         // Writes the triangle at depths `z` to the lanes of `pass`, whose row starts at `offset` and
         // holds depths `stored`.
@@ -291,7 +277,7 @@ namespace render::cpu::HWY_NAMESPACE
                         floors.stale &= ~bit;
                         floors.at[index] = block_floor(job.depth, static_cast<uint32_t>(bx), static_cast<uint32_t>(by));
                     }
-                    if (std::min(corners + t.depth_error, t.depth_max) <= floors.at[index])
+                    if (std::min(corners, t.depth_max) <= floors.at[index])
                     {
                         continue;
                     }
@@ -355,7 +341,7 @@ namespace render::cpu::HWY_NAMESPACE
         }
 
         // Triangles whose bounds are at most this many pixels wide and tall take raster_small.
-        constexpr int32_t SMALL_WIDTH = LANES;
+        constexpr int32_t SMALL_WIDTH = std::min(LANES, static_cast<int32_t>(BLOCK_SIZE));
         constexpr int32_t SMALL_HEIGHT = 16;
 
         // Judged by the corners too: the bounds end at the target's edges, where a far larger
@@ -363,11 +349,11 @@ namespace render::cpu::HWY_NAMESPACE
         // within int32.
         bool is_small(const PackedTriangle &t) noexcept
         {
-            const auto near = [](int32_t a, int32_t b, int32_t pixels)
+            const auto close = [](int32_t a, int32_t b, int32_t pixels)
             { return std::abs(a - b) <= (pixels + 1) * SUBPIXEL_ONE; };
             return t.max_x - t.min_x < SMALL_WIDTH && t.max_y - t.min_y < SMALL_HEIGHT &&
-                   near(t.x[1], t.x[0], SMALL_WIDTH) && near(t.x[2], t.x[0], SMALL_WIDTH) &&
-                   near(t.y[1], t.y[0], SMALL_HEIGHT) && near(t.y[2], t.y[0], SMALL_HEIGHT);
+                   close(t.x[1], t.x[0], SMALL_WIDTH) && close(t.x[2], t.x[0], SMALL_WIDTH) &&
+                   close(t.y[1], t.y[0], SMALL_HEIGHT) && close(t.y[2], t.y[0], SMALL_HEIGHT);
         }
 
         // raster_triangle for an opaque triangle that is_small: a vector of pixels per row, without
@@ -383,8 +369,7 @@ namespace render::cpu::HWY_NAMESPACE
             const int32_t y1 = std::min(t.max_y - tile_y, last);
             constexpr auto block = static_cast<int32_t>(BLOCK_SIZE);
             constexpr auto across = static_cast<int32_t>(TILE_SIZE / BLOCK_SIZE);
-            // The width reaches two columns of blocks at most, the height three rows.
-            static_assert(SMALL_WIDTH <= block + 1);
+            // At most a block wide, the triangle reaches two columns of blocks.
             float lowest = t.depth_max;
             uint32_t blocks = 0;
             for (int32_t by = y0 / block; by <= y1 / block; ++by)
@@ -464,6 +449,7 @@ namespace render::cpu::HWY_NAMESPACE
                 }
             }
         }
+
         // Point or segment `element` of the pass (ElementDraw) in one tile, with id y the element's
         // index with ELEMENT_PRIMITIVE. Its writes only raise depths, so the block floors stay
         // below every stored depth, as for compact records. Out of line, so the triangle loop

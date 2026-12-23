@@ -37,11 +37,8 @@ namespace render::cpu
         float depth;
         float depth_dx;
         float depth_dy;
-        // Above every depth the raster computes from the coefficients over the triangle, and
-        // what the raster adds to a block's corner depths to bound its pixels: both cover float
-        // rounding.
+        // At or above every depth the raster computes from the coefficients at the triangle's pixels.
         float depth_max;
-        float depth_error;
         uint32_t instance;  // draw-instance index, id x
         uint32_t primitive; // triangle within the draw's primitive, id y, or a blend record's
         // Pixels whose centers the triangle's bounds contain, inclusive, within the frame.
@@ -49,7 +46,7 @@ namespace render::cpu
         uint16_t min_y;
         uint16_t max_x;
         uint16_t max_y;
-        uint32_t unused;
+        uint32_t unused[2];
     };
     static_assert(sizeof(PackedTriangle) == 64);
 

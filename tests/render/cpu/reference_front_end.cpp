@@ -459,17 +459,12 @@ namespace render::cpu::reference
                    (static_cast<double>(s.depth_dy) * py);
         };
         const double highest = std::max({ plane(0.0, 0.0), plane(x1, y1), plane(x2, y2) });
-        // The raster evaluates the plane at pixel centers in three float operations, and at block
-        // corners up to a block past the vertices: 2^-20 of the largest term bounds both
-        // roundings with room to spare.
-        const double span_x = ((max_x - min_x) * one) + BLOCK_SIZE;
-        const double span_y = ((max_y - min_y) * one) + BLOCK_SIZE;
-        const double largest = std::abs(static_cast<double>(s.depth)) +
-                               (std::abs(static_cast<double>(s.depth_dx)) * span_x) +
-                               (std::abs(static_cast<double>(s.depth_dy)) * span_y);
-        const double error = std::ldexp(largest, -20);
-        s.depth_error = static_cast<float>(error);
-        s.depth_max = static_cast<float>(highest + error);
+        // The raster evaluates the plane at pixel centers in a few float operations: 2^-20 of the
+        // terms' sum bounds their rounding with room to spare.
+        const double terms = std::abs(static_cast<double>(s.depth)) +
+                             (std::abs(static_cast<double>(s.depth_dx)) * ((max_x - min_x) * one)) +
+                             (std::abs(static_cast<double>(s.depth_dy)) * ((max_y - min_y) * one));
+        s.depth_max = static_cast<float>(highest + std::ldexp(terms, -20));
         s.instance = job.instance;
         s.primitive = primitive;
         s.min_x = static_cast<uint16_t>(left);

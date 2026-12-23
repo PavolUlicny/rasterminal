@@ -37,6 +37,7 @@ namespace render::cpu::HWY_NAMESPACE
         using simd::LANE_ALIGN;
         using simd::LANES;
         using subpixel::first_center;
+        using subpixel::from_origin;
         using subpixel::last_center;
         using subpixel::snap;
 
@@ -258,7 +259,6 @@ namespace render::cpu::HWY_NAMESPACE
             simd::f32v dx;
             simd::f32v dy;
             simd::f32v max;
-            simd::f32v error;
         };
 
         // PackedTriangle's depth coefficients and bounds for oriented triangles that span `wide` by
@@ -282,15 +282,11 @@ namespace render::cpu::HWY_NAMESPACE
             const f64v dx(p.dx);
             const f64v dy(p.dy);
             const f64v highest = simd::max(simd::max(z, (z + (dx * x1)) + (dy * y1)), (z + (dx * x2)) + (dy * y2));
-            // The raster evaluates the plane at pixel centers in three float operations, and at
-            // block corners up to a block past the corners: 2^-20 of the largest term bounds both
-            // roundings with room to spare.
-            const f64v block(static_cast<double>(BLOCK_SIZE));
-            const f64v largest = (simd::abs(z) + (simd::abs(dx) * ((f64v(wide) * one) + block))) +
-                                 (simd::abs(dy) * ((f64v(tall) * one) + block));
-            const f64v error = largest * f64v(0x1p-20);
-            p.error = simd::to_f32(error);
-            p.max = simd::to_f32(highest + error);
+            // The raster evaluates the plane at pixel centers in a few float operations: 2^-20 of the
+            // terms' sum bounds their rounding with room to spare.
+            const f64v terms =
+                (simd::abs(z) + (simd::abs(dx) * (f64v(wide) * one))) + (simd::abs(dy) * (f64v(tall) * one));
+            p.max = simd::to_f32(highest + (terms * f64v(0x1p-20)));
             return p;
         }
 
@@ -366,11 +362,11 @@ namespace render::cpu::HWY_NAMESPACE
                                              as_u32(t.y[1]), as_u32(t.y[2]), as_u32(t.depth[0]), as_u32(plane.dx) };
                 const simd::u32v tail[8] = { as_u32(plane.dy),
                                              as_u32(plane.max),
-                                             as_u32(plane.error),
                                              simd::u32v(job.instance),
                                              as_u32(primitive),
                                              as_u32(simd::pack16(left, top)),
                                              as_u32(simd::pack16(right, bottom)),
+                                             simd::u32v(0U),
                                              simd::u32v(0U) };
                 simd::store_rows8([&to](int l) SIMD_LAMBDA -> void * { return to[static_cast<size_t>(l)]; }, head);
                 simd::store_rows8(
@@ -400,12 +396,7 @@ namespace render::cpu::HWY_NAMESPACE
             }
             if (const uint32_t ones = kept & single; ones != 0)
             {
-                // raster_isa.cpp's depth at the pixel center, in its order. The distances are
-                // integers below 2^24, so their floats are exact.
-                const auto from_origin = [](const i32v &pixel, const i32v &origin) SIMD_LAMBDA {
-                    return simd::to_f32((pixel * SUBPIXEL_ONE) + SUBPIXEL_HALF - origin) *
-                           (1.0f / static_cast<float>(SUBPIXEL_ONE));
-                };
+                // raster_isa.cpp's depth at the pixel center, in its order.
                 const f32v z = (t.depth[0] + (plane.dx * from_origin(first_x, t.x[0]))) +
                                (plane.dy * from_origin(first_y, t.y[0]));
                 alignas(LANE_ALIGN) std::array<int32_t, LANES> px;
@@ -792,8 +783,12 @@ namespace render::cpu::HWY_NAMESPACE
                 uint32_t single = 0;
                 if ((entries[0] & QUEUE_CLIP) != 0)
                 {
-                    count = clip(frame, job, primitive, t);
                     ++q;
+                    count = clip(frame, job, primitive, t);
+                    if (count == 0)
+                    {
+                        continue;
+                    }
                 }
                 else
                 {
