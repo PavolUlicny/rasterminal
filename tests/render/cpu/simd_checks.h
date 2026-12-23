@@ -119,8 +119,9 @@ namespace render::cpu::checks
         float product[8];
         float quotient[8]; // of a and b
         float larger[8];
-        float magnitude[8]; // of b
-        int32_t less[8];    // a < b
+        float larger_swapped[8]; // of b and a
+        float magnitude[8];      // of b
+        int32_t less[8];         // a < b
         int32_t equal[8];
     };
 

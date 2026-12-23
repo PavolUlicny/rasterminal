@@ -356,6 +356,7 @@ namespace render::cpu::HWY_NAMESPACE
             simd::storeu(out.product, simd::to_f32(x * y));
             simd::storeu(out.quotient, simd::to_f32(x / y));
             simd::storeu(out.larger, simd::to_f32(simd::max(x, y)));
+            simd::storeu(out.larger_swapped, simd::to_f32(simd::max(y, x)));
             simd::storeu(out.magnitude, simd::to_f32(simd::abs(y)));
             simd::storeu(out.less, simd::as_i32(from_mask(x < y)));
             simd::storeu(out.equal, simd::as_i32(from_mask(x == y)));

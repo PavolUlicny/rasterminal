@@ -23,6 +23,7 @@
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
+#include "tests/guarded_array.h"
 #include "tests/render/cpu/reference_front_end.h"
 #include "tests/render/gpu_test.h"
 
@@ -1815,6 +1816,193 @@ TEST(cpu_raster, small_triangles)
             ASSERT_TRUE(
                 draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels->raster_tile).same_as(expected)
             );
+        }
+    }
+}
+
+namespace
+{
+    // What the reference front end and raster show of the triangles whose corners are three
+    // `corners` each, in pixels right and down and distance, in a frame of the given size. Fails
+    // where a level's front end and raster differ.
+    Visibility expect_as_reference(
+        const std::string &name,
+        uint32_t width,
+        uint32_t height,
+        const std::vector<vec3> &corners,
+        bool cull_back = false
+    )
+    {
+        const float half_width = static_cast<float>(width) / 2.0f;
+        const float half_height = static_cast<float>(height) / 2.0f;
+        std::vector<vec3> positions;
+        positions.reserve(corners.size());
+        for (const vec3 &c : corners)
+        {
+            positions.emplace_back(c.x - half_width, half_height - c.y, -c.z);
+        }
+        std::vector<uint32_t> indices(positions.size());
+        std::iota(indices.begin(), indices.end(), 0U);
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of({ primitive_of(positions, indices) }));
+        const mat4 projection = orthographic_reverse_z(half_height, half_width / half_height, ZNEAR, 100.0f);
+        frame::FrameDesc f = frame_with(width, height, projection, true);
+        add_draw(f, { .instances = { place({}) }, .nodes = { 0 }, .cull_back = cull_back });
+        platform::ThreadPool pool(1);
+        render::cpu::reference::FrontEnd reference_front;
+        reference_front.run(f, &scene, width, height, pool);
+        Visibility expected = draw_bins(
+            reference_front.chunks(), reference_front.tiles_x(), reference_front.tiles_y(),
+            render::cpu::reference::raster_tile
+        );
+        for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
+        {
+            render::cpu::FrontEnd front;
+            front.run(f, &scene, width, height, *kernels, pool);
+            if (!draw_bins(front.chunks(), front.tiles_x(), front.tiles_y(), kernels->raster_tile).same_as(expected))
+            {
+                ASSERT_FAIL(name + " differs at level " + std::string(render::cpu::level_name(*kernels)));
+            }
+        }
+        return expected;
+    }
+
+    size_t shown_pixels(const Visibility &v)
+    {
+        return v.instance.size() - static_cast<size_t>(std::ranges::count(v.instance, render::cpu::NO_GEOMETRY));
+    }
+} // namespace
+
+// A small triangle in two columns of blocks, one of which a nearer strip hides.
+TEST(cpu_raster, small_triangle_beside_a_nearer_strip)
+{
+    for (const float strip : { 0.0f, 8.0f })
+    {
+        const std::vector<vec3> corners = {
+            { strip, 0.0f, 1.5f },        { strip, 64.0f, 1.5f }, { strip + 8.0f, 0.0f, 1.5f },
+            { strip + 8.0f, 0.0f, 1.5f }, { strip, 64.0f, 1.5f }, { strip + 8.0f, 64.0f, 1.5f },
+            { 4.0f, 9.0f, 2.0f },         { 8.0f, 23.0f, 2.0f },  { 12.0f, 9.0f, 2.0f },
+        };
+        const Visibility v = expect_as_reference("strip at " + std::to_string(strip), 64, 64, corners);
+        ASSERT_TRUE(std::ranges::count(v.primitive, 2U) > 10);
+    }
+}
+
+// Triangles 8000 pixels long that end inside the frame: their bounds in it are as small as a small
+// triangle's, their edge functions are not. One at a time, so that none hides another.
+TEST(cpu_raster, slivers_from_far_outside)
+{
+    size_t shown = 0;
+    for (int i = 0; i < 12; ++i)
+    {
+        const float at = 4.0f + (4.0f * static_cast<float>(i));
+        const std::string name = "sliver " + std::to_string(i);
+        shown += shown_pixels(expect_as_reference(
+            name + " along x", 64, 64, { { 6.0f, at, 2.0f }, { 5.0f, at + 15.0f, 3.0f }, { -8000.0f, at + 7.0f, 2.0f } }
+        ));
+        shown += shown_pixels(expect_as_reference(
+            name + " along y", 64, 64,
+            { { at, 14.0f, 2.0f }, { at + 7.5f, 13.0f, 3.0f }, { at + 3.0f, -8000.0f, 2.0f } }
+        ));
+    }
+    ASSERT_TRUE(shown > 100);
+}
+
+// A vector of pixels at a tile's last row and right edge, with nothing after the tile's planes.
+TEST(cpu_raster, small_triangle_in_the_last_corner)
+{
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ primitive_of(
+        { pixel_point(29.2f, 31.8f), pixel_point(31.9f, 31.9f), pixel_point(31.9f, 25.3f) }, { 0, 1, 2 }
+    ) }));
+    frame::FrameDesc f = pixel_frame();
+    add_draw(f, { .instances = { place({}) }, .nodes = { 0 } });
+    platform::ThreadPool pool(1);
+    for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
+    {
+        render::cpu::FrontEnd front;
+        front.run(f, &scene, PIXEL_FRAME, PIXEL_FRAME, *kernels, pool);
+        GuardedArray<float> depth(std::vector<float>(render::cpu::TILE_PIXELS), Edge::End);
+        const std::vector<uint32_t> ids(render::cpu::TILE_PIXELS);
+        GuardedArray<uint32_t> instance(ids, Edge::End);
+        GuardedArray<uint32_t> primitive(ids, Edge::End);
+        kernels->raster_tile({ .chunks = front.chunks().data(),
+                               .chunk_count = front.chunks().size(),
+                               .depth = depth.data(),
+                               .instance = instance.data(),
+                               .primitive = primitive.data() });
+        ASSERT_EQ(instance.data()[render::cpu::TILE_PIXELS - 1], 0U);
+        ASSERT_EQ(instance.data()[render::cpu::TILE_PIXELS - 5], render::cpu::NO_GEOMETRY);
+    }
+}
+
+// Blocks that reach past the frame, under small triangles that cross its right and bottom edges.
+TEST(cpu_raster, frame_not_a_multiple_of_a_block)
+{
+    std::vector<vec3> corners;
+    for (int i = 0; i < 40; ++i)
+    {
+        for (int j = 0; j < 40; ++j)
+        {
+            const float x = (1.7f * static_cast<float>(i)) - 3.0f;
+            const float y = (1.6f * static_cast<float>(j)) - 5.0f;
+            const float d = 2.0f + static_cast<float>(((i * 7) + (j * 11)) % 50);
+            corners.insert(
+                corners.end(), { { x, y, d }, { x + 7.0f, y + 5.3f, d + 1.0f }, { x + 2.2f, y + 14.0f, d } }
+            );
+        }
+    }
+    ASSERT_TRUE(shown_pixels(expect_as_reference("61x53", 61, 53, corners)) > 2000);
+}
+
+// Both windings of triangles whose doubled area passes int32 from legs of 181 pixels on.
+TEST(cpu_front_end, culls_large_triangles_by_winding)
+{
+    for (int i = 1; i <= 24; ++i)
+    {
+        const float leg = 20.0f * static_cast<float>(i);
+        const vec3 a{ 3.0f, 5.0f, 2.0f };
+        const vec3 b{ 3.0f, 5.0f + leg, 2.0f };
+        const vec3 c{ 3.0f + leg, 5.0f, 2.0f };
+        const std::string name = "leg " + std::to_string(leg);
+        ASSERT_TRUE(shown_pixels(expect_as_reference(name + ", front", 512, 512, { a, b, c }, true)) > 100);
+        ASSERT_EQ(shown_pixels(expect_as_reference(name + ", back", 512, 512, { a, c, b }, true)), size_t{ 0 });
+    }
+}
+
+// The wide transform loads whole vectors of positions, which an unmapped page may follow.
+TEST(cpu_front_end, positions_end_at_a_page)
+{
+    for (uint32_t n = 3; n <= 40; ++n)
+    {
+        const GuardedArray<vec3> positions(std::vector<vec3>(n, vec3{ 0.1f, 0.2f, 0.3f }), Edge::End);
+        std::vector<uint32_t> indices;
+        for (uint32_t i = 0; i + 2 < n; ++i)
+        {
+            indices.insert(indices.end(), { i, i + 1, i + 2 });
+        }
+        for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
+        {
+            std::vector<int32_t> xy(2 * render::cpu::RING_VERTICES);
+            std::vector<float> depth(render::cpu::RING_VERTICES);
+            render::cpu::SetupJob job;
+            job.positions = positions.data();
+            job.vertex_count = n;
+            job.indices = indices.data();
+            for (size_t c = 0; c < 4; ++c)
+            {
+                job.clip_from_local.at(c * 5) = 1.0f;
+            }
+            job.end = indices.size() / 3;
+            job.xy = xy.data();
+            job.depth = depth.data();
+            kernels->transform_triangles({ .width = 64, .height = 64, .tiles_x = 2 }, job);
+            // Every vertex went through: 0.1 of the frame's half width right of its center.
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                ASSERT_EQ(xy.at(size_t{ 2 } * i), 9011);
+                ASSERT_EQ(depth.at(i), 0.3f);
+            }
         }
     }
 }

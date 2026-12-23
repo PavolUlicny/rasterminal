@@ -899,7 +899,8 @@ TEST(simd, doubles_match_their_scalar_definition)
     const std::array<int32_t, 8> a = {
         0, 16777217, -16777219, 3, -1, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max(), 5
     };
-    const std::array<float, 8> b = { -0.0f, 1e-3f, 0.33333334f, 3.0f, -7.25f, 1.1f, 2147483648.0f, -1e-30f };
+    const std::array<float, 8> b = { -0.0f, 1e-3f,         0.33333334f, 3.0f, std::numeric_limits<float>::quiet_NaN(),
+                                     1.1f,  2147483648.0f, -1e-30f };
     for (const Kernels *level : render::cpu::available_kernels())
     {
         render::cpu::checks::F64Results got{};
@@ -921,6 +922,7 @@ TEST(simd, doubles_match_their_scalar_definition)
             same("product", got.product[lane], x * y);
             same("quotient", got.quotient[lane], x / y);
             same("max", got.larger[lane], x > y ? x : y);
+            same("max swapped", got.larger_swapped[lane], y > x ? y : x);
             same("abs", got.magnitude[lane], std::fabs(y));
             ASSERT_EQ(got.less[lane], x < y ? -1 : 0);
             ASSERT_EQ(got.equal[lane], x == y ? -1 : 0);
