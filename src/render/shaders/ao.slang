@@ -189,7 +189,7 @@ void ao_main(uint3 id: SV_DispatchThreadID)
     const float distance = orthographic ? 1.0 : -p.z;
     const float pixel_size = 2.0 * distance / (f.values.x * float(f.size.x));
     const float effect = f.values.y * AO_RADIUS_MULTIPLIER;
-    const float r = effect / pixel_size;
+    const float r = min(effect / pixel_size, AO_MAX_RADIUS_PIXELS);
     const float min_share = AO_MIN_STEP_PIXELS / r;
     const float3 n = normal_at(pixel);
     const uint index = ao_table.Load(((uint(pixel.y) % 4) * 4 + (uint(pixel.x) % 4)) * 4);

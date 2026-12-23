@@ -926,6 +926,40 @@ TEST(cpu_ao, memory)
     ASSERT_TRUE(cpu->id_at(size / 2, size / 2).has_value());
 }
 
+// Normals too long or too short to normalize still give integers, and a radius of more pixels than an
+// integer holds leaves a lone plane open but for rounding. Levels would convert such values differently.
+TEST(cpu_ao, values_outside_the_integers)
+{
+    prep::PreparedScene scene =
+        scene_of({ mesh_of({ { { -1.7f, -1.3f, -4.0f }, { 3.4f, 0.0f, 0.0f }, { 0.0f, 2.6f, 0.0f } } }) });
+    std::vector<vec3> &normals = scene.meshes[0].primitives[0].normals;
+    const vec3 facing = normals[0];
+    for (const float length : { 1.0f, 2e19f, 1e-25f })
+    {
+        std::ranges::fill(normals, facing * length);
+        for (const float radius : { RADIUS, 1e12f, 1e30f })
+        {
+            for (const bool orthographic : { false, true })
+            {
+                frame::FrameDesc f = frame_of(96, 72, 0.0f, orthographic);
+                f.ao_radius = radius;
+                add_draw(f, 0, 0);
+                const AoCodes best = ao_codes(scene, f);
+                const AoCodes baseline = ao_codes(scene, f, render::CpuIsa::Baseline);
+                ASSERT_TRUE(best.raw == baseline.raw);
+                ASSERT_TRUE(best.final == baseline.final);
+                for (size_t i = 0; i < best.final.size(); ++i)
+                {
+                    if (length != 2e19f && best.depth[i] != 0.0f)
+                    {
+                        ASSERT_TRUE(best.final[i] >= 250);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Tiles go to threads in any split, and every split and level draws the same bytes.
 TEST(cpu_ao, threads_and_levels)
 {

@@ -315,8 +315,11 @@ namespace render::cpu::HWY_NAMESPACE
                 const m32v smooth = wide::dot(interpolated, interpolated) > f32v(frame.style.smooth_above);
                 const real3 n = wide::normalize(wide::select(smooth, interpolated, geometric));
                 const real2 grid = wide::ao_oct_encode(n);
-                const i32v x = simd::trunc_to_i32(simd::floor((grid.x * OCT_SCALE) + 0.5f));
-                const i32v yy = simd::trunc_to_i32(simd::floor((grid.y * OCT_SCALE) + 0.5f));
+                // A normal too long or too short to normalize encodes as NaN, which the clamp removes.
+                const auto code = [](const f32v &v) SIMD_LAMBDA
+                { return simd::trunc_to_i32(simd::floor((wide::clamp(v, -1.0f, 1.0f) * OCT_SCALE) + 0.5f)); };
+                const i32v x = code(grid.x);
+                const i32v yy = code(grid.y);
                 simd::storeu(ao.normal + plane + column, simd::as_u32((x & 0xFFFF) | (yy << 16)));
             }
         }
@@ -352,7 +355,7 @@ namespace render::cpu::HWY_NAMESPACE
                 const real3 n = decode_normal(ao.normal + plane);
                 const real3 v = ao.orthographic ? real3(0.0f, 0.0f, 1.0f) : wide::normalize(-p);
                 const f32v d = ao.orthographic ? f32v(1.0f) : -p.z;
-                const f32v r = effect / ((2.0f * d) / pixels_across);
+                const f32v r = simd::min(effect / ((2.0f * d) / pixels_across), f32v(wide::AO_MAX_RADIUS_PIXELS));
                 const real3 center = ao.orthographic ? real3(p.x, p.y, p.z * CENTER_MOVE) : p * CENTER_MOVE;
                 const f32v min_share = wide::AO_MIN_STEP_PIXELS / r;
                 const f32v noise = simd::load(ao.sample_noise[pattern]);

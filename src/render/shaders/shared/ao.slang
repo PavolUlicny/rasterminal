@@ -13,6 +13,9 @@ static const sreal AO_FALLOFF_RANGE = 0.615f;
 // Steps closer than this many pixels to the center move out to it: the center pixel holds no
 // occluder.
 static const sreal AO_MIN_STEP_PIXELS = 1.3f;
+// The effect radius ends at this many pixels, far past any image, so that every step converts to an
+// integer.
+static const sreal AO_MAX_RADIUS_PIXELS = 16777216.0f;
 // The step distribution exponent: steps crowd toward the center, where small creases occlude.
 static const sreal AO_STEP_POWER = 2.0f;
 static const sreal AO_FINAL_POWER = 2.2f;
