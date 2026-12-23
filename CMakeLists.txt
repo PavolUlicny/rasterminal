@@ -512,8 +512,11 @@ set(RASTERMINAL_RELEASE_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>,$<NOT:$<PLATFORM_ID:Windows,CYGWIN,MSYS>>>:
     -fno-asynchronous-unwind-tables>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>>:
-    -fno-plt;-fno-semantic-interposition;
+    -fno-semantic-interposition;
     -fgcse-sm;-fgcse-las;-fipa-pta;-Wno-alloc-size-larger-than>
+  # On Power10, GCC 15 leaves the relocation off the jump of a tail call without a PLT. The linker then
+  # removes the load of the address and keeps the jump.
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>,$<NOT:$<BOOL:${RASTERMINAL_TARGET_POWER}>>>:-fno-plt>
   # Clang's fast math also lets the optimizer treat subnormals as zero, which holds only when
   # crtfastmath.o flushes them at run time. The link step leaves it out (see below), so the
   # optimizer keeps IEEE subnormals too.
