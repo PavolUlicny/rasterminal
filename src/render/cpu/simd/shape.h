@@ -108,6 +108,64 @@ namespace simd
         }
     }
 
+    template <class At>
+    SIMD_INLINE void sum_triples(const At &at, const TripleWeights *weights, int count, f32v (&out)[3]) noexcept
+    {
+        using detail::df;
+        using detail::VF;
+        for (int k = 0; k < detail::PARTS; ++k)
+        {
+            const int first = k * detail::PART_LANES;
+            if constexpr (detail::PART_LANES == 4)
+            {
+                VF row[4];
+                for (int l = 0; l < 4; ++l)
+                {
+                    VF left = hn::Zero(df);
+                    VF right = hn::Zero(df);
+                    for (int n = 0; n < count; ++n)
+                    {
+                        const float *from = at(n, first + l);
+                        left = hn::Add(left, hn::Mul(hn::LoadU(df, from), hn::Set(df, weights[n].left[first + l])));
+                        right =
+                            hn::Add(right, hn::Mul(hn::LoadU(df, from + 3), hn::Set(df, weights[n].right[first + l])));
+                    }
+                    row[l] = hn::Add(left, right);
+                }
+                detail::transpose4(row[0], row[1], row[2], row[3]);
+                for (int c = 0; c < 3; ++c)
+                {
+                    out[c].v[k] = row[c];
+                }
+            }
+            else
+            {
+                // Both triples in a register, whose blocks hold components 0 to 3 and 4 and 5.
+                const auto in_left = hn::FirstN(df, 3);
+                VF row[8];
+                for (int l = 0; l < 8; ++l)
+                {
+                    row[l] = hn::Zero(df);
+                    for (int n = 0; n < count; ++n)
+                    {
+                        const VF weight = hn::IfThenElse(
+                            in_left, hn::Set(df, weights[n].left[first + l]), hn::Set(df, weights[n].right[first + l])
+                        );
+                        row[l] = hn::Add(row[l], hn::Mul(hn::LoadU(df, at(n, first + l)), weight));
+                    }
+                }
+                detail::transpose4(row[0], row[1], row[2], row[3]);
+                detail::transpose4(row[4], row[5], row[6], row[7]);
+                out[0].v[k] =
+                    hn::Add(hn::ConcatLowerLower(df, row[4], row[0]), hn::ConcatLowerLower(df, row[7], row[3]));
+                out[1].v[k] =
+                    hn::Add(hn::ConcatLowerLower(df, row[5], row[1]), hn::ConcatUpperUpper(df, row[4], row[0]));
+                out[2].v[k] =
+                    hn::Add(hn::ConcatLowerLower(df, row[6], row[2]), hn::ConcatUpperUpper(df, row[5], row[1]));
+            }
+        }
+    }
+
     template <class At> SIMD_INLINE auto load_pairs(const At &at) noexcept
     {
         using detail::two_pairs;

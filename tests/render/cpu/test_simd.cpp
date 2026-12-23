@@ -804,6 +804,54 @@ TEST(simd, rows_move_between_memory_and_lanes)
 }
 
 // NaN payloads and signed zeros pass through unchanged.
+// The lefts and the rights add up apart, in the order of the rows, and then together. The last row ends
+// two floats after its triples, where the process may not read on.
+TEST(simd, sum_triples_weighs_two_texels_of_each_row)
+{
+    constexpr size_t rows = 4;
+    std::array<float, 32> texels{};
+    std::array<float, rows * 8> left{};
+    std::array<float, rows * 8> right{};
+    for (size_t i = 0; i < texels.size(); ++i)
+    {
+        texels.at(i) = 0.1f + std::sqrt(static_cast<float>(i));
+        left.at(i) = 1.0f / (3.0f + static_cast<float>(i));
+        right.at(i) = 1.0f / (50.0f - static_cast<float>(i));
+    }
+    const GuardedArray<float> guarded(texels, Edge::End);
+    std::array<const float *, rows * 8> at{};
+    for (size_t i = 0; i < at.size(); ++i)
+    {
+        at.at(i) = guarded.data() + ((i * 7) % 25);
+    }
+    for (const Kernels *level : render::cpu::available_kernels())
+    {
+        for (size_t count = 1; count <= rows; ++count)
+        {
+            std::array<float, 24> got{};
+            simd_ops_at(*level).sum_triples(at.data(), left.data(), right.data(), static_cast<int>(count), got.data());
+            for (size_t lane = 0; lane < 8; ++lane)
+            {
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    // volatile keeps -ffast-math from reordering the sums.
+                    volatile float lefts = 0.0f;
+                    volatile float rights = 0.0f;
+                    for (size_t n = 0; n < count; ++n)
+                    {
+                        const size_t i = (n * 8) + lane;
+                        const volatile float l = texels.at(((i * 7) % 25) + c) * left.at(i);
+                        const volatile float r = texels.at(((i * 7) % 25) + c + 3) * right.at(i);
+                        lefts = lefts + l;
+                        rights = rights + r;
+                    }
+                    ASSERT_EQ(bits(got.at((c * 8) + lane)), bits(lefts + rights));
+                }
+            }
+        }
+    }
+}
+
 TEST(simd, load_interleaved2_splits_every_second_value)
 {
     std::array<float, 16> floats{};

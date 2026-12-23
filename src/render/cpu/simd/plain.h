@@ -450,6 +450,28 @@ namespace simd
             }
         }
     }
+    template <class At>
+    SIMD_INLINE void sum_triples(const At &at, const TripleWeights *weights, int count, f32v (&out)[3]) noexcept
+    {
+        for (int i = 0; i < LANES; ++i)
+        {
+            float left[3] = {};
+            float right[3] = {};
+            for (int n = 0; n < count; ++n)
+            {
+                const float *from = at(n, i);
+                for (int c = 0; c < 3; ++c)
+                {
+                    left[c] += from[c] * weights[n].left[i];
+                    right[c] += from[c + 3] * weights[n].right[i];
+                }
+            }
+            for (int c = 0; c < 3; ++c)
+            {
+                out[c].v[i] = left[c] + right[c];
+            }
+        }
+    }
     template <class At> SIMD_INLINE auto load_pairs(const At &at) noexcept
     {
         using T = std::remove_cvref_t<decltype(*at(0))>;

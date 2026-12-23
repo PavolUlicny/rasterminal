@@ -167,6 +167,10 @@ namespace render::cpu::checks
         // Lane i of out + 8 c is rows[i][c].
         void (*load_rows3)(const float *const *rows, float *out) noexcept = nullptr;
         void (*load_rows4)(const float *const *rows, float *out) noexcept = nullptr;
+        // sum_triples of `count` rows of eight lanes each, with a weight per lane and row.
+        void (*sum_triples)(
+            const float *const *rows, const float *left, const float *right, int count, float *out
+        ) noexcept = nullptr;
         // Lane i of out and out + 8 is rows[i][0] and rows[i][1].
         void (*load_pairs)(const int32_t *const *rows, int32_t *out) noexcept = nullptr;
         void (*load_pairs_f32)(const float *const *rows, float *out) noexcept = nullptr;

@@ -309,6 +309,22 @@ namespace render::cpu::HWY_NAMESPACE
                 simd::storeu(out + (8 * c), columns[c]);
             }
         }
+        void
+        sum_triples(const float *const *rows, const float *left, const float *right, int count, float *out) noexcept
+        {
+            simd::TripleWeights weights[4];
+            for (size_t n = 0; n < static_cast<size_t>(count); ++n)
+            {
+                simd::store(weights[n].left, simd::loadu(left + (size_t{ 8 } * n)));
+                simd::store(weights[n].right, simd::loadu(right + (size_t{ 8 } * n)));
+            }
+            f32v sums[3];
+            simd::sum_triples([rows](int n, int l) SIMD_LAMBDA { return rows[(n * 8) + l]; }, weights, count, sums);
+            for (size_t c = 0; c < 3; ++c)
+            {
+                simd::storeu(out + (c * 8), sums[c]);
+            }
+        }
         void load_pairs(const int32_t *const *rows, int32_t *out) noexcept
         {
             const simd::Pair<i32v> pair = simd::load_pairs([rows](int l) SIMD_LAMBDA { return rows[l]; });
@@ -529,6 +545,7 @@ namespace render::cpu::HWY_NAMESPACE
             .load_deinterleaved3 = &load_deinterleaved3,
             .load_rows3 = &load_rows3,
             .load_rows4 = &load_rows4,
+            .sum_triples = &sum_triples,
             .load_pairs = &load_pairs,
             .load_pairs_f32 = &load_pairs_f32,
             .store_rows8 = &store_rows8,

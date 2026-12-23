@@ -24,6 +24,9 @@
 // - A function argument `at` or `to` gives the address of each lane's row:
 //   load_rows4(at, out) puts at(i)[c] in lane i of out[c], for floats.
 //   load_rows3(at, out) does so for three floats and reads no fourth.
+//   sum_triples(at, weights, count, out) filters rows of two float triples: component c of lane i is
+//   the sum of at(n, i)[c] * weights[n].left[i] over the `count` rows n, plus the sum of
+//   at(n, i)[c + 3] * weights[n].right[i]. It reads up to at(n, i)[7].
 //   load_pairs(at) puts at(i)[0] in `first` and at(i)[1] in `second`, for floats or int32_t.
 //   store_rows8(to, column) writes lane i of the 8 columns to the 32 bytes from to(i) on, a void *.
 //   Where two rows overlap, the order of their writes is unspecified.
@@ -60,6 +63,12 @@ namespace simd
     template <class V> struct Triple
     {
         V first, second, third;
+    };
+    // sum_triples' weights of one row per lane.
+    struct TripleWeights
+    {
+        alignas(LANE_ALIGN) float left[LANES];
+        alignas(LANE_ALIGN) float right[LANES];
     };
 } // namespace simd
 
