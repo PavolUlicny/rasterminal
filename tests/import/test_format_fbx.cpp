@@ -2529,8 +2529,8 @@ TEST(fbx_scene, sidedness_is_stated_only_by_the_flag)
 
 namespace
 {
-    // Physical materials with an unset (zero) and a real IOR; the second is glass with a
-    // transmission depth, which FBX has instead of a thickness.
+    // Physical materials with an unset (zero) and a real IOR, on the coat too; the second is glass
+    // with a transmission depth, which FBX has instead of a thickness.
     constexpr const char *kIorObjects = R"FBX(	Material: 302, "Material::ZeroIor", "" {
 		Version: 102
 		ShadingModel: "unknown"
@@ -2538,6 +2538,8 @@ namespace
 			P: "3dsMax|ClassIDa", "int", "Integer", "",1030429932
 			P: "3dsMax|ClassIDb", "int", "Integer", "",-559038463
 			P: "3dsMax|Parameters|trans_ior", "Float", "", "A",0
+			P: "3dsMax|Parameters|coating", "Float", "", "A",1
+			P: "3dsMax|Parameters|coat_ior", "Float", "", "A",0
 		}
 	}
 	Material: 303, "Material::Glass", "" {
@@ -2547,6 +2549,9 @@ namespace
 			P: "3dsMax|ClassIDa", "int", "Integer", "",1030429932
 			P: "3dsMax|ClassIDb", "int", "Integer", "",-559038463
 			P: "3dsMax|Parameters|trans_ior", "Float", "", "A",1.33
+			P: "3dsMax|Parameters|coating", "Float", "", "A",0.5
+			P: "3dsMax|Parameters|coat_color", "ColorAndAlpha", "", "A",0.9,0.8,0.7,1
+			P: "3dsMax|Parameters|coat_ior", "Float", "", "A",1.7
 			P: "3dsMax|Parameters|transparency", "Float", "", "A",0.8
 			P: "3dsMax|Parameters|trans_color", "ColorAndAlpha", "", "A",0.5,0.6,0.7,1
 			P: "3dsMax|Parameters|trans_depth", "Float", "", "A",2
@@ -2564,8 +2569,16 @@ TEST(fbx_scene, zero_ior_is_unset)
     ASSERT_EQ(model.materials.size(), static_cast<size_t>(4));
     ASSERT_TRUE(model.materials[2].name == "ZeroIor");
     ASSERT_NEAR(model.materials[2].ior, 1.5, 0.0);
+    const std::optional<scene::Clearcoat> &zero = model.materials[2].clearcoat;
+    ASSERT_TRUE(zero.has_value());
+    ASSERT_NEAR(zero->ior, 1.5, 0.0);
+    ASSERT_NEAR(zero->color.y, 1.0, 0.0);
     ASSERT_TRUE(model.materials[3].name == "Glass");
     ASSERT_NEAR(model.materials[3].ior, 1.33, 1e-6);
+    const std::optional<scene::Clearcoat> &real = model.materials[3].clearcoat;
+    ASSERT_TRUE(real.has_value());
+    ASSERT_NEAR(real->ior, 1.7, 1e-6);
+    ASSERT_NEAR(real->color.y, 0.8, 1e-6);
 }
 
 // Transmission depth is an attenuation distance with no thickness, so the volume stays thin.

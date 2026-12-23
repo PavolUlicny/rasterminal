@@ -38,6 +38,13 @@ namespace importer::fbx
             return map.has_value ? static_cast<float>(map.value_real) : fallback;
         }
 
+        // Only glTF can author ior 0; here a non-positive value means unset.
+        float ior_value(const ufbx_material_map &map, float fallback) noexcept
+        {
+            const float ior = map_value(map, fallback);
+            return ior > 0.0f ? ior : fallback;
+        }
+
         vec3 map_value(const ufbx_material_map &map, vec3 fallback) noexcept
         {
             if (!map.has_value)
@@ -498,7 +505,7 @@ namespace importer::fbx
             );
             block.normal_texture = refs.read(m.pbr.coat_normal);
             block.color = factor(m.pbr.coat_color, { 1.0f, 1.0f, 1.0f });
-            block.ior = map_value(m.pbr.coat_ior, 1.5f);
+            block.ior = ior_value(m.pbr.coat_ior, 1.5f);
             out.clearcoat = std::move(block);
         }
 
@@ -599,7 +606,7 @@ namespace importer::fbx
                 block.texture, map_value(m.pbr.thin_film_factor, 0.0f),
                 [](scene::Material &material, float value) { material.iridescence.value().factor = value; }
             );
-            block.ior = map_value(m.pbr.thin_film_ior, 1.3f);
+            block.ior = ior_value(m.pbr.thin_film_ior, 1.3f);
             // Standard Surface states one thickness, in nanometres; glTF's min and max collapse
             // onto it. A map replaces the value, so its texels are the thickness itself, which
             // glTF's mix(min, max, texel) gives with min 0 and max 1.
@@ -797,11 +804,7 @@ namespace importer::fbx
                 out.displacement_texture.scale = map_value(m.fbx.displacement_factor, 1.0f);
             }
             out.occlusion_texture = refs.read(m.pbr.ambient_occlusion);
-            // Only glTF can author ior 0; here a non-positive value means unset.
-            if (const float ior = map_value(m.pbr.specular_ior, 1.5f); ior > 0.0f)
-            {
-                out.ior = ior;
-            }
+            out.ior = ior_value(m.pbr.specular_ior, 1.5f);
             out.diffuse_roughness = map_value(m.pbr.diffuse_roughness, 0.0f);
 
             // The bake reads Phong::opacity, so only the PBR models need an alpha mode.
