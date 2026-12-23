@@ -660,6 +660,11 @@ namespace render::cpu::HWY_NAMESPACE
             uint32_t by1
         ) noexcept
         {
+            // At the image's right edge, a tile narrower than a block holds no whole one.
+            if (bx0 == bx1)
+            {
+                return;
+            }
             for (uint32_t by = by0; by < by1; ++by)
             {
                 const i32v y(static_cast<int32_t>(by));
