@@ -43,6 +43,7 @@ foreach(lang IN ITEMS C CXX)
       "`cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`.")
   endif()
 endforeach()
+include(CheckCXXCompilerFlag)
 include(CheckCXXSourceCompiles)
 check_cxx_source_compiles(
   "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
@@ -88,7 +89,6 @@ target_link_options(rasterminal_threads INTERFACE
 # shm_open may live in libc or librt. Link-test both forms because macOS and musl have no librt.
 set(RASTERMINAL_SHM_LIB "")
 if(NOT WIN32)
-  include(CheckCXXSourceCompiles)
   set(RASTERMINAL_SHM_PROBE_SRC
       "#include <sys/mman.h>\n#include <fcntl.h>\nint main() { return shm_open(\"/rasterminal-probe\", O_RDONLY, 0) == -1; }")
   check_cxx_source_compiles("${RASTERMINAL_SHM_PROBE_SRC}" RASTERMINAL_SHM_PLAIN)
@@ -118,7 +118,6 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
   # x86-32 defaults to x87 arithmetic, whose extended precision changes renderer results.
   # Gate SSE2 on __i386__ because ARM ILP32 rejects these flags. clang-cl already uses SSE2.
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
-    include(CheckCXXSourceCompiles)
     check_cxx_source_compiles("#ifndef __i386__\n#error not i386\n#endif\nint main(){return 0;}"
                               RASTERMINAL_X86_32)
     if(RASTERMINAL_X86_32)
@@ -436,7 +435,16 @@ if(NOT RASTERMINAL_PORTABLE)
     set(host_is_arm64 ON)
   endif()
   if(RASTERMINAL_GNU_STYLE)
-    set(RASTERMINAL_NATIVE_OPT -march=native)
+    # Compilers for Power take only -mcpu, and those for some other processors neither.
+    check_cxx_compiler_flag(-march=native RASTERMINAL_HAS_MARCH_NATIVE)
+    if(RASTERMINAL_HAS_MARCH_NATIVE)
+      set(RASTERMINAL_NATIVE_OPT -march=native)
+    else()
+      check_cxx_compiler_flag(-mcpu=native RASTERMINAL_HAS_MCPU_NATIVE)
+      if(RASTERMINAL_HAS_MCPU_NATIVE)
+        set(RASTERMINAL_NATIVE_OPT -mcpu=native)
+      endif()
+    endif()
   elseif((RASTERMINAL_TARGET_ARM64 AND host_is_arm64) OR NOT (RASTERMINAL_TARGET_ARM64 OR host_is_arm64))
     set(RASTERMINAL_NATIVE_OPT /clang:-march=native)
   else()
@@ -458,7 +466,6 @@ target_compile_options(rasterminal_c PRIVATE
 # Warning flags
 # Clang added -Wno-invalid-feature-combination in version 18. Probe it before use.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  include(CheckCXXCompilerFlag)
   check_cxx_compiler_flag(-Wno-invalid-feature-combination RASTERMINAL_HAS_WNO_IFC)
 endif()
 
@@ -665,8 +672,8 @@ if(RASTERMINAL_CPU_ALL_LEVELS)
 elseif(RASTERMINAL_ONE_LEVEL)
   list(APPEND RASTERMINAL_HWY_DEFS HWY_COMPILE_ONLY_STATIC HWY_DISABLE_ATTR)
 elseif(NOT RASTERMINAL_PORTABLE)
-  # Debug builds leave RASTERMINAL_NATIVE_OPT out. Without it, a release build is for another
-  # processor family than this machine's, and gets the portable levels.
+  # Debug builds leave RASTERMINAL_NATIVE_OPT out. A release build without it, for another processor
+  # family than this machine's or with a compiler that has no such flag, gets the portable levels.
   if(RASTERMINAL_NATIVE_OPT)
     list(APPEND RASTERMINAL_HWY_DEFS HWY_COMPILE_ONLY_STATIC HWY_DISABLE_ATTR)
   else()
