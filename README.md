@@ -289,6 +289,7 @@ Every library is vendored under [`vendor/`](vendor/). The [vendor README](vendor
 | [MikkTSpace](https://projects.blender.org/blender/blender/src/branch/main/intern/mikktspace), Blender's C++ port | Blender v5.3.0 | Apache-2.0 | Tangents for normal maps |
 | [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | Deflate for kitty graphics and PNG output; ZIP reading for 3MF and IFCZIP |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | vulkan-sdk-1.4.363.0 | Apache-2.0 OR MIT | Vulkan API declarations |
+| [Highway](https://github.com/google/highway) | 1.4.0 | Apache-2.0 OR BSD-3-Clause | SIMD vectors and run-time CPU dispatch for the CPU renderer |
 | [volk](https://github.com/zeux/volk) | vulkan-sdk-1.4.363.0 | MIT | Loads Vulkan at run time, so the binary starts without a Vulkan loader |
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | v3.3.0 | MIT | GPU memory allocation |
 | [Studio Kontrast 04](https://polyhaven.com/a/studio_kontrast_04), Poly Haven HDRI | 1k `.hdr` | CC0-1.0 | Default environment light |
