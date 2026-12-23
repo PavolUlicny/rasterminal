@@ -228,7 +228,8 @@ namespace texture
             break;
         }
         const f32v scale = simd::to_f32(size) * 256.0f;
-        const i32v u = simd::round_to_i32(simd::min(simd::max((at * scale) - p.center, -128.0f), scale - 1.0f));
+        // `at` is 0 or more, or NaN, which the minimum turns into its second operand.
+        const i32v u = simd::round_to_i32(simd::min((at * scale) - p.center, scale - 1.0f));
         Axis a;
         a.first = u >> 8;
         a.fraction = u & p.fraction;
