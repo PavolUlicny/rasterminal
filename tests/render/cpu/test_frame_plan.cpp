@@ -2,7 +2,6 @@
 
 #include "src/frame/look.h"
 #include "src/render/cpu/data/frame.h"
-#include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/output.h"
 #include "src/render/cpu/data/scene.h"
 #include "src/render/cpu/data/tile.h"
@@ -20,7 +19,6 @@ namespace
     using render::cpu::Plane;
     using render::cpu::plane_set;
     using render::cpu::PlaneSet;
-    using render::cpu::Purpose;
     using render::cpu::SceneFacts;
     using render::cpu::ShadeStyle;
     using render::cpu::Step;
@@ -65,34 +63,6 @@ namespace
         return render::cpu::plan_frame(inputs, with_ao(ao), bins, GLASS);
     }
 } // namespace
-
-// A view shows a material as PBR reads it whatever the style; fragments keep the style's reading.
-TEST(cpu_frame_plan, purposes)
-{
-    const auto purpose_of = [](ShadeStyle style)
-    {
-        switch (style)
-        {
-        case ShadeStyle::SolidStudio:
-        case ShadeStyle::SolidMatcap:
-            return Purpose::Solid;
-        case ShadeStyle::Unlit:
-            return Purpose::Unlit;
-        case ShadeStyle::Pbr:
-            break;
-        }
-        return Purpose::Lit;
-    };
-    for (const ShadeStyle style : STYLES)
-    {
-        for (const frame::Inspect view : VIEWS)
-        {
-            const FramePlan plan = plan_of(styled(style, view), BLENDED);
-            ASSERT_TRUE(plan.surfaces == (view == frame::Inspect::None ? purpose_of(style) : Purpose::Lit));
-            ASSERT_TRUE(plan.fragments == purpose_of(style));
-        }
-    }
-}
 
 // PBR alone refracts, and only outside a view, with blend draws, in a scene that can.
 TEST(cpu_frame_plan, refraction)

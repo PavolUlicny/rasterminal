@@ -5,7 +5,6 @@
 
 #include "src/frame/look.h"
 #include "src/render/cpu/data/frame.h"
-#include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/tile.h"
 
 #include <array>
@@ -60,9 +59,6 @@ namespace render::cpu
     {
         std::array<Step, 16> steps{};
         size_t step_count = 0;
-        // What opaque surfaces and transparent fragments evaluate their materials for.
-        Purpose surfaces = Purpose::Lit;
-        Purpose fragments = Purpose::Lit;
         bool blended = false;  // tiles run the transparency passes
         bool refracts = false; // tiles store the backdrop, and those with glass run twice
         bool occluded = false; // shading reads AO, which OcclusionDepth and Occlusion prepare

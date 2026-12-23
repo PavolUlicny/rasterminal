@@ -2,7 +2,6 @@
 
 #include "src/frame/look.h"
 #include "src/render/cpu/data/frame.h"
-#include "src/render/cpu/data/materials.h"
 #include "src/render/cpu/data/output.h"
 #include "src/render/cpu/data/tile.h"
 
@@ -13,7 +12,6 @@ namespace render::cpu
         // What a style's surfaces read when no inspection view replaces them.
         struct StyleFacts
         {
-            Purpose purpose;
             bool shadows;
             bool ao;
             bool refracts;
@@ -24,15 +22,15 @@ namespace render::cpu
             switch (style)
             {
             case ShadeStyle::SolidStudio:
-                return { .purpose = Purpose::Solid, .shadows = false, .ao = true, .refracts = false };
+                return { .shadows = false, .ao = true, .refracts = false };
             case ShadeStyle::SolidMatcap:
-                return { .purpose = Purpose::Solid, .shadows = false, .ao = false, .refracts = false };
+                return { .shadows = false, .ao = false, .refracts = false };
             case ShadeStyle::Unlit:
-                return { .purpose = Purpose::Unlit, .shadows = false, .ao = false, .refracts = false };
+                return { .shadows = false, .ao = false, .refracts = false };
             case ShadeStyle::Pbr:
                 break;
             }
-            return { .purpose = Purpose::Lit, .shadows = true, .ao = true, .refracts = true };
+            return { .shadows = true, .ao = true, .refracts = true };
         }
 
         bool viewed(const FrameInputs &inputs) noexcept
@@ -61,9 +59,6 @@ namespace render::cpu
         const StyleFacts style = facts_of(inputs.style.shading);
         const Output &output = inputs.output;
         FramePlan plan;
-        // A view shows what PBR shading would read, in every style.
-        plan.surfaces = viewed(inputs) ? Purpose::Lit : style.purpose;
-        plan.fragments = style.purpose;
         plan.blended = bins.blended;
         // Where the style does not shade glass, every transmission fragment composites as a layer.
         plan.refracts = bins.blended && scene.refracts && style.refracts && !viewed(inputs);
