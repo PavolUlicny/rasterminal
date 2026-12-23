@@ -43,6 +43,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -1173,6 +1174,52 @@ TEST(cpu_transparency, transmission_mask_coverage)
     expect_display(pixel(white, 16, 24), { 1.0, 1.0, 1.0 }, "below the cutoff over white");
     expect_display(black_at(48, 24), e.on_black, "above the cutoff over black");
     expect_display(pixel(white, 48, 24), e.on_white, "above the cutoff over white");
+}
+
+// Glass of opacity 0 leaves the background as it is, also where its color is infinite or NaN, and
+// changes nothing beside it.
+TEST(cpu_transparency, transmission_of_colors_that_are_not_finite)
+{
+    constexpr float infinity = std::numeric_limits<float>::infinity();
+    const std::array<float, 4> texel = { infinity, std::numeric_limits<float>::quiet_NaN(), -infinity, 0.0f };
+    prep::PreparedScene scene;
+    prep::PreparedImage image;
+    image.format = prep::TexelFormat::RGBA32F;
+    image.linear = true;
+    image.levels.push_back({ 1, 1, 0 });
+    image.texels.resize(sizeof(texel));
+    std::memcpy(image.texels.data(), texel.data(), sizeof(texel));
+    scene.images.push_back(std::move(image));
+    scene.samplers.emplace_back();
+    scene.textures.push_back({ 0, 0 });
+    // Borders inside of a vector, so lanes of both surfaces shade together.
+    constexpr uint32_t border = 29;
+    scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 0, 0, border, HEIGHT, 3.0)));
+    scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, border, 0, WIDTH, HEIGHT, 3.0)));
+    for (prep::PreparedMesh &mesh : scene.meshes)
+    {
+        mesh.primitives[0].uvs = { std::vector<vec2>(4, vec2{ 0.5f, 0.5f }) };
+    }
+    const vec3 color = vec_of(NEAR_COLOR);
+    prep::Material broken = glass(color, 1.0f, BlendMode::Blend);
+    broken.base_color_texture.texture = 0;
+    broken.opacity_source = prep::OpacitySource::ColorAlpha;
+    scene.materials.push_back(transmissive(broken, 0.5f, prep::AlphaClass::Blend, scene));
+    scene.materials.push_back(transmissive(glass(color, 1.0f, BlendMode::Blend), 0.5f, prep::AlphaClass::Blend, scene));
+    frame::FrameDesc f = frame_of(WIDTH, HEIGHT);
+    f.look.style = frame::Style::Unlit;
+    add_draw(f, 0, 0, frame::DrawClass::Blend);
+    add_draw(f, 1, 1, frame::DrawClass::Blend);
+    platform::ThreadPool pool(4);
+    const Expected e = expected({ unlit_transmission(NEAR_COLOR, 0.5, 1.0) }, {});
+    for (const render::CpuIsa isa : { render::CpuIsa::Best, render::CpuIsa::Baseline })
+    {
+        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool, isa);
+        upload(*cpu, scene);
+        const render::Image &white = cpu->render(on_white(f));
+        expect_display(pixel(white, border - 1, 24), { 1.0, 1.0, 1.0 }, "the broken surface");
+        expect_display(pixel(white, border, 24), e.on_white, "its neighbor");
+    }
 }
 
 // The Solid style shows (1 - t) of the opaque surface's solid color and lets t of the background

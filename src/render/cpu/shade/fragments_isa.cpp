@@ -207,9 +207,11 @@ namespace render::cpu::HWY_NAMESPACE
             store(FragmentPlane::Alpha, f.alpha);
             if (transmits)
             {
-                store(FragmentPlane::WeightR, f.glass.weight.x);
-                store(FragmentPlane::WeightG, f.glass.weight.y);
-                store(FragmentPlane::WeightB, f.glass.weight.z);
+                // Finite, which keeps an alpha of 0 without effect in the resolve.
+                const real3 weight = stored(f.glass.weight);
+                store(FragmentPlane::WeightR, weight.x);
+                store(FragmentPlane::WeightG, weight.y);
+                store(FragmentPlane::WeightB, weight.z);
                 store(FragmentPlane::OffsetX, round_to_half(f.glass.offset.x));
                 store(FragmentPlane::OffsetY, round_to_half(f.glass.offset.y));
                 store(FragmentPlane::Blur, unorm8_code(f.glass.blur));
