@@ -74,7 +74,7 @@ Intel Macs have no release binary. A source build runs there on the CPU backend.
 
 ## Build from source
 
-You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang, MSVC, clang-cl and MinGW-w64 are supported. macOS builds need macOS 13.3 or newer. Every library is in the repository.
+You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang, clang-cl and MinGW-w64 are supported. MSVC's own compiler, `cl.exe`, is not. macOS builds need macOS 13.3 or newer. Every library is in the repository.
 
 On Apple silicon the build compiles the Metal shaders with Xcode's `metal` compiler when it works; Xcode 26 and later install it with `xcodebuild -downloadComponent MetalToolchain`. Without it the build embeds the shader source instead, which macOS compiles when rasterminal first uses each shader, so the first start, and the first after a macOS update, takes longer. Universal macOS builds need `-DRASTERMINAL_GPU=OFF`.
 
@@ -100,21 +100,24 @@ ctest --preset release
 | Preset | Configuration |
 | --- | --- |
 | `release` | Release build tuned for the build machine |
-| `portable` | Release build without `-march=native` or `/arch:AVX2`; on x86-64 it picks baseline or AVX2 kernels at run time |
+| `portable` | Release build without `-march=native`; on x86-64 it picks baseline or AVX2 kernels at run time |
 | `dist` | Portable release with static libstdc++ and libgcc on Linux |
 | `debug` | Debug build |
 | `reldbg` | Optimized build with debug symbols |
 | `clang` | Release build with Clang |
+| `windows` | Release build with clang-cl, on Windows only |
 
 Linux builds link glibc dynamically, also with `dist`, so a binary needs a glibc at least as new as the one it was built against. `tools/build_release_linux.sh` builds the release binary in the `manylinux_2_28` image and checks that it needs nothing newer than glibc 2.28.
 
-With MSVC, use Developer PowerShell or a prompt set up by `vcvars`. `install_slangc.sh` prints the `bin` directory in Windows form; put it on `PATH` or pass `-DRASTERMINAL_SLANGC` if CMake does not find slangc in the default directory:
+On Windows, install Visual Studio with the components "C++ Clang Compiler for Windows" and "MSBuild support for LLVM (clang-cl) toolset". clang-cl uses Microsoft's headers and libraries. Without `-T ClangCL` CMake picks `cl.exe` and configuring stops with an error. `install_slangc.sh` prints the `bin` directory in Windows form; put it on `PATH` or pass `-DRASTERMINAL_SLANGC` if CMake does not find slangc in the default directory:
 
 ```powershell
-cmake -B build-msvc
-cmake --build build-msvc --config Release -j --target rasterminal rasterminal_tests
-ctest --test-dir build-msvc -C Release --output-on-failure
+cmake -B build -T ClangCL
+cmake --build build --config Release -j 8 --target rasterminal rasterminal_tests
+ctest --test-dir build -C Release --output-on-failure
 ```
+
+With Ninja, use Developer PowerShell or a prompt set up by `vcvars`, and pass `-G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl` instead of `-T ClangCL`.
 
 A MinGW-w64 build needs `libstdc++-6.dll`, `libgcc_s_seh-1.dll` (`libgcc_s_dw2-1.dll` for 32-bit) and `libwinpthread-1.dll` beside the binary, unless it links them in with `-DCMAKE_EXE_LINKER_FLAGS=-static`.
 

@@ -11,7 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(RASTERMINAL_PORTABLE
-       "Build for distribution: omit machine-specific opts (-march=native / /arch:AVX2)"
+       "Build for distribution: omit machine-specific opts (-march=native)"
        OFF)
 option(RASTERMINAL_BUILD_TESTS "Build the test suite" ON)
 # Static libstdc++ and libgcc remove their host ABI requirements, but glibc stays dynamic.
@@ -33,11 +33,24 @@ else()
   set(RASTERMINAL_GNU_STYLE ON)
   set(RASTERMINAL_MSVC_STYLE OFF)
 endif()
-# What -fno-fast-math -ffp-contract=off give GCC and Clang, for clang-cl: it ignores MSVC's
-# fp_contract pragma, and its /fp:precise still contracts a*b+c within an expression. The flags
-# override the /fp: options on purpose.
-set(RASTERMINAL_CLANG_CL_STRICT_FP
-  "$<$<AND:$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-fast-math;/clang:-ffp-contract=off;/clang:-Wno-overriding-option>")
+foreach(lang IN ITEMS C CXX)
+  if(CMAKE_${lang}_COMPILER_ID STREQUAL "MSVC")
+    message(FATAL_ERROR
+      "rasterminal does not build with MSVC's cl.exe. Use clang-cl, which keeps Microsoft's headers, "
+      "libraries and linker. In the Visual Studio Installer, add the components \"C++ Clang Compiler for "
+      "Windows\" and \"MSBuild support for LLVM (clang-cl) toolset\". Then configure a new build "
+      "directory with `cmake -B build -T ClangCL`, or for Ninja with "
+      "`cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`.")
+  endif()
+endforeach()
+# IEEE arithmetic, for the files whose results must not depend on the math flags or on inlining.
+# They override clang-cl's /fp: options on purpose: its /fp:precise still contracts a*b+c within an
+# expression.
+if(RASTERMINAL_GNU_STYLE)
+  set(RASTERMINAL_STRICT_FP -fno-fast-math -ffp-contract=off)
+else()
+  set(RASTERMINAL_STRICT_FP /clang:-fno-fast-math /clang:-ffp-contract=off /clang:-Wno-overriding-option)
+endif()
 
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
@@ -81,7 +94,7 @@ endif()
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
   set(RASTERMINAL_ILP32 ON) # gates -Wuseless-cast off below (word-size-dependent warning)
   # x86-32 defaults to x87 arithmetic, whose extended precision changes renderer results.
-  # Gate SSE2 on __i386__ because ARM ILP32 rejects these flags. MSVC already uses SSE2.
+  # Gate SSE2 on __i386__ because ARM ILP32 rejects these flags. clang-cl already uses SSE2.
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     include(CheckCXXSourceCompiles)
     check_cxx_source_compiles("#ifndef __i386__\n#error not i386\n#endif\nint main(){return 0;}"
@@ -143,7 +156,7 @@ if(RASTERMINAL_GPU)
 endif()
 
 # Use one off_t ABI across every translation unit. This also permits files of 2 GB or more on
-# 32-bit glibc. The define is inert where off_t is already 64-bit and on MSVC.
+# 32-bit glibc. The define is inert where off_t is already 64-bit and on Windows.
 add_compile_definitions(_FILE_OFFSET_BITS=64)
 
 # Vendored libraries
@@ -296,22 +309,17 @@ add_library(rasterminal_c STATIC
   vendor/bcdec/bcdec_impl.c
   ${WEBP_DEC_SRCS})
 rasterminal_disable_ipo(rasterminal_c)
-# Preserve MSVC's default C mode.
-if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
-  set_target_properties(rasterminal_c PROPERTIES
-    C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-endif()
+set_target_properties(rasterminal_c PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 # libwebp resolves internal includes from its own root.
 target_include_directories(rasterminal_c SYSTEM PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/vendor/libwebp)
 # WEBP_USE_THREAD guards libwebp's lazy DSP initialization on POSIX. cpu.h excludes Windows,
 # where src/import/decode/webp.cpp serializes decoding instead.
 target_compile_definitions(rasterminal_c PRIVATE WEBP_USE_THREAD)
-# clang-cl defines _MSC_VER, so libwebp compiles its SSE4.1 and AVX2 code as it does for MSVC, but
-# Clang emits an intrinsic only where the target allows it. libwebp runs that code after a CPUID
-# check.
-if(RASTERMINAL_MSVC_STYLE AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
-   CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|X86)$")
+# clang-cl defines _MSC_VER, for which libwebp always compiles its SSE4.1 and AVX2 code, but Clang
+# emits an intrinsic only where the target allows it. libwebp runs that code after a CPUID check.
+if(RASTERMINAL_MSVC_STYLE AND CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|X86)$")
   set_source_files_properties(
     vendor/libwebp/src/dsp/alpha_processing_sse41.c vendor/libwebp/src/dsp/dec_sse41.c
     vendor/libwebp/src/dsp/lossless_sse41.c vendor/libwebp/src/dsp/upsampling_sse41.c
@@ -344,27 +352,24 @@ if(RASTERMINAL_GPU)
   set_property(SOURCE vendor/volk/volk.c APPEND PROPERTY COMPILE_DEFINITIONS VK_NO_PROTOTYPES)
 endif()
 # Signed BC4 and BC5 sign-extend through plain char, which is unsigned on ARM, PowerPC and
-# s390x Linux. MSVC's char is signed.
+# s390x Linux. On Windows it is signed.
 set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
   $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fsigned-char>)
 # The polygon triangulator decides by exact orientation signs which corners are collinear or
 # touch an ear. Fast math and fused multiply-adds change those signs and admit wrong ears in
 # polygons whose outlines touch themselves. The decimal parser's fast path is exact only as one
-# IEEE multiplication or division, which reciprocal math would replace. MSVC gets the same
-# through a pragma in each file.
+# IEEE multiplication or division, which reciprocal math would replace.
 set_property(SOURCE src/import/triangulate.cpp src/import/numbers.cpp APPEND PROPERTY COMPILE_OPTIONS
-  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
-    ${RASTERMINAL_CLANG_CL_STRICT_FP})
+  ${RASTERMINAL_STRICT_FP})
 # Environment preparation gives the same bytes for any pool size. Fast math lets each inlined
 # copy of a range body reassociate its sample sums differently (GCC 15 does), so the serial and
 # pooled paths disagree. The BRDF table shares inline GGX sampling with the environment, and the
 # linker keeps one out-of-line copy, so both files need the same flags. The spherical harmonics
 # projection gives other bits out of line with fast math than inlined into environment.cpp, which
-# LTO decides. MSVC gets the same through a pragma in each file.
+# LTO decides.
 set_property(SOURCE src/prep/environment.cpp src/prep/cube_map.cpp src/prep/brdf_table.cpp
   src/prep/spherical_harmonics.cpp APPEND PROPERTY COMPILE_OPTIONS
-  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
-    ${RASTERMINAL_CLANG_CL_STRICT_FP})
+  ${RASTERMINAL_STRICT_FP})
 include(CheckCXXSourceCompiles)
 check_cxx_source_compiles(
   "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
@@ -395,41 +400,21 @@ if(RASTERMINAL_METAL)
   enable_language(OBJCXX)
 endif()
 
-# MSVC-style compilers have no -march=native, so their machine-specific tier is /arch:AVX2 where
-# the build machine has AVX2 and the extensions Haswell brought with it; elsewhere, and when cross
-# compiling, they build the portable levels. /arch:AVX2 names no arm64 level.
-set(RASTERMINAL_MSVC_NATIVE OFF)
-if(RASTERMINAL_MSVC_STYLE AND NOT RASTERMINAL_PORTABLE AND NOT RASTERMINAL_TARGET_ARM64 AND
-   NOT CMAKE_CROSSCOMPILING)
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/avx2_probe.cpp" [=[
-#include <intrin.h>
-int main()
-{
-    int r[4];
-    __cpuid(r, 0);
-    if (r[0] < 7)
-        return 1;
-    __cpuid(r, 1);
-    // SSE3, SSSE3, FMA, SSE4.1, SSE4.2, MOVBE, POPCNT, OSXSAVE, AVX, F16C
-    const int leaf1 = 1 | 1 << 9 | 1 << 12 | 1 << 19 | 1 << 20 | 1 << 22 | 1 << 23 | 1 << 27 | 1 << 28 | 1 << 29;
-    if ((r[2] & leaf1) != leaf1 || (_xgetbv(0) & 6) != 6)
-        return 1;
-    __cpuidex(r, 7, 0);
-    // BMI1, AVX2, BMI2
-    const int leaf7 = 1 << 3 | 1 << 5 | 1 << 8;
-    if ((r[1] & leaf7) != leaf7)
-        return 1;
-    __cpuid(r, 0x80000001);
-    // LZCNT
-    return (r[2] & 1 << 5) != 0 ? 0 : 1;
-}
-]=])
-  try_run(avx2_probe_run avx2_probe_compiled "${CMAKE_CURRENT_BINARY_DIR}/avx2_probe"
-    "${CMAKE_CURRENT_BINARY_DIR}/avx2_probe.cpp")
-  if(avx2_probe_compiled AND avx2_probe_run EQUAL 0)
-    set(RASTERMINAL_MSVC_NATIVE ON)
+# Developer builds target the machine they run on. clang-cl rejects the flag when it compiles for
+# another processor family, which CMake does not count as cross-compiling (-A ARM64 on an x64 PC),
+# so such a build gets the portable levels.
+set(RASTERMINAL_NATIVE_OPT "")
+if(NOT RASTERMINAL_PORTABLE)
+  set(host_is_arm64 OFF)
+  if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^([Aa][Rr][Mm]64|aarch64)$")
+    set(host_is_arm64 ON)
+  endif()
+  if(RASTERMINAL_GNU_STYLE)
+    set(RASTERMINAL_NATIVE_OPT -march=native)
+  elseif((RASTERMINAL_TARGET_ARM64 AND host_is_arm64) OR NOT (RASTERMINAL_TARGET_ARM64 OR host_is_arm64))
+    set(RASTERMINAL_NATIVE_OPT /clang:-march=native)
   else()
-    message(STATUS "The build machine lacks AVX2, so the CPU backend picks its level at run time")
+    message(STATUS "Compiling for another processor, so the CPU backend picks its level at run time")
   endif()
 endif()
 
@@ -442,8 +427,7 @@ target_compile_options(rasterminal_c PRIVATE
     -O3;-funroll-loops;-ffunction-sections;-fdata-sections;-pipe>
   $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O0;-pipe>
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/Gy>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_NATIVE}>>:/arch:AVX2>)
+  $<$<NOT:$<CONFIG:Debug>>:${RASTERMINAL_NATIVE_OPT}>)
 
 # Warning flags
 # Clang added -Wno-invalid-feature-combination in version 18. Probe it before use.
@@ -474,7 +458,7 @@ target_compile_options(rasterminal_warnings INTERFACE
   $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:/D_CRT_SECURE_NO_WARNINGS>
   # clang-cl's /W4 is Clang's -Wall -Wextra. assimp's headers mark themselves system headers only
   # for compilers that define __GNUC__, which clang-cl does not.
-  $<$<AND:$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:-Wno-missing-field-initializers;-Wno-deprecated-copy>)
+  $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:-Wno-missing-field-initializers;-Wno-deprecated-copy>)
 
 # On x86-64 Apple targets, AppleClang 17 gives a frameless function whose frame needs a stack
 # probe compact unwind info that reads its frame size from the wrong bytes, and libunwind then
@@ -513,10 +497,9 @@ set(RASTERMINAL_RELEASE_OPTS
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/fp:fast;/GR-;/Gy>
   # clang-cl's /fp:fast is Clang's fast math, which assumes no infinity or NaN. These opt out of
   # that, and of treating subnormals as zero, as the GNU-style options above do.
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-finite-math-only;/clang:-fdenormal-fp-math=ieee>
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-finite-math-only;/clang:-fdenormal-fp-math=ieee>
   # Portable builds omit the machine-specific tier.
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
-  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_NATIVE}>>:/arch:AVX2>
+  $<$<NOT:$<CONFIG:Debug>>:${RASTERMINAL_NATIVE_OPT}>
   $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O0>)
 
 add_library(rasterminal_release_opts INTERFACE)
@@ -577,7 +560,7 @@ endfunction()
 # builds (-march=native, RASTERMINAL_PORTABLE off) compile one variant, native, at the global flags:
 # the compiler already targets this machine, so dispatch has nothing to choose and more variants
 # would only add compile time. Shipped builds compile every level of the target.
-if(NOT RASTERMINAL_PORTABLE AND (RASTERMINAL_GNU_STYLE OR RASTERMINAL_MSVC_NATIVE OR RASTERMINAL_TARGET_ARM64))
+if(RASTERMINAL_NATIVE_OPT)
   set(RASTERMINAL_CPU_LEVELS native)
 elseif(RASTERMINAL_TARGET_X86_64)
   set(RASTERMINAL_CPU_LEVELS baseline avx2)
@@ -609,16 +592,15 @@ cmake_pop_check_state()
 # symbol in them is their own code (tools/check_isa_objects.py). -Wno-psabi: 256-bit vector
 # arguments change the calling convention without AVX, but those functions are called only from
 # the same object.
-# /Gv on 32-bit MSVC: its default convention returns a float in the x87 register, and the caller
-# then goes on in x87 at double precision whenever a call is not inlined, which breaks the
-# scalar-equals-wide rule. Vectorcall returns it in XMM0; exports stay __cdecl (isa.h).
+# /Gv on 32-bit Windows with clang-cl: the default convention returns a float in the x87 register,
+# and the caller then goes on in x87 at double precision whenever a call is not inlined, which
+# breaks the scalar-equals-wide rule. Vectorcall returns it in XMM0; exports stay __cdecl (isa.h).
 set(RASTERMINAL_ISA_OPTS ${RASTERMINAL_RELEASE_OPTS})
 list(REMOVE_ITEM RASTERMINAL_ISA_OPTS -ffast-math /fp:fast)
 list(APPEND RASTERMINAL_ISA_OPTS
-  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-ffp-contract=off;-fno-math-errno;-fno-exceptions;-Wno-psabi>
+  ${RASTERMINAL_STRICT_FP}
+  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-math-errno;-fno-exceptions;-Wno-psabi>
   $<$<BOOL:${RASTERMINAL_FORTIFY_HEADERS}>:-U_FORTIFY_SOURCE>
-  $<$<BOOL:${RASTERMINAL_MSVC_STYLE}>:/fp:precise>
-  ${RASTERMINAL_CLANG_CL_STRICT_FP}
   $<$<AND:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,$<EQUAL:${CMAKE_SIZEOF_VOID_P},4>>:/Gv>)
 
 # rasterminal_cpu_isa(<target> SOURCES <file>...)
@@ -649,7 +631,7 @@ endfunction()
 add_library(rasterminal_meshoptimizer STATIC vendor/meshoptimizer/meshoptimizer_impl.cpp)
 target_include_directories(rasterminal_meshoptimizer SYSTEM PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/vendor/meshoptimizer/src)
-if(RASTERMINAL_MSVC_STYLE AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND RASTERMINAL_TARGET_ARM64)
+if(RASTERMINAL_MSVC_STYLE AND RASTERMINAL_TARGET_ARM64)
   target_include_directories(rasterminal_meshoptimizer SYSTEM BEFORE PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/meshoptimizer/clang_cl_arm64)
 endif()
@@ -840,10 +822,9 @@ rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp sr
   src/render/cpu/post_isa.cpp src/render/cpu/refraction_isa.cpp)
 # The front end's clip matrices feed the snapped vertices, which must not depend on the build's
 # math flags. Outside LTO, since GCC's would inline the file's functions into fast-math callers and
-# contract them there. MSVC gets the flags through a pragma in the file.
+# contract them there.
 set_property(SOURCE src/render/cpu/front_end.cpp APPEND PROPERTY COMPILE_OPTIONS
-  $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off;-fno-lto>
-    ${RASTERMINAL_CLANG_CL_STRICT_FP})
+  ${RASTERMINAL_STRICT_FP} $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-lto>)
 # The shared shading math compiles as Slang too; its C++ half is in kernels_isa.cpp.
 if(RASTERMINAL_GPU)
   rasterminal_check_shaders(rasterminal_render SHADERS shared_math_check.slang evaluate compute)
@@ -996,9 +977,8 @@ if(RASTERMINAL_BUILD_TESTS)
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<AND:$<CXX_COMPILER_ID:Clang,AppleClang>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>>:-fdenormal-fp-math=ieee>
     $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/O2;/fp:fast;/GS;/Gy>
     # As in the release options: clang-cl's fast math would otherwise assume no infinity or NaN.
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:Clang>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-finite-math-only;/clang:-fdenormal-fp-math=ieee>
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:${RASTERMINAL_PORTABLE}>>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-march=native>
-    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_NATIVE}>>:/arch:AVX2>
+    $<$<AND:$<NOT:$<CONFIG:Debug>>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/clang:-fno-finite-math-only;/clang:-fdenormal-fp-math=ieee>
+    $<$<NOT:$<CONFIG:Debug>>:${RASTERMINAL_NATIVE_OPT}>
     $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O0>)
 
   add_library(rasterminal_test_opts INTERFACE)
@@ -1156,20 +1136,17 @@ if(RASTERMINAL_BUILD_TESTS)
     "$<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object;-Wno-stringop-overflow>")
   rasterminal_enable_ipo(rasterminal_tests)
   rasterminal_cpu_isa(rasterminal_tests SOURCES tests/render/cpu/simd_checks_isa.cpp tests/render/cpu/backdrop_checks_isa.cpp)
-  # Their references and comparisons need IEEE results, NaN and signed zeros included. MSVC gets
-  # the same through a pragma in each file.
+  # Their references and comparisons need IEEE results, NaN and signed zeros included.
   set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp tests/render/cpu/test_backdrop.cpp
     tests/render/test_backends.cpp tests/render/test_cpu_aa.cpp tests/render/test_cpu_ao.cpp
     tests/render/test_cpu_overlay.cpp tests/render/test_cpu_points_lines.cpp tests/render/test_cpu_refraction.cpp
     tests/render/test_cpu_shading.cpp tests/render/test_cpu_shadows.cpp tests/render/test_cpu_styles.cpp
     tests/render/test_cpu_transparency.cpp tests/render/test_texture_sampling.cpp
     APPEND PROPERTY
-    COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
-    ${RASTERMINAL_CLANG_CL_STRICT_FP})
+    COMPILE_OPTIONS ${RASTERMINAL_STRICT_FP})
   # The reference front end must compute what front_end.cpp does, so it compiles as that file does.
   set_property(SOURCE tests/render/cpu/reference_front_end.cpp APPEND PROPERTY COMPILE_OPTIONS
-    $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off;-fno-lto>
-    ${RASTERMINAL_CLANG_CL_STRICT_FP})
+    ${RASTERMINAL_STRICT_FP} $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-lto>)
   if(RASTERMINAL_GPU)
     target_sources(rasterminal_tests PRIVATE
       tests/render/gpu_test.cpp
@@ -1191,8 +1168,7 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_points_lines.cpp tests/render/test_gpu_shading.cpp tests/render/test_gpu_shadows.cpp
       tests/render/test_gpu_shared_math.cpp tests/render/test_gpu_styles.cpp tests/render/test_gpu_transparency.cpp
       APPEND PROPERTY
-      COMPILE_OPTIONS $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-fast-math;-ffp-contract=off>
-      ${RASTERMINAL_CLANG_CL_STRICT_FP})
+      COMPILE_OPTIONS ${RASTERMINAL_STRICT_FP})
     rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
       MSL_COPIES shared_math_check
       SHADERS
@@ -1244,7 +1220,7 @@ if(RASTERMINAL_BUILD_TESTS)
   # The per-ISA objects of both binaries must hold no raised code that baseline code could reach
   # and no static initializers (tools/check_isa_objects.py). Optimized builds only: unoptimized ones
   # keep std:: helpers out of line in every object. The check reads the objects with binutils or
-  # LLVM tools; MSVC raises no code outside intrinsics.
+  # LLVM tools.
   find_package(Python3 3.10 COMPONENTS Interpreter)
   if(NOT Python3_FOUND)
     message(WARNING "No Python 3.10 or newer: ctest leaves out the CPU ISA object checks and the "

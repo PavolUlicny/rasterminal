@@ -92,6 +92,7 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
   - `L` toggles the headlight, `C` switches cameras, `B` cycles the background fill and `S` toggles shadows.
 - On x86-64, the release binary chooses between baseline and AVX2 code at run time.
 - Building needs a C++20 compiler and, for the GPU backend, slangc 2026.22.1. `-DRASTERMINAL_GPU=OFF` builds without the GPU backend and without slangc, and 32-bit builds always do.
+- On Windows, building needs clang-cl, a component of Visual Studio, or MinGW-w64. MSVC's own compiler, `cl.exe`, no longer builds rasterminal. The Windows release binary is built with clang-cl.
 - Linux release binaries run on glibc 2.28 and newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. They needed the glibc of the machine that built them, a recent Ubuntu.
 - OBJ files load faster, because rasterminal now reads them with its own parser on every thread. An 850 MB OBJ file loads in 2.9 seconds instead of 8.1 on a 16-thread laptop.
 - Formats read through Assimp load about 1.6 times faster. rasterminal now computes their missing normals itself, so `--smooth-angle 180` is fully smooth instead of capped at Assimp's 175 degrees.

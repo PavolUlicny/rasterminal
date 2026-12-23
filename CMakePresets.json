@@ -51,6 +51,14 @@
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++"
       }
+    },
+    {
+      "name": "windows",
+      "displayName": "Release on Windows with clang-cl (Visual Studio)",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "toolset": "ClangCL",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": { "RASTERMINAL_PORTABLE": "OFF" }
     }
   ],
   "buildPresets": [
@@ -59,7 +67,8 @@
     { "name": "dist", "configurePreset": "dist", "configuration": "Release", "targets": ["rasterminal", "rasterminal_tests"] },
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug", "targets": ["rasterminal", "rasterminal_tests"] },
     { "name": "reldbg", "configurePreset": "reldbg", "configuration": "RelWithDebInfo", "targets": ["rasterminal", "rasterminal_tests"] },
-    { "name": "clang", "configurePreset": "clang", "configuration": "Release", "targets": ["rasterminal", "rasterminal_tests"] }
+    { "name": "clang", "configurePreset": "clang", "configuration": "Release", "targets": ["rasterminal", "rasterminal_tests"] },
+    { "name": "windows", "configurePreset": "windows", "configuration": "Release", "targets": ["rasterminal", "rasterminal_tests"] }
   ],
   "testPresets": [
     { "name": "release", "configurePreset": "release", "configuration": "Release", "output": { "outputOnFailure": true } },
@@ -67,6 +76,7 @@
     { "name": "dist", "configurePreset": "dist", "configuration": "Release", "output": { "outputOnFailure": true } },
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug", "output": { "outputOnFailure": true } },
     { "name": "reldbg", "configurePreset": "reldbg", "configuration": "RelWithDebInfo", "output": { "outputOnFailure": true } },
-    { "name": "clang", "configurePreset": "clang", "configuration": "Release", "output": { "outputOnFailure": true } }
+    { "name": "clang", "configurePreset": "clang", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "windows", "configurePreset": "windows", "configuration": "Release", "output": { "outputOnFailure": true } }
   ]
 }

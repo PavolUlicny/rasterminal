@@ -21,8 +21,10 @@ compiler processes.
 The default build omits the test binary. Building the `check` target compiles it and runs
 the suite.
 
-You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang,
-AppleClang, MSVC, clang-cl and MinGW-w64 are supported. Third-party code is vendored under `vendor/`. See the README's
+You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang,
+clang-cl and MinGW-w64 are supported, so the code may use GNU attributes, builtins and vector
+extensions everywhere. MSVC's `cl.exe` is not supported, and configuring with it fails.
+Third-party code is vendored under `vendor/`. See the README's
 [build section](README.md#build-from-source) for other configurations and platforms.
 
 The GPU backend needs slangc at exactly the version `cmake/slang.cmake` pins, because the SPIR-V

@@ -140,24 +140,6 @@ jobs:
             }
           - {
               os: windows-latest,
-              label: msvc,
-              build_type: Release,
-              portable: OFF,
-            }
-          - {
-              os: windows-latest,
-              label: msvc,
-              build_type: Release,
-              portable: ON,
-            }
-          - {
-              os: windows-latest,
-              label: msvc,
-              build_type: Debug,
-              portable: OFF,
-            }
-          - {
-              os: windows-latest,
               label: clang-cl,
               build_type: Release,
               portable: OFF,
@@ -170,6 +152,9 @@ jobs:
               portable: OFF,
               toolset: ClangCL,
             }
+          # Windows release artifacts link the static CRT so the executable needs no VC++
+          # redistributable. Nothing else configures that runtime, and release.yml runs only
+          # after a tag is pushed, where a link failure cannot be fixed without retagging.
           - {
               os: windows-latest,
               label: clang-cl static-crt,
@@ -178,30 +163,13 @@ jobs:
               toolset: ClangCL,
               msvc_runtime: MultiThreaded,
             }
+          # No release ships for Windows on arm64. Not portable, as a default build there is.
           - {
               os: windows-11-arm,
               label: clang-cl,
               build_type: Release,
               portable: OFF,
               toolset: ClangCL,
-            }
-          # No release ships for Windows on arm64, but the MSVC NEON code has no other coverage.
-          # Not portable, as a default build there is.
-          - {
-              os: windows-11-arm,
-              label: msvc,
-              build_type: Release,
-              portable: OFF,
-            }
-          # Windows release artifacts link the static CRT so the executable needs no VC++
-          # redistributable. Nothing else configures that runtime, and release.yml runs only
-          # after a tag is pushed, where a link failure cannot be fixed without retagging.
-          - {
-              os: windows-latest,
-              label: msvc static-crt,
-              build_type: Release,
-              portable: ON,
-              msvc_runtime: MultiThreaded,
             }
 
     steps:
@@ -420,8 +388,9 @@ jobs:
           retention-days: 3
 
   # MinGW-w64 builds the PE target with the GNU flags and embeds the manifest through a resource
-  # script, which no MSVC job covers. UCRT64 links the same C runtime as MSVC, and -static leaves
-  # out the MinGW runtime DLLs. The GPU tests skip here: lavapipe runs them in the MSVC jobs.
+  # script, which no clang-cl job covers. UCRT64 links the same C runtime as Visual Studio, and
+  # -static leaves out the MinGW runtime DLLs. The GPU tests skip here: lavapipe runs them in the
+  # clang-cl jobs.
   mingw:
     name: windows-latest mingw-w64 Release portable=ON
     runs-on: windows-latest
@@ -540,13 +509,7 @@ jobs:
         include:
           - { os: ubuntu-latest, name: linux i686 gcc, kind: linux, cc: gcc, cxx: g++ }
           - { os: ubuntu-latest, name: linux i686 clang, kind: linux, cc: clang, cxx: clang++ }
-          - { os: windows-latest, name: windows Win32 msvc, kind: win32 }
-          - {
-              os: windows-latest,
-              name: windows Win32 clang-cl,
-              kind: win32,
-              args: -T ClangCL -DRASTERMINAL_PORTABLE=ON,
-            }
+          - { os: windows-latest, name: windows Win32 clang-cl, kind: win32 }
 
     steps:
       - uses: actions/checkout@v6
@@ -578,7 +541,7 @@ jobs:
       - name: Build + ctest (Win32)
         if: matrix.kind == 'win32'
         run: |
-          cmake -B build -A Win32 ${{ matrix.args }}
+          cmake -B build -T ClangCL -A Win32 -DRASTERMINAL_PORTABLE=ON
           cmake --build build --config Release -j --target rasterminal rasterminal_tests
           ctest --timeout 3600 --test-dir build -C Release --output-on-failure
 
@@ -739,6 +702,24 @@ jobs:
             echo "ERROR: uninstall succeeded with no install_manifest.txt"
             exit 1
           fi
+
+  # The default Visual Studio configuration picks cl.exe, which cannot build rasterminal. The
+  # error must name the way out.
+  cl-rejected:
+    name: windows cl.exe is rejected
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure with cl.exe
+        shell: bash
+        run: |
+          if cmake -B build -DRASTERMINAL_GPU=OFF > configure.log 2>&1; then
+            echo "ERROR: configuring with cl.exe succeeded"
+            exit 1
+          fi
+          cat configure.log
+          grep -q 'cmake -B build -T ClangCL' configure.log
 
   markdownlint:
     name: markdownlint
