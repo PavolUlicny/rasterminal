@@ -18,8 +18,9 @@ namespace render::cpu
         Lit,
         Unlit,
         Solid,
+        Count
     };
-    inline constexpr size_t PURPOSES = 3;
+    inline constexpr size_t PURPOSES = static_cast<size_t>(Purpose::Count);
 
     // A 16384 texel image has 15 levels.
     inline constexpr uint32_t MAX_TEXTURE_LEVELS = 16;
@@ -51,8 +52,9 @@ namespace render::cpu
         Occlusion,
         Specular,
         Glossiness,
+        Count
     };
-    inline constexpr size_t CORE_SLOTS = 8;
+    inline constexpr size_t CORE_SLOTS = static_cast<size_t>(CoreSlot::Count);
 
     // The texture slots of the shading layers' parameter blocks (prep::LAYERS), which follow the
     // core slots.
@@ -61,8 +63,9 @@ namespace render::cpu
         Lightmap,
         Transmission,
         Thickness,
+        Count
     };
-    inline constexpr size_t LAYER_SLOTS = 3;
+    inline constexpr size_t LAYER_SLOTS = static_cast<size_t>(LayerSlot::Count);
     inline constexpr size_t TEXTURE_SLOTS = CORE_SLOTS + LAYER_SLOTS;
     // The texture opacity reads (prep::OpacitySource) comes after them.
     inline constexpr size_t OPACITY_SLOT = TEXTURE_SLOTS;
@@ -80,6 +83,49 @@ namespace render::cpu
         return CORE_SLOTS + static_cast<size_t>(slot);
     }
 
+    // How a slot's texels are read.
+    enum class SlotKind : uint8_t
+    {
+        Color,     // three channels, decoded from sRGB
+        NormalMap, // three channels as they are, in the frame of the surface's tangents
+        Channel,   // the one that prep::TextureSlot names
+    };
+
+    // The switches name every slot, so the compiler warns about a new one without a kind.
+    constexpr SlotKind slot_kind(CoreSlot slot)
+    {
+        switch (slot)
+        {
+        case CoreSlot::BaseColor:
+        case CoreSlot::Emissive:
+        case CoreSlot::Specular:
+            return SlotKind::Color;
+        case CoreSlot::Normal:
+            return SlotKind::NormalMap;
+        case CoreSlot::Metallic:
+        case CoreSlot::Roughness:
+        case CoreSlot::Occlusion:
+        case CoreSlot::Glossiness:
+        case CoreSlot::Count:
+            break;
+        }
+        return SlotKind::Channel;
+    }
+
+    constexpr SlotKind slot_kind(LayerSlot slot)
+    {
+        switch (slot)
+        {
+        case LayerSlot::Lightmap:
+            return SlotKind::Color;
+        case LayerSlot::Transmission:
+        case LayerSlot::Thickness:
+        case LayerSlot::Count:
+            break;
+        }
+        return SlotKind::Channel;
+    }
+
     // A material's values in rows of four, so that lanes showing different materials load a row at
     // a time.
     enum class ValueRow : uint8_t
@@ -90,8 +136,9 @@ namespace render::cpu
         Specular,          // F0 of specular-glossiness, transmission factor
         Attenuation,       // the volume's color and distance in world units, 0 for infinity
         Volume,            // thickness in mesh units
+        Count
     };
-    inline constexpr size_t VALUE_ROWS = 6;
+    inline constexpr size_t VALUE_ROWS = static_cast<size_t>(ValueRow::Count);
 
     struct MaterialValues
     {

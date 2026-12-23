@@ -282,8 +282,8 @@ is the first layer and the example to follow. A layer is:
 - its resolution from the scene material in `src/prep/materials.cpp`;
 - its formulas in `src/render/shaders/shared/`;
 - its GPU hooks in `src/render/shaders/layers/`, with a line in `layers.slang`;
-- its CPU hooks and row in `src/render/cpu/shade/layers.h`, its texture slots and values in
-  `src/render/cpu/data/materials.h`, and its block conversion in
+- its CPU hooks and row in `src/render/cpu/shade/layers.h`, its texture slots, their
+  kinds and its values in `src/render/cpu/data/materials.h`, and its block conversion in
   `src/render/cpu/scene/shade_inputs.cpp`;
 - a parity scene that uses it.
 

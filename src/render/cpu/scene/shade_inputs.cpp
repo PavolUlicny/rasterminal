@@ -239,6 +239,7 @@ namespace render::cpu
             case CoreSlot::Specular:
                 return material.specular_texture;
             case CoreSlot::Glossiness:
+            case CoreSlot::Count:
                 break;
             }
             return material.glossiness_texture;

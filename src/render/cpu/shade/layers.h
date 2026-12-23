@@ -11,10 +11,9 @@
 // Lighting compiles with no hooks, with those of OPAQUE_LAYERS or with every layer's (ALL_LAYERS),
 // and a batch takes the smallest set that holds its program's layers. Opaque pixels never take the
 // third: transmissive materials are blend class. In a set, a hook runs when the program has its
-// layer. Adding a layer is its texture slots in LayerSlot and its values in ValueRow
-// (data/materials.h), its block's conversion in scene/shade_inputs.cpp, a hook struct here and its
-// row in LayerTable.
-// Needs: data/frame.h, data/materials.h, data/scene.h, data/tile.h, src/frame/frame_desc.h,
+// layer. Adding a layer is its texture slots in LayerSlot, their kinds in slot_kind
+// and its values in ValueRow (data/materials.h), its block's conversion in scene/shade_inputs.cpp, a hook struct here
+// and its row in LayerTable. Needs: data/frame.h, data/materials.h, data/scene.h, data/tile.h, src/frame/frame_desc.h,
 // Needs: src/prep/material.h, src/scene/types.h, <algorithm>
 
 #include "src/render/cpu/shade/attributes.h" // IWYU pragma: export
