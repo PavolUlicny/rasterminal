@@ -92,8 +92,6 @@ namespace render::cpu
         Count
     };
     inline constexpr size_t PLANES = static_cast<size_t>(Plane::Count);
-    inline constexpr std::array<Plane, 4> OVERLAY_PLANES = { Plane::OverlayR, Plane::OverlayG, Plane::OverlayB,
-                                                             Plane::OverlayCoverage };
 
     // A tile's planes. A null one is a fact about the tile that the kernels act on: null
     // TransmittanceG means gray transmittance, and null OverlayR that the tile has no overlay, as

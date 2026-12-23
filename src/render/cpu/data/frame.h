@@ -122,7 +122,7 @@ namespace render::cpu
         const float *matcap = nullptr;
     };
 
-    // Display colors over the composite, which tiles keep in OVERLAY_PLANES.
+    // Display colors over the composite, which tiles keep in Plane::OverlayR to OverlayCoverage.
     struct OverlayPart
     {
         // An inspection view, the back-face highlight or edges are on, or the style is Wireframe. A

@@ -1683,6 +1683,9 @@ namespace render::cpu::HWY_NAMESPACE
             simd::storeu(planes[Plane::OverlayCoverage] + offset, simd::select(on, a, f32v(0.0f)));
         }
 
+        constexpr std::array<Plane, 4> OVERLAY_PLANES = { Plane::OverlayR, Plane::OverlayG, Plane::OverlayB,
+                                                          Plane::OverlayCoverage };
+
         // An overlay of (0, 0) for the run at `offset`.
         void clear_overlay(const TilePlanes &planes, size_t offset) noexcept
         {
