@@ -21,6 +21,7 @@
 #include "src/render/cpu/levels.h"
 #include "src/render/image.h"
 #include "src/scene/scene.h"
+#include "tests/allocations.h"
 #include "tests/parity/image_diff.h"
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
@@ -44,158 +45,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-// Sanitizer runtimes define the global operator new and delete themselves, and Clang links them
-// statically, where the counting replacements would be second definitions.
-#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
-#define RASTERMINAL_COUNTS_ALLOCATIONS 0
-#elif defined(__has_feature)
-#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer) || __has_feature(memory_sanitizer)
-#define RASTERMINAL_COUNTS_ALLOCATIONS 0
-#endif
-#endif
-#ifndef RASTERMINAL_COUNTS_ALLOCATIONS
-#define RASTERMINAL_COUNTS_ALLOCATIONS 1
-#endif
-
-#if RASTERMINAL_COUNTS_ALLOCATIONS
-namespace
-{
-    // Allocations through the global operator new while counting() is set, for the steady-state
-    // test, and the bytes allocated and not yet freed. Every unaligned form is replaced, so each
-    // pairs with a delete that frees it here; aligned allocations go to the library's own operators
-    // and are not counted.
-    std::atomic<bool> &counting() noexcept
-    {
-        static std::atomic<bool> on{ false };
-        return on;
-    }
-
-    std::atomic<size_t> &allocations() noexcept
-    {
-        static std::atomic<size_t> count{ 0 };
-        return count;
-    }
-
-    std::atomic<size_t> &live_bytes() noexcept
-    {
-        static std::atomic<size_t> bytes{ 0 };
-        return bytes;
-    }
-
-    // What std::allocator asks operator new for beyond the bytes of a block of 4096 or more. On x86
-    // and x64, MSVC's STL aligns such blocks to 32 bytes by hand: it adds the alignment less one and
-    // a pointer back to the allocation, plus a second pointer in debug builds.
-#if defined(_MSVC_STL_VERSION) && (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
-#ifdef _DEBUG
-    constexpr size_t BIG_BLOCK_EXTRA = (2 * sizeof(void *)) + 31;
-#else
-    constexpr size_t BIG_BLOCK_EXTRA = sizeof(void *) + 31;
-#endif
-#else
-    constexpr size_t BIG_BLOCK_EXTRA = 0;
-#endif
-
-    // Each block starts with its size, in a header as large as the alignment operator new promises,
-    // so the caller's part keeps malloc's alignment up to that. Not alignof(std::max_align_t): that
-    // is 8 on MSVC, where clang-cl still emits 16-byte aligned stores to new blocks.
-    constexpr size_t HEADER = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
-    static_assert(HEADER >= sizeof(size_t));
-
-    void *counted(std::size_t size) noexcept
-    {
-        if (counting().load(std::memory_order_relaxed))
-        {
-            allocations().fetch_add(1, std::memory_order_relaxed);
-        }
-        if (size > SIZE_MAX - HEADER)
-        {
-            return nullptr;
-        }
-        void *block = std::malloc(HEADER + size); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
-        if (block == nullptr)
-        {
-            return nullptr;
-        }
-        std::memcpy(block, &size, sizeof(size));
-        live_bytes().fetch_add(size, std::memory_order_relaxed);
-        return static_cast<unsigned char *>(block) + HEADER;
-    }
-
-    void *counted_or_throw(std::size_t size)
-    {
-        void *p = counted(size);
-        if (p == nullptr)
-        {
-            throw std::bad_alloc();
-        }
-        return p;
-    }
-
-    void release(void *p) noexcept
-    {
-        if (p == nullptr)
-        {
-            return;
-        }
-        void *block = static_cast<unsigned char *>(p) - HEADER;
-        size_t size = 0;
-        std::memcpy(&size, block, sizeof(size));
-        live_bytes().fetch_sub(size, std::memory_order_relaxed);
-        std::free(block); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
-    }
-} // namespace
-
-void *operator new(std::size_t size)
-{
-    return counted_or_throw(size);
-}
-
-void *operator new[](std::size_t size)
-{
-    return counted_or_throw(size);
-}
-
-void *operator new(std::size_t size, const std::nothrow_t & /*tag*/) noexcept
-{
-    return counted(size);
-}
-
-void *operator new[](std::size_t size, const std::nothrow_t & /*tag*/) noexcept
-{
-    return counted(size);
-}
-
-void operator delete(void *p) noexcept
-{
-    release(p);
-}
-
-void operator delete[](void *p) noexcept
-{
-    release(p);
-}
-
-void operator delete(void *p, std::size_t /*size*/) noexcept
-{
-    release(p);
-}
-
-void operator delete[](void *p, std::size_t /*size*/) noexcept
-{
-    release(p);
-}
-
-void operator delete(void *p, const std::nothrow_t & /*tag*/) noexcept
-{
-    release(p);
-}
-
-void operator delete[](void *p, const std::nothrow_t & /*tag*/) noexcept
-{
-    release(p);
-}
-#endif
 
 namespace
 {
@@ -1065,11 +914,9 @@ TEST(cpu_transparency, arena_reuse)
         const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
         upload(*cpu, scene);
         static_cast<void>(cpu->render(f));
-        allocations().store(0);
-        counting().store(true);
+        allocations::start();
         static_cast<void>(cpu->render(f));
-        counting().store(false);
-        return allocations().load();
+        return allocations::stop();
     };
     const size_t without = second_frame_allocations(opaque);
     const size_t with = second_frame_allocations(blend);
@@ -1441,24 +1288,24 @@ TEST(cpu_transparency, transmission_side_array)
     const auto measure = [&pool, &f](const prep::PreparedScene &first, const prep::PreparedScene &second)
     {
         Measured m;
-        const size_t before = live_bytes().load();
+        const size_t before = allocations::live_bytes();
         const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
         upload(*cpu, first);
         for (size_t &bytes : m.frames)
         {
-            const size_t start = live_bytes().load();
+            const size_t start = allocations::live_bytes();
             static_cast<void>(cpu->render(f));
-            bytes = live_bytes().load() - start;
+            bytes = allocations::live_bytes() - start;
         }
         upload(*cpu, second);
-        m.kept = live_bytes().load() - before;
+        m.kept = allocations::live_bytes() - before;
         return m;
     };
     const Measured plain_only = measure(plain, plain);
     const Measured with_extras = measure(through, plain);
     ASSERT_EQ(
         with_extras.frames[0] - plain_only.frames[0],
-        (size_t{ render::cpu::TILE_PIXELS } * sizeof(render::cpu::FragmentExtras)) + BIG_BLOCK_EXTRA
+        (size_t{ render::cpu::TILE_PIXELS } * sizeof(render::cpu::FragmentExtras)) + allocations::BIG_BLOCK_EXTRA
     );
     ASSERT_EQ(with_extras.frames[1], plain_only.frames[1]);
     ASSERT_EQ(with_extras.kept, plain_only.kept);
@@ -1504,17 +1351,17 @@ TEST(cpu_transparency, refraction_cost)
         const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
         refraction_cases::upload(*cpu, scene);
         m.limits = cpu->limits();
-        const size_t uploaded = live_bytes().load();
+        const size_t uploaded = allocations::live_bytes();
         for (size_t &bytes : m.frames)
         {
-            const size_t start = live_bytes().load();
+            const size_t start = allocations::live_bytes();
             static_cast<void>(cpu->render(f));
-            bytes = live_bytes().load() - start;
+            bytes = allocations::live_bytes() - start;
         }
         m.backdrop = refraction_cases::has_pass(*cpu, "backdrop");
         m.mips = refraction_cases::has_pass(*cpu, "backdrop mips");
         cpu->release_targets();
-        m.kept = live_bytes().load() - uploaded;
+        m.kept = allocations::live_bytes() - uploaded;
         for (const frame::Style style : { frame::Style::Solid, frame::Style::Unlit })
         {
             frame::FrameDesc styled = f;
@@ -1541,7 +1388,7 @@ TEST(cpu_transparency, refraction_cost)
     ASSERT_TRUE(backdrop >= pixels * 16);
     ASSERT_TRUE(
         backdrop <=
-        (pixels * 16) + (3 * BIG_BLOCK_EXTRA) + (size_t{ 2 } * render::cpu::TILE_PIXELS * sizeof(float)) + 64
+        (pixels * 16) + (3 * allocations::BIG_BLOCK_EXTRA) + (size_t{ 2 } * render::cpu::TILE_PIXELS * sizeof(float)) + 64
     );
     ASSERT_EQ(with.frames[1], without.frames[1]);
     ASSERT_EQ(with.kept, without.kept);

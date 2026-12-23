@@ -1113,6 +1113,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/guarded_array.cpp
     tests/test_main.cpp
     tests/test_assertions.cpp
+    tests/allocations.cpp
     tests/platform/test_console.cpp
     tests/platform/test_terminal_session.cpp
     tests/platform/test_file.cpp
@@ -1247,7 +1248,7 @@ if(RASTERMINAL_BUILD_TESTS)
     rasterminal_render
     rasterminal_warnings
     rasterminal_test_opts)
-  # The CPU transparency test replaces operator new and delete with malloc and free. Inlined by
+  # tests/allocations.cpp replaces operator new and delete with malloc and free. Inlined by
   # LTO into other tests' vectors, GCC 13 loses track of the allocation: it warns that free gets an
   # offset into it, and that a push_back after a reallocation writes past the old block. A pragma
   # does not reach the link.
