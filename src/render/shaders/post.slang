@@ -178,7 +178,7 @@ float4 composite(uint2 pixel, float3 exposed, float3 t, float mean_t)
 }
 
 // The block's mean from the sum of its composites, encoded, then quantized or stored for FXAA.
-// The output stores straight alpha, and a pixel with alpha below 1/255 stores color 0.
+// The output stores straight alpha, and a pixel with alpha below 1/255 stores 0 in every channel.
 void finish(uint2 out, float4 sum)
 {
     const float weight = 1.0 / float(SUPERSAMPLE * SUPERSAMPLE);
@@ -187,7 +187,9 @@ void finish(uint2 out, float4 sum)
     if (push.mode == MODE_TRANSPARENT)
     {
         alpha = sum.w * weight;
-        display = alpha < (1.0 / 255.0) ? float3(0.0, 0.0, 0.0) : sum.xyz / sum.w;
+        const bool visible = alpha >= (1.0 / 255.0);
+        display = visible ? sum.xyz / sum.w : float3(0.0, 0.0, 0.0);
+        alpha = visible ? alpha : 0.0;
     }
     const float3 e = float3(srgb_encode(saturate(display.x)), srgb_encode(saturate(display.y)),
                             srgb_encode(saturate(display.z)));

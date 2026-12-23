@@ -925,6 +925,42 @@ TEST(cpu_transparency, transparent_background)
     }
 }
 
+// Glass that covers less than 1/255 stores nothing, though its alpha rounds to 1, and the GPU backend
+// stores the same.
+TEST(cpu_transparency, faint_over_a_transparent_background)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 8, 8, 56, 40, 3.0)));
+    frame::FrameDesc f = frame_of(WIDTH, HEIGHT);
+    f.look.transparent_background = true;
+    add_draw(f, 0, 0, frame::DrawClass::Blend);
+    for (const float opacity : { 0.0021f, 0.003f, 0.0038f, 0.0045f, 0.0065f })
+    {
+        scene.materials = { glass({ 0.0f, 0.0f, 0.0f }, opacity, BlendMode::Blend) };
+        upload(*cpu, scene);
+        upload(*gpu, scene);
+        const Pixel expected = { 0, 0, 0,
+                                 opacity < 1.0f / 255.0f
+                                     ? uint8_t{ 0 }
+                                     : static_cast<uint8_t>(std::floor((opacity * 255.0f) + 0.5f)) };
+        for (const uint32_t supersample : { 1U, 2U })
+        {
+            for (const bool fxaa : { false, true })
+            {
+                f.view.supersample = supersample;
+                f.view.render_width = WIDTH * supersample;
+                f.view.render_height = HEIGHT * supersample;
+                f.look.fxaa = fxaa;
+                ASSERT_TRUE(pixel(cpu->render(f), 32, 24) == expected);
+                ASSERT_TRUE(pixel(gpu->render(f), 32, 24) == expected);
+            }
+        }
+    }
+}
+
 // Transparent fragments write no ids or depth: a pixel under glass reports the opaque surface
 // behind it, and one under glass alone reports nothing.
 TEST(cpu_transparency, id_at)
@@ -1395,6 +1431,9 @@ TEST(cpu_transparency, transmission_planes)
     f.look.style = frame::Style::Unlit;
     add_draw(f, 0, 0, frame::DrawClass::Blend);
     platform::ThreadPool pool(1);
+    // The first backend of the process also allocates the list of levels when RASTERMINAL_CPU_ISA is
+    // set, which would count below.
+    static_cast<void>(cpu_backend(pool));
 
     // The bytes each of two frames leaves allocated, from a new backend with `first` uploaded, and
     // the bytes the backend holds once `second` replaces it, before its first frame.
@@ -1431,9 +1470,6 @@ TEST(cpu_transparency, transmission_planes)
 #else
     SKIP("a sanitizer runtime defines the global operator new");
 #endif
-    // The first backend of the process also allocates the list of levels when RASTERMINAL_CPU_ISA is
-    // set, which would count below.
-    static_cast<void>(cpu_backend(pool));
 }
 
 // Refraction that cannot happen costs nothing: thin smooth glass builds no backdrop. A volume adds
