@@ -123,7 +123,8 @@ namespace render::cpu::reference
         int32_t snap(float pixels)
         {
             const float clamped = std::clamp(pixels, -SNAP_LIMIT_PIXELS, SNAP_LIMIT_PIXELS);
-            return static_cast<int32_t>(std::lround(clamped * static_cast<float>(SUBPIXEL_ONE)));
+            // Ties to even, the default rounding mode.
+            return static_cast<int32_t>(std::lrint(clamped * static_cast<float>(SUBPIXEL_ONE)));
         }
 
         // Division by SUBPIXEL_ONE rounding toward negative infinity.

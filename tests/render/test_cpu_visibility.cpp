@@ -1699,6 +1699,55 @@ TEST(cpu_front_end, rejects)
     }
 }
 
+// A vertex halfway between two 1/256 pixel steps takes the even one, on both sides of 0, in the
+// wide transform and in the scalar one of clipped triangles.
+TEST(cpu_front_end, ties_round_to_even)
+{
+    constexpr std::array<int32_t, 4> steps = { 2560, 2561, -769, -770 };
+    const auto pixels = [](int32_t step) { return (static_cast<float>(step) + 0.5f) / render::cpu::SUBPIXEL_ONE; };
+    const auto even = [](int32_t step) { return step % 2 == 0 ? step : step + 1; };
+    platform::ThreadPool pool(1);
+    // The second is past the guard band, where the triangle is clipped and keeps its first vertex.
+    for (const float below : { 40.0f, 20000.0f })
+    {
+        std::vector<vec3> positions;
+        for (const int32_t x : steps)
+        {
+            for (const int32_t y : steps)
+            {
+                positions.push_back(pixel_point(pixels(x), pixels(y)));
+                positions.push_back(pixel_point(60.0f, 30.0f));
+                positions.push_back(pixel_point(20.0f, below));
+            }
+        }
+        std::vector<uint32_t> indices(positions.size());
+        std::iota(indices.begin(), indices.end(), 0U);
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of({ primitive_of(positions, indices) }));
+        frame::FrameDesc f = pixel_frame();
+        add_draw(f, { .instances = { place({}) }, .nodes = { 0 } });
+        for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
+        {
+            render::cpu::FrontEnd front;
+            front.run(f, &scene, PIXEL_FRAME, PIXEL_FRAME, *kernels, pool);
+            const size_t tiles = size_t{ front.tiles_x() } * front.tiles_y();
+            std::array<bool, steps.size() * steps.size()> seen{};
+            for (const render::cpu::BinChunk &chunk : front.chunks())
+            {
+                for (size_t e = 0; e < chunk.tile_start[tiles]; ++e)
+                {
+                    ASSERT_EQ(chunk.entries[e] & render::cpu::COMPACT_ENTRY, 0U);
+                    const render::cpu::TriangleSetup &t = chunk.triangles[chunk.entries[e]];
+                    seen.at(t.primitive) = true;
+                    ASSERT_EQ(t.origin_x, even(steps.at(t.primitive / steps.size())));
+                    ASSERT_EQ(t.origin_y, even(steps.at(t.primitive % steps.size())));
+                }
+            }
+            ASSERT_TRUE(std::ranges::all_of(seen, [](bool s) { return s; }));
+        }
+    }
+}
+
 TEST(cpu_front_end, threads_identical)
 {
     prep::PreparedScene scene;
