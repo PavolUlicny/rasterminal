@@ -280,30 +280,6 @@ jobs:
           RASTERMINAL_CPU_ISA: baseline
         run: ctest --timeout 3600 --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
 
-      # Which level older and virtual CPUs get. Nehalem has SSE4 and no AES. The others report AVX2
-      # and lack one instruction set that Highway asks for or that compilers use at that level:
-      # without POPCNT the program must drop to SSE2 or it crashes.
-      - name: Test the choice of the CPU level on emulated CPUs
-        if: >-
-          runner.os == 'Linux' && runner.arch == 'X64' && matrix.label == 'gcc'
-          && matrix.build_type == 'Release' && matrix.portable == 'ON'
-        run: |
-          sudo apt-get install -y qemu-user
-          bench='--no-config --backend cpu --bench 1 --bench-warmup 0 --bench-size 64x64 tests/fixtures/spot_wide.gltf'
-          check() {
-            echo "== $1, expecting $2"
-            qemu-x86_64 -cpu "$1" build/rasterminal_tests cpu_levels.expected cpu_levels.names 2>&1 | tee levels.txt
-            grep -q '^2 passed, 0 failed' levels.txt
-            qemu-x86_64 -cpu "$1" build/rasterminal $bench 2>&1 | grep "cpu, $2,"
-          }
-          set -euo pipefail
-          check Nehalem SSE4
-          check Haswell AVX2
-          check Haswell,-aes AVX2
-          check Haswell,-bmi2 AVX2
-          check Haswell,-popcnt SSE2
-          check core2duo SSE2
-
       # lavapipe has every feature the Vulkan fallbacks stand in for, so their paths run only when
       # forced. The arm64 job checks them under that runner's older validation layer.
       - name: Test with the Vulkan fallbacks
@@ -694,6 +670,28 @@ jobs:
 
       - name: Test
         run: ctest --timeout 3600 --test-dir build --output-on-failure
+
+      # Which level older and virtual CPUs get. Nehalem has SSE4 and no AES. The others report AVX2
+      # and lack one instruction set that Highway asks for or that compilers use at that level:
+      # without POPCNT the program must drop to SSE2 or it crashes. This job runs them because Alpine's
+      # libraries run on every x86-64 CPU, where those of GitHub's Ubuntu runners need AVX2.
+      - name: Test the choice of the CPU level on emulated CPUs
+        run: |
+          apk add --no-cache qemu-x86_64
+          bench='--no-config --backend cpu --bench 1 --bench-warmup 0 --bench-size 64x64 tests/fixtures/spot_wide.gltf'
+          check() {
+            echo "== $1, expecting $2"
+            qemu-x86_64 -cpu "$1" build/rasterminal_tests cpu_levels.expected cpu_levels.names 2>&1 | tee levels.txt
+            grep -q '^2 passed, 0 failed' levels.txt
+            qemu-x86_64 -cpu "$1" build/rasterminal $bench 2>&1 | grep "cpu, $2,"
+          }
+          set -euo pipefail
+          check Nehalem SSE4
+          check Haswell AVX2
+          check Haswell,-aes AVX2
+          check Haswell,-bmi2 AVX2
+          check Haswell,-popcnt SSE2
+          check core2duo SSE2
 
   # The only other POSIX terminal and libc++ on a BSD besides macOS. slang ships no FreeBSD build,
   # so the GPU backend is left out.
