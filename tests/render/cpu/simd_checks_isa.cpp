@@ -29,6 +29,9 @@ namespace render::cpu::HWY_NAMESPACE
         using simd::u32v;
 
         static_assert(alignof(std::array<f32v, 3>) == alignof(f32v));
+        // Theirs hold bare vectors, whose own alignment Microsoft's std::array would lose.
+        static_assert(alignof(std::array<simd::LinearSum, 2>) == alignof(f32v));
+        static_assert(alignof(std::array<simd::SrgbSum, 2>) == alignof(f32v));
 
         f32v lf(const uint32_t *p) noexcept
         {

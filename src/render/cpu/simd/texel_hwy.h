@@ -2,7 +2,8 @@
 //
 // A sum keeps the 16-bit channels of a lane together, 64 bits per lane, as a texel pair is loaded. A part
 // (hwy.h) then takes two vectors: `even` holds lanes 0 and 2 of every block of 4, and `odd` lanes 1 and 3,
-// which interleave into rows of lanes.
+// which interleave into rows of lanes. The classes name their alignment for Microsoft's std::array, as
+// i32v does.
 
 namespace simd
 {
@@ -109,7 +110,7 @@ namespace simd
         }
     } // namespace detail
 
-    class LinearSum
+    class alignas(detail::V16) LinearSum
     {
       public:
         // Shared by the sums over one quad.
@@ -191,7 +192,7 @@ namespace simd
         Pairs m_sum;
     };
 
-    class SrgbSum
+    class alignas(detail::V16) SrgbSum
     {
       public:
         // Shared by the sums over one quad.
