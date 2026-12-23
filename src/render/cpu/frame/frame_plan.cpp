@@ -24,7 +24,6 @@ namespace render::cpu
             case ShadeStyle::SolidStudio:
                 return { .shadows = false, .ao = true, .refracts = false };
             case ShadeStyle::SolidMatcap:
-                return { .shadows = false, .ao = false, .refracts = false };
             case ShadeStyle::Unlit:
                 return { .shadows = false, .ao = false, .refracts = false };
             case ShadeStyle::Pbr:

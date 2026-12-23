@@ -20,7 +20,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
-#include <ratio>
 #include <vector>
 
 namespace render::cpu

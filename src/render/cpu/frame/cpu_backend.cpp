@@ -41,7 +41,6 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <ratio>
 #include <span>
 #include <stdexcept>
 #include <string>
