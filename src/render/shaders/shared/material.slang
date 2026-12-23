@@ -2,7 +2,7 @@
 // mapping, occlusion strength and resolved opacity. Needs brdf.slang and ibl.slang before it.
 
 // The squared lengths a float can normalize lie between these.
-static const sreal MIN_NORMAL_SQUARED = 1e-30f;
+static const sreal MIN_NORMAL_SQUARED = 1e-36f;
 static const sreal MAX_NORMAL_SQUARED = 1e38f;
 
 // Whether an interpolated vertex normal of squared length `squared` can be normalized. One that

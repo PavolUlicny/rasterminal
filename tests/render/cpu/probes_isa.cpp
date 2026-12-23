@@ -326,6 +326,9 @@ namespace render::cpu::HWY_NAMESPACE
             case SharedFn::AoOctDecode:
                 scalar_n<2>(a, [](X x) { return scalar::ao_oct_decode(scalar::real2(x[0], x[1])); });
                 break;
+            case SharedFn::NormalUsable:
+                scalar_n<1>(a, [](X x) { return scalar::normal_usable(x[0]) ? 1.0f : 0.0f; });
+                break;
             case SharedFn::FxaaLuma:
                 scalar_n<3>(a, [](X x) { return scalar::fxaa_luma(x[0], x[1], x[2]); });
                 break;
@@ -675,6 +678,11 @@ namespace render::cpu::HWY_NAMESPACE
                 break;
             case SharedFn::AoOctDecode:
                 wide_n<2>(a, [](X x) SIMD_LAMBDA { return wide::ao_oct_decode(wide::real2(x[0], x[1])); });
+                break;
+            case SharedFn::NormalUsable:
+                wide_n<1>(
+                    a, [](X x) SIMD_LAMBDA { return wide::select(wide::normal_usable(x[0]), f32v(1.0f), f32v(0.0f)); }
+                );
                 break;
             case SharedFn::FxaaLuma:
                 wide_n<3>(a, [](X x) SIMD_LAMBDA { return wide::fxaa_luma(x[0], x[1], x[2]); });

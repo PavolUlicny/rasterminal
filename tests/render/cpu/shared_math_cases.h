@@ -603,7 +603,7 @@ namespace shared_math_cases
     // Unit normals: the octants' corners and axes, a fold edge (z = 0) with both signs of zero,
     // the pole below and a normal in the lower octants. Then what normalizing leaves of vectors too
     // short or too long for it.
-    constexpr std::array<Input, 11> OCT_ENCODE_EDGES = { {
+    constexpr std::array<Input, 13> OCT_ENCODE_EDGES = { {
         { 0.0f, 0.0f, 1.0f },
         { 0.0f, 0.0f, -1.0f },
         { 1.0f, 0.0f, 0.0f },
@@ -615,6 +615,21 @@ namespace shared_math_cases
         { -0.0f, 0.0f, -0.0f },
         { 0.0f, 0.0f, -3.0f },
         { -1e30f, 1e30f, -1e30f },
+        { 0.0f, std::numeric_limits<float>::quiet_NaN(), 0.0f },
+        { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(),
+          std::numeric_limits<float>::quiet_NaN() },
+    } };
+    // Squared lengths: both ends of what can be normalized and what lies past them.
+    constexpr std::array<Domain, 1> NORMAL_USABLE_DOMAINS = { { { 1e-37, 1e-35, true } } };
+    constexpr std::array<Input, 8> NORMAL_USABLE_EDGES = { {
+        { 0.0f },
+        { 1e-36f },
+        { 1.0000001e-36f },
+        { 1.0f },
+        { 9.9999e37f },
+        { 1e38f },
+        { std::numeric_limits<float>::infinity() },
+        { std::numeric_limits<float>::quiet_NaN() },
     } };
     // Octahedral coordinates: the center, the corners of the square (the pole below) and points
     // in the outer triangles.
@@ -1319,6 +1334,17 @@ namespace shared_math_cases
               0.0,
               OCT_DECODE_EDGES,
               6e-7,
+              0.0 },
+            { SharedFn::NormalUsable,
+              "normal_usable",
+              1,
+              1,
+              {},
+              NORMAL_USABLE_DOMAINS,
+              0.0,
+              0.0,
+              NORMAL_USABLE_EDGES,
+              0.0,
               0.0 },
             { SharedFn::FxaaLuma, "fxaa_luma", 3, 1, { 0.0, 1.0, false }, {}, 2e-7, 0.0, {}, 2e-7, 0.0 },
             { SharedFn::FxaaRange, "fxaa_range", 5, 1, {}, FXAA_RANGE_DOMAINS, 6e-8, 0.0, FXAA_RANGE_EDGES, 6e-8, 0.0 },
@@ -2314,6 +2340,8 @@ namespace shared_math_cases
             return reference::ao_oct_encode(x);
         case SharedFn::AoOctDecode:
             return reference::ao_oct_decode(x);
+        case SharedFn::NormalUsable:
+            return { x[0] > static_cast<double>(1e-36f) && x[0] < static_cast<double>(1e38f) ? 1.0 : 0.0, 0.0, 0.0 };
         case SharedFn::FxaaLuma:
             return { (0.299 * x[0]) + (0.587 * x[1]) + (0.114 * x[2]), 0.0, 0.0 };
         case SharedFn::FxaaRange:

@@ -313,6 +313,9 @@ void evaluate(uint3 id: SV_DispatchThreadID)
     case 72:
         r.x = dielectric_remainder(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4));
         break;
+    case 73:
+        r.x = normal_usable(arg(i, 0)) ? 1.0 : 0.0;
+        break;
     default:
         break;
     }

@@ -99,6 +99,7 @@ namespace render::cpu::checks
         TentCombine,
         DepthGuard,
         DielectricRemainder,
+        NormalUsable,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

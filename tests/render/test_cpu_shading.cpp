@@ -2335,10 +2335,10 @@ TEST(cpu_shading, short_vertex_normals)
     };
     const auto close = [](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
     { return std::ranges::equal(a, b, [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }); };
-    // Squared, 4e-30 and 2.5e-31.
+    // Squared, 4e-36 and 2.5e-37.
     const auto unit = images(1.0f);
-    const auto smooth = images(2e-15f);
-    const auto vanished = images(5e-16f);
+    const auto smooth = images(2e-18f);
+    const auto vanished = images(5e-19f);
     ASSERT_FALSE(close(unit[0], unit[2]));
     for (const size_t backend : { size_t{ 0 }, size_t{ 1 } })
     {
