@@ -163,13 +163,13 @@ namespace shading
     // The base color, which unlit materials show: the factor times the texture times the vertex color.
     inline real3 base_color_of(const Evaluated &e, const Barycentrics &bary, const TriangleLanes &t) noexcept
     {
-        return e.tinted(rgb(e.row(ValueRow::BaseColorMetallic)), CoreSlot::BaseColor) * interpolate(bary, t.color);
+        return times_vertex_color(e.tinted(rgb(e.row(ValueRow::BaseColorMetallic)), CoreSlot::BaseColor), bary, t);
     }
 
     inline f32v opacity_of(const Evaluated &e, const Barycentrics &bary, const TriangleLanes &t) noexcept
     {
         const f32v source = e.has(OPACITY_SLOT) ? e.scalar(OPACITY_SLOT) : f32v(1.0f);
-        return wide::resolved_opacity(e.row(ValueRow::IorScales).w, source, bary.at(t.alpha));
+        return wide::resolved_opacity(e.row(ValueRow::IorScales).w, source, vertex_alpha(bary, t));
     }
 
     // The shading normal: `normals` through the normal map, where the program has one.
@@ -206,7 +206,7 @@ namespace shading
         const real4 emissive = e.row(ValueRow::EmissiveRoughness);
         const real4 scales = e.row(ValueRow::IorScales);
         Surface s;
-        s.base_color = e.tinted(rgb(base), CoreSlot::BaseColor) * interpolate(bary, t.color);
+        s.base_color = times_vertex_color(e.tinted(rgb(base), CoreSlot::BaseColor), bary, t);
         s.metallic = e.scaled(base.w, CoreSlot::Metallic);
         s.roughness = e.scaled(emissive.w, CoreSlot::Roughness);
         s.ior = scales.x;

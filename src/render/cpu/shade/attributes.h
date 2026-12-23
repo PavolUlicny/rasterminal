@@ -33,7 +33,10 @@ namespace shading
         f32v position[3][3];
         f32v normal[3][3];
         f32v geometric[3];
-        // With NEEDS_COLORS: 1 where the primitive has none.
+        // With NEEDS_COLORS: the lanes whose primitives have colors, and where any does, all of them.
+        // The others show white, which times_vertex_color and vertex_alpha know.
+        m32v colored;
+        bool any_colored = false;
         f32v color[3][3];
         f32v alpha[3];
         // With NEEDS_TANGENTS: 0 where the primitive has none, whose normal map does nothing.
@@ -234,18 +237,30 @@ namespace shading
     inline void load_colors(TriangleLanes &t) noexcept
     {
         constexpr float unorm16 = 1.0f / 65535.0f;
+        uint32_t colored = 0;
+        for (size_t l = 0; l < LANES; ++l)
+        {
+            colored |= t.in[l]->colors != nullptr ? 1U << l : 0U;
+        }
+        t.any_colored = colored != 0;
+        if (!t.any_colored)
+        {
+            return;
+        }
+        t.colored = simd::lanes_of(colored);
         for (size_t k = 0; k < 3; ++k)
         {
-            alignas(LANE_ALIGN) std::array<std::array<float, LANES>, 4> c;
+            alignas(LANE_ALIGN) std::array<std::array<float, LANES>, 4> c{};
             for (size_t l = 0; l < LANES; ++l)
             {
-                const ShadeInstance &in = *t.in[l];
-                const prep::Color16 white{ .r = 65535, .g = 65535, .b = 65535, .a = 65535 };
-                const prep::Color16 &from = in.colors != nullptr ? in.colors[t.index[k][l]] : white;
-                c[0][l] = static_cast<float>(from.r) * unorm16;
-                c[1][l] = static_cast<float>(from.g) * unorm16;
-                c[2][l] = static_cast<float>(from.b) * unorm16;
-                c[3][l] = static_cast<float>(from.a) * unorm16;
+                if ((colored >> l & 1U) != 0)
+                {
+                    const prep::Color16 &from = t.in[l]->colors[t.index[k][l]];
+                    c[0][l] = static_cast<float>(from.r) * unorm16;
+                    c[1][l] = static_cast<float>(from.g) * unorm16;
+                    c[2][l] = static_cast<float>(from.b) * unorm16;
+                    c[3][l] = static_cast<float>(from.a) * unorm16;
+                }
             }
             for (size_t r = 0; r < 3; ++r)
             {
@@ -438,6 +453,17 @@ namespace shading
     inline real3 interpolate(const Barycentrics &bary, const f32v (&v)[3][3]) noexcept
     {
         return { bary.at(v[0]), bary.at(v[1]), bary.at(v[2]) };
+    }
+
+    // `color` times the vertex color.
+    inline real3 times_vertex_color(const real3 &color, const Barycentrics &bary, const TriangleLanes &t) noexcept
+    {
+        return t.any_colored ? wide::select(t.colored, color * interpolate(bary, t.color), color) : color;
+    }
+
+    inline f32v vertex_alpha(const Barycentrics &bary, const TriangleLanes &t) noexcept
+    {
+        return t.any_colored ? simd::select(t.colored, bary.at(t.alpha), f32v(1.0f)) : f32v(1.0f);
     }
 
     // Where the eye's rays meet the surface.
