@@ -113,10 +113,11 @@ namespace shading
         uint16_t find(uint64_t ids) noexcept
         {
             constexpr auto shift = static_cast<uint32_t>(64 - std::countr_zero(PixelStream::HASH_SIZE));
-            auto at = static_cast<size_t>((ids * 0x9E3779B97F4A7C15U) >> shift);
+            constexpr uint32_t mask{ PixelStream::HASH_SIZE - 1 };
+            auto at = static_cast<uint32_t>((ids * 0x9E3779B97F4A7C15U) >> shift);
             while (m_stream.by_hash[at] != NONE && m_stream.ids[m_stream.by_hash[at]] != ids)
             {
-                at = (at + 1) % PixelStream::HASH_SIZE;
+                at = (at + 1) & mask;
             }
             uint16_t &number = m_stream.by_hash[at];
             if (number == NONE)
