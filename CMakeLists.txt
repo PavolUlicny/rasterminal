@@ -649,6 +649,10 @@ endfunction()
 add_library(rasterminal_meshoptimizer STATIC vendor/meshoptimizer/meshoptimizer_impl.cpp)
 target_include_directories(rasterminal_meshoptimizer SYSTEM PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/vendor/meshoptimizer/src)
+if(RASTERMINAL_MSVC_STYLE AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND RASTERMINAL_TARGET_ARM64)
+  target_include_directories(rasterminal_meshoptimizer SYSTEM BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/meshoptimizer/clang_cl_arm64)
+endif()
 target_link_libraries(rasterminal_meshoptimizer PRIVATE rasterminal_warnings rasterminal_release_opts)
 rasterminal_enable_ipo(rasterminal_meshoptimizer)
 

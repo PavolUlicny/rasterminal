@@ -127,7 +127,9 @@ exist upstream. A renamed or removed macro silently restores unwanted code. Neve
 
 ### meshoptimizer
 
-meshoptimizer is compiled through `meshoptimizer_impl.cpp`:
+meshoptimizer is compiled through `meshoptimizer_impl.cpp`. `clang_cl_arm64/arm64_neon.h` is ours:
+meshoptimizer includes a header of that name on Arm wherever `_MSC_VER` is defined, and clang-cl has
+none.
 
 ```bash
 BASE="https://raw.githubusercontent.com/zeux/meshoptimizer/<tag>"
