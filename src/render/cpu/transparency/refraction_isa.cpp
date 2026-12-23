@@ -42,7 +42,6 @@ namespace render::cpu::HWY_NAMESPACE
         using simd::m32v;
         using wide::real3;
 
-        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
     } // namespace
 
     void store_backdrop(const ShadeFrame &f, const TileJob &tile, const TileRadiance &radiance) noexcept
@@ -90,7 +89,7 @@ namespace render::cpu::HWY_NAMESPACE
                     const m32v through = (t.x > 0.0f) | (t.y > 0.0f) | (t.z > 0.0f);
                     if (sampled && simd::any(through))
                     {
-                        const f32v column = simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(x0)) + 0.5f;
+                        const f32v column = simd::to_f32(simd::lane_indices() + static_cast<int32_t>(x0)) + 0.5f;
                         const f32v row_center(static_cast<float>(y) + 0.5f);
                         const real3 d(
                             (column * bg.ray_x.x) + (row_center * bg.ray_y.x) + bg.ray_origin.x,
@@ -136,7 +135,7 @@ namespace render::cpu::HWY_NAMESPACE
 
     void backdrop_mip_rows(const Backdrop &b, uint32_t level, uint32_t first, uint32_t end) noexcept
     {
-        const simd::i32v lanes = simd::load(lane_index);
+        const simd::i32v lanes = simd::lane_indices();
         for (uint32_t y = first; y < end; ++y)
         {
             tent_downsample_row(b.texels, b.levels[level - 1], b.levels[level], y, lanes);

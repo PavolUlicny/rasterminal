@@ -80,8 +80,8 @@ namespace scalar
     {
         return static_cast<ivec>(a);
     }
-    // simd_vec.h's emulation, so the scalar floor gives the same bits as every SIMD one: only
-    // magnitudes below 2^23 need rounding, and ORing in the input's sign keeps -0.
+    // Only magnitudes below 2^23 need rounding, and ORing in the input's sign keeps -0, as every
+    // simd::floor does.
     inline real floor(real a) noexcept
     {
         if (!(abs(a) < 8388608.0f))

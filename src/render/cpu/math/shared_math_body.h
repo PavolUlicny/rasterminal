@@ -188,23 +188,23 @@ template <class F> real4 componentwise(const real4 &a, const real4 &b, const rea
 // Arithmetic. A scalar operand applies to every component, as in Slang.
 template <shared_vector V> V operator+(const V &a, const V &b) noexcept
 {
-    return componentwise(a, b, [](const real &p, const real &q) { return p + q; });
+    return componentwise(a, b, [](const real &p, const real &q) SIMD_LAMBDA { return p + q; });
 }
 template <shared_vector V> V operator-(const V &a, const V &b) noexcept
 {
-    return componentwise(a, b, [](const real &p, const real &q) { return p - q; });
+    return componentwise(a, b, [](const real &p, const real &q) SIMD_LAMBDA { return p - q; });
 }
 template <shared_vector V> V operator*(const V &a, const V &b) noexcept
 {
-    return componentwise(a, b, [](const real &p, const real &q) { return p * q; });
+    return componentwise(a, b, [](const real &p, const real &q) SIMD_LAMBDA { return p * q; });
 }
 template <shared_vector V> V operator/(const V &a, const V &b) noexcept
 {
-    return componentwise(a, b, [](const real &p, const real &q) { return p / q; });
+    return componentwise(a, b, [](const real &p, const real &q) SIMD_LAMBDA { return p / q; });
 }
 template <shared_vector V> V operator-(const V &a) noexcept
 {
-    return componentwise(a, [](const real &p) { return -p; });
+    return componentwise(a, [](const real &p) SIMD_LAMBDA { return -p; });
 }
 template <shared_vector V> V operator+(const V &a, const real &b) noexcept
 {
@@ -241,53 +241,53 @@ template <shared_vector V> V operator/(const real &a, const V &b) noexcept
 
 template <shared_vector V> V select(const mask &m, const V &a, const V &b) noexcept
 {
-    return componentwise(a, b, [&m](const real &p, const real &q) { return select(m, p, q); });
+    return componentwise(a, b, [&m](const real &p, const real &q) SIMD_LAMBDA { return select(m, p, q); });
 }
 
 template <shared_vector V> V abs(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return abs(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return abs(c); });
 }
 template <shared_vector V> V floor(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return floor(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return floor(c); });
 }
 template <shared_vector V> V frac(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return frac(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return frac(c); });
 }
 template <shared_vector V> V sqrt(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return sqrt(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return sqrt(c); });
 }
 template <shared_vector V> V rsqrt(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return rsqrt(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return rsqrt(c); });
 }
 template <shared_vector V> V exp(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return exp(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return exp(c); });
 }
 template <shared_vector V> V exp2(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return exp2(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return exp2(c); });
 }
 template <shared_vector V> V log2(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return log2(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return log2(c); });
 }
 template <shared_vector V> V sign(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return sign(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return sign(c); });
 }
 template <shared_vector V> V saturate(const V &v) noexcept
 {
-    return componentwise(v, [](const real &c) { return saturate(c); });
+    return componentwise(v, [](const real &c) SIMD_LAMBDA { return saturate(c); });
 }
 
 template <shared_vector V> V min(const V &a, const V &b) noexcept
 {
-    return componentwise(a, b, [](const real &p, const real &q) { return min(p, q); });
+    return componentwise(a, b, [](const real &p, const real &q) SIMD_LAMBDA { return min(p, q); });
 }
 template <shared_vector V> V min(const V &a, const real &b) noexcept
 {
@@ -299,7 +299,7 @@ template <shared_vector V> V min(const real &a, const V &b) noexcept
 }
 template <shared_vector V> V max(const V &a, const V &b) noexcept
 {
-    return componentwise(a, b, [](const real &p, const real &q) { return max(p, q); });
+    return componentwise(a, b, [](const real &p, const real &q) SIMD_LAMBDA { return max(p, q); });
 }
 template <shared_vector V> V max(const V &a, const real &b) noexcept
 {
@@ -311,7 +311,7 @@ template <shared_vector V> V max(const real &a, const V &b) noexcept
 }
 template <shared_vector V> V pow(const V &a, const V &b) noexcept
 {
-    return componentwise(a, b, [](const real &p, const real &q) { return pow(p, q); });
+    return componentwise(a, b, [](const real &p, const real &q) SIMD_LAMBDA { return pow(p, q); });
 }
 template <shared_vector V> V pow(const V &a, const real &b) noexcept
 {
@@ -320,7 +320,9 @@ template <shared_vector V> V pow(const V &a, const real &b) noexcept
 
 template <shared_vector V> V clamp(const V &x, const V &lo, const V &hi) noexcept
 {
-    return componentwise(x, lo, hi, [](const real &p, const real &q, const real &r) { return clamp(p, q, r); });
+    return componentwise(
+        x, lo, hi, [](const real &p, const real &q, const real &r) SIMD_LAMBDA { return clamp(p, q, r); }
+    );
 }
 template <shared_vector V> V clamp(const V &x, const real &lo, const real &hi) noexcept
 {
@@ -328,7 +330,9 @@ template <shared_vector V> V clamp(const V &x, const real &lo, const real &hi) n
 }
 template <shared_vector V> V lerp(const V &a, const V &b, const V &t) noexcept
 {
-    return componentwise(a, b, t, [](const real &p, const real &q, const real &r) { return lerp(p, q, r); });
+    return componentwise(
+        a, b, t, [](const real &p, const real &q, const real &r) SIMD_LAMBDA { return lerp(p, q, r); }
+    );
 }
 template <shared_vector V> V lerp(const V &a, const V &b, const real &t) noexcept
 {
@@ -337,7 +341,7 @@ template <shared_vector V> V lerp(const V &a, const V &b, const real &t) noexcep
 template <shared_vector V> V smoothstep(const V &edge0, const V &edge1, const V &x) noexcept
 {
     return componentwise(
-        edge0, edge1, x, [](const real &p, const real &q, const real &r) { return smoothstep(p, q, r); }
+        edge0, edge1, x, [](const real &p, const real &q, const real &r) SIMD_LAMBDA { return smoothstep(p, q, r); }
     );
 }
 template <shared_vector V> V smoothstep(const real &edge0, const real &edge1, const V &x) noexcept

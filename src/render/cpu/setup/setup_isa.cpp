@@ -59,7 +59,6 @@ namespace render::cpu::HWY_NAMESPACE
         constexpr size_t MAX_CLIPPED = 3 + 5;
         static_assert(MAX_CLIPPED - 2 == MAX_FAN);
 
-        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
         // Triangles per wide reject pass of setup_triangles.
         constexpr size_t SETUP_BLOCK = 512;
         // How setup_triangles emits a kept triangle: bit 0 a compact record, bit 1 clipping.
@@ -625,12 +624,14 @@ namespace render::cpu::HWY_NAMESPACE
             // Float lanes have a minimum and maximum on every level; SSE2 has no 32-bit integer one.
             fold_bounds<float>(
                 corners, count, lowest, highest,
-                [](const uint32_t *at) { return simd::to_f32(simd::as_i32(simd::loadu(at))); }
+                [](const uint32_t *at) SIMD_LAMBDA { return simd::to_f32(simd::as_i32(simd::loadu(at))); }
             );
         }
         else
         {
-            fold_bounds<uint32_t>(corners, count, lowest, highest, [](const uint32_t *at) { return simd::loadu(at); });
+            fold_bounds<uint32_t>(
+                corners, count, lowest, highest, [](const uint32_t *at) SIMD_LAMBDA { return simd::loadu(at); }
+            );
         }
 
         // Up to two runs of vertices into the ring, split where it wraps, or the corners.
@@ -686,7 +687,7 @@ namespace render::cpu::HWY_NAMESPACE
     size_t setup_triangles(const FrontFrame &frame, const SetupJob &job, SetupBins &bins) noexcept
     {
         const Emitter emit(frame, job, bins);
-        const simd::i32v lanes = simd::load(lane_index);
+        const simd::i32v lanes = simd::lane_indices();
         const simd::i32v last_x(static_cast<int32_t>(frame.width) - 1);
         const simd::i32v last_y(static_cast<int32_t>(frame.height) - 1);
         const simd::m32v flip = simd::i32v(job.flip_winding ? 1 : 0) != 0;
@@ -903,9 +904,10 @@ namespace render::cpu::HWY_NAMESPACE
                     lanes += drawn;
                 }
                 // to_clip's order.
-                const auto clip = [&m](const f32v &x, const f32v &y, const f32v &z, size_t row)
+                const auto clip = [&m](const f32v &x, const f32v &y, const f32v &z, size_t row) SIMD_LAMBDA
                 { return ((f32v(m[row]) * x) + (f32v(m[4 + row]) * y)) + (f32v(m[8 + row]) * z) + m[12 + row]; };
                 const auto inside = [&guard_x, &guard_y](const f32v &x, const f32v &y, const f32v &z, const f32v &w)
+                                        SIMD_LAMBDA
                 {
                     return (w - z >= 0.0f) & ((guard_x * w) - x >= 0.0f) & ((guard_x * w) + x >= 0.0f) &
                            ((guard_y * w) - y >= 0.0f) & ((guard_y * w) + y >= 0.0f);

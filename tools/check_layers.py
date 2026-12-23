@@ -10,7 +10,8 @@ the kernel table (kernels.h). A region header therefore includes nothing but reg
 names what else it uses in `// Needs:` lines of its opening comment, which every per-ISA source that
 reaches it must include before the region. Its include guard tests HWY_TARGET_TOGGLE, and a per-ISA
 source names itself for hwy/foreach_target.h, which includes it once per level
-(src/render/cpu/simd/begin.h).
+(src/render/cpu/simd/begin.h). Only src/render/cpu/simd/ and the level choice name Highway, and
+nothing uses CPU intrinsics.
 Exits 1 and lists each violation.
 
   check_layers.py              check src/
@@ -86,9 +87,17 @@ CPU_EXCEPTIONS = {
 CPU_FRAME = ("simd/begin.h", "simd/end.h")
 CPU_NESTED = {"math/shared_math_body.h": "math/shared_math.h", "shade/layers.h": "shade/shade_isa.cpp"}
 # Compiled more than once per level, or once per level by a header that has the guard.
-CPU_UNGUARDED = ("math/shared_math_body.h", "simd/plain.h", "simd/simd_vec.h")
+CPU_UNGUARDED = ("math/shared_math_body.h", "simd/plain.h", "simd/hwy.h")
 # What the shared math headers may include inside the region besides region headers.
 CPU_SHARED_MATH = "src/render/shaders/shared/"
+
+# The files besides simd/ that may name Highway, and the names the frame of a per-ISA file has.
+CPU_HIGHWAY = ("kernels_isa.cpp", "levels.cpp")
+HIGHWAY = re.compile(r"\b(?:hn|hwy)::|\bHWY_(?!(?:NAMESPACE|TARGET_INCLUDE|TARGET_TOGGLE)\b)\w+")
+# Vector types and instructions of one CPU or compiler, by header, type, function or builtin.
+INTRINSICS = re.compile(r"\b(?:\w*intrin|arm_neon|arm_sve|altivec)\.h\b|\b_mm\d*_\w+|\b__m\d+[a-z]*\b|"
+                        r"\b(?:u?int|float|poly)\d+x\d+(?:x\d+)?_t\b|\bv(?:ld|st)\d\w*_[a-z]\d+\b|\bvector_size\b|"
+                        r"\b__vector\b|\b__builtin_(?:ia32|neon|aarch64|altivec|vsx|lsx|lasx)_\w+")
 
 FOREACH_TARGET = "hwy/foreach_target.h"
 
@@ -229,6 +238,12 @@ def check_cpu(files, exists):
             errors.append(f"{rel}: {wrong}")
         if source and (wrong := source_frame(rel, text)):
             errors.append(f"{rel}: {wrong}")
+        for n, line in enumerate(text.splitlines(), 1):
+            code = line.split("//")[0]
+            if found := INTRINSICS.search(code):
+                errors.append(f"{rel}:{n}: {found[0]}: use an operation of simd/")
+            if folder != "simd/" and sub not in CPU_HIGHWAY and (found := HIGHWAY.search(code)):
+                errors.append(f"{rel}:{n}: {found[0]}: only simd/ uses Highway")
         above, opened, closed = set(), False, False
         for n, quote, target in includes(text):
             if target == FOREACH_TARGET:
@@ -329,7 +344,7 @@ CPU_GOOD = {path: _framed(path, text) for path, text in {
     "kernels.h": '#include "src/render/cpu/data/frame.h"\n',
     "simd/begin.h": "#include <bit>\n",
     "simd/end.h": "",
-    "simd/simd.h": "",
+    "simd/simd.h": "// _mm_add_ps\nauto x = hn::Add(a, b);\n",
     "math/shared_math.h": '#include "src/render/cpu/simd/simd.h"\n#include "src/render/cpu/math/shared_math_body.h"\n'
                           '#include "src/render/shaders/shared/srgb.slang"\n',
     "math/shared_math_body.h": "",
@@ -368,6 +383,14 @@ CPU_BAD = [(path, _framed(path, text), message) for path, text, message in (
     ("data/frame.h", "// Needs: <bit>\n", "only region headers have Needs lines"),
     ("data/frame.h", '#include "hwy/foreach_target.h"\n', "only a per-ISA source includes"),
     ("shade/shade_isa.cpp", "", "is unused; remove it"),
+    ("simd/simd.h", "__m256 x;\n", "use an operation of simd/"),
+    ("simd/simd.h", "auto x = _mm_add_ps(a, b);\n", "use an operation of simd/"),
+    ("simd/begin.h", "#include <immintrin.h>\n", "use an operation of simd/"),
+    ("raster/x_isa.cpp", "auto x = vld1q_f32(p);\n", "use an operation of simd/"),
+    ("raster/x_isa.cpp", "float32x4_t x;\n", "use an operation of simd/"),
+    ("raster/x_isa.cpp", "using V = float __attribute__((vector_size(32)));\n", "use an operation of simd/"),
+    ("raster/x_isa.cpp", "auto x = hn::Add(a, b);\n", "only simd/ uses Highway"),
+    ("raster/x_isa.cpp", "#if HWY_MAX_BYTES >= 32\n#endif\n", "only simd/ uses Highway"),
 )]
 _SOURCE = _framed("raster/x_isa.cpp", "")
 CPU_BAD += [

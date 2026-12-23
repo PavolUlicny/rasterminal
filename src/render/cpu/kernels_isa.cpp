@@ -30,8 +30,6 @@ namespace render::cpu::HWY_NAMESPACE
         using simd::LANE_ALIGN;
         using simd::LANES;
 
-        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
-
         void put(const SharedArrays &a, size_t i, float r) noexcept
         {
             a.out[0][i] = r;
@@ -102,7 +100,7 @@ namespace render::cpu::HWY_NAMESPACE
                 std::memcpy(padded, a.in[c] + full, rest * sizeof(float));
                 x[c] = simd::loadu(padded);
             }
-            const simd::m32v live = simd::load(lane_index) < simd::i32v(rest);
+            const simd::m32v live = simd::lane_indices() < simd::i32v(rest);
             put_masked(a, full, live, f(x));
         }
 
@@ -865,8 +863,7 @@ namespace render::cpu::HWY_NAMESPACE
                 const simd::f32v v((static_cast<float>(j) + 0.5f) * texel);
                 for (uint32_t i = 0; i < MATCAP_SIZE; i += LANES)
                 {
-                    const simd::f32v u =
-                        (simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(i)) + 0.5f) * texel;
+                    const simd::f32v u = (simd::to_f32(simd::lane_indices() + static_cast<int32_t>(i)) + 0.5f) * texel;
                     const wide::real2 t =
                         wide::studio_terms(wide::matcap_normal(u, v), toward_eye, key, fill, rim, up, simd::f32v(1.0f));
                     alignas(LANE_ALIGN) float x[LANES];

@@ -95,7 +95,7 @@ namespace render::cpu::HWY_NAMESPACE
                          alpha };
             }
             const simd::i32v texels = noise_at(o.noise, x, y);
-            const auto channel = [&](const simd::f32v &value, int shift)
+            const auto channel = [&](const simd::f32v &value, int shift) SIMD_LAMBDA
             { return simd::trunc_to_i32(wide::encode_unorm8_dithered(value, post::noise_channel(texels, shift))); };
             return { post::pack(channel(color.x, 0), channel(color.y, 8), channel(color.z, 16), alpha), alpha };
         }
@@ -137,8 +137,6 @@ namespace render::cpu::HWY_NAMESPACE
                 }
             }
         }
-
-        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
         // A field's code over its top, x / 2047 or x / 1023, without a division: x / 2048 (x / 1024)
         // is exact, and the rounded remainder x (1 / 2047 - 1 / 2048) is small enough that the sum
@@ -192,7 +190,7 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 return simd::loadu(row + x0);
             }
-            return simd::gather(row, clamp(simd::load(lane_index) + x0, static_cast<int32_t>(o.width) - 1));
+            return simd::gather(row, clamp(simd::lane_indices() + x0, static_cast<int32_t>(o.width) - 1));
         }
 
         // The texel lumas FXAA reads for an output tile: row r and column q hold texel
@@ -347,7 +345,7 @@ namespace render::cpu::HWY_NAMESPACE
                 );
             }
             const i32v texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
-            const auto channel = [&](const f32v &value, int shift)
+            const auto channel = [&](const f32v &value, int shift) SIMD_LAMBDA
             { return simd::trunc_to_i32(wide::dither_code(value, post::noise_channel(texels, shift))); };
             return post::pack(channel(e.x, 0), channel(e.y, 8), channel(e.z, 16), alpha);
         }
@@ -358,11 +356,12 @@ namespace render::cpu::HWY_NAMESPACE
         {
             if (o.noise == nullptr)
             {
-                const auto channel = [](const f32v &value) { return simd::trunc_to_i32((value * 255.0f) + 0.5f); };
+                const auto channel = [](const f32v &value) SIMD_LAMBDA
+                { return simd::trunc_to_i32((value * 255.0f) + 0.5f); };
                 return post::pack(channel(e.x), channel(e.y), channel(e.z), alpha);
             }
             const i32v texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
-            const auto channel = [&](const f32v &value, int shift)
+            const auto channel = [&](const f32v &value, int shift) SIMD_LAMBDA
             {
                 const f32v n = (post::noise_channel(texels, shift) + 0.5f) * 0.00390625f;
                 return simd::trunc_to_i32((value * 255.0f) + n);
@@ -414,13 +413,13 @@ namespace render::cpu::HWY_NAMESPACE
             // the same rows for a lane on a horizontal edge and two rows of the same columns on a
             // vertical one, loaded for the whole run.
             const m32v north = side < i32v(0);
-            const auto end_at = [&](float reach, bool positive, const m32v &searching)
+            const auto end_at = [&](float reach, bool positive, const m32v &searching) SIMD_LAMBDA
             {
                 const auto twice = static_cast<int32_t>(reach + reach);
                 const int32_t near = positive ? twice / 2 : -((twice + 1) / 2);
                 const int32_t far = near + 1;
                 const float *origin = lumas.luma + (size_t{ r + LUMA_HALO } * LUMA_STRIDE) + q + LUMA_HALO;
-                const auto at = [&](int32_t dy, int32_t dx) {
+                const auto at = [&](int32_t dy, int32_t dx) SIMD_LAMBDA {
                     return simd::loadu(
                         origin + (static_cast<ptrdiff_t>(dy) * static_cast<ptrdiff_t>(LUMA_STRIDE)) + dx
                     );
@@ -611,7 +610,7 @@ namespace render::cpu::HWY_NAMESPACE
         // two more.
         template <int32_t S> f32v strided(const float *p) noexcept
         {
-            const i32v lane = simd::load(lane_index);
+            const i32v lane = simd::lane_indices();
             f32v r = simd::loadu(p);
             for (int32_t l = 1; l < LANES; ++l)
             {
@@ -665,7 +664,7 @@ namespace render::cpu::HWY_NAMESPACE
                                     sum = ((sum + block.first) + block.second) + block.third;
                                 }
                             }
-                            const i32v xs = simd::load(lane_index) + static_cast<int32_t>(start);
+                            const i32v xs = simd::lane_indices() + static_cast<int32_t>(start);
                             const Finished done = finish_blocks(
                                 f.output, real3(sums[0], sums[1], sums[2]), sums[3], xs, i32v(static_cast<int32_t>(by))
                             );
@@ -675,9 +674,8 @@ namespace render::cpu::HWY_NAMESPACE
                     }
                     const uint32_t count = bx1 - x0 < LANES ? bx1 - x0 : LANES;
                     // Lanes past the last block repeat it, so every read stays in the tile.
-                    const i32v x = simd::min(
-                        simd::load(lane_index) + static_cast<int32_t>(x0), i32v(static_cast<int32_t>(bx1 - 1))
-                    );
+                    const i32v x =
+                        simd::min(simd::lane_indices() + static_cast<int32_t>(x0), i32v(static_cast<int32_t>(bx1 - 1)));
                     const i32v first = (x * n) + (row - tile_x);
                     std::array<f32v, 4> sums{};
                     sums.fill(f32v(0.0f));
@@ -784,7 +782,7 @@ namespace render::cpu::HWY_NAMESPACE
         const uint32_t across = (edge_of_seam(seam) * TILE_SIZE) / SEAM_FACTOR;
         for (uint32_t b0 = 0; b0 < blocks; b0 += LANES)
         {
-            const i32v b = simd::load(lane_index) + static_cast<int32_t>(b0);
+            const i32v b = simd::lane_indices() + static_cast<int32_t>(b0);
             m32v lanes = b < i32v(static_cast<int32_t>(blocks));
             if (row)
             {
@@ -911,7 +909,7 @@ namespace render::cpu::HWY_NAMESPACE
             constexpr auto boundary_mask = static_cast<uint32_t>(WORD_EXACT) - 1U;
             constexpr auto buckets = static_cast<int32_t>(Shape.buckets());
             constexpr int32_t last_bits = floor_bits + ((buckets - 1) * bucket);
-            const auto code_of = [top](int32_t bits)
+            const auto code_of = [top](int32_t bits) SIMD_LAMBDA
             {
                 alignas(LANE_ALIGN) int32_t codes[LANES];
                 simd::store(codes, field_code(f32v(std::bit_cast<float>(bits)), top));
@@ -966,7 +964,7 @@ namespace render::cpu::HWY_NAMESPACE
                 {
                     alignas(LANE_ALIGN) int32_t codes[LANES];
                     simd::store(
-                        codes, field_code(simd::as_f32(simd::min(simd::load(lane_index) + bits, i32v(high))), top)
+                        codes, field_code(simd::as_f32(simd::min(simd::lane_indices() + bits, i32v(high))), top)
                     );
                     for (int32_t l = 0; l < LANES && bits + l <= high; ++l)
                     {
@@ -1023,7 +1021,7 @@ namespace render::cpu::HWY_NAMESPACE
                 m32v edge = range != 0.0f;
                 if (count < LANES)
                 {
-                    edge = edge & (simd::load(lane_index) < i32v(static_cast<int32_t>(count)));
+                    edge = edge & (simd::lane_indices() < i32v(static_cast<int32_t>(count)));
                 }
                 real3 color = core_color(lumas, q, r, 0, 0);
                 const bool filtered = simd::any(edge);

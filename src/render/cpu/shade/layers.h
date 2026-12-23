@@ -120,7 +120,7 @@ template <class... Row> struct LayerTable
     template <uint32_t Compiled>
     static void surface(const ShadeMaterial &m, const LayerInputs &in, SurfaceLayers &s) noexcept
     {
-        const auto hook = [&]<class L>()
+        const auto hook = [&]<class L>() SIMD_LAMBDA
         {
             constexpr uint32_t bit = 1u << static_cast<uint32_t>(L::LAYER);
             if constexpr ((Compiled & bit) != 0 && L::HOOKS.surface)
@@ -147,7 +147,7 @@ template <class... Row> struct LayerTable
     ) noexcept
     {
         real3 sum(0.0f);
-        const auto hook = [&]<class L>()
+        const auto hook = [&]<class L>() SIMD_LAMBDA
         {
             constexpr uint32_t bit = 1u << static_cast<uint32_t>(L::LAYER);
             if constexpr ((Compiled & bit) != 0 && L::HOOKS.lobe)
@@ -165,7 +165,7 @@ template <class... Row> struct LayerTable
     // The result hooks of the layers in both `Compiled` and the material's mask, in table order.
     template <uint32_t Compiled> static real3 result(const ShadeMaterial &m, const LayerInputs &in, real3 lit) noexcept
     {
-        const auto hook = [&]<class L>()
+        const auto hook = [&]<class L>() SIMD_LAMBDA
         {
             constexpr uint32_t bit = 1u << static_cast<uint32_t>(L::LAYER);
             if constexpr ((Compiled & bit) != 0 && L::HOOKS.result)

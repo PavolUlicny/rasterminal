@@ -38,8 +38,6 @@ namespace render::cpu::HWY_NAMESPACE
         using simd::LANE_ALIGN;
         using simd::LANES;
 
-        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
-
         // The pixel center's offset from the triangle's depth origin along one axis, in pixels.
         // Pixel indices stay below 2^14 and snapped coordinates within 2^23, so the difference in
         // 1/256 pixel is an integer below 2^24 and converts to float exactly.
@@ -221,7 +219,7 @@ namespace render::cpu::HWY_NAMESPACE
                 const int64_t at = t.edge_c[k] + (int64_t{ t.edge_a[k] } * tile_x) + (int64_t{ t.edge_b[k] } * tile_y);
                 start[k] = static_cast<int32_t>(std::clamp(at, -bound, bound));
             }
-            const simd::i32v lanes = simd::load(lane_index);
+            const simd::i32v lanes = simd::lane_indices();
             constexpr auto block = static_cast<int32_t>(BLOCK_SIZE);
             for (int32_t by = y0 / block; by <= y1 / block; ++by)
             {
@@ -375,7 +373,7 @@ namespace render::cpu::HWY_NAMESPACE
             const int32_t x1 = std::min(e.quad.max_x - tile_x, last);
             const int32_t y0 = std::max(e.quad.min_y - tile_y, 0);
             const int32_t y1 = std::min(e.quad.max_y - tile_y, last);
-            const simd::i32v lanes = simd::load(lane_index);
+            const simd::i32v lanes = simd::lane_indices();
             const uint32_t id = index | ELEMENT_PRIMITIVE;
             const int32_t start = (x0 / LANES) * LANES;
             reconstruct::QuadRows rows(e.quad, tile_x + start, tile_y + y0);

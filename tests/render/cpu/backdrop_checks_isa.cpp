@@ -32,10 +32,9 @@ namespace render::cpu::HWY_NAMESPACE
 
         void downsample(uint32_t *texels, const BackdropLevel *levels, uint32_t level) noexcept
         {
-            alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
             for (uint32_t y = 0; y < levels[level].height; ++y)
             {
-                tent_downsample_row(texels, levels[level - 1], levels[level], y, simd::load(lane_index));
+                tent_downsample_row(texels, levels[level - 1], levels[level], y, simd::lane_indices());
             }
         }
 

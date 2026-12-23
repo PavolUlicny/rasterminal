@@ -371,16 +371,12 @@ namespace simd
 #undef SIMD_BINARY
 #undef SIMD_UNARY
 
-    // Memory.
-    template <class V> struct Pair
+    SIMD_INLINE i32v lane_indices() noexcept
     {
-        V first, second;
-    };
-    template <class V> struct Triple
-    {
-        V first, second, third;
-    };
+        return detail::lanes<i32v>([](int i) { return i; });
+    }
 
+    // Memory.
     SIMD_INLINE Triple<f32v> load_deinterleaved3(const float *p) noexcept
     {
         return { detail::lanes<f32v>([p](int i) { return p[3 * i]; }),

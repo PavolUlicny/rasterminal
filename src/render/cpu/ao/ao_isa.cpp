@@ -46,8 +46,6 @@ namespace render::cpu::HWY_NAMESPACE
         using wide::real2;
         using wide::real3;
 
-        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
-
         // The octahedral grid's scale: ao_oct_encode rounds to multiples of 1 / 32767.
         constexpr float OCT_SCALE = 32767.0f;
         // XeGTAO's move of the center toward the eye against self-occlusion from depth rounding.
@@ -298,7 +296,7 @@ namespace render::cpu::HWY_NAMESPACE
                 }
                 const reconstruct::Barycentrics bc = reconstruct::barycentrics(
                     cx, cy, c,
-                    reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(job.x + column), ao.ndc_x),
+                    reconstruct::center_x(simd::lane_indices() + static_cast<int32_t>(job.x + column), ao.ndc_x),
                     f32v(reconstruct::center_y(y, ao.ndc_y)), ao.ndc_x, ao.ndc_y
                 );
                 const real3 interpolated = rotate(
@@ -350,7 +348,7 @@ namespace render::cpu::HWY_NAMESPACE
                 {
                     continue;
                 }
-                const i32v px = simd::load(lane_index) + static_cast<int32_t>(job.x + column);
+                const i32v px = simd::lane_indices() + static_cast<int32_t>(job.x + column);
                 const real3 p = position(ao, reconstruct::center_x(px, ao.ndc_x), ndc_y, filled_depth(stored, has));
                 const real3 n = decode_normal(ao.normal + plane);
                 const real3 v = ao.orthographic ? real3(0.0f, 0.0f, 1.0f) : wide::normalize(-p);
@@ -469,7 +467,7 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 const f32v depth = inside ? simd::loadu(ao.depth + plane + column) : f32v(0.0f);
                 const m32v has = depth != 0.0f;
-                const i32v px = simd::load(lane_index) + (static_cast<int32_t>(job.x + column) - int32_t{ AO_HALO });
+                const i32v px = simd::lane_indices() + (static_cast<int32_t>(job.x + column) - int32_t{ AO_HALO });
                 const real3 p = position(ao, reconstruct::center_x(px, ao.ndc_x), ndc_y, depth);
                 simd::storeu(halo_x + at + column, simd::select(has, p.x, f32v(0.0f)));
                 simd::storeu(halo_y + at + column, simd::select(has, p.y, f32v(0.0f)));

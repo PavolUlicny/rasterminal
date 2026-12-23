@@ -29,8 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iterator>
-#include <numeric>
+#include <iterator> // IWYU pragma: keep
 #include <type_traits>
 #include <utility> // IWYU pragma: keep
 
@@ -63,7 +62,6 @@ namespace render::cpu::HWY_NAMESPACE
         using simd::m32v;
         using wide::real3;
 
-        alignas(LANE_ALIGN) constexpr int32_t lane_index[LANES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
         alignas(LANE_ALIGN) constexpr int32_t lane_bit[LANES] = { 1, 2, 4, 8, 16, 32, 64, 128 };
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -328,7 +326,7 @@ namespace render::cpu::HWY_NAMESPACE
             s.occlusion = f32v(1.0f);
             const auto slot = [&m](CoreSlot k) -> const ShadeSlot & { return m.slots[slot_index(k)]; };
             const auto uv = [&l](CoreSlot k) -> const float(&)[3][2][LANES] { return l.uv[slot_index(k)]; };
-            const auto sampled = [&](CoreSlot k, bool srgb_color)
+            const auto sampled = [&](CoreSlot k, bool srgb_color) SIMD_LAMBDA
             { return sample_slot(slot(k), slot_coords(slot(k), bc, uv(k)), srgb_color, srgb); };
             if (slot(CoreSlot::BaseColor).texture != nullptr)
             {
@@ -424,18 +422,30 @@ namespace render::cpu::HWY_NAMESPACE
         }
 
         // What the layers' surface hooks give the lanes beside Surface, which only the shade run
-        // with transmission reads. The defaults leave the surface as it is.
+        // with transmission reads.
         struct SurfaceLayers
         {
-            f32v diffuse_weight = f32v(1.0f); // the share of the diffuse lobe the layers left
-            f32v transmission = f32v(0.0f);
+            f32v diffuse_weight; // the share of the diffuse lobe the layers left
+            f32v transmission;
             // The volume behind the surface: its thickness in mesh units, its attenuation distance
             // (0 for infinity) and color, and the world length of the refracted ray through it.
-            f32v thickness = f32v(0.0f);
-            f32v attenuation_distance = f32v(0.0f);
-            real3 attenuation_color = real3(1.0f);
-            f32v path = f32v(0.0f);
+            f32v thickness;
+            f32v attenuation_distance;
+            real3 attenuation_color;
+            f32v path;
         };
+
+        // The values that leave the surface as it is. Not member initializers: GCC would compile the
+        // constructor they generate without the level's instructions.
+        SurfaceLayers no_layers() noexcept
+        {
+            return { .diffuse_weight = 1.0f,
+                     .transmission = 0.0f,
+                     .thickness = 0.0f,
+                     .attenuation_distance = 0.0f,
+                     .attenuation_color = real3(1.0f),
+                     .path = 0.0f };
+        }
 
         SurfaceLayers merge(const m32v &m, const SurfaceLayers &a, const SurfaceLayers &b) noexcept
         {
@@ -664,7 +674,7 @@ namespace render::cpu::HWY_NAMESPACE
         // refracted ray leaves the volume behind them, camera-relative.
         struct Transmitted
         {
-            SurfaceLayers layers;
+            SurfaceLayers layers = no_layers();
             uint32_t layer_mask = 0;
             m32v lanes;
             real3 exit;
@@ -904,7 +914,7 @@ namespace render::cpu::HWY_NAMESPACE
         // A run of covered pixels in row y from render pixel x0 on, whose ids start at `offset`.
         Run row_run(const ShadeFrame &f, const TileJob &tile, size_t offset, uint32_t x0, uint32_t y) noexcept
         {
-            return { .px = reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x),
+            return { .px = reconstruct::center_x(simd::lane_indices() + static_cast<int32_t>(x0), f.ndc_x),
                      .py = f32v(reconstruct::center_y(y, f.ndc_y)),
                      .instance = tile.instance + offset,
                      .primitive = tile.primitive + offset,
@@ -982,9 +992,10 @@ namespace render::cpu::HWY_NAMESPACE
         // thousandth of the start's, so the end never projects from at or behind the eye.
         wide::real2 refraction_offset(const ShadeFrame &f, const real3 &p, const real3 &ray) noexcept
         {
-            const auto clip = [&f](const real3 &q)
+            const auto clip = [&f](const real3 &q) SIMD_LAMBDA
             {
-                const auto row = [&q](const float(&r)[4]) { return (q.x * r[0]) + (q.y * r[1]) + (q.z * r[2]) + r[3]; };
+                const auto row = [&q](const float(&r)[4]) SIMD_LAMBDA
+                { return (q.x * r[0]) + (q.y * r[1]) + (q.z * r[2]) + r[3]; };
                 return real3(row(f.clip_rows[0]), row(f.clip_rows[1]), row(f.clip_rows[2]));
             };
             const real3 entry = clip(p);
@@ -1283,7 +1294,8 @@ namespace render::cpu::HWY_NAMESPACE
             size_t groups = 0;
             // The transmission instantiation's surface hooks: the lanes whose materials have
             // transmission, and those with volume too.
-            Transmitted through{};
+            Transmitted through;
+            through.layers = no_layers();
             uint32_t transmissive = 0;
             uint32_t volumes = 0;
             uint32_t pending = covered;
@@ -1301,7 +1313,7 @@ namespace render::cpu::HWY_NAMESPACE
                 unlit |= m->unlit ? group : 0u;
                 if (transmission && (m->layer_mask & TRANSMISSION_LAYER) != 0 && !m->unlit)
                 {
-                    SurfaceLayers hooked;
+                    SurfaceLayers hooked = no_layers();
                     LayerRows::surface<Compiled>(*m, in, hooked);
                     through.layers = group == covered ? hooked : merge(lanes_of(group), hooked, through.layers);
                     through.layer_mask |= m->layer_mask;
@@ -1431,12 +1443,12 @@ namespace render::cpu::HWY_NAMESPACE
             const f32v fy = y - floor_y;
             const i32v i = simd::trunc_to_i32(floor_x);
             const i32v j = simd::trunc_to_i32(floor_y);
-            const auto held = [](const i32v &v) { return simd::min(simd::max(v, i32v(0)), i32v(last)); };
+            const auto held = [](const i32v &v) SIMD_LAMBDA { return simd::min(simd::max(v, i32v(0)), i32v(last)); };
             const i32v x0 = held(i) * 2;
             const i32v x1 = held(i + 1) * 2;
             const i32v row0 = held(j) * static_cast<int32_t>(MATCAP_SIZE * 2);
             const i32v row1 = held(j + 1) * static_cast<int32_t>(MATCAP_SIZE * 2);
-            const auto channel = [&](int32_t c)
+            const auto channel = [&](int32_t c) SIMD_LAMBDA
             {
                 const f32v top =
                     (simd::gather(matcap, row0 + x0 + c) * (1.0f - fx)) + (simd::gather(matcap, row0 + x1 + c) * fx);
@@ -1730,7 +1742,7 @@ namespace render::cpu::HWY_NAMESPACE
                 }
                 for_material_groups(
                     materials, covered,
-                    [&](const ShadeMaterial &m, uint32_t group)
+                    [&](const ShadeMaterial &m, uint32_t group) SIMD_LAMBDA
                     {
                         const Surface s = evaluate(m, bc, lanes, f.srgb_table, normals.unit, normals.mesh);
                         const real3 c = base ? s.base_color : wide::normal_view_color(s.normal);
@@ -1780,13 +1792,12 @@ namespace render::cpu::HWY_NAMESPACE
                     // The edge functions' sum at the pixel center has the sign of the clip-space
                     // determinant (reconstruct::clip_edges) wherever the triangle is visible, so
                     // it tells the screen winding.
-                    const f32v sum = std::accumulate(
-                        std::begin(lanes.edge), std::end(lanes.edge), f32v(0.0f),
-                        [&run](const f32v &total, const auto &edge) {
-                            return total + (simd::load(edge[0]) * run.px) + (simd::load(edge[1]) * run.py) +
-                                   simd::load(edge[2]);
-                        }
-                    );
+                    f32v sum(0.0f);
+                    for (const auto &edge : lanes.edge)
+                    {
+                        sum =
+                            sum + (simd::load(edge[0]) * run.px) + (simd::load(edge[1]) * run.py) + simd::load(edge[2]);
+                    }
                     const m32v back = (sum * simd::load(winding.data())) < 0.0f;
                     const f32v coverage(wide::BACK_FACE_COVERAGE);
                     const real3 tint =
@@ -1854,7 +1865,7 @@ namespace render::cpu::HWY_NAMESPACE
                 const vec3 &b = ground.positions[ground.indices[3 + k]];
                 corner[k] = wide::select(second, real3(b.x, b.y, b.z), real3(a.x, a.y, a.z));
             }
-            const f32v px = reconstruct::center_x(simd::load(lane_index) + static_cast<int32_t>(x0), f.ndc_x);
+            const f32v px = reconstruct::center_x(simd::lane_indices() + static_cast<int32_t>(x0), f.ndc_x);
             const f32v py(reconstruct::center_y(y, f.ndc_y));
             const Barycentrics bc = reconstruct::barycentrics(cx, cy, c, px, py, f.ndc_x, f.ndc_y);
             const real3 p = (corner[0] * bc.b[0]) + (corner[1] * bc.b[1]) + (corner[2] * bc.b[2]);
@@ -1951,7 +1962,7 @@ namespace render::cpu::HWY_NAMESPACE
                 );
             }
             const i32v texels = simd::loadu(o.noise + (size_t{ y % NOISE_SIZE } * NOISE_SIZE) + (x0 % NOISE_SIZE));
-            const auto channel = [&](const f32v &value, int shift)
+            const auto channel = [&](const f32v &value, int shift) SIMD_LAMBDA
             { return simd::trunc_to_i32(wide::encode_unorm8_dithered(value, post::noise_channel(texels, shift))); };
             return post::pack(channel(display.x, 0), channel(display.y, 8), channel(display.z, 16), alpha);
         }
@@ -2361,7 +2372,7 @@ namespace render::cpu::HWY_NAMESPACE
             }
             const float guard_x = 1.0f + ((2.0f * GUARD_PIXELS) / width);
             const float guard_y = 1.0f + ((2.0f * GUARD_PIXELS) / height);
-            const auto distances = [guard_x, guard_y](const f32v(&v)[4], f32v(&d)[5])
+            const auto distances = [guard_x, guard_y](const f32v(&v)[4], f32v(&d)[5]) SIMD_LAMBDA
             {
                 d[0] = v[3] - v[2];
                 d[1] = (guard_x * v[3]) - v[0];
@@ -2376,7 +2387,7 @@ namespace render::cpu::HWY_NAMESPACE
             // std::max and std::min's choices, which keep the first argument on a tie or a NaN.
             f32v first(0.0f);
             f32v last(1.0f);
-            m32v kept = simd::load(lane_index) < i32v(count);
+            m32v kept = simd::lane_indices() < i32v(count);
             for (size_t k = 0; k < 5; ++k)
             {
                 const m32v in_a = da[k] >= 0.0f;
@@ -2504,7 +2515,7 @@ namespace render::cpu::HWY_NAMESPACE
             const WireLanes &l, size_t lane, const f32v &half, int32_t tile_x, int32_t tile_y, float *coverage
         ) noexcept
         {
-            const i32v lanes = simd::load(lane_index);
+            const i32v lanes = simd::lane_indices();
             const int32_t x0 = l.x0[lane];
             const int32_t x1 = l.x1[lane];
             const int32_t y0 = l.y0[lane];
@@ -2529,7 +2540,7 @@ namespace render::cpu::HWY_NAMESPACE
             }
             // The distance to the line is |across + down| with the two products of the scalar
             // setup's dot product.
-            const auto put = [&](const m32v &covered, const f32v &across, int32_t r, int32_t left)
+            const auto put = [&](const m32v &covered, const f32v &across, int32_t r, int32_t left) SIMD_LAMBDA
             {
                 const f32v down((static_cast<float>(tile_y + r) + 0.5f - ey) * ny);
                 const f32v distance = simd::abs(across + down);
@@ -3194,7 +3205,7 @@ namespace render::cpu::HWY_NAMESPACE
             if (sampled && !simd::all(covered))
             {
                 // The environment shows through empty pixels as radiance, with T = 0.
-                const f32v column = simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(x0)) + 0.5f;
+                const f32v column = simd::to_f32(simd::lane_indices() + static_cast<int32_t>(x0)) + 0.5f;
                 const f32v row_center(static_cast<float>(y) + 0.5f);
                 const real3 d(
                     (column * bg.ray_x.x) + (row_center * bg.ray_y.x) + bg.ray_origin.x,
@@ -3266,7 +3277,7 @@ namespace render::cpu::HWY_NAMESPACE
                 {
                     const real3 color = wide::background_gradient(
                         real3(bg.top.x, bg.top.y, bg.top.z), real3(bg.bottom.x, bg.bottom.y, bg.bottom.z),
-                        simd::to_f32(simd::load(lane_index) + static_cast<int32_t>(tile.y + r)),
+                        simd::to_f32(simd::lane_indices() + static_cast<int32_t>(tile.y + r)),
                         f32v(static_cast<float>(f.height))
                     );
                     simd::store(gradient[0] + r, color.x);

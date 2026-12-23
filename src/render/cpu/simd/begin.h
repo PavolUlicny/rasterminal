@@ -48,24 +48,6 @@
 #error "This is not the Highway of vendor/highway: a system copy comes first on the include path"
 #endif
 #endif
-
-#if defined(__x86_64__) || defined(__i386__)
-#include <immintrin.h>
-#elif defined(__aarch64__)
-#include <arm_neon.h>
-#endif
 // IWYU pragma: end_exports
-
-// The implementation simd_vec.h compiles.
-#undef RASTERMINAL_SIMD_AVX2
-#undef RASTERMINAL_SIMD_SSE2
-#undef RASTERMINAL_SIMD_NEON
-#if HWY_TARGET == HWY_AVX2
-#define RASTERMINAL_SIMD_AVX2
-#elif HWY_ARCH_X86
-#define RASTERMINAL_SIMD_SSE2
-#elif HWY_ARCH_ARM_A64
-#define RASTERMINAL_SIMD_NEON
-#endif
 
 HWY_BEFORE_NAMESPACE();
