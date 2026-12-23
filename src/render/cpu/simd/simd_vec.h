@@ -92,7 +92,9 @@ namespace simd
         }
     } // namespace detail
 
-    struct m32x8
+    // The alignment is spelled out because Microsoft's library headers set #pragma pack(8), which
+    // caps a vector member's natural alignment inside std::array but not an explicit one.
+    struct alignas(vi) m32x8
     {
         vi v{};
     };
@@ -101,7 +103,7 @@ namespace simd
     // the shared math needs. The integer ones take integers only, so a float literal converts to
     // f32x8 alone and calls such as select(m, 0.5f, x) are not ambiguous.
     // NOLINTBEGIN(google-explicit-constructor, hicpp-explicit-conversions)
-    struct f32x8
+    struct alignas(vf) f32x8
     {
         vf v{};
         f32x8() = default;
@@ -110,7 +112,7 @@ namespace simd
         explicit f32x8(vf x) noexcept : v(x) {}
     };
 
-    struct i32x8
+    struct alignas(vi) i32x8
     {
         vi v{};
         i32x8() = default;
@@ -119,7 +121,7 @@ namespace simd
         explicit i32x8(vi x) noexcept : v(x) {}
     };
 
-    struct u32x8
+    struct alignas(vu) u32x8
     {
         vu v{};
         u32x8() = default;

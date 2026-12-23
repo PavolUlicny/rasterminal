@@ -5,6 +5,8 @@
 
 #include "src/math/dlinalg.h"
 
+#include <array>
+
 #include "src/render/cpu/isa_begin.h"
 
 namespace render::cpu::RASTERMINAL_ISA
@@ -20,6 +22,8 @@ namespace render::cpu::RASTERMINAL_ISA
         using simd::i32x8;
         using simd::m32x8;
         using simd::u32x8;
+
+        static_assert(alignof(std::array<f32x8, 3>) == alignof(f32x8));
 
         f32x8 lf(const uint32_t *p) noexcept
         {
