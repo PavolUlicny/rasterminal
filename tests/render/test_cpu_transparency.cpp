@@ -13,9 +13,12 @@
 #include "src/render/backdrop.h"
 #include "src/render/backend.h"
 #include "src/render/cpu/data/fragments.h"
+#include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/data/triangles.h"
 #include "src/render/cpu/frame/cpu_backend.h"
+#include "src/render/cpu/frame/scratch.h"
+#include "src/render/cpu/frame/tile_runner.h"
 #include "src/render/cpu/front/front_end.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
@@ -25,6 +28,7 @@
 #include "tests/parity/image_diff.h"
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/cpu/test_arena.h"
 #include "tests/render/gpu_test.h"
 #include "tests/render/refraction_cases.h"
 #include "tests/render/transmission_materials.h"
@@ -32,6 +36,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -333,22 +338,29 @@ namespace
         return e;
     }
 
+    struct Fragment
+    {
+        float depth = 0.0f;
+        uint32_t instance = 0;
+        uint32_t primitive = 0; // with the blend mode
+    };
+
     // Every transparent fragment the CPU raster keeps, per render pixel, from the front end,
     // raster_tile and raster_blend_tile of one level.
     struct FragmentLists
     {
         uint32_t width = 0;
-        std::vector<std::vector<render::cpu::Fragment>> at;
+        std::vector<std::vector<Fragment>> at;
         size_t compact_entries = 0; // compact records among the blend bins
 
-        [[nodiscard]] const std::vector<render::cpu::Fragment> &of(uint32_t x, uint32_t y) const
+        [[nodiscard]] const std::vector<Fragment> &of(uint32_t x, uint32_t y) const
         {
             return at.at((size_t{ y } * width) + x);
         }
         [[nodiscard]] size_t total() const
         {
             size_t n = 0;
-            for (const std::vector<render::cpu::Fragment> &list : at)
+            for (const std::vector<Fragment> &list : at)
             {
                 n += list.size();
             }
@@ -375,8 +387,6 @@ namespace
         std::vector<float> depth(TILE_PIXELS);
         std::vector<uint32_t> instance(TILE_PIXELS);
         std::vector<uint32_t> primitive(TILE_PIXELS);
-        std::vector<render::cpu::Fragment> storage;
-        std::vector<uint32_t> order;
         const std::vector<render::cpu::BinChunk> &chunks = front.chunks();
         const std::vector<render::cpu::BinChunk> &blend = front.blend_chunks();
         const size_t tiles = size_t{ front.tiles_x() } * front.tiles_y();
@@ -393,22 +403,21 @@ namespace
                                             .instance = instance.data(),
                                             .primitive = primitive.data() };
             kernels.raster_tile(job);
-            render::cpu::FragmentArena arena{ storage.data(), order.data(), storage.size(), 0 };
-            kernels.raster_blend_tile(job, arena);
-            if (arena.count > arena.capacity)
+            const render::cpu::checks::TestArena found = render::cpu::checks::rastered(kernels, job);
+            for (const render::cpu::FragmentRun &run : found.runs)
             {
-                storage.resize(arena.count);
-                order.resize(arena.count);
-                arena = { storage.data(), order.data(), storage.size(), 0 };
-                kernels.raster_blend_tile(job, arena);
-            }
-            for (size_t i = 0; i < arena.count; ++i)
-            {
-                const render::cpu::Fragment &fragment = storage[i];
-                const uint32_t x = job.x + (fragment.pixel % TILE_SIZE);
-                const uint32_t y = job.y + (fragment.pixel / TILE_SIZE);
-                ASSERT_TRUE(x < width && y < height);
-                out.at[(size_t{ y } * width) + x].push_back(fragment);
+                uint32_t at = run.first;
+                for (uint32_t mask = run.mask; mask != 0; mask &= mask - 1)
+                {
+                    const uint32_t pixel =
+                        (run.group * render::cpu::RUN_PIXELS) + static_cast<uint32_t>(std::countr_zero(mask));
+                    const uint32_t x = job.x + (pixel % TILE_SIZE);
+                    const uint32_t y = job.y + (pixel / TILE_SIZE);
+                    ASSERT_TRUE(x < width && y < height);
+                    out.at[(size_t{ y } * width) + x].push_back(
+                        { .depth = found.floats[at++], .instance = run.instance, .primitive = run.primitive }
+                    );
+                }
             }
         }
         for (const render::cpu::BinChunk &chunk : blend)
@@ -662,9 +671,10 @@ TEST(cpu_transparency, deep_pixel)
     }
 }
 
-// Six full-frame layers give each tile row 192 fragments. A cap of 768 makes every tile composite
-// in bands of 4 rows, halving from the whole tile, and the image equals the uncapped one; the
-// partial bottom tiles take bands past the frame. A cap of 100 truncates every row.
+// Six full-frame layers give each tile row 192 fragments in 30 runs, since a layer's diagonal cuts
+// one. A cap of 4 rows makes every tile composite in bands of that many, halving from the whole
+// tile, and the image equals the uncapped one; the partial bottom tiles take bands past the frame.
+// A cap of half a row truncates every one.
 TEST(cpu_transparency, bands)
 {
     constexpr uint32_t width = 64;
@@ -679,14 +689,15 @@ TEST(cpu_transparency, bands)
         scene.materials.push_back(glass({ 0.3f + (0.1f * static_cast<float>(i)), 0.6f, 0.9f }, 0.4f, mode));
         add_draw(f, i, i, frame::DrawClass::Blend);
     }
-    constexpr uint64_t fragment_bytes = sizeof(render::cpu::Fragment) + sizeof(uint32_t);
     platform::ThreadPool pool(4);
     for (const render::CpuIsa isa : { render::CpuIsa::Best, render::CpuIsa::Baseline })
     {
-        const auto capped = [&pool, &scene, isa](uint64_t fragments)
+        const auto capped = [&pool, &scene, isa](uint32_t half_rows)
         {
-            platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-                render::cpu::create_cpu_backend(pool, render::CpuOptions{ .isa = isa }, fragments * fragment_bytes);
+            const render::cpu::ArenaRoom room{ .fragments = half_rows * 96, .runs = half_rows * 15 };
+            platform::Expected<std::unique_ptr<render::Backend>, std::string> made = render::cpu::create_cpu_backend(
+                pool, render::CpuOptions{ .isa = isa }, room.bytes(render::cpu::LAYER_PLANES)
+            );
             if (!made)
             {
                 ASSERT_FAIL(made.error());
@@ -699,15 +710,69 @@ TEST(cpu_transparency, bands)
         const std::vector<uint8_t> want = bytes_of(whole->render(f));
         ASSERT_FALSE(whole->stats().truncated);
 
-        const std::unique_ptr<render::Backend> banded = capped(768);
+        const std::unique_ptr<render::Backend> banded = capped(8);
         for (int frame = 0; frame < 2; ++frame)
         {
             ASSERT_TRUE(bytes_of(banded->render(f)) == want);
             ASSERT_FALSE(banded->stats().truncated);
         }
-        const std::unique_ptr<render::Backend> truncated = capped(100);
+        const std::unique_ptr<render::Backend> truncated = capped(1);
         static_cast<void>(truncated->render(f));
         ASSERT_TRUE(truncated->stats().truncated);
+    }
+}
+
+// The raster counts every run and fragment, and keeps the runs before the first that lacks room, with
+// the contents they have with room for all.
+TEST(cpu_runs, kept_up_to_the_first_without_room)
+{
+    using render::cpu::FragmentRun;
+    using render::cpu::checks::TestArena;
+    const prep::PreparedScene scene = layered_scene(layered_glasses());
+    const frame::FrameDesc f = layered_frame({ 2, 0, 1 });
+    platform::ThreadPool pool(4);
+    for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
+    {
+        render::cpu::FrontEnd front;
+        front.run(f, &scene, WIDTH, HEIGHT, *kernels, pool);
+        auto targets = std::make_unique<render::cpu::TileTargets>();
+        render::cpu::FrameInputs inputs;
+        const render::cpu::TileJob job = render::cpu::tile_job(front, 0, *targets, inputs);
+        kernels->raster_tile(job);
+        const TestArena all = render::cpu::checks::rastered(*kernels, job);
+        ASSERT_TRUE(all.runs.size() > 20);
+        ASSERT_EQ(all.arena.kept_runs, all.arena.run_count);
+        ASSERT_EQ(all.arena.kept, all.arena.fragments);
+        const auto runs = static_cast<uint32_t>(all.runs.size());
+        for (const auto &[fragments, run_room] :
+             { std::pair{ all.arena.fragments - 1, runs }, std::pair{ all.arena.fragments, runs - 1 },
+               std::pair{ all.arena.fragments / 2, runs }, std::pair{ 45U, runs }, std::pair{ 3U, runs },
+               std::pair{ 0U, 0U } })
+        {
+            const auto pixels = [&all](uint32_t i) { return static_cast<uint32_t>(std::popcount(all.runs[i].mask)); };
+            uint32_t want_runs = 0;
+            uint32_t want = 0;
+            while (want_runs < run_room && want + pixels(want_runs) <= fragments)
+            {
+                want += pixels(want_runs++);
+            }
+            TestArena some(fragments, run_room, render::cpu::LAYER_PLANES, 0.0f);
+            kernels->raster_blend_tile(job, some.arena);
+            ASSERT_EQ(some.arena.fragments, all.arena.fragments);
+            ASSERT_EQ(some.arena.run_count, all.arena.run_count);
+            ASSERT_EQ(some.arena.kept, want);
+            ASSERT_EQ(some.arena.kept_runs, want_runs);
+            for (uint32_t i = 0; i < want_runs; ++i)
+            {
+                const FragmentRun &a = some.runs[i];
+                const FragmentRun &b = all.runs[i];
+                ASSERT_TRUE(
+                    a.instance == b.instance && a.primitive == b.primitive && a.first == b.first &&
+                    a.group == b.group && a.mask == b.mask
+                );
+            }
+            ASSERT_TRUE(std::equal(some.floats.begin(), some.floats.begin() + want, all.floats.begin()));
+        }
     }
 }
 
@@ -1263,9 +1328,9 @@ TEST(cpu_transparency, transmission_needs_brdf_table)
     static_cast<void>(cpu->render(transmission_frame(frame::Style::Unlit)));
 }
 
-// Fragments of scenes with transmission keep their extras in a side array, which the arenas grow
-// with them and keep between frames, and which goes with the scene.
-TEST(cpu_transparency, transmission_side_array)
+// Only scenes with transmission have its fragment planes, which the arenas grow with the others and
+// keep between frames, and which go with the scene.
+TEST(cpu_transparency, transmission_planes)
 {
 #if RASTERMINAL_COUNTS_ALLOCATIONS
     constexpr uint32_t width = 32;
@@ -1306,13 +1371,14 @@ TEST(cpu_transparency, transmission_side_array)
         return m;
     };
     const Measured plain_only = measure(plain, plain);
-    const Measured with_extras = measure(through, plain);
+    const Measured with_glass = measure(through, plain);
     ASSERT_EQ(
-        with_extras.frames[0] - plain_only.frames[0],
-        (size_t{ render::cpu::TILE_PIXELS } * sizeof(render::cpu::FragmentExtras)) + allocations::BIG_BLOCK_EXTRA
+        with_glass.frames[0] - plain_only.frames[0], (render::cpu::FRAGMENT_PLANES - render::cpu::LAYER_PLANES) *
+                                                         (render::cpu::TILE_PIXELS + render::cpu::MAX_LANES) *
+                                                         sizeof(float)
     );
-    ASSERT_EQ(with_extras.frames[1], plain_only.frames[1]);
-    ASSERT_EQ(with_extras.kept, plain_only.kept);
+    ASSERT_EQ(with_glass.frames[1], plain_only.frames[1]);
+    ASSERT_EQ(with_glass.kept, plain_only.kept);
 #else
     SKIP("a sanitizer runtime defines the global operator new");
 #endif
@@ -1402,8 +1468,9 @@ TEST(cpu_transparency, refraction_cost)
 #endif
 }
 
-// The arena cap counts each fragment's extras in scenes with transmission: four full-frame layers
-// give a tile row 128 fragments, which fit a cap of 128 plain fragments but not 128 with extras.
+// The arena cap counts transmission's planes in scenes that have them: a tile row of four full-frame
+// layers, whose diagonals each cut a run, fits a cap that just holds it without those planes, but not
+// with them.
 TEST(cpu_transparency, transmission_arena_limit)
 {
     constexpr uint32_t width = 32;
@@ -1427,8 +1494,7 @@ TEST(cpu_transparency, transmission_arena_limit)
     {
         add_draw(f, i, i, frame::DrawClass::Blend);
     }
-    constexpr uint64_t row = uint64_t{ width } * layers;
-    constexpr uint64_t fragment_bytes = sizeof(render::cpu::Fragment) + sizeof(uint32_t);
+    constexpr render::cpu::ArenaRoom row{ .fragments = width * layers, .runs = ((width / 8) + 1) * layers };
     platform::ThreadPool pool(4);
     const auto render_capped = [&pool, &f](const prep::PreparedScene &scene, uint64_t arena_bytes, bool &truncated)
     {
@@ -1444,12 +1510,11 @@ TEST(cpu_transparency, transmission_arena_limit)
         return image;
     };
     bool truncated = false;
-    static_cast<void>(render_capped(plain, row * fragment_bytes, truncated));
+    static_cast<void>(render_capped(plain, row.bytes(render::cpu::LAYER_PLANES), truncated));
     ASSERT_FALSE(truncated);
-    static_cast<void>(render_capped(through, row * fragment_bytes, truncated));
+    static_cast<void>(render_capped(through, row.bytes(render::cpu::LAYER_PLANES), truncated));
     ASSERT_TRUE(truncated);
-    const std::vector<uint8_t> fits =
-        render_capped(through, row * (fragment_bytes + sizeof(render::cpu::FragmentExtras)), truncated);
+    const std::vector<uint8_t> fits = render_capped(through, row.bytes(render::cpu::FRAGMENT_PLANES), truncated);
     ASSERT_FALSE(truncated);
     ASSERT_TRUE(fits == render_capped(through, 0, truncated));
 }

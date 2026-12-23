@@ -34,13 +34,16 @@ namespace render::cpu::HWY_NAMESPACE
             const uint32_t *texels, const BackdropLevel *levels, uint32_t top, float x, float y, float lod, float *out
         ) noexcept
         {
-            const BackdropTexel t = backdrop_sample(texels, levels, top, x, y, lod);
-            out[0] = t.radiance.x;
-            out[1] = t.radiance.y;
-            out[2] = t.radiance.z;
-            out[3] = t.transmittance.x;
-            out[4] = t.transmittance.y;
-            out[5] = t.transmittance.z;
+            const BackdropTexel t = backdrop_sample(texels, levels, top, simd::f32v(x), simd::f32v(y), simd::f32v(lod));
+            const std::array<const simd::f32v *, 6> channels = { &t.radiance.x,      &t.radiance.y,
+                                                                 &t.radiance.z,      &t.transmittance.x,
+                                                                 &t.transmittance.y, &t.transmittance.z };
+            for (size_t c = 0; c < channels.size(); ++c)
+            {
+                alignas(simd::LANE_ALIGN) std::array<float, simd::LANES> lanes{};
+                simd::store(lanes.data(), *channels[c]);
+                out[c] = lanes[c];
+            }
         }
     } // namespace
 

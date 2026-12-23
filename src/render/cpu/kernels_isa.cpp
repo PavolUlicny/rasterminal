@@ -23,6 +23,7 @@ namespace render::cpu::HWY_NAMESPACE
 #include "src/render/cpu/shade/shade_isa.h"
 #include "src/render/cpu/simd/simd.h"
 #include "src/render/cpu/transparency/refraction_isa.h"
+#include "src/render/cpu/transparency/resolve_isa.h"
 
     namespace
     {

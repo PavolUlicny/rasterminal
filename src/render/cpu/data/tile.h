@@ -63,6 +63,9 @@ namespace render::cpu
         const uint8_t *ao = nullptr;
     };
 
+    // The largest finite half float, to which passes clamp the radiance they store.
+    inline constexpr float MAX_HALF = 65504.0f;
+
     // What a tile's passes hand on between shading and the composite: float32 planes of TILE_PIXELS,
     // row-major with a stride of TILE_SIZE.
     enum class Plane : uint8_t

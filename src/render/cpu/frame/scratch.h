@@ -4,6 +4,7 @@
 
 #include "src/render/cpu/data/ao.h"
 #include "src/render/cpu/data/fragments.h"
+#include "src/render/cpu/data/scratch.h"
 #include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/frame/frame_plan.h"
 
@@ -80,6 +81,21 @@ namespace render::cpu
     };
     inline constexpr size_t PASSES = static_cast<size_t>(Pass::Count);
 
+    // How much an arena holds, or what a tile needs.
+    struct ArenaRoom
+    {
+        uint32_t fragments = 0;
+        uint32_t runs = 0;
+
+        // The memory of the fragments' `planes` planes, the runs and the resolve's lists.
+        [[nodiscard]] uint64_t bytes(size_t planes) const noexcept;
+        // This room if it takes at most `limit` bytes, or else the largest in its proportions that
+        // does, but at least one whole run.
+        [[nodiscard]] ArenaRoom within(uint64_t limit, size_t planes) const noexcept;
+
+        bool operator==(const ArenaRoom &) const = default;
+    };
+
     // What one pool slot keeps between the passes of its tiles, a cache line apart from the next
     // slot.
     struct alignas(64) SlotScratch
@@ -92,12 +108,16 @@ namespace render::cpu
         // frames render with AO.
         LaneVector<float> ao_halo;
         LaneVector<uint8_t> ao_codes;
-        // The transparent fragments of one tile and their order, and in scenes with transmission
-        // their extras, sized to the most any tile has had since the scene was uploaded, up to the
-        // cap; empty while no frame had blend draws.
-        std::vector<Fragment> fragments;
-        std::vector<uint32_t> order;
-        std::vector<FragmentExtras> extras;
+        // The transparent fragments of one tile, `arena_planes` planes of `room` fragments each, their
+        // runs and the resolve's lists, sized to the most any tile has had since the scene was
+        // uploaded, up to the cap; empty while no frame had blend draws.
+        ArenaRoom room;
+        size_t arena_planes = 0;
+        LaneVector<float> fragments;
+        std::vector<FragmentRun> runs;
+        std::vector<uint32_t> run_order;
+        std::vector<uint64_t> run_keys;
+        std::vector<ResolveScratch::Entry> pixel_list;
         // MipScratch's floats for the backdrop's widest built mip, while frames refract.
         LaneVector<float> mip_rows;
         bool truncated = false;          // this frame dropped fragments of a row past the cap
@@ -106,13 +126,14 @@ namespace render::cpu
         // Fits the slot to a frame. Planes the frame does not use are freed.
         void begin(const FramePlan &plan);
 
-        // Exactly `records` long.
-        void fit_arena(size_t records, bool transmission);
+        // Gives the arena exactly `wanted`, without its contents.
+        void fit_arena(const ArenaRoom &wanted, size_t planes);
 
         // The planes of `set`, a subset of the frame's, and null for the rest.
         [[nodiscard]] TilePlanes planes(PlaneSet set) const noexcept;
 
         [[nodiscard]] FragmentArena arena(uint32_t row_begin, uint32_t row_end) noexcept;
+        [[nodiscard]] ResolveScratch resolve_lists() noexcept;
 
         [[nodiscard]] double &time(Pass pass) noexcept { return ms[static_cast<size_t>(pass)]; }
     };

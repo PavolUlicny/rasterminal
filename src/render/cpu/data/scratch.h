@@ -9,6 +9,21 @@
 
 namespace render::cpu
 {
+    // What resolve_fragments sorts in, each list with room for every run of the arena.
+    struct ResolveScratch
+    {
+        // A fragment of one pixel: its run and its index in the planes.
+        struct Entry
+        {
+            uint32_t run = 0;
+            uint32_t at = 0;
+        };
+
+        uint32_t *order = nullptr; // the runs by group
+        uint64_t *keys = nullptr;  // one group's runs by depth
+        Entry *pixel = nullptr;    // one pixel's fragments by depth
+    };
+
     // What backdrop_mip_rows keeps of a level's rows: one row of the level below unpacked, then ROWS
     // of its rows filtered to the level's width. Each is CHANNELS planes, the radiance's three and
     // the transmittance's.

@@ -73,10 +73,7 @@ CPU_FOLDERS = {
     "frame/": ("host", ("data/", "kernels.h", "levels.h", "scene/", "front/")),
 }
 # (file, what it names) pairs allowed despite the table. One that nothing uses is an error.
-CPU_EXCEPTIONS = {
-    # shade_isa.cpp still holds the resolve.
-    ("shade/shade_isa.cpp", "transparency/backdrop.h"),
-}
+CPU_EXCEPTIONS = set()
 # Region files that are not included at the scope of the level's namespace, and what they are:
 # begin.h and end.h open and close the region, the body is compiled into two namespaces of
 # shared_math.h, and layers.h uses names of the anonymous namespace shade_isa.cpp includes it in.

@@ -51,9 +51,8 @@ namespace render::cpu
         // records alone, with the same coverage, depth and masked test. The id targets are unused.
         void (*raster_depth_tile)(const TileJob &job) noexcept = nullptr;
         // Draws the job's blend records against the depth raster_tile left in `job`, which it
-        // only reads: each pixel a record covers in front of it becomes a Fragment in `arena` in
-        // bin order, without color. Sets arena.count to the fragments found and stores those that
-        // fit.
+        // only reads: the pixels a record covers in front of it become runs in `arena`, in bin
+        // order, with their depths. Sets the arena's counts and keeps the runs that fit.
         void (*raster_blend_tile)(const TileJob &job, FragmentArena &arena) noexcept = nullptr;
         // Shades the tile's covered pixels from the visibility targets raster_tile left in `job`
         // and writes the HDR radiance L, clamped to [0, 65504], and the gray transmittance T (0
@@ -63,10 +62,11 @@ namespace render::cpu
         // level and under fast math: `frame` holds everything they read, prepared outside them
         // (scene/shade_inputs.h).
         void (*shade_tile)(const FrameInputs &frame, const TileJob &job, const TilePlanes &planes) noexcept = nullptr;
-        // Fills in the color of the arena's first arena.count fragments, which raster_blend_tile
-        // left, LANES at a time through the code that shades covered pixels, each from its own
-        // pixel center and triangle.
-        void (*shade_fragments)(const FrameInputs &frame, const TileJob &job, FragmentArena &arena) noexcept = nullptr;
+        // Fills in the other planes of the runs raster_blend_tile kept in `arena`, LANES fragments
+        // at a time through the code that shades covered pixels, each from its own pixel center and
+        // triangle.
+        void (*shade_fragments)(const FrameInputs &frame, const TileJob &job, const FragmentArena &arena) noexcept =
+            nullptr;
         // The transparent resolve: composites each pixel's shaded fragments front to back over what
         // shade_tile wrote, in the order of depth, then instance, then primitive, as `mode` says,
         // and writes L and the per-channel T of every pixel of the arena's rows to `planes`, and in
@@ -77,6 +77,7 @@ namespace render::cpu
             const FrameInputs &frame,
             const TileJob &job,
             const FragmentArena &arena,
+            const ResolveScratch &scratch,
             const TilePlanes &planes,
             Resolve mode
         ) noexcept = nullptr;

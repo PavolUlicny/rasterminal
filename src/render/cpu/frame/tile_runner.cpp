@@ -34,7 +34,13 @@ namespace render::cpu
             plane_set(Plane::OverlayR, Plane::OverlayG, Plane::OverlayB, Plane::OverlayCoverage);
         constexpr PlaneSet BACKDROP_DEPTHS = plane_set(Plane::BackdropDepth, Plane::RefractingDepth);
         // What a tile without transparent fragments lacks.
-        constexpr PlaneSet FRAGMENT_PLANES = plane_set(Plane::TransmittanceG, Plane::TransmittanceB) | BACKDROP_DEPTHS;
+        constexpr PlaneSet TRANSPARENCY_PLANES =
+            plane_set(Plane::TransmittanceG, Plane::TransmittanceB) | BACKDROP_DEPTHS;
+
+        ArenaRoom larger(const ArenaRoom &a, const ArenaRoom &b) noexcept
+        {
+            return { .fragments = std::max(a.fragments, b.fragments), .runs = std::max(a.runs, b.runs) };
+        }
 
         double ms_between(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to)
         {
@@ -166,11 +172,8 @@ namespace render::cpu
     {
         // The slots' arenas hold the old scene's deepest tile.
         release_memory();
-        m_transmission = transmission;
-        // A fragment and its index in the composite's order.
-        const uint64_t fragment =
-            sizeof(Fragment) + sizeof(uint32_t) + (transmission ? sizeof(FragmentExtras) : size_t{ 0 });
-        m_arena_limit = static_cast<size_t>(std::max<uint64_t>(arena_bytes / fragment, 1));
+        m_arena_bytes = arena_bytes;
+        m_fragment_planes = transmission ? FRAGMENT_PLANES : LAYER_PLANES;
     }
 
     void TileRunner::release_memory()
@@ -233,15 +236,16 @@ namespace render::cpu
         }
         if (job.plan->blended)
         {
-            // The pool hands tiles to slots in no fixed order, so every slot keeps the largest arena
-            // any slot needed, at most the cap; otherwise the next frame could still grow one.
-            const size_t records = std::accumulate(
-                m_slots.begin(), m_slots.end(), size_t{ 0 },
-                [](size_t most, const SlotScratch &slot) { return std::max(most, slot.fragments.size()); }
-            );
+            // The pool hands tiles to slots in no fixed order, so every slot keeps the most room any
+            // slot needed, at most the cap; otherwise the next frame could still grow one.
+            ArenaRoom most;
+            for (const SlotScratch &slot : m_slots)
+            {
+                most = larger(most, slot.room);
+            }
             for (SlotScratch &slot : m_slots)
             {
-                slot.fit_arena(records, m_transmission);
+                slot.fit_arena(most.within(m_arena_bytes, m_fragment_planes), m_fragment_planes);
             }
         }
     }
@@ -357,7 +361,7 @@ namespace render::cpu
         {
             used &= ~BACKDROP_DEPTHS;
         }
-        const TilePlanes gray = scratch.planes(used & ~FRAGMENT_PLANES);
+        const TilePlanes gray = scratch.planes(used & ~TRANSPARENCY_PLANES);
         m_kernels.shade_tile(inputs, tile, gray);
         const Clock::time_point shaded = Clock::now();
 
@@ -406,20 +410,31 @@ namespace render::cpu
         }
     }
 
+    FragmentArena
+    TileRunner::fragments_of(const TileJob &tile, SlotScratch &scratch, uint32_t begin, uint32_t end) const
+    {
+        FragmentArena arena = scratch.arena(begin, end);
+        m_kernels.raster_blend_tile(tile, arena);
+        const ArenaRoom needed{ .fragments = arena.fragments, .runs = arena.run_count };
+        if (arena.kept_runs == arena.run_count || needed.bytes(m_fragment_planes) > m_arena_bytes)
+        {
+            return arena;
+        }
+        // Room for this and for what the slot had room for, unless that breaks the cap.
+        const ArenaRoom both = larger(needed, scratch.room);
+        scratch.fit_arena(both.bytes(m_fragment_planes) <= m_arena_bytes ? both : needed, m_fragment_planes);
+        arena = scratch.arena(begin, end);
+        m_kernels.raster_blend_tile(tile, arena);
+        return arena;
+    }
+
     TileRunner::Resolved TileRunner::transparency(
         const FrameInputs &inputs, const TileJob &tile, const TilePlanes &planes, SlotScratch &scratch, Resolve mode
     ) const
     {
         Resolved resolved;
-        FragmentArena arena = scratch.arena(0, TILE_SIZE);
-        m_kernels.raster_blend_tile(tile, arena);
-        if (arena.count == 0)
-        {
-            return resolved;
-        }
-        resolved.tinted = true;
-        // Bands of rows still to composite, depth first. A band with more fragments than the cap
-        // splits in two; a single row keeps the fragments that fit.
+        // Bands of rows still to composite, the next one last. A band with more fragments than the
+        // cap splits in two; a single row keeps the runs that fit.
         struct Band
         {
             uint32_t begin = 0;
@@ -428,44 +443,38 @@ namespace render::cpu
         std::array<Band, TILE_SIZE> bands{};
         size_t pending = 0;
         bands.at(pending++) = { .begin = 0, .end = TILE_SIZE };
-        bool rastered = true;
         while (pending > 0)
         {
             const Band band = bands.at(--pending);
-            if (!rastered)
+            FragmentArena arena = fragments_of(tile, scratch, band.begin, band.end);
+            if (arena.run_count == 0 && !resolved.tinted)
             {
-                arena = scratch.arena(band.begin, band.end);
-                m_kernels.raster_blend_tile(tile, arena);
+                return resolved;
             }
-            rastered = false;
-            if (arena.count > arena.capacity)
+            resolved.tinted = true;
+            if (arena.kept_runs < arena.run_count)
             {
-                if (arena.count > m_arena_limit && band.end - band.begin > 1)
+                if (band.end - band.begin > 1)
                 {
                     const uint32_t middle = band.begin + ((band.end - band.begin) / 2);
                     bands.at(pending++) = { .begin = middle, .end = band.end };
                     bands.at(pending++) = { .begin = band.begin, .end = middle };
                     continue;
                 }
-                const size_t room = std::min(arena.count, m_arena_limit);
-                if (room > arena.capacity)
-                {
-                    scratch.fit_arena(room, m_transmission);
-                    arena = scratch.arena(band.begin, band.end);
-                    m_kernels.raster_blend_tile(tile, arena);
-                }
-                if (arena.count > arena.capacity)
-                {
-                    scratch.truncated = true;
-                    arena.count = arena.capacity;
-                }
+                const ArenaRoom needed{ .fragments = arena.fragments, .runs = arena.run_count };
+                scratch.fit_arena(needed.within(m_arena_bytes, m_fragment_planes), m_fragment_planes);
+                arena = scratch.arena(band.begin, band.end);
+                m_kernels.raster_blend_tile(tile, arena);
+                scratch.truncated = true;
             }
-            if (arena.count > 0)
+            if (arena.kept > 0)
             {
                 m_kernels.shade_fragments(inputs, tile, arena);
             }
             // A band without fragments still sets its rows' transmittance planes.
-            resolved.refracting = m_kernels.resolve_fragments(inputs, tile, arena, planes, mode) || resolved.refracting;
+            const bool refracting =
+                m_kernels.resolve_fragments(inputs, tile, arena, scratch.resolve_lists(), planes, mode);
+            resolved.refracting = resolved.refracting || refracting;
         }
         return resolved;
     }

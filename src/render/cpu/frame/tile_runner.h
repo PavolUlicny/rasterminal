@@ -5,6 +5,7 @@
 
 #include "src/render/backend.h"
 #include "src/render/cpu/data/ao.h"
+#include "src/render/cpu/data/fragments.h"
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/frame/frame_plan.h"
@@ -50,7 +51,7 @@ namespace render::cpu
         TileRunner &operator=(TileRunner &&) = delete;
 
         // Starts over for a new scene: each slot may hold `arena_bytes` of transparent fragments,
-        // which keep extras when a material transmits.
+        // which need every FragmentPlane when a material transmits.
         void new_scene(uint64_t arena_bytes, bool transmission);
 
         // Frees everything the slots hold.
@@ -86,6 +87,10 @@ namespace render::cpu
             bool tinted = false;     // it has fragments, and the planes their transmittance
             bool refracting = false; // a pixel has a refracting fragment
         };
+        // Rasters the transparent fragments of rows [begin, end) of the tile, with more room when they
+        // need it and the cap allows.
+        [[nodiscard]] FragmentArena
+        fragments_of(const TileJob &tile, SlotScratch &scratch, uint32_t begin, uint32_t end) const;
         // Rasters the tile's transparent fragments against tile.depth, shades them and resolves them
         // as `mode` says over what shade_tile wrote to `planes`, unless the tile has none.
         Resolved transparency(
@@ -95,8 +100,8 @@ namespace render::cpu
         platform::ThreadPool &m_pool;
         const Kernels &m_kernels;
         std::vector<SlotScratch> m_slots; // per pool slot
-        size_t m_arena_limit = 1;         // fragments per slot
-        bool m_transmission = false;
+        uint64_t m_arena_bytes = 0;       // of transparent fragments per slot, at most
+        size_t m_fragment_planes = LAYER_PLANES;
         // Per tile of a refracting frame, whether a pixel has a refracting fragment, and those tiles.
         std::vector<uint8_t> m_tile_refracts;
         std::vector<uint32_t> m_refracting;

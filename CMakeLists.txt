@@ -941,7 +941,8 @@ rasterminal_cpu_isa(rasterminal_render SOURCES
   src/render/cpu/raster/raster_isa.cpp
   src/render/cpu/setup/setup_isa.cpp
   src/render/cpu/shade/shade_isa.cpp
-  src/render/cpu/transparency/refraction_isa.cpp)
+  src/render/cpu/transparency/refraction_isa.cpp
+  src/render/cpu/transparency/resolve_isa.cpp)
 # The front end's clip matrices and the ground's corners feed the snapped vertices, which must not
 # depend on the build's math flags. Outside LTO, since GCC's would inline the files' functions into
 # fast-math callers and contract them there.
@@ -1215,6 +1216,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_texture_sampling.cpp
     tests/render/cpu/reference_front_end.cpp
     tests/render/cpu/test_backdrop.cpp
+    tests/render/cpu/test_runs.cpp
     tests/render/cpu/test_levels.cpp
     tests/render/cpu/test_shared_math.cpp
     tests/render/cpu/test_simd.cpp
@@ -1269,6 +1271,7 @@ if(RASTERMINAL_BUILD_TESTS)
   # Their references and comparisons need IEEE results, NaN and signed zeros included.
   rasterminal_strict_fp(
     tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp tests/render/cpu/test_backdrop.cpp
+    tests/render/cpu/test_runs.cpp
     tests/render/test_backends.cpp tests/render/test_cpu_aa.cpp tests/render/test_cpu_ao.cpp
     tests/render/test_cpu_overlay.cpp tests/render/test_cpu_points_lines.cpp tests/render/test_cpu_refraction.cpp
     tests/render/test_cpu_shading.cpp tests/render/test_cpu_shadows.cpp tests/render/test_cpu_styles.cpp

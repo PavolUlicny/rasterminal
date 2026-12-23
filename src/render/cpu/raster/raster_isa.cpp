@@ -199,44 +199,41 @@ namespace render::cpu::HWY_NAMESPACE
             return pass & mask_keeps(*job.inputs, mask, x, y);
         }
 
-        // Appends the fragments of record (instance, primitive) at the lanes `lanes` of a row of
-        // LANES pixels, from tile pixel `first` on, at depths `z`, when the row is one of the arena's.
-        void append(
-            FragmentArena &arena,
-            uint32_t instance,
-            uint32_t primitive,
-            const simd::f32v &z,
-            uint32_t lanes,
-            size_t first
-        ) noexcept
+        // Counts the run of record (instance, primitive) at the pixels `mask` of the group of
+        // RUN_PIXELS pixels from tile pixel `first` on, when the arena holds the row, and keeps it
+        // while there is room. Returns where the depths of a kept run go, or else null.
+        float *
+        add_run(FragmentArena &arena, uint32_t instance, uint32_t primitive, uint32_t mask, size_t first) noexcept
         {
             const size_t row = first / TILE_SIZE;
             if (row < arena.row_begin || row >= arena.row_end)
             {
-                return;
+                return nullptr;
             }
-            alignas(LANE_ALIGN) std::array<float, LANES> depth{};
-            simd::store(depth.data(), z);
-            for (; lanes != 0; lanes &= lanes - 1)
+            const auto count = static_cast<uint32_t>(std::popcount(mask));
+            const bool keep = arena.kept_runs == arena.run_count && arena.kept_runs < arena.run_room &&
+                              arena.kept + count <= arena.fragment_room;
+            arena.fragments += count;
+            ++arena.run_count;
+            if (!keep)
             {
-                const auto l = static_cast<size_t>(std::countr_zero(lanes));
-                if (arena.count < arena.capacity)
-                {
-                    Fragment &f = arena.fragments[arena.count];
-                    f.depth = depth[l];
-                    f.instance = instance;
-                    f.primitive = primitive;
-                    f.pixel = static_cast<uint32_t>(first + l);
-                }
-                ++arena.count;
+                return nullptr;
             }
+            arena.runs[arena.kept_runs++] = { .instance = instance,
+                                              .primitive = primitive,
+                                              .first = arena.kept,
+                                              .group = static_cast<uint16_t>(first / RUN_PIXELS),
+                                              .mask = static_cast<uint16_t>(mask) };
+            float *const depths = arena[FragmentPlane::Depth] + arena.kept;
+            arena.kept += count;
+            return depths;
         }
+        static_assert(RUN_PIXELS == LANES);
 
-        // Every pixel of a triangle in one tile: 8x8 blocks rejected by the edges and by depth,
-        // then rows of 8 pixels. A masked
-        // triangle tests opacity only in rows where some pixel passes depth, and sets its Mask up
-        // at the first. Without `Ids` only depth is written. A `Blend` triangle writes nothing and
-        // appends the pixels that pass depth to `arena` instead.
+        // Every pixel of a triangle in one tile: 8x8 blocks rejected by the edges and by depth, then
+        // rows of 8 pixels. A masked triangle tests opacity only in rows where some pixel passes
+        // depth, and sets its Mask up at the first. Without `Ids` only depth is written. A `Blend`
+        // triangle writes nothing and adds the runs of pixels that pass depth to `arena` instead.
         template <bool Masked, bool Ids, bool Blend>
         void raster_triangle(const TileJob &job, const PackedTriangle &t, Floors &floors, FragmentArena *arena) noexcept
         {
@@ -327,7 +324,12 @@ namespace render::cpu::HWY_NAMESPACE
                         }
                         if constexpr (Blend)
                         {
-                            append(*arena, t.instance, t.primitive, z, simd::bitmask(nearer), offset);
+                            float *const depths =
+                                add_run(*arena, t.instance, t.primitive, simd::bitmask(nearer), offset);
+                            if (depths != nullptr)
+                            {
+                                simd::store_compressed(depths, z, nearer);
+                            }
                         }
                         else
                         {
@@ -635,7 +637,10 @@ namespace render::cpu::HWY_NAMESPACE
     // Blend records are never masked (prep gives a material one alpha class).
     void raster_blend_tile(const TileJob &job, FragmentArena &arena) noexcept
     {
-        arena.count = 0;
+        arena.fragments = 0;
+        arena.run_count = 0;
+        arena.kept = 0;
+        arena.kept_runs = 0;
         Floors floors;
         bool floored = false;
         for (size_t c = 0; c < job.blend_chunk_count; ++c)
@@ -651,7 +656,12 @@ namespace render::cpu::HWY_NAMESPACE
                     const size_t offset = (size_t{ r.y - job.y } * TILE_SIZE) + (r.x - job.x);
                     if (r.depth > job.depth[offset])
                     {
-                        append(arena, r.instance, r.primitive, simd::f32v(r.depth), 1U, offset);
+                        float *const depth =
+                            add_run(arena, r.instance, r.primitive, 1U << (offset % RUN_PIXELS), offset);
+                        if (depth != nullptr)
+                        {
+                            *depth = r.depth;
+                        }
                     }
                     continue;
                 }

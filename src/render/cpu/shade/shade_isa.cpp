@@ -1,6 +1,6 @@
-// Opaque shading and the shading and resolve of transparent fragments, compiled once per CPU level like raster_isa.cpp;
-// kernels_isa.cpp's table exports them. Every per-pixel value is computed LANES at a time from
-// that lane's own triangle, so a pixel never depends on its neighbors.
+// The shading of opaque pixels and transparent fragments, compiled once per CPU level like
+// raster_isa.cpp; kernels_isa.cpp's table exports it. Every per-pixel value is computed LANES at a
+// time from that lane's own triangle, so a pixel never depends on its neighbors.
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
@@ -9,7 +9,6 @@
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
-#include "src/render/backdrop.h"
 #include "src/render/cpu/data/fragments.h"
 #include "src/render/cpu/data/frame.h"
 #include "src/render/cpu/data/materials.h"
@@ -41,7 +40,6 @@ namespace render::cpu::HWY_NAMESPACE
 #include "src/render/cpu/texture/sample.h"
 #include "src/render/cpu/geometry/reconstruct.h"
 #include "src/render/cpu/texture/environment.h"
-#include "src/render/cpu/transparency/backdrop.h"
 #include "src/render/cpu/shade/shade_isa.h"
 #include "src/render/cpu/shade/shadow_lookup.h"
 
@@ -60,16 +58,11 @@ namespace render::cpu::HWY_NAMESPACE
         using wide::broadcast;
         using wide::real3;
 
-        alignas(LANE_ALIGN) constexpr int32_t lane_bit[LANES] = { 1, 2, 4, 8, 16, 32, 64, 128 };
-
 #if defined(__GNUC__) && !defined(__clang__)
 #define RASTERMINAL_NOCLONE __attribute__((noclone))
 #else
 #define RASTERMINAL_NOCLONE
 #endif
-
-        // The largest half float: HDR values are clamped to it before any store.
-        constexpr float MAX_HALF = 65504.0f;
 
         // The last point or segment an element lane rebuilt (put_elements), by its lane key.
         struct ElementCache
@@ -743,11 +736,6 @@ namespace render::cpu::HWY_NAMESPACE
             return light * s.occlusion;
         }
 
-        m32v lanes_of(uint32_t bits) noexcept
-        {
-            return (i32v(static_cast<int32_t>(bits)) & simd::load(lane_bit)) != 0;
-        }
-
         // The lanes to shade: each lane's ids, LANES entries from `instance` and `primitive`, its
         // pixel center in NDC, and its ambient occlusion as LANES final codes, or null where AO is
         // off or for transparent fragments, which take visibility 1.
@@ -1157,14 +1145,14 @@ namespace render::cpu::HWY_NAMESPACE
                     group |= materials[i] == m ? (pending & (1u << i)) : 0u;
                 }
                 const Surface s = evaluate(*m, bc, lanes, f.scene.srgb_table, n, frame_normal);
-                surface = group == covered ? s : merge(lanes_of(group), s, surface);
+                surface = group == covered ? s : merge(simd::lanes_of(group), s, surface);
                 glossy |= m->specular_glossiness ? group : 0u;
                 unlit |= m->unlit ? group : 0u;
                 if (transmission && (m->layer_mask & TRANSMISSION_LAYER) != 0 && !m->unlit)
                 {
                     SurfaceLayers hooked = no_layers();
                     LayerRows::surface<Compiled>(*m, in, hooked);
-                    through.layers = group == covered ? hooked : merge(lanes_of(group), hooked, through.layers);
+                    through.layers = group == covered ? hooked : merge(simd::lanes_of(group), hooked, through.layers);
                     through.layer_mask |= m->layer_mask;
                     transmissive |= group;
                     volumes |= (m->layer_mask & VOLUME_LAYER) != 0 ? group : 0u;
@@ -1172,7 +1160,8 @@ namespace render::cpu::HWY_NAMESPACE
                 if (out.lanes != nullptr)
                 {
                     const f32v opacity = opacity_of(*m, bc, *out.lanes);
-                    *out.opacity = group == covered ? opacity : simd::select(lanes_of(group), opacity, *out.opacity);
+                    *out.opacity =
+                        group == covered ? opacity : simd::select(simd::lanes_of(group), opacity, *out.opacity);
                 }
                 group_material[groups] = m;
                 group_lanes[groups] = group;
@@ -1198,12 +1187,12 @@ namespace render::cpu::HWY_NAMESPACE
             if ((glossy & lit) != 0)
             {
                 models.model = (glossy & lit) == lit ? Model::SpecularGlossiness : Model::Both;
-                models.glossy = lanes_of(glossy);
+                models.glossy = simd::lanes_of(glossy);
             }
             real3 radiance;
             if (transmission && transmissive != 0)
             {
-                through.lanes = lanes_of(transmissive);
+                through.lanes = simd::lanes_of(transmissive);
                 // The refracted ray through the volume to its far side; 0 on thin surfaces.
                 real3 ray(0.0f);
                 if (volumes != 0)
@@ -1211,7 +1200,7 @@ namespace render::cpu::HWY_NAMESPACE
                     const InstanceFrames frames = instance_frames(f, lane_keys);
                     const real3 d = wide::refraction_direction(surface.normal, v, surface.ior);
                     through.layers.path = simd::select(
-                        lanes_of(volumes),
+                        simd::lanes_of(volumes),
                         wide::world_thickness(
                             through.layers.thickness, frames.cofactor[0], frames.cofactor[1], frames.cofactor[2],
                             frames.determinant, d
@@ -1267,13 +1256,14 @@ namespace render::cpu::HWY_NAMESPACE
                     if ((m.layer_mask & Compiled) != 0 && !m.unlit)
                     {
                         const real3 hooked = LayerRows::result<Compiled>(m, in, radiance);
-                        radiance = group_lanes[g] == covered ? hooked
-                                                             : wide::select(lanes_of(group_lanes[g]), hooked, radiance);
+                        radiance = group_lanes[g] == covered
+                                       ? hooked
+                                       : wide::select(simd::lanes_of(group_lanes[g]), hooked, radiance);
                     }
                 }
             }
             // Unlit materials take their base color, unlit by anything.
-            return unlit == 0 ? radiance : wide::select(lanes_of(unlit), surface.base_color, radiance);
+            return unlit == 0 ? radiance : wide::select(simd::lanes_of(unlit), surface.base_color, radiance);
         }
 
         // The matcap texels (StylePart::matcap) at `uv` with Vulkan's bilinear filter and clamped
@@ -1399,14 +1389,14 @@ namespace render::cpu::HWY_NAMESPACE
                     {
                         const f32v opacity = opacity_of(*m, bc, *out.lanes);
                         *out.opacity =
-                            group == covered ? opacity : simd::select(lanes_of(group), opacity, *out.opacity);
+                            group == covered ? opacity : simd::select(simd::lanes_of(group), opacity, *out.opacity);
                     }
                     const uint32_t taken = group & based;
                     real3 b(0.0f);
                     if (taken != 0)
                     {
                         b = base_color_of(*m, bc, lanes, f.scene.srgb_table);
-                        color = taken == covered ? b : wide::select(lanes_of(taken), b, color);
+                        color = taken == covered ? b : wide::select(simd::lanes_of(taken), b, color);
                     }
                     if constexpr (Fragments)
                     {
@@ -1423,7 +1413,7 @@ namespace render::cpu::HWY_NAMESPACE
                             {
                                 albedo = solid_albedo(f, lane_keys);
                             }
-                            const m32v on = lanes_of(through);
+                            const m32v on = simd::lanes_of(through);
                             *out.weight = wide::select(on, albedo * t, *out.weight);
                             color = wide::select(on, color * (1.0f - t), color);
                         }
@@ -1575,7 +1565,7 @@ namespace render::cpu::HWY_NAMESPACE
                     simd::max(simd::abs(dv_dx), simd::abs(dv_dy))
                 );
                 // sRGB 0.5 gray where the primitive has no UV set 0.
-                color = wide::select(lanes_of(mapped), checker, real3(0.214041f));
+                color = wide::select(simd::lanes_of(mapped), checker, real3(0.214041f));
             }
             else
             {
@@ -1596,7 +1586,7 @@ namespace render::cpu::HWY_NAMESPACE
                     {
                         const Surface s = evaluate(m, bc, lanes, f.scene.srgb_table, normals.unit, normals.mesh);
                         const real3 c = base ? s.base_color : wide::normal_view_color(s.normal);
-                        color = group == covered ? c : wide::select(lanes_of(group), c, color);
+                        color = group == covered ? c : wide::select(simd::lanes_of(group), c, color);
                     }
                 );
             }
@@ -1676,7 +1666,7 @@ namespace render::cpu::HWY_NAMESPACE
                     a = e + (a * (1.0f - e));
                 }
             }
-            const m32v on = lanes_of(drawn);
+            const m32v on = simd::lanes_of(drawn);
             simd::storeu(planes[Plane::OverlayR] + offset, simd::select(on, c.x, f32v(0.0f)));
             simd::storeu(planes[Plane::OverlayG] + offset, simd::select(on, c.y, f32v(0.0f)));
             simd::storeu(planes[Plane::OverlayB] + offset, simd::select(on, c.z, f32v(0.0f)));
@@ -1872,34 +1862,49 @@ namespace render::cpu::HWY_NAMESPACE
             }
         }
 
-        // An 8-bit code of `x` in [0, 1], as the GPU rounds it: NaN gives 0.
-        uint8_t unorm8_of(float x) noexcept
+        // The 8-bit code of `x` in [0, 1], as the GPU rounds it: NaN gives 0.
+        f32v unorm8_code(const f32v &x) noexcept
         {
-            const float clamped = x > 0.0f ? std::min(x, 1.0f) : 0.0f;
-            return static_cast<uint8_t>(std::floor((clamped * 255.0f) + 0.5f));
+            return simd::floor((simd::min(simd::max(x, f32v(0.0f)), f32v(1.0f)) * 255.0f) + 0.5f);
         }
 
-        // The half float nearest `x`, ties to even, for values within the half range; NaN gives 0.
-        uint16_t half_of(float x) noexcept
+        // `x` rounded to the nearest half float, ties to even, for values within the half range;
+        // others and NaN give 0.
+        f32v round_to_half(const f32v &x) noexcept
         {
-            if (!(std::abs(x) <= 65504.0f))
+            const simd::u32v bits = simd::as_u32(x);
+            const simd::u32v magnitude = bits & 0x7FFFFFFFU;
+            // Below the smallest normal half, 2^-14: adding 0.5 lines the float's mantissa up with
+            // the half's subnormal steps of 2^-24, and the addition rounds to even.
+            const f32v subnormal = (simd::as_f32(magnitude) + 0.5f) - 0.5f;
+            // The 13 mantissa bits a half lacks, rounded to even.
+            const simd::u32v odd = (magnitude >> 13) & 1U;
+            const f32v normal = simd::as_f32((magnitude + 0xFFFU + odd) & 0xFFFFE000U);
+            const f32v rounded = simd::select(simd::as_f32(magnitude) < 0x1p-14f, subnormal, normal);
+            const f32v is_signed = simd::as_f32(simd::as_u32(rounded) | (bits & 0x80000000U));
+            return simd::select(simd::as_f32(magnitude) <= MAX_HALF, is_signed, f32v(0.0f));
+        }
+
+        // The coverage a transmission fragment of resolved opacity `opacity` stores, by its
+        // material's mode. Masked glass below its cutoff, or with NaN opacity, is no fragment.
+        f32v glass_coverage(
+            const FrameInputs &frame, const std::array<uint32_t, LANES> &instance, uint32_t glass, const f32v &opacity
+        ) noexcept
+        {
+            uint32_t masked = 0;
+            uint32_t opaque = 0;
+            alignas(LANE_ALIGN) std::array<float, LANES> cutoff{};
+            for (uint32_t lanes = glass; lanes != 0; lanes &= lanes - 1)
             {
-                return 0;
+                const auto l = static_cast<size_t>(std::countr_zero(lanes));
+                const ShadeMaterial &m = *frame.scene.instances[instance[l]].material;
+                masked |= m.coverage == prep::AlphaClass::Mask ? 1U << l : 0U;
+                opaque |= m.coverage == prep::AlphaClass::Opaque ? 1U << l : 0U;
+                cutoff[l] = m.alpha_cutoff;
             }
-            const auto bits = std::bit_cast<uint32_t>(x);
-            const auto sign = static_cast<uint16_t>((bits >> 16U) & 0x8000U);
-            uint32_t magnitude = bits & 0x7FFFFFFFU;
-            if (magnitude < 0x38800000U)
-            {
-                // Below the smallest normal half, 2^-14: adding 0.5 lines the float's mantissa up
-                // with the half's subnormal steps of 2^-24, and the addition rounds to even.
-                const float shifted = std::bit_cast<float>(magnitude) + 0.5f;
-                return static_cast<uint16_t>(sign | (std::bit_cast<uint32_t>(shifted) - 0x3F000000U));
-            }
-            // Rebias the exponent and round the 13 dropped mantissa bits to even.
-            const uint32_t odd = (magnitude >> 13U) & 1U;
-            magnitude += 0xC8000FFFU + odd;
-            return static_cast<uint16_t>(sign | (magnitude >> 13U));
+            const f32v kept = simd::select(opacity >= simd::load(cutoff.data()), f32v(1.0f), f32v(NO_FRAGMENT));
+            const f32v coverage = simd::select(simd::lanes_of(masked), kept, unorm8_code(opacity) / 255.0f);
+            return simd::select(simd::lanes_of(opaque), f32v(1.0f), coverage);
         }
 
         // shade_fragments in one shading variant, inlined by force as shade_rows is. Transmission
@@ -1907,7 +1912,7 @@ namespace render::cpu::HWY_NAMESPACE
         // style shades with every layer's hooks.
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_ALWAYS_INLINE void
-        shade_fragment_runs(const FrameInputs &frame, const TileJob &tile, FragmentArena &arena) noexcept
+        shade_fragment_runs(const FrameInputs &frame, const TileJob &tile, const FragmentArena &arena) noexcept
         {
             Lanes lanes{};
             std::array<uint64_t, LANES> lane_keys{};
@@ -1915,24 +1920,32 @@ namespace render::cpu::HWY_NAMESPACE
             Triangle cached{};
             uint64_t cached_key = ~uint64_t{ 0 };
             OpacityLanes opacity_lanes{};
-            const bool transmission = arena.extras != nullptr;
-            const size_t count = arena.count;
-            for (size_t first = 0; first < count; first += LANES)
+            const bool transmission = arena[FragmentPlane::WeightR] != nullptr;
+            const FragmentRun *run_at = arena.runs;
+            uint32_t left = 0; // the pixels of the run before run_at still to shade
+            for (uint32_t first = 0; first < arena.kept; first += LANES)
             {
-                const size_t lanes_used = count - first < LANES ? count - first : LANES;
+                const uint32_t lanes_used = std::min<uint32_t>(arena.kept - first, LANES);
                 alignas(LANE_ALIGN) std::array<uint32_t, LANES> instance{};
                 alignas(LANE_ALIGN) std::array<uint32_t, LANES> primitive{};
                 alignas(LANE_ALIGN) std::array<int32_t, LANES> x{};
                 alignas(LANE_ALIGN) std::array<int32_t, LANES> y{};
                 FragmentOutputs out{ .lanes = &opacity_lanes };
-                for (size_t l = 0; l < lanes_used; ++l)
+                for (uint32_t l = 0; l < lanes_used; ++l)
                 {
-                    const Fragment &fragment = arena.fragments[first + l];
-                    instance[l] = fragment.instance;
-                    primitive[l] = fragment.primitive & PRIMITIVE_INDEX;
-                    x[l] = static_cast<int32_t>(tile.x + (fragment.pixel % TILE_SIZE));
-                    y[l] = static_cast<int32_t>(tile.y + (fragment.pixel / TILE_SIZE));
-                    const auto mode = static_cast<prep::BlendMode>(fragment.primitive >> BLEND_MODE_SHIFT);
+                    if (left == 0)
+                    {
+                        left = run_at->mask;
+                        ++run_at;
+                    }
+                    const FragmentRun &from = *(run_at - 1);
+                    const uint32_t pixel = (from.group * RUN_PIXELS) + static_cast<uint32_t>(std::countr_zero(left));
+                    left &= left - 1;
+                    instance[l] = from.instance;
+                    primitive[l] = from.primitive & PRIMITIVE_INDEX;
+                    x[l] = static_cast<int32_t>(tile.x + (pixel % TILE_SIZE));
+                    y[l] = static_cast<int32_t>(tile.y + (pixel / TILE_SIZE));
+                    const auto mode = static_cast<prep::BlendMode>(from.primitive >> BLEND_MODE_SHIFT);
                     out.base_only |= mode == prep::BlendMode::Multiply ? 1u << l : 0u;
                     out.transmissive |= mode == prep::BlendMode::Transmission ? 1u << l : 0u;
                 }
@@ -1972,55 +1985,29 @@ namespace render::cpu::HWY_NAMESPACE
                 }
                 // NaN becomes 0 before the clamp to the half range, as for opaque pixels.
                 color = wide::min(wide::max(color, 0.0f), MAX_HALF);
-                alignas(LANE_ALIGN) std::array<std::array<float, LANES>, 4> channels{};
-                simd::store(channels[0].data(), color.x);
-                simd::store(channels[1].data(), color.y);
-                simd::store(channels[2].data(), color.z);
-                simd::store(channels[3].data(), opacity);
-                for (size_t l = 0; l < lanes_used; ++l)
+                // The fragments of consecutive runs are neighbors in the planes.
+                const auto store = [&arena, first](FragmentPlane plane, const f32v &value) SIMD_LAMBDA
+                { simd::storeu(arena[plane] + first, value); };
+                store(FragmentPlane::Red, color.x);
+                store(FragmentPlane::Green, color.y);
+                store(FragmentPlane::Blue, color.z);
+                if (out.transmissive == 0)
                 {
-                    Fragment &fragment = arena.fragments[first + l];
-                    for (size_t c = 0; c < 4; ++c)
-                    {
-                        fragment.color[c] = channels[c][l];
-                    }
-                }
-                if (!transmission || out.transmissive == 0)
-                {
+                    store(FragmentPlane::Alpha, opacity);
                     continue;
                 }
-                alignas(LANE_ALIGN) std::array<std::array<float, LANES>, 6> extras{};
-                simd::store(extras[0].data(), weight.x);
-                simd::store(extras[1].data(), weight.y);
-                simd::store(extras[2].data(), weight.z);
-                simd::store(extras[3].data(), offset.x);
-                simd::store(extras[4].data(), offset.y);
-                simd::store(extras[5].data(), blur);
-                for (uint32_t through = out.transmissive; through != 0; through &= through - 1)
-                {
-                    const auto l = static_cast<size_t>(std::countr_zero(through));
-                    Fragment &fragment = arena.fragments[first + l];
-                    const ShadeMaterial &m = *frame.scene.instances[fragment.instance].material;
-                    // The coverage of the material's mode; a masked fragment below its cutoff, or
-                    // with NaN opacity, covers nothing and composites as no fragment.
-                    float a = fragment.color[3];
-                    if (m.coverage == prep::AlphaClass::Mask)
-                    {
-                        a = a >= m.alpha_cutoff ? 1.0f : 0.0f;
-                    }
-                    else if (m.coverage == prep::AlphaClass::Opaque)
-                    {
-                        a = 1.0f;
-                    }
-                    fragment.color[3] = static_cast<float>(unorm8_of(a)) / 255.0f;
-                    FragmentExtras &e = arena.extras[first + l];
-                    e.weight[0] = extras[0][l];
-                    e.weight[1] = extras[1][l];
-                    e.weight[2] = extras[2][l];
-                    e.offset[0] = half_of(extras[3][l]);
-                    e.offset[1] = half_of(extras[4][l]);
-                    e.blur = unorm8_of(extras[5][l]);
-                }
+                store(
+                    FragmentPlane::Alpha, simd::select(
+                                              simd::lanes_of(out.transmissive),
+                                              glass_coverage(frame, instance, out.transmissive, opacity), opacity
+                                          )
+                );
+                store(FragmentPlane::WeightR, weight.x);
+                store(FragmentPlane::WeightG, weight.y);
+                store(FragmentPlane::WeightB, weight.z);
+                store(FragmentPlane::OffsetX, round_to_half(offset.x));
+                store(FragmentPlane::OffsetY, round_to_half(offset.y));
+                store(FragmentPlane::Blur, unorm8_code(blur));
             }
         }
 
@@ -2036,7 +2023,7 @@ namespace render::cpu::HWY_NAMESPACE
 
         template <ShadeStyle Style, bool Flat>
         RASTERMINAL_NOINLINE void
-        shade_fragments_variant(const FrameInputs &frame, const TileJob &tile, FragmentArena &arena) noexcept
+        shade_fragments_variant(const FrameInputs &frame, const TileJob &tile, const FragmentArena &arena) noexcept
         {
             shade_fragment_runs<Style, Flat>(frame, tile, arena);
         }
@@ -2549,7 +2536,7 @@ namespace render::cpu::HWY_NAMESPACE
         }
     }
 
-    void shade_fragments(const FrameInputs &frame, const TileJob &tile, FragmentArena &arena) noexcept
+    void shade_fragments(const FrameInputs &frame, const TileJob &tile, const FragmentArena &arena) noexcept
     {
         const bool flat = frame.style.flat_shading;
         switch (frame.style.shading)
@@ -2588,324 +2575,6 @@ namespace render::cpu::HWY_NAMESPACE
             shade_fragments_variant<ShadeStyle::Unlit, false>(frame, tile, arena);
             return;
         }
-    }
-
-    namespace
-    {
-        // The composite order: nearer first (reverse-Z depth, larger is nearer), then the lower
-        // draw-instance index, then the lower primitive index. No two fragments of a pixel have the
-        // same instance and primitive, so the order is total.
-        bool composites_before(const Fragment &a, const Fragment &b) noexcept
-        {
-            if (a.depth != b.depth)
-            {
-                return a.depth > b.depth;
-            }
-            if (a.instance != b.instance)
-            {
-                return a.instance < b.instance;
-            }
-            return (a.primitive & PRIMITIVE_INDEX) < (b.primitive & PRIMITIVE_INDEX);
-        }
-
-        // Pixels with more fragments than this sort with std::sort; fewer with insertion, which
-        // most pixels need.
-        constexpr uint32_t INSERTION_SORT = 16;
-
-        // The magnitude bits of the half float 1/16.
-        constexpr uint32_t SIXTEENTH_HALF = 0x2C00U;
-
-        // Whether a transmission fragment refracts, as transparent_lists.slang's refracts: it
-        // covers something and shifts the backdrop by a sixteenth of a render pixel or more, or
-        // blurs it at least as much as code r_min does. The stored codes and halves compare as
-        // integers, so both runs over the tiles and both backends find the same fragments.
-        bool refracts(const Fragment &f, const FragmentExtras &e, uint32_t r_min) noexcept
-        {
-            const uint32_t shift = std::max<uint32_t>(e.offset[0] & 0x7FFFU, e.offset[1] & 0x7FFFU);
-            return f.color[3] > 0.0f && (shift >= SIXTEENTH_HALF || e.blur >= r_min);
-        }
-
-        // A finite half float's value.
-        float float_of_half(uint16_t half) noexcept
-        {
-            // The magnitude's bits in a float's place give it times 2^-112, subnormals included.
-            const float magnitude = std::bit_cast<float>(uint32_t{ half & 0x7FFFU } << 13U) * 0x1p112f;
-            return std::bit_cast<float>(std::bit_cast<uint32_t>(magnitude) | (uint32_t{ half & 0x8000U } << 16U));
-        }
-
-        // What a pixel's refracting fragment `j` and the backdrop behind it leave under the
-        // fragments in front, which add lf and let tf through, as post.slang's refracted: j's own
-        // light, the backdrop at the pixel (x, y) through what j does not cover and, through what it
-        // covers, the backdrop at j's offset blurred by its roughness. The offset sample gives way
-        // to the pixel's own where the backdrop's content there lies in front of j. Returns the
-        // mean of tf times what j lets through, which dims the overlay.
-        float refracted(
-            const Backdrop &b,
-            const Fragment &j,
-            const FragmentExtras &e,
-            uint32_t x,
-            uint32_t y,
-            const std::array<float, 3> &lf,
-            const std::array<float, 3> &tf,
-            std::array<float, 3> &l,
-            std::array<float, 3> &t
-        ) noexcept
-        {
-            const BackdropLevel &base = b.levels[0];
-            const float roughness = static_cast<float>(e.blur) * (1.0f / 255.0f);
-            const float lod = scalar::backdrop_lod(roughness, b.width_scale, static_cast<float>(b.chain_top));
-            const float qx = static_cast<float>(x) + float_of_half(e.offset[0]);
-            const float qy = static_cast<float>(y) + float_of_half(e.offset[1]);
-            const BackdropTexel here = backdrop_texel(b.texels, base, x, y);
-            const BackdropTexel there = backdrop_sample(b.texels, b.levels.data(), b.built_top, qx, qy, lod);
-            const auto nearest = [](float q, uint32_t size)
-            { return static_cast<uint32_t>(std::clamp(std::floor(q + 0.5f), 0.0f, static_cast<float>(size - 1))); };
-            const float depth_b =
-                b.depth[(size_t{ nearest(qy, base.height) } * b.depth_stride) + nearest(qx, base.width)];
-            const scalar::real4 terms(b.guard.terms[0], b.guard.terms[1], b.guard.terms[2], b.guard.terms[3]);
-            const float g = scalar::depth_guard(j.depth, depth_b, terms, b.guard.eps_scale, b.guard.eps_offset);
-            const scalar::real3 shifted_l = scalar::lerp(here.radiance, there.radiance, g);
-            const scalar::real3 shifted_t = scalar::lerp(here.transmittance, there.transmittance, g);
-            const std::array<float, 3> here_l = { here.radiance.x, here.radiance.y, here.radiance.z };
-            const std::array<float, 3> here_t = { here.transmittance.x, here.transmittance.y, here.transmittance.z };
-            const std::array<float, 3> through_l = { shifted_l.x, shifted_l.y, shifted_l.z };
-            const std::array<float, 3> through_t = { shifted_t.x, shifted_t.y, shifted_t.z };
-            const float a = j.color[3];
-            float dim = 0.0f;
-            for (size_t c = 0; c < 3; ++c)
-            {
-                const float w = e.weight[c];
-                l[c] = lf[c] + (tf[c] * ((a * j.color[c]) + ((1.0f - a) * here_l[c]) + (a * w * through_l[c])));
-                t[c] = tf[c] * (((1.0f - a) * here_t[c]) + (a * w * through_t[c]));
-                dim += tf[c] * ((1.0f - a) + (a * w));
-            }
-            return dim * (1.0f / 3.0f);
-        }
-    } // namespace
-
-    // The front-to-back recurrences over the opaque result: from Lf = 0 and Tf = 1, a blend
-    // fragment adds Tf a c to Lf and scales Tf by 1 - a, an additive one adds Tf a c, a multiply
-    // one scales Tf by lerp(1, c, a), and a transmission one with radiance S and background weight
-    // W adds Tf a S and scales Tf by (1 - a) + a W; then L = Lf + Tf L and T = Tf T. There is no
-    // early exit on opacity, so every fragment counts whatever the depth of the pixel's list.
-    bool resolve_fragments(
-        const FrameInputs &frame,
-        const TileJob &tile,
-        const FragmentArena &arena,
-        const TilePlanes &planes,
-        Resolve mode
-    ) noexcept
-    {
-        const uint32_t end_y =
-            std::min(arena.row_end, tile.y + TILE_SIZE < frame.view.height ? TILE_SIZE : frame.view.height - tile.y);
-        // Pixels without geometry hold no radiance from shade_tile (it skips their runs); they
-        // start at L = 0, T = 1 here, and every pixel of the arena's rows gets the per-channel
-        // planes. The backdrop's depth starts at the opaque depth.
-        for (uint32_t row = arena.row_begin; row < end_y; ++row)
-        {
-            for (uint32_t column = 0; column < TILE_SIZE; column += LANES)
-            {
-                const size_t offset = (size_t{ row } * TILE_SIZE) + column;
-                const m32v hit = simd::loadu(tile.instance + offset) != simd::u32v(NO_GEOMETRY);
-                const f32v t = simd::select(hit, simd::loadu(planes[Plane::TransmittanceR] + offset), f32v(1.0f));
-                simd::storeu(
-                    planes[Plane::Red] + offset, simd::select(hit, simd::loadu(planes[Plane::Red] + offset), f32v(0.0f))
-                );
-                simd::storeu(
-                    planes[Plane::Green] + offset,
-                    simd::select(hit, simd::loadu(planes[Plane::Green] + offset), f32v(0.0f))
-                );
-                simd::storeu(
-                    planes[Plane::Blue] + offset,
-                    simd::select(hit, simd::loadu(planes[Plane::Blue] + offset), f32v(0.0f))
-                );
-                simd::storeu(planes[Plane::TransmittanceR] + offset, t);
-                simd::storeu(planes[Plane::TransmittanceG] + offset, t);
-                simd::storeu(planes[Plane::TransmittanceB] + offset, t);
-                if (mode == Resolve::Backdrop)
-                {
-                    simd::storeu(planes[Plane::BackdropDepth] + offset, simd::loadu(tile.depth + offset));
-                    simd::storeu(planes[Plane::RefractingDepth] + offset, f32v(0.0f));
-                }
-            }
-        }
-
-        // The fragments grouped by pixel in arena.order: pixel p's from start[p] to start[p + 1].
-        std::array<uint32_t, TILE_PIXELS + 1> start{};
-        const auto count = static_cast<uint32_t>(arena.count);
-        for (uint32_t i = 0; i < count; ++i)
-        {
-            ++start[arena.fragments[i].pixel + 1];
-        }
-        for (size_t p = 0; p < TILE_PIXELS; ++p)
-        {
-            start[p + 1] += start[p];
-        }
-        std::array<uint32_t, TILE_PIXELS> cursor{};
-        std::copy(start.begin(), start.end() - 1, cursor.begin());
-        for (uint32_t i = 0; i < count; ++i)
-        {
-            arena.order[cursor[arena.fragments[i].pixel]++] = i;
-        }
-
-        const Fragment *fragments = arena.fragments;
-        const auto before = [fragments](uint32_t a, uint32_t b)
-        { return composites_before(fragments[a], fragments[b]); };
-        const bool walk = mode != Resolve::Layers;
-        const uint32_t r_min = walk ? frame.backdrop->r_min : 0;
-        bool any_refracting = false;
-        for (size_t p = 0; p < TILE_PIXELS; ++p)
-        {
-            uint32_t *list = arena.order + start[p];
-            const uint32_t n = start[p + 1] - start[p];
-            if (n == 0)
-            {
-                continue;
-            }
-            if (n <= INSERTION_SORT)
-            {
-                for (uint32_t i = 1; i < n; ++i)
-                {
-                    const uint32_t moving = list[i];
-                    uint32_t j = i;
-                    for (; j > 0 && before(moving, list[j - 1]); --j)
-                    {
-                        list[j] = list[j - 1];
-                    }
-                    list[j] = moving;
-                }
-            }
-            else
-            {
-                std::sort(list, list + n, before);
-            }
-            std::array<float, 3> lf{};
-            std::array<float, 3> tf = { 1.0f, 1.0f, 1.0f };
-            // The first refracting fragment, and the first one lf and tf hold.
-            const Fragment *refracting = nullptr;
-            const FragmentExtras *refracting_extras = nullptr;
-            const Fragment *first = nullptr;
-            for (uint32_t i = 0; i < n; ++i)
-            {
-                const Fragment &f = fragments[list[i]];
-                const float a = f.color[3];
-                const auto blend_mode = static_cast<prep::BlendMode>(f.primitive >> BLEND_MODE_SHIFT);
-                // Masked glass below its cutoff is no fragment, as the GPU appends no node for it:
-                // its depth is not the backdrop's.
-                if (blend_mode == prep::BlendMode::Transmission && a == 0.0f &&
-                    frame.scene.instances[f.instance].material->coverage == prep::AlphaClass::Mask)
-                {
-                    continue;
-                }
-                if (walk && blend_mode == prep::BlendMode::Transmission && refracting == nullptr &&
-                    refracts(f, arena.extras[list[i]], r_min))
-                {
-                    refracting = &f;
-                    refracting_extras = &arena.extras[list[i]];
-                    if (mode == Resolve::Refract)
-                    {
-                        break;
-                    }
-                    // What lies behind starts over.
-                    lf = {};
-                    tf = { 1.0f, 1.0f, 1.0f };
-                    first = nullptr;
-                    continue;
-                }
-                if (first == nullptr)
-                {
-                    first = &f;
-                }
-                switch (blend_mode)
-                {
-                case prep::BlendMode::Blend:
-                    for (size_t c = 0; c < 3; ++c)
-                    {
-                        lf[c] += tf[c] * a * f.color[c];
-                        tf[c] *= 1.0f - a;
-                    }
-                    break;
-                case prep::BlendMode::Additive:
-                    for (size_t c = 0; c < 3; ++c)
-                    {
-                        lf[c] += tf[c] * a * f.color[c];
-                    }
-                    break;
-                case prep::BlendMode::Multiply:
-                    // m = lerp(1, base color, a).
-                    for (size_t c = 0; c < 3; ++c)
-                    {
-                        tf[c] *= 1.0f + (a * (f.color[c] - 1.0f));
-                    }
-                    break;
-                case prep::BlendMode::Transmission:
-                {
-                    const FragmentExtras &e = arena.extras[list[i]];
-                    for (size_t c = 0; c < 3; ++c)
-                    {
-                        lf[c] += tf[c] * a * f.color[c];
-                        tf[c] *= (1.0f - a) + (a * e.weight[c]);
-                    }
-                    break;
-                }
-                }
-            }
-            any_refracting = any_refracting || refracting != nullptr;
-            float *const l[3] = { planes[Plane::Red] + p, planes[Plane::Green] + p, planes[Plane::Blue] + p };
-            float *const t[3] = { planes[Plane::TransmittanceR] + p, planes[Plane::TransmittanceG] + p,
-                                  planes[Plane::TransmittanceB] + p };
-            if (mode == Resolve::Refract && refracting != nullptr)
-            {
-                std::array<float, 3> lr{};
-                std::array<float, 3> tr{};
-                const float dim = refracted(
-                    *frame.backdrop, *refracting, *refracting_extras, tile.x + static_cast<uint32_t>(p % TILE_SIZE),
-                    tile.y + static_cast<uint32_t>(p / TILE_SIZE), lf, tf, lr, tr
-                );
-                if (planes[Plane::OverlayR] != nullptr)
-                {
-                    for (const Plane plane : OVERLAY_PLANES)
-                    {
-                        planes[plane][p] *= dim;
-                    }
-                }
-                for (size_t c = 0; c < 3; ++c)
-                {
-                    // Additive layers can sum past the half range the stored radiance keeps to.
-                    *l[c] = std::min(lr[c], MAX_HALF);
-                    *t[c] = tr[c];
-                }
-                continue;
-            }
-            if (mode == Resolve::Backdrop)
-            {
-                if (first != nullptr)
-                {
-                    planes[Plane::BackdropDepth][p] = first->depth;
-                }
-                if (refracting != nullptr)
-                {
-                    planes[Plane::RefractingDepth][p] = refracting->depth;
-                }
-            }
-            // Glass in front dims the overlay opaque shading wrote. A tile with a refracting
-            // fragment in the backdrop resolve composites again in the second run.
-            if (planes[Plane::OverlayR] != nullptr && refracting == nullptr)
-            {
-                const float mean_tf = (tf[0] + tf[1] + tf[2]) * (1.0f / 3.0f);
-                for (const Plane plane : OVERLAY_PLANES)
-                {
-                    planes[plane][p] *= mean_tf;
-                }
-            }
-            for (size_t c = 0; c < 3; ++c)
-            {
-                // Additive layers can sum past the half range the stored radiance keeps to.
-                *l[c] = std::min(lf[c] + (tf[c] * *l[c]), MAX_HALF);
-                *t[c] = tf[c] * *t[c];
-            }
-        }
-        return any_refracting;
     }
 } // namespace render::cpu::HWY_NAMESPACE
 

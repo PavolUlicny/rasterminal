@@ -10,6 +10,7 @@
 #include "src/render/backend.h"
 #include "src/render/cpu/data/fragments.h"
 #include "src/render/cpu/frame/cpu_backend.h"
+#include "src/render/cpu/frame/scratch.h"
 #include "src/render/image.h"
 #include "tests/parity/image_diff.h"
 #include "tests/render/environments.h"
@@ -151,9 +152,8 @@ TEST(cpu_refraction, bands)
     upload(*whole, scene);
     const Pixels want = pixels_of(whole->render(f));
     ASSERT_TRUE(refraction_cases::has_pass(*whole, "backdrop mips"));
-    constexpr uint64_t fragment_bytes =
-        sizeof(render::cpu::Fragment) + sizeof(uint32_t) + sizeof(render::cpu::FragmentExtras);
-    const std::unique_ptr<render::Backend> capped = cpu_backend(pool, 768 * fragment_bytes);
+    const render::cpu::ArenaRoom quarter{ .fragments = 768, .runs = 120 };
+    const std::unique_ptr<render::Backend> capped = cpu_backend(pool, quarter.bytes(render::cpu::FRAGMENT_PLANES));
     upload(*capped, scene);
     for (int frame = 0; frame < 2; ++frame)
     {
