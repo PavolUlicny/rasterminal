@@ -16,10 +16,6 @@
 #include <cstdint>
 #include <type_traits>
 
-#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
-#include <intrin.h>
-#endif
-
 #include "src/render/cpu/isa_begin.h"
 
 namespace render::cpu::RASTERMINAL_ISA
@@ -417,19 +413,6 @@ namespace render::cpu::RASTERMINAL_ISA
         // points and segments come from anywhere in their streams, so each would wait on memory.
         constexpr uint32_t PREFETCH_ENTRIES = 8;
 
-        void prefetch(const void *p) noexcept
-        {
-#if defined(__GNUC__) || defined(__clang__)
-            __builtin_prefetch(p);
-#elif defined(_M_X64) || defined(_M_IX86)
-            _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0);
-#elif defined(_M_ARM64)
-            __prefetch(p);
-#else
-            static_cast<void>(p);
-#endif
-        }
-
         // Starts loading the vertices of `entry` of `chunk` when it is an element entry, finding
         // its draw from `cursor` on as raster_element does.
         void prefetch_element(const TileJob &job, const BinChunk &chunk, uint32_t entry, size_t &cursor) noexcept
@@ -445,18 +428,13 @@ namespace render::cpu::RASTERMINAL_ISA
             reconstruct::element_instance(draw, element - draw.first, index);
             uint32_t v[2];
             reconstruct::element_vertices(draw.kind, draw.indices, index, v);
-            prefetch(draw.positions + v[0]);
-            prefetch(draw.positions + v[1]);
+            __builtin_prefetch(draw.positions + v[0]);
+            __builtin_prefetch(draw.positions + v[1]);
         }
 
         // Inlined by force: GCC leaves a large instantiation out of line even with one caller,
         // which would reduce raster_tile, the symbol tools/check_vectorized.py inspects, to a jump.
-#if defined(_MSC_VER) && !defined(__clang__)
-#define RASTERMINAL_RASTER_INLINE __forceinline
-#else
-#define RASTERMINAL_RASTER_INLINE inline __attribute__((always_inline))
-#endif
-        template <bool Ids> RASTERMINAL_RASTER_INLINE void raster(const TileJob &job) noexcept
+        template <bool Ids> RASTERMINAL_ALWAYS_INLINE void raster(const TileJob &job) noexcept
         {
             // Locals, since the stores could otherwise alias `job` and reload its pointers. A
             // pixel's primitive is read only where it has an instance, so that target keeps stale
@@ -512,7 +490,6 @@ namespace render::cpu::RASTERMINAL_ISA
                 }
             }
         }
-#undef RASTERMINAL_RASTER_INLINE
     } // namespace
 
     void RASTERMINAL_KERNEL_CALL raster_tile(const TileJob &job) noexcept

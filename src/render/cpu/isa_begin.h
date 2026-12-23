@@ -31,31 +31,28 @@
 #include <limits>
 #include <numbers>
 
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__aarch64__)
 #include <arm_neon.h>
 #endif
 // IWYU pragma: end_exports
 
 // The implementation simd.h selects. AVX2 here means AVX2 and FMA, which the SIMD code uses; the
 // avx2 level also enables F16C. A native build on an AVX2 machine takes them from the compiler's
-// target; the avx2 level raises them below. MSVC defines no macro for FMA: its /arch:AVX2 includes it.
-#if defined(RASTERMINAL_ISA_AVX2) ||                                                                                   \
-    (defined(__AVX2__) && (defined(__FMA__) || (defined(_MSC_VER) && !defined(__clang__))))
+// target; the avx2 level raises them below.
+#if defined(RASTERMINAL_ISA_AVX2) || (defined(__AVX2__) && defined(__FMA__))
 #define RASTERMINAL_SIMD_AVX2
-#elif defined(__x86_64__) || defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#elif defined(__SSE2__)
 #define RASTERMINAL_SIMD_SSE2
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__aarch64__)
 #define RASTERMINAL_SIMD_NEON
 #endif
 
-// MSVC has no target pragma and compiles AVX intrinsics at any /arch, so its avx2 level uses them
-// without raising anything.
 #ifdef RASTERMINAL_ISA_AVX2
 #ifdef __clang__
 #pragma clang attribute push(__attribute__((target("avx2,fma,f16c"))), apply_to = function)
-#elif defined(__GNUC__)
+#else
 #pragma GCC push_options
 #pragma GCC target("avx2,fma,f16c")
 #endif

@@ -981,7 +981,6 @@ namespace importer::assimp
             for (unsigned int v = 0; v < mesh.mNumVertices; v++)
             {
                 const aiVector3D &normal = mesh.mNormals[v];
-                // MSVC's /fp:fast can make NaN compare equal to zero, so finiteness is settled first.
                 const bool non_finite = !finite(normal);
                 const bool zero = !non_finite && normal.x == 0.0f && normal.y == 0.0f && normal.z == 0.0f;
                 if (used[v] != 0 && (non_finite || zero))

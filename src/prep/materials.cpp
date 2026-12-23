@@ -98,7 +98,6 @@ namespace prep
             {
                 float value = 0.0f;
                 std::memcpy(&value, texel + (component * sizeof(value)), sizeof(value));
-                // Checked first: MSVC's /fp:fast lets NaN pass the comparisons below.
                 if (!std::isfinite(value))
                 {
                     return 1;
@@ -237,7 +236,7 @@ namespace prep
             {
                 float value = 0.0f;
                 std::memcpy(&value, texel + (component * sizeof(value)), sizeof(value));
-                // Checked first: MSVC's /fp:fast lets NaN pass the clamp.
+                // std::clamp returns NaN for NaN.
                 return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : (value > 0.0f ? 1.0f : 0.0f);
             }
             }
@@ -489,7 +488,6 @@ namespace prep
             // Fallbacks are in range, so the range checks below pass them unchanged.
             float finite(float value, float fallback, const char *field)
             {
-                // Checked before any comparison: MSVC's /fp:fast lets NaN pass them.
                 if (!std::isfinite(value))
                 {
                     m_notes.add(std::string(field) + " is not finite, default used", m_current);
@@ -952,7 +950,6 @@ namespace prep
                 const vec3 color = unit3(volume.attenuation_color, defaults.attenuation_color, "attenuation color");
                 float distance = 0.0f;
                 const float authored = volume.attenuation_distance;
-                // Checked before any comparison: MSVC's /fp:fast lets NaN pass them.
                 const bool infinite = std::isinf(authored) && !std::signbit(authored);
                 if (!infinite)
                 {

@@ -19,11 +19,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 namespace render::cpu::reference
 {
     namespace

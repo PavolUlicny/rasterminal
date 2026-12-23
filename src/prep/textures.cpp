@@ -374,7 +374,6 @@ namespace prep
                     {
                         float exponent =
                             job.shininess * channel_value(top.pixels.data() + (i * stride), job.channel, source.format);
-                        // Checked first: MSVC's /fp:fast lets NaN pass the comparison.
                         exponent = std::isfinite(exponent) ? std::max(exponent, 0.0f) : 0.0f;
                         uint8_t *texel = out.texels.data() + (i * 4);
                         texel[0] = unorm8(phong_roughness(exponent));

@@ -24,12 +24,6 @@
 #include <utility>
 #include <vector>
 
-// Results must not depend on the pool size; see the CMake note on these files.
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 namespace prep
 {
     namespace
@@ -77,7 +71,6 @@ namespace prep
             return value;
         }
 
-        // Checked before any comparison: MSVC's /fp:fast lets NaN pass one.
         bool valid_radiance(const vec3 &c, uint32_t x, uint32_t y, const char *what, std::string &error)
         {
             const char *problem = nullptr;

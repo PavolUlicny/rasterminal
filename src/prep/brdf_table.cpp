@@ -14,12 +14,6 @@
 #include <cstring>
 #include <memory>
 
-// Shares GGX sampling with environment.cpp; see the CMake note on these files.
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 namespace prep
 {
     namespace

@@ -11,10 +11,7 @@
 #include <string>
 #include <string_view>
 
-#if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86))
-#include <immintrin.h>
-#include <intrin.h>
-#elif defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
 #include <immintrin.h>
 #endif
@@ -23,22 +20,7 @@ namespace render::cpu
 {
     namespace
     {
-#if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86))
-        struct Cpuid
-        {
-            uint32_t eax, ebx, ecx;
-        };
-        Cpuid cpuid(uint32_t leaf) noexcept
-        {
-            std::array<int, 4> r{};
-            __cpuidex(r.data(), static_cast<int>(leaf), 0);
-            return { static_cast<uint32_t>(r[0]), static_cast<uint32_t>(r[1]), static_cast<uint32_t>(r[2]) };
-        }
-        uint64_t xcr0() noexcept
-        {
-            return _xgetbv(0);
-        }
-#elif defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__)
         struct Cpuid
         {
             uint32_t eax, ebx, ecx, edx;
@@ -59,7 +41,7 @@ namespace render::cpu
 
         Level detect() noexcept
         {
-#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__)
             if (cpuid(0).eax < 7)
             {
                 return Level::Baseline;
@@ -79,7 +61,7 @@ namespace render::cpu
                                             (1u << 23u) | (1u << 28u) | (1u << 29u);
             const bool avx2 = (cpuid(7).ebx & (1u << 5u)) != 0;
             return avx2 && (features & avx2_level) == avx2_level ? Level::Avx2 : Level::Baseline;
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__aarch64__)
             return Level::Neon;
 #else
             return Level::Baseline;

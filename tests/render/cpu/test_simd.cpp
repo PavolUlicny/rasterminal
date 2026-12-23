@@ -13,12 +13,6 @@
 #include <string_view>
 #include <vector>
 
-// The references compare exact IEEE results (CMakeLists.txt).
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 namespace
 {
     using render::cpu::Level;
@@ -177,7 +171,7 @@ namespace
     uint32_t to_int(double rounded)
     {
         constexpr int32_t min = std::numeric_limits<int32_t>::min();
-#if defined(__aarch64__) || defined(_M_ARM64)
+#ifdef __aarch64__
         if (std::isnan(rounded))
         {
             return 0;

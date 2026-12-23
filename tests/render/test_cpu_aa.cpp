@@ -54,12 +54,6 @@ extern "C" std::size_t __sanitizer_get_current_allocated_bytes();
 #include <malloc.h>
 #endif
 
-// The references repeat the kernels' float arithmetic and need IEEE results (CMakeLists.txt).
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 namespace
 {
     using render::cpu::SharedFn;

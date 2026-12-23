@@ -9,13 +9,6 @@
 #include <numeric>
 #include <vector>
 
-// Orientation signs must be exact (see CMakeLists.txt): keep /fp:fast's reassociation and
-// contraction out of this file.
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 namespace importer
 {
     namespace

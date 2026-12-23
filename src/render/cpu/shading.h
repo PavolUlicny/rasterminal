@@ -468,12 +468,7 @@ namespace render::cpu
     // The most slices the AO kernels walk.
     inline constexpr uint32_t AO_MAX_SLICES = 4;
 
-    // What the AO kernels read and write in one frame. MSVC warns that the tables' alignment for
-    // vector loads pads the struct, which costs nothing here.
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4324)
-#endif
+    // What the AO kernels read and write in one frame.
     struct AoFrame
     {
         // Full-frame planes, render pixel (x, y) at y * stride + AO_MARGIN + x: the reverse-Z
@@ -501,9 +496,6 @@ namespace render::cpu
         alignas(32) float slice_cos[4][AO_MAX_SLICES][8] = {};
         alignas(32) float slice_sin[4][AO_MAX_SLICES][8] = {};
     };
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 
     // What Kernels::environment_probe evaluates, for tests.
     enum class EnvironmentProbe : uint8_t

@@ -107,7 +107,6 @@ namespace prep
 
         uint16_t unorm16(float v)
         {
-            // Checked before any comparison: MSVC's /fp:fast lets NaN pass them.
             if (!std::isfinite(v) || v <= 0.0f)
             {
                 return 0;

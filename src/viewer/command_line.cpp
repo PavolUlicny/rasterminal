@@ -278,7 +278,6 @@ namespace viewer
             {
                 return fail(assignment, quoted(text) + " is out of range");
             }
-            // Checked before any comparison: MSVC's /fp:fast lets NaN compare equal.
             if (!std::isfinite(value))
             {
                 return fail(assignment, quoted(text) + " is not a finite number");

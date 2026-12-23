@@ -39,12 +39,6 @@
 #include <utility>
 #include <vector>
 
-// The expected pixels repeat the backend's float arithmetic and need IEEE results (CMakeLists.txt).
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 namespace
 {
     using render::cpu::SharedFn;

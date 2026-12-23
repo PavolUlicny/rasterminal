@@ -19,13 +19,6 @@
 #include <xlocale.h>
 #endif
 
-// The decimal fast path relies on one exact IEEE operation (see CMakeLists.txt): keep /fp:fast's
-// reciprocal division and contraction out of this file.
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 namespace importer
 {
     namespace

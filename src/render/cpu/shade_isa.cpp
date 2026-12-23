@@ -29,10 +29,6 @@
 #include <numeric>
 #include <type_traits>
 
-#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
-#include <intrin.h>
-#endif
-
 #include "src/render/cpu/isa_begin.h"
 
 namespace render::cpu::RASTERMINAL_ISA
@@ -65,11 +61,6 @@ namespace render::cpu::RASTERMINAL_ISA
         alignas(32) constexpr int32_t lane_index[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
         alignas(32) constexpr int32_t lane_bit[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
 
-#if defined(_MSC_VER) && !defined(__clang__)
-#define RASTERMINAL_ALWAYS_INLINE __forceinline
-#else
-#define RASTERMINAL_ALWAYS_INLINE inline __attribute__((always_inline))
-#endif
 #if defined(__GNUC__) && !defined(__clang__)
 #define RASTERMINAL_NOCLONE __attribute__((noclone))
 #else
@@ -112,22 +103,6 @@ namespace render::cpu::RASTERMINAL_ISA
         constexpr uint32_t NORMAL_BIT = 1u << slot_index(CoreSlot::Normal);
         constexpr uint32_t BASE_COLOR_BIT = 1u << slot_index(CoreSlot::BaseColor);
         constexpr uint32_t ALL_SLOTS = ~0u;
-
-        // A hint to start loading the cache line at `p`. A compiler without one of these skips it.
-        // GCC finds a function that does nothing but prefetch const and deletes calls to it, so
-        // callers issue this directly rather than from a helper too large to inline early.
-        void prefetch(const void *p) noexcept
-        {
-#if defined(__GNUC__) || defined(__clang__)
-            __builtin_prefetch(p);
-#elif defined(_M_X64) || defined(_M_IX86)
-            _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0);
-#elif defined(_M_ARM64)
-            __prefetch(p);
-#else
-            static_cast<void>(p);
-#endif
-        }
 
         void normalize3(float v[3]) noexcept
         {
@@ -1192,25 +1167,25 @@ namespace render::cpu::RASTERMINAL_ISA
                 const uint32_t *index = in.indices + (size_t{ primitive } * 3);
                 for (size_t k = 0; k < 3; ++k)
                 {
-                    prefetch(in.positions + index[k]);
+                    __builtin_prefetch(in.positions + index[k]);
                     if (in.normals != nullptr)
                     {
-                        prefetch(in.normals + index[k]);
+                        __builtin_prefetch(in.normals + index[k]);
                     }
                     if (Colors && in.colors != nullptr)
                     {
-                        prefetch(in.colors + index[k]);
+                        __builtin_prefetch(in.colors + index[k]);
                     }
                     if ((Slots & NORMAL_BIT) != 0 && in.tangents != nullptr)
                     {
-                        prefetch(in.tangents + index[k]);
+                        __builtin_prefetch(in.tangents + index[k]);
                     }
                     for (uint32_t used = in.material->textured_slots & Slots; used != 0; used &= used - 1)
                     {
                         const vec2 *uvs = in.uvs[static_cast<size_t>(std::countr_zero(used))];
                         if (uvs != nullptr)
                         {
-                            prefetch(uvs + index[k]);
+                            __builtin_prefetch(uvs + index[k]);
                         }
                     }
                 }

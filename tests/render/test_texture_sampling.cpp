@@ -30,12 +30,6 @@
 #include <utility>
 #include <vector>
 
-// The host references need IEEE results (CMakeLists.txt).
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 // Mip selection and anisotropic filtering on both backends, on a textured floor seen in
 // perspective: the level of detail grows with distance, and the footprint stretches along the view.
 // Pixels read the texture through an ambient light of 1 and no tone mapping, so a pixel's linear

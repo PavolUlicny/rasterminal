@@ -4,6 +4,7 @@
 // kernels_isa.cpp's table exports them. Each pass runs 8 output pixels per vector, FXAA along a
 // row.
 
+#include "src/platform/compiler.h"
 #include "src/render/background.h"
 #include "src/render/cpu/isa.h"
 #include "src/render/cpu/raster.h"
@@ -16,22 +17,11 @@
 #include <cstdint>
 #include <cstring>
 
-#if defined(_MSC_VER) && defined(_M_ARM64)
-#include <intrin.h> // __prefetch
-#endif
-
 #include "src/render/cpu/isa_begin.h"
 
 // Arrays here index with [] rather than at(): where the compiler cannot prove an index in range,
 // libc++ keeps at()'s throw helper as a weak symbol outside the level's namespace, which
 // tools/check_isa_objects.py rejects.
-
-// For the helpers GCC keeps out of line although the call costs; each use says why.
-#if defined(_MSC_VER) && !defined(__clang__)
-#define RASTERMINAL_POST_INLINE __forceinline
-#else
-#define RASTERMINAL_POST_INLINE inline __attribute__((always_inline))
-#endif
 
 namespace render::cpu::RASTERMINAL_ISA
 {
@@ -67,7 +57,7 @@ namespace render::cpu::RASTERMINAL_ISA
         // row and left to right within a row: display color, or premultiplied color and coverage
         // when transparent. Inlined by force: the call per run of 8 pixels, with its vector
         // arguments through memory, costs a third of the N = 1 average.
-        RASTERMINAL_POST_INLINE Finished finish_blocks(
+        RASTERMINAL_ALWAYS_INLINE Finished finish_blocks(
             const Output &o,
             const wide::real3 &sum,
             const simd::f32x8 &sum_alpha,
@@ -233,11 +223,6 @@ namespace render::cpu::RASTERMINAL_ISA
 
         // The planes stay uninitialized: fill_lumas writes every part FXAA reads before it reads it.
         // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-#ifdef _MSC_VER
-#pragma warning(push)
-// MSVC warns that the planes' alignment for vector loads pads the struct, which costs nothing here.
-#pragma warning(disable : 4324)
-#endif
         struct LumaTile
         {
             alignas(32) float luma[LUMA_ROWS * LUMA_STRIDE];
@@ -246,9 +231,6 @@ namespace render::cpu::RASTERMINAL_ISA
             int32_t top = 0;
             uint32_t arms = 0; // the arms filled
         };
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
         // NOLINTEND(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 
         // The row of encoded words at y clamped to the image.
@@ -291,20 +273,6 @@ namespace render::cpu::RASTERMINAL_ISA
             }
         }
 
-        // A hint to start loading the cache line at `p`. A compiler without one skips it.
-        void prefetch(const void *p) noexcept
-        {
-#if defined(__GNUC__) || defined(__clang__)
-            __builtin_prefetch(p);
-#elif defined(_M_X64) || defined(_M_IX86)
-            _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0);
-#elif defined(_M_ARM64)
-            __prefetch(p);
-#else
-            static_cast<void>(p);
-#endif
-        }
-
         // Starts loading the encoded words of `tile`'s core, so that the misses on its rows, a plane
         // row apart, overlap rather than come about a row at a time as the fill reaches them.
         void prefetch_core(const Output &o, const LumaTile &tile) noexcept
@@ -317,9 +285,9 @@ namespace render::cpu::RASTERMINAL_ISA
                 const int32_t *row = clamped_row(o, tile.top + static_cast<int32_t>(r));
                 for (int32_t x = first; x < end; x += 16)
                 {
-                    prefetch(row + x);
+                    __builtin_prefetch(row + x);
                 }
-                prefetch(row + end);
+                __builtin_prefetch(row + end);
             }
         }
 
@@ -648,7 +616,7 @@ namespace render::cpu::RASTERMINAL_ISA
         // right within a row. Inlined by force so average_tile holds the vector work on every
         // compiler: GCC on arm64 keeps every factor's copy out of line.
         template <uint32_t N>
-        RASTERMINAL_POST_INLINE void average_blocks(
+        RASTERMINAL_ALWAYS_INLINE void average_blocks(
             const ShadeFrame &f,
             const TileJob &tile,
             const SamplePlanes &planes,

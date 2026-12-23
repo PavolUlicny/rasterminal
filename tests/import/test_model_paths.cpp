@@ -31,7 +31,7 @@
 // Each loader opens a model, and any textures or buffers it references, from a directory that
 // Windows opens only with a manifest setting. A name no ANSI code page can represent needs the
 // UTF-8 process code page, and a path past MAX_PATH needs long-path awareness. Names use byte
-// escapes because MSVC without /utf-8 re-encodes source literals.
+// escapes so that they do not depend on the source's encoding.
 
 namespace
 {

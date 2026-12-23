@@ -276,7 +276,7 @@ namespace render::cpu
         // and writes the HDR radiance L, clamped to [0, 65504], and the gray transmittance T (0
         // covered, 1 empty) of every pixel of the tile to radiance.r, g, b and tr. Each pixel
         // depends only on its own id, so the image does not depend on how tiles are split between
-        // threads. 32-bit MSVC compiles these objects with __vectorcall as the default, so the
+        // threads. 32-bit clang-cl compiles these objects with __vectorcall as the default, so the
         // kernels call no function defined elsewhere: `frame` holds everything they read,
         // prepared outside them (shade_inputs.h).
         void(RASTERMINAL_KERNEL_CALL *shade_tile)(

@@ -161,7 +161,6 @@ namespace linalg_detail
         const double c1 = (a[8] * a[14]) - (a[10] * a[12]);
         const double c0 = (a[8] * a[13]) - (a[9] * a[12]);
         const double det = (s0 * c5) - (s1 * c4) + (s2 * c3) + (s3 * c2) - (s4 * c1) + (s5 * c0);
-        // Checked before comparing: under MSVC /fp:fast a NaN can compare equal to zero.
         if (!std::isfinite(det) || det == 0.0)
         {
             return false;

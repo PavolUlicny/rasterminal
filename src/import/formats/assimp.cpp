@@ -184,7 +184,6 @@ namespace importer
         bool decompose(const scene::dmat4 &matrix, scene::Trs &out)
         {
             const std::array<double, 16> &m = matrix.m;
-            // MSVC's /fp:fast lets NaN pass the tolerance tests below, so std::isfinite decides.
             if (!std::ranges::all_of(m, [](double value) { return std::isfinite(value); }))
             {
                 return false;

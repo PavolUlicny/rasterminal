@@ -17,9 +17,9 @@ namespace render
 }
 
 // The calling convention of every function a per-ISA object exports through a table. On 32-bit
-// MSVC those objects compile with /Gv (CMakeLists.txt), and their exports stay __cdecl so the
-// rest of the program calls them as it declares them.
-#if defined(_MSC_VER) && defined(_M_IX86)
+// Windows with clang-cl those objects compile with /Gv (CMakeLists.txt), and their exports stay
+// __cdecl so the rest of the program calls them as it declares them.
+#if defined(_MSC_VER) && defined(__i386__)
 #define RASTERMINAL_KERNEL_CALL __cdecl
 #else
 #define RASTERMINAL_KERNEL_CALL

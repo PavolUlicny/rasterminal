@@ -18,9 +18,6 @@ namespace importer
     inline constexpr ByteOrder HOST_ORDER = ByteOrder::Little;
 #elif defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     inline constexpr ByteOrder HOST_ORDER = ByteOrder::Big;
-#elif defined(_MSC_VER)
-    // Every MSVC target (x86, x64, ARM, ARM64) is little-endian.
-    inline constexpr ByteOrder HOST_ORDER = ByteOrder::Little;
 #else
 #error "byte_reader.h: unknown host byte order"
 #endif

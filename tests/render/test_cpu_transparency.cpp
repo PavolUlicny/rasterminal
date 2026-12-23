@@ -43,12 +43,6 @@
 #include <utility>
 #include <vector>
 
-// The host references are double and need IEEE results (CMakeLists.txt).
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 // Sanitizer runtimes define the global operator new and delete themselves, and Clang links them
 // statically, where the counting replacements would be second definitions.
 #if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)

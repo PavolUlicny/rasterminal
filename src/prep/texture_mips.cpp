@@ -173,7 +173,6 @@ namespace prep
         // An alpha test passes at or above the cutoff, as glTF's mask mode does.
         bool passes(float alpha, float cutoff)
         {
-            // Checked first: MSVC's /fp:fast lets NaN pass the comparison.
             return std::isfinite(alpha) && alpha >= cutoff;
         }
 
@@ -595,7 +594,6 @@ namespace prep
         }
         const bool srgb = options.srgb && image.format == TexelFormat::RGBA8;
         const bool normal = options.normal && image.format == TexelFormat::RGBA8;
-        // Checked first: MSVC's /fp:fast lets NaN pass the comparison.
         const bool coverage = std::isfinite(options.coverage_cutoff) && options.coverage_cutoff > 0.0f;
         double wanted = 0.0;
         if (coverage)

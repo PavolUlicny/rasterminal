@@ -16,21 +16,6 @@
 //   the mask selects and touches no other memory. Gathers read only the indexed elements, and
 //   paired gathers those and the elements after them.
 //
-// GCC and Clang use vector extensions, with intrinsics only for what the extensions cannot
-// express. MSVC has no vector extensions and uses intrinsics throughout.
+// It uses vector extensions, with intrinsics only for what the extensions cannot express.
 
-#if defined(_MSC_VER) && !defined(__clang__)
-#ifdef RASTERMINAL_SIMD_AVX2
-#include "src/render/cpu/simd/simd_msvc_avx2.h" // IWYU pragma: export
-#elif defined(RASTERMINAL_SIMD_SSE2)
-#include "src/render/cpu/simd/simd_msvc_sse2.h" // IWYU pragma: export
-#include "src/render/cpu/simd/simd_msvc_pair.h" // IWYU pragma: export
-#elif defined(RASTERMINAL_SIMD_NEON)
-#include "src/render/cpu/simd/simd_msvc_neon.h" // IWYU pragma: export
-#include "src/render/cpu/simd/simd_msvc_pair.h" // IWYU pragma: export
-#else
-#error "MSVC builds need SSE2, AVX2 or NEON"
-#endif
-#else
 #include "src/render/cpu/simd/simd_vec.h" // IWYU pragma: export
-#endif

@@ -19,12 +19,6 @@
 #include <string>
 #include <vector>
 
-// The references and comparisons need IEEE arithmetic (CMakeLists.txt).
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 using gpu_test::Gpu;
 using render::cpu::SharedFn;
 using render::gpu::BufferHandle;

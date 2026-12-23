@@ -4,7 +4,7 @@
 #ifdef RASTERMINAL_ISA_AVX2
 #ifdef __clang__
 #pragma clang attribute pop
-#elif defined(__GNUC__)
+#else
 #pragma GCC pop_options
 #endif
 #endif

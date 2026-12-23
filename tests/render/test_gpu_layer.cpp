@@ -1541,7 +1541,7 @@ TEST(gpu_layer, fallbacks_draw_what_the_full_paths_draw)
         {
             SKIP("the fallbacks are Vulkan's");
         }
-        // The api names the type. MSVC-style Release builds compile without RTTI, where
+        // The api names the type. clang-cl Release builds compile without RTTI, where
         // dynamic_cast faults.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
         const auto *vulkan = static_cast<const render::gpu::vulkan::VulkanDevice *>(&*gpu);

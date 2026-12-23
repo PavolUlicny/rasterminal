@@ -24,12 +24,6 @@
 #include <utility>
 #include <vector>
 
-// The host references are double and need IEEE results (CMakeLists.txt).
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#endif
-
 namespace
 {
     using refraction_cases::add_all;

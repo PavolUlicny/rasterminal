@@ -119,18 +119,11 @@ namespace testing
         }
     }
 
-#ifdef _MSC_VER
-// MSVC test translation units use /fp:fast, which can fold away NaN comparisons.
-#pragma float_control(precise, on, push)
-#endif
     inline bool within_tolerance(double a, double b, double eps, double &difference)
     {
         difference = std::fabs(a - b);
         return difference <= eps;
     }
-#ifdef _MSC_VER
-#pragma float_control(pop)
-#endif
 
     // Runs the cases whose suite.name starts with one of the arguments, or every case without
     // arguments. --list prints the names instead. An argument that selects nothing is an error.

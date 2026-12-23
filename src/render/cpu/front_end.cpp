@@ -22,14 +22,6 @@
 #include <stdexcept>
 #include <vector>
 
-// The clip matrices must come out bit for bit the same in every build, since the kernels snap from
-// them (CMakeLists.txt compiles this file without fast math or contraction for GCC and Clang).
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on)
-#pragma fp_contract(off)
-#include <intrin.h>
-#endif
-
 namespace render::cpu
 {
     namespace
@@ -129,20 +121,6 @@ namespace render::cpu
         // Larger ones are streams the hardware finds.
         constexpr size_t PREFETCH_BYTES = size_t{ 16 } << 10U;
 
-        // A hint to start loading the cache line at `p`. A compiler without one skips it.
-        void prefetch(const void *p) noexcept
-        {
-#if defined(__GNUC__) || defined(__clang__)
-            __builtin_prefetch(p);
-#elif defined(_M_X64) || defined(_M_IX86)
-            _mm_prefetch(static_cast<const char *>(p), _MM_HINT_T0);
-#elif defined(_M_ARM64)
-            __prefetch(p);
-#else
-            static_cast<void>(p);
-#endif
-        }
-
         constexpr size_t CACHE_LINE = 64;
 
         // Elements at most a cache line apart, so every line of the vector gets a hint.
@@ -151,7 +129,7 @@ namespace render::cpu
             constexpr size_t per_line = std::max<size_t>(1, CACHE_LINE / sizeof(T));
             for (size_t i = 0; i < values.size(); i += per_line)
             {
-                prefetch(&values[i]);
+                __builtin_prefetch(&values[i]);
             }
         }
 
