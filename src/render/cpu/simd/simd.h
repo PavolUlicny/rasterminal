@@ -19,6 +19,15 @@
 // - Loads and stores without a `u` need LANE_ALIGN. A masked store writes only the lanes the mask
 //   selects and touches no other memory. Gathers read only the indexed elements, and paired
 //   gathers those and the elements after them. No index is negative.
+// - f64v holds LANES doubles, for sums that must not round to f32's precision. Its max is f32v's.
+// - A function argument `at` or `to` gives the address of each lane's row:
+//   load_rows4(at, out) puts at(i)[c] in lane i of out[c], for floats.
+//   load_pairs(at) puts at(i)[0] in `first` and at(i)[1] in `second`, for int32_t.
+//   store_rows8(to, column) writes lane i of the 8 columns to the 32 bytes from to(i) on, a void *.
+//   Where two rows overlap, the order of their writes is unspecified.
+// - store_interleaved2(p, a, b) writes a's lane i to p[2 i] and b's to p[2 i + 1].
+// - store_compressed(p, a, m) writes the lanes m selects from p on, in order. It may write up to
+//   LANES elements whatever m is.
 // - Lane i of gather_pair(base, index) is base[index[i]] in `first` and base[index[i] + 1] in `second`.
 //   Lane i of load_deinterleaved3(p) is p[3 i], p[3 i + 1] and p[3 i + 2]; p needs no alignment.
 
@@ -63,7 +72,24 @@ namespace simd
 {
     inline constexpr bool PLAIN = false;
 }
-#include "src/render/cpu/simd/hwy.h" // IWYU pragma: export
+#include "src/render/cpu/simd/hwy.h"   // IWYU pragma: export
+#include "src/render/cpu/simd/shape.h" // IWYU pragma: export
 #endif
+
+namespace simd
+{
+    // A lane as the 16-bit pair {first, second} in memory order. Both lie in [0, 65535].
+    SIMD_INLINE i32v pack16(const i32v &first, const i32v &second) noexcept
+    {
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            return first | (second << 16);
+        }
+        else
+        {
+            return second | (first << 16);
+        }
+    }
+} // namespace simd
 
 #endif

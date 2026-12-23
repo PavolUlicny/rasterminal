@@ -83,7 +83,7 @@ CPU_EXCEPTIONS = {
 CPU_FRAME = ("simd/begin.h", "simd/end.h")
 CPU_NESTED = {"math/shared_math_body.h": "math/shared_math.h", "shade/layers.h": "shade/shade_isa.cpp"}
 # Compiled more than once per level, or once per level by a header that has the guard.
-CPU_UNGUARDED = ("math/shared_math_body.h", "simd/plain.h", "simd/hwy.h")
+CPU_UNGUARDED = ("math/shared_math_body.h", "simd/plain.h", "simd/hwy.h", "simd/shape.h")
 # What the shared math headers may include inside the region besides region headers.
 CPU_SHARED_MATH = "src/render/shaders/shared/"
 

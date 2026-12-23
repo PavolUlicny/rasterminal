@@ -290,6 +290,57 @@ namespace render::cpu::HWY_NAMESPACE
             simd::storeu(out + 16, t.third);
         }
 
+        void load_rows4(const float *const *rows, float *out) noexcept
+        {
+            f32v columns[4];
+            simd::load_rows4([rows](int l) SIMD_LAMBDA { return rows[l]; }, columns);
+            for (size_t c = 0; c < 4; ++c)
+            {
+                simd::storeu(out + (8 * c), columns[c]);
+            }
+        }
+        void load_pairs(const int32_t *const *rows, int32_t *out) noexcept
+        {
+            const simd::Pair<i32v> pair = simd::load_pairs([rows](int l) SIMD_LAMBDA { return rows[l]; });
+            simd::storeu(out, pair.first);
+            simd::storeu(out + 8, pair.second);
+        }
+        void store_rows8(uint32_t *const *rows, const uint32_t *columns) noexcept
+        {
+            u32v column[8];
+            for (size_t c = 0; c < 8; ++c)
+            {
+                column[c] = simd::loadu(columns + (8 * c));
+            }
+            simd::store_rows8([rows](int l) SIMD_LAMBDA -> void * { return rows[l]; }, column);
+        }
+        void store_interleaved2(int32_t *out, const int32_t *a, const int32_t *b) noexcept
+        {
+            simd::store_interleaved2(out, simd::loadu(a), simd::loadu(b));
+        }
+        void store_compressed(uint32_t *out, const int32_t *mask, const uint32_t *a) noexcept
+        {
+            simd::store_compressed(out, simd::loadu(a), simd::loadu(mask) < 0);
+        }
+        void pack16(const int32_t *a, const int32_t *b, int32_t *out) noexcept
+        {
+            simd::storeu(out, simd::pack16(simd::loadu(a), simd::loadu(b)));
+        }
+        void doubles(const int32_t *a, const float *b, checks::F64Results &out) noexcept
+        {
+            using simd::f64v;
+            const f64v x(simd::loadu(a));
+            const f64v y(simd::loadu(b));
+            simd::storeu(out.converted_a, simd::to_f32(x));
+            simd::storeu(out.sum, simd::to_f32((x + y) - x));
+            simd::storeu(out.product, simd::to_f32(x * y));
+            simd::storeu(out.quotient, simd::to_f32(x / y));
+            simd::storeu(out.larger, simd::to_f32(simd::max(x, y)));
+            simd::storeu(out.magnitude, simd::to_f32(simd::abs(y)));
+            simd::storeu(out.less, simd::as_i32(from_mask(x < y)));
+            simd::storeu(out.equal, simd::as_i32(from_mask(x == y)));
+        }
+
         void lengths(double *global, float *shared_scalar, float *shared_wide) noexcept
         {
             *global = ::length(dvec3{ 3.0, 4.0, 12.0 });
@@ -377,9 +428,22 @@ namespace render::cpu::HWY_NAMESPACE
     const checks::SimdOps *simd_ops()
     {
         static constexpr checks::SimdOps ops{
-            &apply,           &gather_f32,       &gather_i32,       &gather_pair_f32,
-            &gather_pair_i32, &store_masked_f32, &store_masked_i32, &load_deinterleaved3,
-            &lengths,
+            .apply = &apply,
+            .gather_f32 = &gather_f32,
+            .gather_i32 = &gather_i32,
+            .gather_pair_f32 = &gather_pair_f32,
+            .gather_pair_i32 = &gather_pair_i32,
+            .store_masked_f32 = &store_masked_f32,
+            .store_masked_i32 = &store_masked_i32,
+            .load_deinterleaved3 = &load_deinterleaved3,
+            .load_rows4 = &load_rows4,
+            .load_pairs = &load_pairs,
+            .store_rows8 = &store_rows8,
+            .store_interleaved2 = &store_interleaved2,
+            .store_compressed = &store_compressed,
+            .pack16 = &pack16,
+            .doubles = &doubles,
+            .lengths = &lengths,
         };
         return &ops;
     }

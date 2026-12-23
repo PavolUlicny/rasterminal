@@ -363,6 +363,78 @@ namespace simd
 #endif
     }
 
+    namespace detail
+    {
+        using DD = hn::Repartition<double, DF>;
+        inline constexpr DD dd;
+        using VD = hn::Vec<DD>;
+
+        // As f32v's.
+        SIMD_INLINE VD max(const VD &a, const VD &b) noexcept
+        {
+#if HWY_ARCH_X86
+            return hn::Max(a, b);
+#else
+            return hn::IfThenElse(hn::Gt(a, b), a, b);
+#endif
+        }
+    } // namespace detail
+
+    // The lower and the upper half of each part's lanes.
+    struct alignas(detail::VD) f64v
+    {
+        detail::Parts<detail::VD> low;
+        detail::Parts<detail::VD> high;
+        f64v() = default;
+        // NOLINTNEXTLINE(google-explicit-constructor, hicpp-explicit-conversions): as f32v's
+        SIMD_INLINE f64v(double s) noexcept : low(SIMD_EACH(hn::Set(detail::dd, s))), high(low) {}
+        SIMD_INLINE explicit f64v(const i32v &a) noexcept
+            : low(SIMD_EACH(hn::PromoteLowerTo(detail::dd, a.v[k]))),
+              high(SIMD_EACH(hn::PromoteUpperTo(detail::dd, a.v[k])))
+        {
+        }
+        SIMD_INLINE explicit f64v(const f32v &a) noexcept
+            : low(SIMD_EACH(hn::PromoteLowerTo(detail::dd, a.v[k]))),
+              high(SIMD_EACH(hn::PromoteUpperTo(detail::dd, a.v[k])))
+        {
+        }
+        SIMD_INLINE f64v(const detail::Parts<detail::VD> &l, const detail::Parts<detail::VD> &h) noexcept
+            : low(l), high(h)
+        {
+        }
+    };
+
+#define SIMD_BINARY_WIDE(name, op)                                                                                     \
+    SIMD_INLINE f64v name(const f64v &a, const f64v &b) noexcept                                                       \
+    {                                                                                                                  \
+        return f64v(SIMD_EACH(op(a.low[k], b.low[k])), SIMD_EACH(op(a.high[k], b.high[k])));                           \
+    }
+#define SIMD_COMPARE_WIDE(name, op)                                                                                    \
+    SIMD_INLINE m32v name(const f64v &a, const f64v &b) noexcept                                                       \
+    {                                                                                                                  \
+        return m32v{ SIMD_EACH(                                                                                        \
+            hn::OrderedDemote2MasksTo(detail::di, detail::dd, op(a.low[k], b.low[k]), op(a.high[k], b.high[k]))        \
+        ) };                                                                                                           \
+    }
+    SIMD_BINARY_WIDE(operator+, hn::Add)
+    SIMD_BINARY_WIDE(operator-, hn::Sub)
+    SIMD_BINARY_WIDE(operator*, hn::Mul)
+    SIMD_BINARY_WIDE(operator/, hn::Div)
+    SIMD_COMPARE_WIDE(operator==, hn::Eq)
+    SIMD_COMPARE_WIDE(operator<, hn::Lt)
+    SIMD_BINARY_WIDE(max, detail::max)
+    SIMD_INLINE f64v abs(const f64v &a) noexcept
+    {
+        return { SIMD_EACH(hn::Abs(a.low[k])), SIMD_EACH(hn::Abs(a.high[k])) };
+    }
+    SIMD_INLINE f32v to_f32(const f64v &a) noexcept
+    {
+        const hn::Half<detail::DF> half;
+        return f32v(SIMD_EACH(hn::Combine(detail::df, hn::DemoteTo(half, a.high[k]), hn::DemoteTo(half, a.low[k]))));
+    }
+#undef SIMD_BINARY_WIDE
+#undef SIMD_COMPARE_WIDE
+
 // NOLINTEND(bugprone-macro-parentheses)
 #undef SIMD_EACH
 #undef SIMD_UNARY

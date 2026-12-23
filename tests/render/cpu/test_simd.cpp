@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -721,6 +722,146 @@ TEST(simd, masked_store_writes_only_the_selected_lanes)
         ops.store_masked_i32(tight_i.data(), head.data(), src_i.data());
         ASSERT_TRUE(std::ranges::equal(tight_f.values(), std::array{ 1.0f, 2.0f, 3.0f }));
         ASSERT_TRUE(std::ranges::equal(tight_i.values(), std::array{ 10, 20, 30 }));
+    }
+}
+
+// Rows at guards on both sides, so a level that reads or writes past one faults.
+TEST(simd, rows_move_between_memory_and_lanes)
+{
+    std::array<float, 32> floats{};
+    std::array<int32_t, 16> ints{};
+    std::array<uint32_t, 64> columns{};
+    for (size_t i = 0; i < floats.size(); ++i)
+    {
+        floats.at(i) = static_cast<float>(i) - 11.5f;
+    }
+    floats[5] = -0.0f;
+    floats[18] = std::bit_cast<float>(0x7fc12345u);
+    std::iota(ints.begin(), ints.end(), -7);
+    std::iota(columns.begin(), columns.end(), 0x89abcdefu);
+    // Lanes take their rows in any order.
+    constexpr std::array<size_t, 8> order = { 3, 0, 7, 1, 6, 2, 5, 4 };
+    for (const Edge edge : { Edge::Start, Edge::End })
+    {
+        const GuardedArray<float> guarded_f(floats, edge);
+        const GuardedArray<int32_t> guarded_i(ints, edge);
+        for (const Kernels *level : render::cpu::available_kernels())
+        {
+            const SimdOps &ops = simd_ops_at(*level);
+            const GuardedArray<uint32_t> stored(std::array<uint32_t, 64>{}, edge);
+            std::array<const float *, 8> rows_f{};
+            std::array<const int32_t *, 8> rows_i{};
+            std::array<uint32_t *, 8> rows_u{};
+            for (size_t lane = 0; lane < 8; ++lane)
+            {
+                rows_f.at(lane) = guarded_f.data() + (4 * order.at(lane));
+                rows_i.at(lane) = guarded_i.data() + (2 * order.at(lane));
+                rows_u.at(lane) = stored.data() + (8 * order.at(lane));
+            }
+            std::array<float, 32> got_f{};
+            std::array<int32_t, 16> got_i{};
+            ops.load_rows4(rows_f.data(), got_f.data());
+            ops.load_pairs(rows_i.data(), got_i.data());
+            ops.store_rows8(rows_u.data(), columns.data());
+            for (size_t lane = 0; lane < 8; ++lane)
+            {
+                for (size_t c = 0; c < 4; ++c)
+                {
+                    ASSERT_EQ(bits(got_f.at((8 * c) + lane)), bits(floats.at((4 * order.at(lane)) + c)));
+                }
+                for (size_t c = 0; c < 2; ++c)
+                {
+                    ASSERT_EQ(got_i.at((8 * c) + lane), ints.at((2 * order.at(lane)) + c));
+                }
+                for (size_t c = 0; c < 8; ++c)
+                {
+                    ASSERT_EQ(stored.values()[(8 * order.at(lane)) + c], columns.at((8 * c) + lane));
+                }
+            }
+        }
+    }
+}
+
+TEST(simd, interleaved_and_packed_pairs)
+{
+    const std::array<int32_t, 8> a = { 0, 1, 65535, 0, 300, 32768, 7, 65535 };
+    const std::array<int32_t, 8> b = { 0, 65535, 0, 1, 40000, 32767, 8, 65535 };
+    for (const Kernels *level : render::cpu::available_kernels())
+    {
+        const SimdOps &ops = simd_ops_at(*level);
+        const GuardedArray<int32_t> pairs(std::array<int32_t, 16>{}, Edge::End);
+        std::array<int32_t, 8> packed{};
+        ops.store_interleaved2(pairs.data(), a.data(), b.data());
+        ops.pack16(a.data(), b.data(), packed.data());
+        for (size_t lane = 0; lane < 8; ++lane)
+        {
+            ASSERT_EQ(pairs.values()[2 * lane], a.at(lane));
+            ASSERT_EQ(pairs.values()[(2 * lane) + 1], b.at(lane));
+            const auto pair = std::bit_cast<std::array<uint16_t, 2>>(packed.at(lane));
+            ASSERT_EQ(static_cast<int32_t>(pair[0]), a.at(lane));
+            ASSERT_EQ(static_cast<int32_t>(pair[1]), b.at(lane));
+        }
+    }
+}
+
+TEST(simd, compressed_store_keeps_the_selected_lanes_in_order)
+{
+    const std::array<uint32_t, 8> a = { 10, 0xffffffffu, 30, 40, 0, 60, 0x80000000u, 80 };
+    for (const Kernels *level : render::cpu::available_kernels())
+    {
+        const SimdOps &ops = simd_ops_at(*level);
+        for (uint32_t selected = 0; selected < 256; ++selected)
+        {
+            std::array<int32_t, 8> mask{};
+            std::vector<uint32_t> want;
+            for (size_t lane = 0; lane < 8; ++lane)
+            {
+                if (((selected >> lane) & 1U) != 0)
+                {
+                    mask.at(lane) = -1;
+                    want.push_back(a.at(lane));
+                }
+            }
+            // It may write all of the eight, and nothing past them.
+            const GuardedArray<uint32_t> out(std::array<uint32_t, 8>{}, Edge::End);
+            ops.store_compressed(out.data(), mask.data(), a.data());
+            ASSERT_TRUE(std::ranges::equal(out.values().first(want.size()), want));
+        }
+    }
+}
+
+// Sums, products and quotients of these need more than a float's 24 bits before they round.
+TEST(simd, doubles_match_their_scalar_definition)
+{
+    const std::array<int32_t, 8> a = {
+        0, 16777217, -16777219, 3, -1, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max(), 5
+    };
+    const std::array<float, 8> b = { -0.0f, 1e-3f, 0.33333334f, 3.0f, -7.25f, 1.1f, 2147483648.0f, -1e-30f };
+    for (const Kernels *level : render::cpu::available_kernels())
+    {
+        render::cpu::checks::F64Results got{};
+        simd_ops_at(*level).doubles(a.data(), b.data(), got);
+        for (size_t lane = 0; lane < 8; ++lane)
+        {
+            const double x = a.at(lane);
+            const auto y = static_cast<double>(b.at(lane));
+            const std::string where = std::string(render::cpu::level_name(*level)) + " lane " + std::to_string(lane);
+            const auto same = [&where](const char *what, float value, double want)
+            {
+                if (bits(value) != bits(static_cast<float>(want)) && !(std::isnan(value) && std::isnan(want)))
+                {
+                    ASSERT_FAIL(where + ' ' + what + ": " + hex(bits(value)));
+                }
+            };
+            same("conversion", got.converted_a[lane], x);
+            same("sum", got.sum[lane], (x + y) - x);
+            same("product", got.product[lane], x * y);
+            same("quotient", got.quotient[lane], x / y);
+            same("max", got.larger[lane], x > y ? x : y);
+            same("abs", got.magnitude[lane], std::fabs(y));
+            ASSERT_EQ(got.less[lane], x < y ? -1 : 0);
+            ASSERT_EQ(got.equal[lane], x == y ? -1 : 0);
+        }
     }
 }
 

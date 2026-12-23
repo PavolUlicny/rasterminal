@@ -111,6 +111,19 @@ namespace render::cpu::checks
         LoadStoreU,
     };
 
+    // What the f64v operations give for a and b, as floats and masks of all ones or all zeros.
+    struct F64Results
+    {
+        float converted_a[8];
+        float sum[8]; // of a and b, less a
+        float product[8];
+        float quotient[8]; // of a and b
+        float larger[8];
+        float magnitude[8]; // of b
+        int32_t less[8];    // a < b
+        int32_t equal[8];
+    };
+
     struct SimdOps
     {
         // out[i] = op(m[i], a[i], b[i]) for `count` lanes, a multiple of 8. The pointers need no
@@ -129,6 +142,20 @@ namespace render::cpu::checks
         void (*store_masked_i32)(int32_t *dst, const int32_t *mask, const int32_t *src) noexcept = nullptr;
         // Lane i of out, out + 8 and out + 16 is p[3 i], p[3 i + 1] and p[3 i + 2].
         void (*load_deinterleaved3)(const float *p, float *out) noexcept = nullptr;
+        // Lane i of out + 8 c is rows[i][c].
+        void (*load_rows4)(const float *const *rows, float *out) noexcept = nullptr;
+        // Lane i of out and out + 8 is rows[i][0] and rows[i][1].
+        void (*load_pairs)(const int32_t *const *rows, int32_t *out) noexcept = nullptr;
+        // rows[i][c] = columns[8 c + i] for c below 8.
+        void (*store_rows8)(uint32_t *const *rows, const uint32_t *columns) noexcept = nullptr;
+        // out[2 i] = a[i] and out[2 i + 1] = b[i].
+        void (*store_interleaved2)(int32_t *out, const int32_t *a, const int32_t *b) noexcept = nullptr;
+        // The lanes of `a` where mask[i] < 0, in order from out on.
+        void (*store_compressed)(uint32_t *out, const int32_t *mask, const uint32_t *a) noexcept = nullptr;
+        // out[i] = a[i] and b[i] as the 16-bit pair {a, b} in memory.
+        void (*pack16)(const int32_t *a, const int32_t *b, int32_t *out) noexcept = nullptr;
+        // f64v on eight lanes made from the int32_t a and the float b.
+        void (*doubles)(const int32_t *a, const float *b, F64Results &out) noexcept = nullptr;
         // The length of (3, 4, 12) through the global double ::length of src/math/dlinalg.h and
         // through the shared math's scalar and wide length, called from the same namespace.
         void (*lengths)(double *global, float *shared_scalar, float *shared_wide) noexcept = nullptr;

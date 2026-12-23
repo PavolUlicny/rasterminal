@@ -368,8 +368,6 @@ namespace simd
     SIMD_UNARY(i32v, abs, i32v, static_cast<int32_t>(x < 0 ? 0U - static_cast<uint32_t>(x) : static_cast<uint32_t>(x)))
 #undef SIMD_INTEGER
 #undef SIMD_COMMON
-#undef SIMD_BINARY
-#undef SIMD_UNARY
 
     SIMD_INLINE i32v lane_indices() noexcept
     {
@@ -419,4 +417,99 @@ namespace simd
     {
         return { gather(base, index), gather(base + 1, index) };
     }
+
+    // Rows and pairs.
+    template <class At> SIMD_INLINE void load_rows4(const At &at, f32v (&out)[4]) noexcept
+    {
+        for (int i = 0; i < LANES; ++i)
+        {
+            const float *row = at(i);
+            for (int c = 0; c < 4; ++c)
+            {
+                out[c].v[i] = row[c];
+            }
+        }
+    }
+    template <class At> SIMD_INLINE Pair<i32v> load_pairs(const At &at) noexcept
+    {
+        Pair<i32v> r;
+        for (int i = 0; i < LANES; ++i)
+        {
+            const int32_t *pair = at(i);
+            r.first.v[i] = pair[0];
+            r.second.v[i] = pair[1];
+        }
+        return r;
+    }
+    template <class To> SIMD_INLINE void store_rows8(const To &to, const u32v (&column)[8]) noexcept
+    {
+        for (int i = 0; i < LANES; ++i)
+        {
+            const uint32_t row[8] = { column[0].v[i], column[1].v[i], column[2].v[i], column[3].v[i],
+                                      column[4].v[i], column[5].v[i], column[6].v[i], column[7].v[i] };
+            std::memcpy(to(i), row, sizeof row);
+        }
+    }
+    SIMD_INLINE void store_interleaved2(int32_t *p, const i32v &a, const i32v &b) noexcept
+    {
+        for (int i = 0; i < LANES; ++i)
+        {
+            p[2 * i] = a.v[i];
+            p[(2 * i) + 1] = b.v[i];
+        }
+    }
+    SIMD_INLINE void store_compressed(uint32_t *p, const u32v &a, const m32v &m) noexcept
+    {
+        for (int i = 0; i < LANES; ++i)
+        {
+            *p = a.v[i];
+            p += m.v[i] & 1;
+        }
+    }
+
+    struct f64v
+    {
+        double v[LANES];
+#ifdef RASTERMINAL_CPU_ALL_LEVELS
+        f64v() noexcept
+        {
+            for (int i = 0; i < LANES; ++i)
+            {
+                v[i] = detail::unset<int32_t>(i);
+            }
+        }
+#else
+        f64v() = default;
+#endif
+        // NOLINTNEXTLINE(google-explicit-constructor, hicpp-explicit-conversions): as f32v's
+        SIMD_INLINE f64v(double s) noexcept // cppcheck-suppress noExplicitConstructor
+        {
+            for (double &lane : v)
+            {
+                lane = s;
+            }
+        }
+        SIMD_INLINE explicit f64v(const i32v &a) noexcept { convert(a); }
+        SIMD_INLINE explicit f64v(const f32v &a) noexcept { convert(a); }
+
+      private:
+        template <class V> SIMD_INLINE void convert(const V &a) noexcept
+        {
+            for (int i = 0; i < LANES; ++i)
+            {
+                v[i] = static_cast<double>(a.v[i]);
+            }
+        }
+    };
+    SIMD_BINARY(f64v, operator+, f64v, x + y)
+    SIMD_BINARY(f64v, operator-, f64v, x - y)
+    SIMD_BINARY(f64v, operator*, f64v, (x * y))
+    SIMD_BINARY(f64v, operator/, f64v, x / y)
+    SIMD_BINARY(m32v, operator==, f64v, x == y ? -1 : 0)
+    SIMD_BINARY(m32v, operator<, f64v, x < y ? -1 : 0)
+    SIMD_BINARY(f64v, max, f64v, x > y ? x : y)
+    SIMD_UNARY(f64v, abs, f64v, std::fabs(x))
+    SIMD_UNARY(f32v, to_f32, f64v, static_cast<float>(x))
+#undef SIMD_BINARY
+#undef SIMD_UNARY
 } // namespace simd
