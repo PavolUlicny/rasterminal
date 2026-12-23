@@ -771,7 +771,9 @@ TEST(cpu_runs, kept_up_to_the_first_without_room)
                     a.group == b.group && a.mask == b.mask
                 );
             }
-            ASSERT_TRUE(std::equal(some.floats.begin(), some.floats.begin() + want, all.floats.begin()));
+            ASSERT_TRUE(
+                std::equal(some.floats.begin(), some.floats.begin() + static_cast<ptrdiff_t>(want), all.floats.begin())
+            );
         }
     }
 }

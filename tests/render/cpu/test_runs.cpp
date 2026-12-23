@@ -1,3 +1,4 @@
+#include "tests/random.h"
 #include "tests/render/cpu/backdrop_checks.h"
 #include "tests/render/cpu/test_arena.h"
 #include "tests/test.h"
@@ -131,14 +132,14 @@ namespace
             for (const uint32_t group : groups)
             {
                 const uint32_t left = (group % groups_across) * render::cpu::RUN_PIXELS;
-                auto mask = static_cast<uint32_t>(random() % 3U == 0 ? 0xFFU : (random() % 255U) + 1);
+                uint32_t mask = random_below(random, 3) == 0 ? 0xFFU : random_below(random, 255) + 1;
                 mask &= COLUMNS - left < render::cpu::RUN_PIXELS ? (1U << (COLUMNS - left)) - 1 : 0xFFU;
                 if (mask == 0)
                 {
                     continue;
                 }
                 Fragment f;
-                f.instance = static_cast<uint32_t>(random() % 4U);
+                f.instance = random_below(random, 4);
                 f.mode = static_cast<BlendMode>(random() % 4U);
                 // Its low bits are out of order with the runs', and no two runs share one.
                 f.primitive = (primitive++ * 73U) % 4096U;

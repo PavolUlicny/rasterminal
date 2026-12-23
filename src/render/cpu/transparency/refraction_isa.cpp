@@ -75,7 +75,7 @@ namespace render::cpu::HWY_NAMESPACE
                                 (2 * (size_t{ source.offset } + (size_t{ y } * source.stride)));
             for (size_t tap = 0; tap <= 2 * padded; tap += simd::LANES)
             {
-                alignas(simd::LANE_ALIGN) std::array<int32_t, 2 * size_t{ simd::LANES }> clamped{};
+                alignas(simd::LANE_ALIGN) std::array<int32_t, size_t{ 2 } * simd::LANES> clamped{};
                 const bool whole = tap + simd::LANES <= source.width;
                 for (size_t i = 0; !whole && i < simd::LANES; ++i)
                 {

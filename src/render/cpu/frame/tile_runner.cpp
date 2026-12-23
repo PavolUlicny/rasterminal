@@ -238,11 +238,10 @@ namespace render::cpu
         {
             // The pool hands tiles to slots in no fixed order, so every slot keeps the most room any
             // slot needed, at most the cap; otherwise the next frame could still grow one.
-            ArenaRoom most;
-            for (const SlotScratch &slot : m_slots)
-            {
-                most = larger(most, slot.room);
-            }
+            const ArenaRoom most = std::accumulate(
+                m_slots.begin(), m_slots.end(), ArenaRoom{},
+                [](const ArenaRoom &room, const SlotScratch &slot) { return larger(room, slot.room); }
+            );
             for (SlotScratch &slot : m_slots)
             {
                 slot.fit_arena(most.within(m_arena_bytes, m_fragment_planes), m_fragment_planes);
