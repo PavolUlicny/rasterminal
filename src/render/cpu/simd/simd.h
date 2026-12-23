@@ -2,7 +2,7 @@
 
 // 8-wide SIMD types for the CPU backend: f32x8, i32x8, u32x8 and the mask m32x8, in namespace simd
 // inside the including level's namespace. Include it inside the per-ISA region
-// (src/render/cpu/isa_begin.h), which includes the headers it needs.
+// (begin.h), which includes the headers it needs.
 //
 // Every implementation gives the same results for the same inputs, except where an operation
 // says otherwise. Semantics shared by all:

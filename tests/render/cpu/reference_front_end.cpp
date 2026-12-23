@@ -4,7 +4,9 @@
 #include "src/math/linalg.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/prepared_scene.h"
-#include "src/render/cpu/raster.h"
+#include "src/render/cpu/data/front.h"
+#include "src/render/cpu/data/tile.h"
+#include "src/render/cpu/data/triangles.h"
 #include "src/scene/scene.h"
 
 #include <algorithm>

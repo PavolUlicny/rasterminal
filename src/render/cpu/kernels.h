@@ -1,12 +1,17 @@
 #pragma once
 
 // The table of kernels each CPU ISA level exports. Every entry is compiled for its level, so code
-// reaches it only through the table select_kernels (isa.h) chose.
+// reaches it only through the table select_kernels (levels.h) chose.
 
-#include "src/math/linalg.h"
-#include "src/render/cpu/isa.h"
-#include "src/render/cpu/raster.h"
-#include "src/render/cpu/shading.h"
+#include "src/render/cpu/data/ao.h"
+#include "src/render/cpu/data/fragments.h"
+#include "src/render/cpu/data/frame.h"
+#include "src/render/cpu/data/front.h"
+#include "src/render/cpu/data/materials.h"
+#include "src/render/cpu/data/output.h"
+#include "src/render/cpu/data/scene.h"
+#include "src/render/cpu/data/tile.h"
+#include "src/render/cpu/levels.h"
 
 #include <array>
 #include <cstddef>
@@ -14,15 +19,6 @@
 
 namespace render::cpu
 {
-    // The denoise's scratch: the view-space position and raw code of each pixel of a tile and the
-    // AO_HALO pixels around it, as four planes of AO_HALO_ROWS rows of AO_HALO_STRIDE floats.
-    inline constexpr uint32_t AO_HALO = 2;
-    inline constexpr uint32_t AO_HALO_STRIDE = 40;
-    inline constexpr uint32_t AO_HALO_ROWS = TILE_SIZE + (2 * AO_HALO);
-    inline constexpr size_t AO_HALO_FLOATS = size_t{ 4 } * AO_HALO_STRIDE * AO_HALO_ROWS;
-    // The scratch is filled in runs of 8 and holds every column the tile's taps read.
-    static_assert(AO_HALO_STRIDE % 8 == 0 && AO_HALO_STRIDE >= TILE_SIZE + (2 * AO_HALO));
-
     // The shared shading functions, and the polynomial standard functions under them, that the
     // table evaluates for the shared-math test, numbered as
     // src/render/shaders/shared_math_check.slang numbers them.
@@ -119,115 +115,12 @@ namespace render::cpu
         size_t count = 0;
     };
 
-    // What the front end's kernels know of the frame.
-    struct FrontFrame
+    // What Kernels::environment_probe evaluates, for tests.
+    enum class EnvironmentProbe : uint8_t
     {
-        uint32_t width = 0; // render pixels
-        uint32_t height = 0;
-        uint32_t tiles_x = 0;
-        // The guard band in clip space: |x| <= guard_x * w and |y| <= guard_y * w.
-        float guard_x = 1.0f;
-        float guard_y = 1.0f;
-    };
-
-    // How resolve_fragments composites a pixel's fragments. Behind the first refracting fragment
-    // of a pixel (src/render/backdrop.h) stands the backdrop, which the first run over a
-    // refracting frame's tiles stores and the second run samples.
-    enum class Resolve : uint8_t
-    {
-        // Every fragment as a layer over the opaque result.
-        Layers,
-        // The first run: the fragments behind the pixel's first refracting one, or all of them
-        // without one, over the opaque result, with the depth of the nearest one composited, or
-        // else the opaque depth, in TileRadiance::backdrop_depth, and the refracting one's depth,
-        // or else 0, in TileRadiance::refracting_depth.
-        Backdrop,
-        // The second run: the fragments in front of the first refracting one as layers, then that
-        // one over ShadeFrame::backdrop; pixels without one as Layers.
-        Refract,
-    };
-
-    // Vertices transform_triangles keeps for the blocks of one job, a power of two.
-    inline constexpr size_t RING_VERTICES = 16384;
-
-    // Triangles [first, end) of one draw instance's primitive for transform_triangles, then
-    // setup_triangles.
-    struct SetupJob
-    {
-        const vec3 *positions = nullptr;
-        size_t vertex_count = 0; // entries of positions, above every index
-        const uint32_t *indices = nullptr;
-        // Column-major: column c, row r at 4 c + r.
-        std::array<float, 16> clip_from_local{};
-        size_t first = 0;
-        size_t end = 0;
-        uint32_t instance = 0;
-        bool cull_back = false;
-        bool flip_winding = false;
-        bool masked = false; // the records' bin entries carry MASKED_ENTRY
-        // ORed into every record's primitive: a blend draw's mode at BLEND_MODE_SHIFT, else 0.
-        uint32_t primitive_bits = 0;
-        // RING_VERTICES entries each, which transform_triangles fills in a form only
-        // setup_triangles reads. Vertex v is at v % RING_VERTICES while ring_first <= v <=
-        // ring_last, which carries over from one block to the next of the same job. A block whose
-        // indices span RING_VERTICES or more has its corners transformed one by one instead,
-        // corner k of triangle t at 3 (t - corner_base) + k, which empties the ring.
-        int32_t *x = nullptr;
-        int32_t *y = nullptr;
-        float *depth = nullptr;
-        size_t ring_first = 1; // empty while above ring_last
-        size_t ring_last = 0;
-        size_t corner_base = 0;
-        bool per_corner = false;
-    };
-
-    // One front-end chunk's records so far, in storage the caller owns and grows between calls.
-    // `order` lists every record once as its bin entry, in submission order, and has room for
-    // both capacities together.
-    struct SetupBins
-    {
-        TriangleSetup *triangles = nullptr;
-        CompactRecord *compact = nullptr;
-        uint32_t *order = nullptr;
-        uint32_t *tile_counts = nullptr; // the entries of tile t at t + 1
-        size_t triangle_capacity = 0;
-        size_t compact_capacity = 0;
-        size_t triangle_count = 0;
-        size_t compact_count = 0;
-    };
-
-    // A triangle clipped against the near plane and the guard band becomes a fan of at most this
-    // many triangles, so setup_triangles goes on only while `triangles` has room for MAX_FAN and
-    // `compact` for one.
-    inline constexpr size_t MAX_FAN = 6;
-
-    // What bin_elements writes for an element whose tiles fit a square of two by two: the tile
-    // index of the top-left one, with REACH_WIDE for the tile right of it as well, REACH_TALL for
-    // the tile below it, and both for those two and the one below right. REACH_NONE for an element
-    // that reaches no tile, REACH_OTHER for one the caller bins.
-    inline constexpr uint32_t REACH_WIDE = 1U << 30U;
-    inline constexpr uint32_t REACH_TALL = 1U << 31U;
-    inline constexpr uint32_t REACH_TILE = REACH_WIDE - 1;
-    inline constexpr uint32_t REACH_NONE = 0xFFFFFFFFU;
-    inline constexpr uint32_t REACH_OTHER = 0xFFFFFFFEU;
-
-    // Elements [first, end) of one instance of a point, line or Wireframe draw (ElementDraw) for
-    // bin_elements.
-    struct ElementJob
-    {
-        ElementKind kind = ElementKind::CirclePoints;
-        const vec3 *positions = nullptr;
-        const uint32_t *indices = nullptr;
-        const uint8_t *edge_masks = nullptr;
-        // Column-major: column c, row r at 4 c + r.
-        std::array<float, 16> clip_from_local{};
-        size_t first = 0;
-        size_t end = 0;
-        // Render pixels on each axis past a point's center or a segment's ends: the element's
-        // tiles hold every pixel center within it.
-        float reach = 0.0f;
-        uint32_t *tile_counts = nullptr; // the entries of tile t at t + 1
-        uint32_t *reached = nullptr;     // end - first entries
+        EquirectUv,       // in x, y, z: a direction; out u, v
+        EquirectRadiance, // in x, y, z; out r, g, b
+        Cube,             // in x, y, z and a fractional level; out r, g, b
     };
 
     struct Kernels
@@ -276,7 +169,7 @@ namespace render::cpu
         // depends only on its own id, so the image does not depend on how tiles are split between
         // threads. The kernels call no function defined elsewhere, which would run at the baseline
         // level and under fast math: `frame` holds everything they read, prepared outside them
-        // (shade_inputs.h).
+        // (scene/shade_inputs.h).
         void (*shade_tile)(const ShadeFrame &frame, const TileJob &job, const TileRadiance &radiance) noexcept =
             nullptr;
         // Fills in the color of the arena's first arena.count fragments, which raster_blend_tile

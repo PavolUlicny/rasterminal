@@ -1,8 +1,8 @@
 // One level's kernel table, compiled once per CPU level (rasterminal_cpu_isa in CMakeLists.txt).
 
 #include "src/math/linalg.h"
-#include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
+#include "src/render/cpu/levels.h"
 #include "src/render/styles.h"
 
 #include <array>
@@ -10,20 +10,18 @@
 #include <cstdint>
 #include <cstring>
 
-#include "src/render/cpu/isa_begin.h"
+#include "src/render/cpu/simd/begin.h"
 
 namespace render::cpu::RASTERMINAL_ISA
 {
+#include "src/render/cpu/ao/ao_isa.h"
+#include "src/render/cpu/math/shared_math.h"
+#include "src/render/cpu/post/post_isa.h"
+#include "src/render/cpu/raster/raster_isa.h"
+#include "src/render/cpu/setup/setup_isa.h"
+#include "src/render/cpu/shade/shade_isa.h"
 #include "src/render/cpu/simd/simd.h"
-
-#include "src/render/cpu/shared_math.h"
-
-#include "src/render/cpu/ao_isa.h"
-#include "src/render/cpu/front_end_isa.h"
-#include "src/render/cpu/post_isa.h"
-#include "src/render/cpu/raster_isa.h"
-#include "src/render/cpu/refraction_isa.h"
-#include "src/render/cpu/shade_isa.h"
+#include "src/render/cpu/transparency/refraction_isa.h"
 
     namespace
     {
@@ -901,4 +899,4 @@ namespace render::cpu::RASTERMINAL_ISA
                                      &environment_probe, &texture_probe,     &shadow_probe };
 } // namespace render::cpu::RASTERMINAL_ISA
 
-#include "src/render/cpu/isa_end.h"
+#include "src/render/cpu/simd/end.h"

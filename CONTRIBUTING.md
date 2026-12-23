@@ -154,6 +154,14 @@ include nothing from each other. Only `src/render/gpu/vulkan/` sees the Vulkan A
 both. The rest of the GPU backend reaches either API through `src/render/gpu/layer.h`, apart from
 device selection, which lists and creates devices through each API's `create.h`.
 
+The CPU backend is two programs. Host code in `scene/`, `front/` and `frame/` compiles once: it
+converts the scene, bins triangles and runs the passes. Region code compiles once per ISA level. It
+is one folder per pass (`setup/`, `raster/`, `shade/`, `ao/`, `transparency/`, `post/`) over the
+shared `simd/`, `math/`, `texture/` and `geometry/`. The two meet only at the plain structs in
+`data/` and the kernel table in `kernels.h`. No pass includes another. `CPU_FOLDERS` in
+`tools/check_layers.py` states what each folder may include, and `src/render/cpu/simd/begin.h` how
+region headers work.
+
 `CMakeLists.txt` lists files explicitly: add a source to its module's `SOURCES` and a test to
 `rasterminal_tests`. Vendored C files go in the `rasterminal_c` library, built with C-only
 flags and without LTO. New work goes here:
@@ -214,8 +222,8 @@ them.
 
 Every formula both backends use lives once, in `src/render/shaders/shared/*.slang`, written in a
 subset that compiles both as Slang and as C++. The GPU shaders include these files directly, and
-the CPU backend includes them through `src/render/cpu/shared_math.h` inside each ISA level's
-namespace, once with scalar types and once with 8-wide SIMD types. The subset:
+the CPU backend includes them through `src/render/cpu/math/shared_math.h` inside each ISA
+level's namespace, once with scalar types and once with 8-wide SIMD types. The subset:
 
 - Types are the aliases `real`, `real2`, `real3`, `real4`, `mask`, `ivec`, `uvec`, `sint` and
   `sreal`, which each including side defines. `float`, `int`, `uint`, `bool` and the other
@@ -233,7 +241,7 @@ namespace, once with scalar types and once with 8-wide SIMD types. The subset:
   `select`, and literals with the `u` suffix. `min` and `max` take `real` only.
 
 `tools/check_shared_math.py` enforces the subset, and CI runs it. A new file goes in the include
-lists of `src/render/cpu/shared_math.h` and `src/render/shaders/shared_math_check.slang`; a
+lists of `src/render/cpu/math/shared_math.h` and `src/render/shaders/shared_math_check.slang`; a
 new function gets a `render::cpu::SharedFn` value and cases in
 `tests/render/cpu/shared_math_cases.h`, which check the scalar, 8-wide and GPU results against
 each other within a stated absolute and relative bound.
@@ -271,8 +279,9 @@ color. The lightmap is the first layer and the example to follow. A layer is:
 - its resolution from the scene material in `src/prep/materials.cpp`;
 - its formulas in `src/render/shaders/shared/`;
 - its GPU hooks in `src/render/shaders/layers/`, with a line in `layers.slang`;
-- its CPU hooks and row in `src/render/cpu/layers.h`, and its texture slots and block conversion
-  in `src/render/cpu/shading.h` and `src/render/cpu/shade_inputs.cpp`;
+- its CPU hooks and row in `src/render/cpu/shade/layers.h`, its texture slots in
+  `src/render/cpu/data/materials.h`, and its block conversion in
+  `src/render/cpu/scene/shade_inputs.cpp`;
 - a parity scene that uses it.
 
 Static checks on both sides compare their tables with `prep::LAYERS`. The first layer with a

@@ -7,13 +7,13 @@
 
 #include <array>
 
-#include "src/render/cpu/isa_begin.h"
+#include "src/render/cpu/simd/begin.h"
 
 namespace render::cpu::RASTERMINAL_ISA
 {
 #include "src/render/cpu/simd/simd.h"
 
-#include "src/render/cpu/shared_math.h"
+#include "src/render/cpu/math/shared_math.h"
 
     namespace
     {
@@ -379,4 +379,4 @@ namespace render::cpu::RASTERMINAL_ISA
     };
 } // namespace render::cpu::RASTERMINAL_ISA
 
-#include "src/render/cpu/isa_end.h"
+#include "src/render/cpu/simd/end.h"

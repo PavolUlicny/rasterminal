@@ -1,6 +1,6 @@
 #include "tests/test.h"
 
-#include "src/render/cpu/isa.h"
+#include "src/render/cpu/levels.h"
 #include "tests/render/cpu/simd_checks.h"
 
 #include <array>

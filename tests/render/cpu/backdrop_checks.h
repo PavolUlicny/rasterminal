@@ -1,10 +1,10 @@
 #pragma once
 
-// The CPU backdrop accesses of each compiled level (src/render/cpu/backdrop_isa.h) for the backdrop
+// The CPU backdrop accesses of each compiled level (src/render/cpu/transparency/backdrop.h) for the backdrop
 // tests. backdrop_checks_isa.cpp defines one table per level.
 
 #include "src/render/backdrop.h"
-#include "src/render/cpu/isa.h"
+#include "src/render/cpu/levels.h"
 
 #include <cstdint>
 

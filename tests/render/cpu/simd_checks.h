@@ -3,7 +3,7 @@
 // The SIMD operations of each compiled CPU level, exposed lane by lane so test_simd.cpp can
 // compare them with scalar references. simd_checks_isa.cpp defines one table per level.
 
-#include "src/render/cpu/isa.h"
+#include "src/render/cpu/levels.h"
 
 #include <cstddef>
 #include <cstdint>

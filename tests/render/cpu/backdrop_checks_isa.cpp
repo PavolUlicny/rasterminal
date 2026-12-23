@@ -8,15 +8,15 @@
 #include <algorithm>
 #include <array>
 
-#include "src/render/cpu/isa_begin.h"
+#include "src/render/cpu/simd/begin.h"
 
 namespace render::cpu::RASTERMINAL_ISA
 {
 #include "src/render/cpu/simd/simd.h"
 
-#include "src/render/cpu/shared_math.h"
+#include "src/render/cpu/math/shared_math.h"
 
-#include "src/render/cpu/backdrop_isa.h"
+#include "src/render/cpu/transparency/backdrop.h"
 
     namespace
     {
@@ -52,4 +52,4 @@ namespace render::cpu::RASTERMINAL_ISA
     constinit const checks::BackdropOps backdrop_ops{ &pack, &downsample, &sample };
 } // namespace render::cpu::RASTERMINAL_ISA
 
-#include "src/render/cpu/isa_end.h"
+#include "src/render/cpu/simd/end.h"

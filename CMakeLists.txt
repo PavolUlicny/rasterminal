@@ -175,6 +175,19 @@ set_source_files_properties(
   vendor/tinyexr/tinyexr_impl.cpp
   PROPERTIES COMPILE_OPTIONS "$<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>")
 
+# Compiles sources to IEEE rules whatever the build's math flags, and outside LTO with NO_LTO.
+# Setting a property of a path that names no source does nothing, so a wrong path stops here.
+function(rasterminal_strict_fp)
+  cmake_parse_arguments(PARSE_ARGV 0 S "NO_LTO" "" "")
+  foreach(source IN LISTS S_UNPARSED_ARGUMENTS)
+    if(NOT EXISTS ${PROJECT_SOURCE_DIR}/${source})
+      message(FATAL_ERROR "rasterminal_strict_fp: ${source} does not exist")
+    endif()
+  endforeach()
+  set_property(SOURCE ${S_UNPARSED_ARGUMENTS} APPEND PROPERTY COMPILE_OPTIONS
+    ${RASTERMINAL_STRICT_FP} $<$<AND:$<BOOL:${S_NO_LTO}>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-fno-lto>)
+endfunction()
+
 # Keeps a vendored target out of LTO. The per-configuration properties are cleared too,
 # because CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG> on the command line sets them and they
 # override the generic one.
@@ -359,17 +372,15 @@ set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
 # touch an ear. Fast math and fused multiply-adds change those signs and admit wrong ears in
 # polygons whose outlines touch themselves. The decimal parser's fast path is exact only as one
 # IEEE multiplication or division, which reciprocal math would replace.
-set_property(SOURCE src/import/triangulate.cpp src/import/numbers.cpp APPEND PROPERTY COMPILE_OPTIONS
-  ${RASTERMINAL_STRICT_FP})
+rasterminal_strict_fp(src/import/triangulate.cpp src/import/numbers.cpp)
 # Environment preparation gives the same bytes for any pool size. Fast math lets each inlined
 # copy of a range body reassociate its sample sums differently (GCC 15 does), so the serial and
 # pooled paths disagree. The BRDF table shares inline GGX sampling with the environment, and the
 # linker keeps one out-of-line copy, so both files need the same flags. The spherical harmonics
 # projection gives other bits out of line with fast math than inlined into environment.cpp, which
 # LTO decides.
-set_property(SOURCE src/prep/environment.cpp src/prep/cube_map.cpp src/prep/brdf_table.cpp
-  src/prep/spherical_harmonics.cpp APPEND PROPERTY COMPILE_OPTIONS
-  ${RASTERMINAL_STRICT_FP})
+rasterminal_strict_fp(src/prep/environment.cpp src/prep/cube_map.cpp src/prep/brdf_table.cpp
+  src/prep/spherical_harmonics.cpp)
 include(CheckCXXSourceCompiles)
 check_cxx_source_compiles(
   "#if !(defined(__x86_64__) || defined(_M_X64)) || defined(_M_ARM64EC)\n#error\n#endif\nint main() { return 0; }"
@@ -556,7 +567,7 @@ endfunction()
 
 # CPU ISA levels. The CPU backend's hot sources compile once per level into render::cpu::<level>,
 # every copy at the baseline flags; a level raises the ISA only inside its namespace
-# (src/render/cpu/isa_begin.h), and src/render/cpu/isa.cpp picks a level at run time. Developer
+# (src/render/cpu/simd/begin.h), and src/render/cpu/levels.cpp picks a level at run time. Developer
 # builds (-march=native, RASTERMINAL_PORTABLE off) compile one variant, native, at the global flags:
 # the compiler already targets this machine, so dispatch has nothing to choose and more variants
 # would only add compile time. Shipped builds compile every level of the target.
@@ -759,11 +770,14 @@ set(RASTERMINAL_RENDER_SOURCES
   src/render/background.cpp
   src/render/queries.cpp
   src/render/styles.cpp
-  src/render/cpu/isa.cpp
-  src/render/cpu/cpu_backend.cpp
-  src/render/cpu/front_end.cpp
-  src/render/cpu/shade_inputs.cpp
-  src/render/cpu/shadows.cpp
+  src/render/cpu/levels.cpp
+  src/render/cpu/frame/cpu_backend.cpp
+  src/render/cpu/frame/matcap.cpp
+  src/render/cpu/frame/targets.cpp
+  src/render/cpu/front/front_end.cpp
+  src/render/cpu/front/shadows.cpp
+  src/render/cpu/scene/shade_inputs.cpp
+  src/render/cpu/scene/streams.cpp
   src/render/gpu/gpu_backend.cpp)
 set(RASTERMINAL_RENDER_LIBS "")
 if(RASTERMINAL_GPU)
@@ -813,14 +827,18 @@ target_compile_options(rasterminal_render PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-
 # The dithering noise, which each backend keeps its own copy of.
 rasterminal_embed(rasterminal_render NAME assets NAMESPACE assets
   ITEMS "blue_noise_rgba|${PROJECT_SOURCE_DIR}/assets/blue_noise_64_rgba.bin|u8")
-rasterminal_cpu_isa(rasterminal_render SOURCES src/render/cpu/kernels_isa.cpp src/render/cpu/front_end_isa.cpp
-  src/render/cpu/raster_isa.cpp src/render/cpu/shade_isa.cpp src/render/cpu/ao_isa.cpp
-  src/render/cpu/post_isa.cpp src/render/cpu/refraction_isa.cpp)
-# The front end's clip matrices feed the snapped vertices, which must not depend on the build's
-# math flags. Outside LTO, since GCC's would inline the file's functions into fast-math callers and
-# contract them there.
-set_property(SOURCE src/render/cpu/front_end.cpp APPEND PROPERTY COMPILE_OPTIONS
-  ${RASTERMINAL_STRICT_FP} $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-lto>)
+rasterminal_cpu_isa(rasterminal_render SOURCES
+  src/render/cpu/kernels_isa.cpp
+  src/render/cpu/ao/ao_isa.cpp
+  src/render/cpu/post/post_isa.cpp
+  src/render/cpu/raster/raster_isa.cpp
+  src/render/cpu/setup/setup_isa.cpp
+  src/render/cpu/shade/shade_isa.cpp
+  src/render/cpu/transparency/refraction_isa.cpp)
+# The front end's clip matrices and the ground's corners feed the snapped vertices, which must not
+# depend on the build's math flags. Outside LTO, since GCC's would inline the files' functions into
+# fast-math callers and contract them there.
+rasterminal_strict_fp(src/render/cpu/front/front_end.cpp src/render/cpu/scene/streams.cpp NO_LTO)
 # The shared shading math compiles as Slang too; its C++ half is in kernels_isa.cpp.
 if(RASTERMINAL_GPU)
   rasterminal_check_shaders(rasterminal_render SHADERS shared_math_check.slang evaluate compute)
@@ -1133,16 +1151,14 @@ if(RASTERMINAL_BUILD_TESTS)
   rasterminal_enable_ipo(rasterminal_tests)
   rasterminal_cpu_isa(rasterminal_tests SOURCES tests/render/cpu/simd_checks_isa.cpp tests/render/cpu/backdrop_checks_isa.cpp)
   # Their references and comparisons need IEEE results, NaN and signed zeros included.
-  set_property(SOURCE tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp tests/render/cpu/test_backdrop.cpp
+  rasterminal_strict_fp(
+    tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp tests/render/cpu/test_backdrop.cpp
     tests/render/test_backends.cpp tests/render/test_cpu_aa.cpp tests/render/test_cpu_ao.cpp
     tests/render/test_cpu_overlay.cpp tests/render/test_cpu_points_lines.cpp tests/render/test_cpu_refraction.cpp
     tests/render/test_cpu_shading.cpp tests/render/test_cpu_shadows.cpp tests/render/test_cpu_styles.cpp
-    tests/render/test_cpu_transparency.cpp tests/render/test_texture_sampling.cpp
-    APPEND PROPERTY
-    COMPILE_OPTIONS ${RASTERMINAL_STRICT_FP})
+    tests/render/test_cpu_transparency.cpp tests/render/test_texture_sampling.cpp)
   # The reference front end must compute what front_end.cpp does, so it compiles as that file does.
-  set_property(SOURCE tests/render/cpu/reference_front_end.cpp APPEND PROPERTY COMPILE_OPTIONS
-    ${RASTERMINAL_STRICT_FP} $<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-lto>)
+  rasterminal_strict_fp(tests/render/cpu/reference_front_end.cpp NO_LTO)
   if(RASTERMINAL_GPU)
     target_sources(rasterminal_tests PRIVATE
       tests/render/gpu_test.cpp
@@ -1160,11 +1176,10 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_styles.cpp
       tests/render/test_gpu_transparency.cpp
       tests/render/test_gpu_visibility.cpp)
-    set_property(SOURCE tests/render/test_gpu_aa.cpp tests/render/test_gpu_ao.cpp tests/render/test_gpu_overlay.cpp
+    rasterminal_strict_fp(
+      tests/render/test_gpu_aa.cpp tests/render/test_gpu_ao.cpp tests/render/test_gpu_overlay.cpp
       tests/render/test_gpu_points_lines.cpp tests/render/test_gpu_shading.cpp tests/render/test_gpu_shadows.cpp
-      tests/render/test_gpu_shared_math.cpp tests/render/test_gpu_styles.cpp tests/render/test_gpu_transparency.cpp
-      APPEND PROPERTY
-      COMPILE_OPTIONS ${RASTERMINAL_STRICT_FP})
+      tests/render/test_gpu_shared_math.cpp tests/render/test_gpu_styles.cpp tests/render/test_gpu_transparency.cpp)
     rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
       MSL_COPIES shared_math_check
       SHADERS

@@ -1,6 +1,6 @@
 #pragma once
 
-// The scalar CPU front end that src/render/cpu/front_end.cpp replaced, kept as the reference its
+// The scalar CPU front end that src/render/cpu/front/front_end.cpp replaced, kept as the reference its
 // output must match: the tile raster draws identical depth and ids from both. Its bins hold no
 // compact records. It compiles without fast math or contraction (CMakeLists.txt), as the
 // replacement's arithmetic does, and spells out the linalg arithmetic it used so that no inline
@@ -9,7 +9,7 @@
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"
-#include "src/render/cpu/raster.h"
+#include "src/render/cpu/data/triangles.h"
 
 #include <cstddef>
 #include <cstdint>

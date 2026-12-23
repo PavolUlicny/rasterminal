@@ -7,8 +7,8 @@
 #include "src/prep/spherical_harmonics.h"
 #include "src/prep/texture_mips.h"
 #include "src/render/backdrop.h"
-#include "src/render/cpu/isa.h"
 #include "src/render/cpu/kernels.h"
+#include "src/render/cpu/levels.h"
 #include "tests/render/cpu/shared_math_cases.h"
 
 #include <algorithm>

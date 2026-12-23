@@ -34,7 +34,7 @@ CompileFlags:
 ---
 # Per-ISA sources compile once per CPU level; the editor reads them at the baseline level.
 If:
-  PathMatch: src/render/cpu/(.*_isa\.cpp|isa_begin\.h|isa_end\.h)|tests/render/cpu/.*_isa\.cpp
+  PathMatch: src/render/cpu/(.*_isa\.cpp|simd/(begin|end)\.h)|tests/render/cpu/.*_isa\.cpp
 CompileFlags:
   Add:
     - -DRASTERMINAL_ISA=baseline
@@ -43,7 +43,7 @@ CompileFlags:
 # These headers compile only inside the level namespace a per-ISA source opens, which clangd cannot
 # rebuild when it opens one alone. The per-ISA sources that include them are checked instead.
 If:
-  PathMatch: src/render/cpu/(ao_isa|environment_sample|front_end_isa|layers|post_isa|raster_isa|reconstruct|shade_isa|shared_math|shared_math_body|texture_sample)\.h|src/render/cpu/simd/.*\.h
+  PathMatch: src/render/cpu/(simd|math|texture|geometry|setup|raster|shade|ao|transparency|post)/.*\.h
 CompileFlags:
   # A fatal "too many errors" diagnostic ignores Suppress.
   Add:
