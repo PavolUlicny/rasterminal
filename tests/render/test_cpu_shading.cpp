@@ -3202,9 +3202,9 @@ TEST(cpu_shading, upload_checks_materials)
     prep::PreparedScene past = scene;
     past.materials[1].layer_offset = 1;
     ASSERT_TRUE(rejects(past));
-    prep::PreparedScene unknown = scene;
-    unknown.materials[1].layer_mask |= 2u;
-    ASSERT_TRUE(rejects(unknown));
+    prep::PreparedScene blockless = scene;
+    blockless.materials[1].layer_mask |= 1u << static_cast<uint32_t>(prep::Layer::Specular);
+    ASSERT_TRUE(rejects(blockless));
     prep::PreparedScene empty = scene;
     empty.layer_table.assign(empty.layer_table.size(), 0xFFFFFFFFU);
     ASSERT_TRUE(rejects(empty));

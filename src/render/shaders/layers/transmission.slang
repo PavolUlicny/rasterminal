@@ -7,9 +7,7 @@ static const uint TRANSMISSION_WORDS = 11;
 
 float transmission_fetch(LayerInputs in, uint block)
 {
-    const Slot slot = layer_slot(in, block, false);
-    const float factor = asfloat(layer_table[block + 10]);
-    return slot.info.x == NONE ? factor : factor * channel_of(sample_slot(in.primitive, in.c, slot), slot.info.w);
+    return layer_scalar(in, block, block + 10);
 }
 
 void transmission_surface_hook(float t, inout Surface s)

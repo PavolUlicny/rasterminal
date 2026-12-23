@@ -150,6 +150,8 @@ namespace
         return 1U << slot_index(slot);
     }
     constexpr uint32_t OPACITY = 1U << OPACITY_SLOT;
+    constexpr uint32_t SPECULAR =
+        1U << slot_index(LayerSlot::SpecularColor) | 1U << slot_index(LayerSlot::SpecularWeight);
     constexpr uint32_t TRANSMISSION = 1U << slot_index(LayerSlot::Transmission);
     constexpr uint32_t THICKNESS = 1U << slot_index(LayerSlot::Thickness);
     constexpr uint32_t LIGHTMAP = 1U << slot_index(LayerSlot::Lightmap);
@@ -245,7 +247,7 @@ TEST(cpu_programs, layers)
     prep::Material glass = factors(0.5f, 0.0f);
     glass.alpha_class = prep::AlphaClass::Blend;
     glass.blend_mode = prep::BlendMode::Transmission;
-    prep::PreparedScene scene = scene_of({ glass, glass, glass });
+    prep::PreparedScene scene = scene_of({ glass, glass, glass, prep::Material{} });
     add_layer(scene, 0, prep::Layer::Transmission, prep::TransmissionParams{ .texture = {}, .factor = 0.25f });
     add_layer(scene, 1, prep::Layer::Transmission, prep::TransmissionParams{ .texture = {}, .factor = 0.5f });
     add_layer(scene, 2, prep::Layer::Transmission, prep::TransmissionParams{ .texture = {}, .factor = 0.5f });
@@ -256,15 +258,20 @@ TEST(cpu_programs, layers)
                             .attenuation_distance = 3.0f,
                             .attenuation_color = { 0.1f, 0.2f, 0.3f } }
     );
+    add_layer(
+        scene, 3, prep::Layer::Specular,
+        prep::SpecularParams{ .color_texture = {}, .weight_texture = {}, .f0 = { 0.1f, 0.2f, 0.3f }, .weight = 0.75f }
+    );
     const Uploaded u(std::move(scene));
     ASSERT_EQ(u.binding(0, Purpose::Lit).program, u.binding(1, Purpose::Lit).program);
     ASSERT_TRUE(u.binding(1, Purpose::Lit).program != u.binding(2, Purpose::Lit).program);
     const auto row = [&u](size_t material, render::cpu::ValueRow r)
     { return std::to_array(u.shade.materials().at(material).values.rows[static_cast<size_t>(r)]); };
-    ASSERT_EQ(row(0, render::cpu::ValueRow::Specular).at(3), 0.25f);
-    ASSERT_EQ(row(1, render::cpu::ValueRow::Specular).at(3), 0.5f);
+    ASSERT_EQ(row(0, render::cpu::ValueRow::Volume).at(1), 0.25f);
+    ASSERT_EQ(row(1, render::cpu::ValueRow::Volume).at(1), 0.5f);
     ASSERT_TRUE(row(2, render::cpu::ValueRow::Attenuation) == (std::array{ 0.1f, 0.2f, 0.3f, 3.0f }));
     ASSERT_EQ(row(2, render::cpu::ValueRow::Volume).at(0), 2.0f);
+    ASSERT_TRUE(row(3, render::cpu::ValueRow::Specular) == (std::array{ 0.1f, 0.2f, 0.3f, 0.75f }));
 }
 
 TEST(cpu_programs, values_by_row)
@@ -284,7 +291,7 @@ TEST(cpu_programs, values_by_row)
     const Uploaded u(scene_of({ m }));
     const render::cpu::ShadeMaterial &out = u.shade.materials().at(0);
     const float expected[4][4] = {
-        { 0.1f, 0.2f, 0.3f, 0.5f }, { 7.0f, 8.0f, 9.0f, 0.6f }, { 1.25f, 2.5f, 0.75f, 0.4f }, { 0.7f, 0.8f, 0.9f, 0.0f }
+        { 0.1f, 0.2f, 0.3f, 0.5f }, { 7.0f, 8.0f, 9.0f, 0.6f }, { 1.25f, 2.5f, 0.75f, 0.4f }, { 0.7f, 0.8f, 0.9f, 1.0f }
     };
     for (size_t r = 0; r < 4; ++r)
     {
@@ -326,6 +333,10 @@ TEST(cpu_programs, purposes_list_only_their_slots)
     glossy.glossiness_texture = slot(COLOR, prep::Channel::A);
     prep::PreparedScene scene = scene_of({ full, masked, blended, multiply, glass, flat, glossy });
     add_layer(scene, 0, prep::Layer::Lightmap, prep::LightmapParams{ slot(COLOR) });
+    add_layer(
+        scene, 4, prep::Layer::Specular,
+        prep::SpecularParams{ .color_texture = slot(COLOR), .weight_texture = slot(LIKE_IT, prep::Channel::A) }
+    );
     add_layer(scene, 4, prep::Layer::Transmission, prep::TransmissionParams{ slot(SMALLER), 1.0f });
     add_layer(
         scene, 4, prep::Layer::Volume,
@@ -342,7 +353,8 @@ TEST(cpu_programs, purposes_list_only_their_slots)
         { surface, base, 0 },
         { surface | OPACITY, base | OPACITY, OPACITY },
         { surface | OPACITY, base | OPACITY, base | OPACITY },
-        { surface | OPACITY | TRANSMISSION | THICKNESS, base | OPACITY | TRANSMISSION, OPACITY | TRANSMISSION },
+        { surface | OPACITY | SPECULAR | TRANSMISSION | THICKNESS, base | OPACITY | TRANSMISSION,
+          OPACITY | TRANSMISSION },
         { base, base, 0 },
         { glossy_slots, 0, 0 },
     } };
@@ -423,6 +435,21 @@ TEST(cpu_programs, texels_and_groups)
     ASSERT_TRUE(p.channel[OPACITY_SLOT] == prep::Channel::A);
     ASSERT_TRUE(u.words(0, Purpose::Lit, slot_index(CoreSlot::BaseColor)) == u.image_words(COLOR));
     ASSERT_TRUE(u.words(0, Purpose::Lit, slot_index(CoreSlot::Emissive)) == u.image_words(LIKE_IT));
+}
+
+// The specular color and weight usually share an image, whose alpha the color's texel holds.
+TEST(cpu_programs, specular_textures_share_a_texel)
+{
+    prep::PreparedScene scene = scene_of({ prep::Material{} });
+    add_layer(
+        scene, 0, prep::Layer::Specular,
+        prep::SpecularParams{ .color_texture = slot(COLOR), .weight_texture = slot(COLOR, prep::Channel::A) }
+    );
+    const Uploaded u(std::move(scene));
+    const ShadeProgram &p = u.program(0, Purpose::Lit);
+    ASSERT_EQ(uint32_t{ p.texels }, 1U);
+    ASSERT_EQ(p.decode, 1U);
+    ASSERT_TRUE(p.channel[slot_index(LayerSlot::SpecularWeight)] == prep::Channel::A);
 }
 
 TEST(cpu_programs, footprints_that_differ_do_not_group)

@@ -78,6 +78,7 @@ namespace prep
     // backends. A material's layer mask has bit `1 << layer`.
     enum class Layer : uint8_t
     {
+        Specular,
         Transmission,
         Volume,
         Lightmap,
@@ -91,6 +92,16 @@ namespace prep
         bool result = false;  // modify the lit result
 
         friend constexpr bool operator==(const Hooks &, const Hooks &) = default;
+    };
+
+    // KHR_materials_specular: how strongly and in what color the dielectric reflects, present only where
+    // that differs from what the ior says.
+    struct SpecularParams
+    {
+        TextureSlot color_texture;                         // sRGB
+        TextureSlot weight_texture;                        // channel A
+        std::array<float, 3> f0 = { 0.04f, 0.04f, 0.04f }; // the ior's times the color, which may pass 1
+        float weight = 1.0f;
     };
 
     // KHR_materials_transmission: the fraction of light the surface lets through.
@@ -134,6 +145,7 @@ namespace prep
     // One row per layer, in Layer order. Adding a layer is a Layer value, its parameter block, a
     // row here, and its hooks in src/render/shaders/layers/ and the CPU shading table.
     inline constexpr std::array LAYERS = {
+        LayerInfo{ Layer::Specular, "specular", block_words<SpecularParams>(), Hooks{ .surface = true } },
         LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true } },
         LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },

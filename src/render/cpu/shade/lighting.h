@@ -22,6 +22,13 @@ namespace shading
         return wide::clamp(wide::dot(s.normal, in.hit.toward_eye), 1e-4f, 1.0f);
     }
 
+    // Without the specular layer compiled in, the three channels of F0 are one value to the compiler too,
+    // and it computes one.
+    template <uint32_t Compiled> Dielectric dielectric_of(const Surface &s, const SurfaceLayers &layers) noexcept
+    {
+        return (Compiled & SPECULAR_LAYER) != 0 ? layers.dielectric : plain_dielectric(s);
+    }
+
     inline real3 diffuse_albedo(const LayerInputs &in, const Surface &s) noexcept
     {
         return in.batch.program->specular_glossiness ? wide::specular_glossiness_diffuse(s.base_color, s.f0)
@@ -38,7 +45,7 @@ namespace shading
         const real3 &v = in.hit.toward_eye;
         const real3 &n = s.normal;
         const f32v n_dot_v = n_dot_v_of(in, s);
-        const Dielectric d = dielectric_of(s);
+        const Dielectric d = dielectric_of<Compiled>(s, layers);
         // Whether light also reaches the lobes from behind the surface.
         const bool lobes = (LayerRows::lobes<Compiled>() & in.batch.program->layer_mask) != 0;
         real3 sum(0.0f);
@@ -91,14 +98,15 @@ namespace shading
     // Split-sum specular and SH diffuse from the frame's environment, weighted by the surface's
     // occlusion. With the derived light's map, the diffuse term is the ambient part's plus the
     // light's part times its visibility.
-    inline real3 image_light(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers) noexcept
+    template <uint32_t Compiled>
+    real3 image_light(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers) noexcept
     {
         const LightPart &lights = in.frame.lights;
         const ShadeEnvironment &env = *lights.environment;
         const real3 &n = s.normal;
         const real3 &v = in.hit.toward_eye;
         const f32v n_dot_v = n_dot_v_of(in, s);
-        const Dielectric d = dielectric_of(s);
+        const Dielectric d = dielectric_of<Compiled>(s, layers);
         // The roughness alpha_of clamps to, which the table and the cube are read at.
         const f32v roughness = simd::max(s.roughness, f32v(0.03f));
         const real3 reflected = (n * (2.0f * wide::dot(n, v))) - v;
@@ -171,12 +179,13 @@ namespace shading
                  simd::select(ahead, wide::clamp(b.y - a.y, -limit, limit), f32v(0.0f)) };
     }
 
-    inline Glass glass_of(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers) noexcept
+    template <uint32_t Compiled>
+    Glass glass_of(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers) noexcept
     {
         // The table gives the weight with or without image light.
         const LightPart &lights = in.frame.lights;
         const f32v n_dot_v = n_dot_v_of(in, s);
-        const Dielectric d = dielectric_of(s);
+        const Dielectric d = dielectric_of<Compiled>(s, layers);
         const f32v roughness = simd::max(s.roughness, f32v(0.03f));
         f32v scale;
         f32v bias;
@@ -212,19 +221,19 @@ namespace shading
             s.occlusion = simd::min(s.occlusion, visibility_of(batch));
         }
         const LayerInputs in{ frame, tile, batch, triangles, bary, evaluated, hit, normals.unit };
-        SurfaceLayers layers;
+        SurfaceLayers layers(s);
         LayerRows::surface<Compiled>(in, s, layers);
         real3 radiance = s.emissive + direct_light<Compiled>(in, s, layers);
         if (frame.lights.image_light)
         {
-            radiance = radiance + image_light(in, s, layers);
+            radiance = radiance + image_light<Compiled>(in, s, layers);
         }
         radiance = LayerRows::result<Compiled>(in, s, layers, radiance);
         if constexpr ((Compiled & TRANSMISSION_LAYERS) != 0)
         {
             if (glass != nullptr)
             {
-                *glass = glass_of(in, s, layers);
+                *glass = glass_of<Compiled>(in, s, layers);
             }
         }
         return radiance;

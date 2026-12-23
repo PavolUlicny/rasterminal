@@ -2,8 +2,8 @@
 
 // One scene with every kind of surface the renderer tells apart: textures of each texel format and
 // of different sizes in one material, normal maps, masks, every blend mode, transmission with and
-// without a volume, layers, vertex colors, a mirrored instance, points and lines, over a wall that
-// the glass shows. Tests render it to compare two ways of drawing the same frame.
+// without a volume, the other layers, vertex colors, a mirrored instance, points and lines, over a
+// wall that the glass shows. Tests render it to compare two ways of drawing the same frame.
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
@@ -300,6 +300,15 @@ namespace mixed_scene
         lightmapped.layer_mask = 1U << static_cast<uint32_t>(prep::Layer::Lightmap);
         lightmapped.layer_offset = static_cast<uint32_t>(scene.layer_table.size());
         render_test::append_block(scene.layer_table, prep::LightmapParams{ .texture = slot(leaf) });
+        prep::Material satin = lit({ 0.2f, 0.3f, 0.7f }, 0.35f, 0.3f);
+        render_test::add_layer(
+            satin, prep::Layer::Specular,
+            prep::SpecularParams{ .color_texture = slot(color),
+                                  .weight_texture = slot(color, prep::Channel::A),
+                                  .f0 = { 0.9f, 0.5f, 0.3f },
+                                  .weight = 0.8f },
+            scene
+        );
         prep::Material plain = lit({ 0.6f, 0.6f, 0.6f }, 1.0f);
         plain.unlit = true;
         prep::Material textured_glass = blended({ 0.9f, 0.9f, 1.0f }, 0.8f, prep::BlendMode::Blend);
@@ -375,6 +384,7 @@ namespace mixed_scene
         put(pane, material(blended({ 0.2f, 0.3f, 0.9f }, 0.35f, prep::BlendMode::Blend)), { 2.2f, 0.5f, 1.0f }, 0.35f,
             { 0.3f, -0.8f, -4.6f });
         put(pane, material(slab), { 0.7f, 0.9f, 1.0f }, -0.5f, { 0.9f, 0.4f, -3.9f });
+        put(ball, material(satin), round, 0.2f, { -1.3f, 2.6f, -6.5f });
         scene.transmission.max_blur = 0.5f;
         scene.brdf_table = prep::brdf_table(&pool);
         scene.environments.push_back(render_test::environment_of(

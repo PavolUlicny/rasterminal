@@ -60,6 +60,8 @@ namespace render::cpu
     // core slots.
     enum class LayerSlot : uint8_t
     {
+        SpecularColor, // before the weight, whose alpha can then share its texel
+        SpecularWeight,
         Transmission,
         Thickness,
         Lightmap,
@@ -116,8 +118,10 @@ namespace render::cpu
     {
         switch (slot)
         {
+        case LayerSlot::SpecularColor:
         case LayerSlot::Lightmap:
             return SlotKind::Color;
+        case LayerSlot::SpecularWeight:
         case LayerSlot::Transmission:
         case LayerSlot::Thickness:
         case LayerSlot::Count:
@@ -133,9 +137,9 @@ namespace render::cpu
         BaseColorMetallic, // linear; the diffuse color of specular-glossiness, whose metallic is 0
         EmissiveRoughness, // linear, strength applied; 1 - glossiness for specular-glossiness
         IorScales,         // ior, normal scale, occlusion strength, opacity
-        Specular,          // F0 of specular-glossiness, transmission factor
+        Specular,          // F0 of specular-glossiness or the specular layer, and the layer's weight
         Attenuation,       // the volume's color and distance in world units, 0 for infinity
-        Volume,            // thickness in mesh units
+        Volume,            // thickness in mesh units, transmission factor
         Count
     };
     inline constexpr size_t VALUE_ROWS = static_cast<size_t>(ValueRow::Count);

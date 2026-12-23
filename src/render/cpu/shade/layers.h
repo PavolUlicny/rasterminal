@@ -47,9 +47,24 @@ namespace shading
     };
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 
+    // What the dielectric reflects at normal incidence, and the share of its Fresnel it reflects at every
+    // angle.
+    struct Dielectric
+    {
+        real3 f0;
+        f32v weight;
+    };
+
+    // The dielectric of a surface without the specular layer.
+    inline Dielectric plain_dielectric(const Surface &s) noexcept
+    {
+        return { real3(wide::f0_from_ior(s.ior)), f32v(1.0f) };
+    }
+
     // What the surface hooks add to Surface, for the lights and the other hooks.
     struct SurfaceLayers
     {
+        Dielectric dielectric;
         f32v diffuse_weight; // the share of the diffuse lobe the layers left
         f32v transmission;
         // The volume behind the surface: its thickness in mesh units, its attenuation distance (0
@@ -61,25 +76,12 @@ namespace shading
         f32v path;
 
         // The values that leave the surface as it is.
-        SurfaceLayers() noexcept
-            : diffuse_weight(1.0f), transmission(0.0f), thickness(0.0f), attenuation_distance(0.0f),
-              attenuation_color(1.0f), ray(0.0f), path(0.0f)
+        explicit SurfaceLayers(const Surface &s) noexcept
+            : dielectric(plain_dielectric(s)), diffuse_weight(1.0f), transmission(0.0f), thickness(0.0f),
+              attenuation_distance(0.0f), attenuation_color(1.0f), ray(0.0f), path(0.0f)
         {
         }
     };
-
-    // What the dielectric reflects at normal incidence, and the share of its Fresnel it reflects at every
-    // angle.
-    struct Dielectric
-    {
-        real3 f0;
-        f32v weight;
-    };
-
-    inline Dielectric dielectric_of(const Surface &s) noexcept
-    {
-        return { real3(wide::f0_from_ior(s.ior)), f32v(1.0f) };
-    }
 
     // The share of light the volume lets through along the refracted ray, per channel.
     inline real3 attenuation_of(const SurfaceLayers &layers) noexcept
@@ -87,10 +89,25 @@ namespace shading
         return wide::volume_attenuation(layers.attenuation_color, layers.attenuation_distance, layers.path);
     }
 
+    // Replaces what the ior says the dielectric reflects (shared/brdf.slang). Metals ignore it.
+    struct SpecularHooks
+    {
+        static constexpr prep::Layer LAYER = prep::Layer::Specular;
+        static constexpr prep::Hooks HOOKS{ .surface = true };
+
+        static void surface(const LayerInputs &in, const Surface & /*s*/, SurfaceLayers &layers) noexcept
+        {
+            const Evaluated &e = in.evaluated;
+            const real4 values = e.row(ValueRow::Specular);
+            layers.dielectric = { wide::min(e.tinted(rgb(values), LayerSlot::SpecularColor), 1.0f),
+                                  e.scaled(values.w, LayerSlot::SpecularWeight) };
+        }
+    };
+
     // The transmission factor at the lanes, which the Solid and Unlit styles read too.
     inline f32v transmission_of(const Evaluated &e) noexcept
     {
-        return e.scaled(e.row(ValueRow::Specular).w, LayerSlot::Transmission);
+        return e.scaled(e.row(ValueRow::Volume).y, LayerSlot::Transmission);
     }
 
     // The share t of the diffuse lobe goes into transmission, and punctual lights shine through the
@@ -119,7 +136,7 @@ namespace shading
                 toward = wide::select(length2 > 0.0f, to_light * wide::rsqrt(length2), toward);
             }
             const real3 tint = s.base_color * attenuation_of(layers);
-            const Dielectric d = dielectric_of(s);
+            const Dielectric &d = layers.dielectric;
             return wide::transmission_btdf(
                        tint, layers.transmission, s.metallic, s.roughness, s.ior, d.f0, d.weight, s.normal,
                        in.hit.toward_eye, toward
@@ -261,10 +278,11 @@ namespace shading
     };
 
     // One row per prep::Layer, in its order.
-    using LayerRows = LayerTable<TransmissionHooks, VolumeHooks, LightmapHooks>;
+    using LayerRows = LayerTable<SpecularHooks, TransmissionHooks, VolumeHooks, LightmapHooks>;
     static_assert(LayerRows::matches_prep(), "the CPU layer table must list prep::LAYERS in order");
 
     inline constexpr uint32_t ALL_LAYERS = LayerRows::ALL;
+    inline constexpr uint32_t SPECULAR_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Specular);
     inline constexpr uint32_t TRANSMISSION_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
     // The layers only transmissive materials have.
     inline constexpr uint32_t TRANSMISSION_LAYERS =

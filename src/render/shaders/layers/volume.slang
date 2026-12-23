@@ -7,10 +7,7 @@ static const uint VOLUME_WORDS = 15;
 
 float volume_fetch(LayerInputs in, uint block)
 {
-    const Slot slot = layer_slot(in, block, false);
-    const float thickness = asfloat(layer_table[block + 10]);
-    return slot.info.x == NONE ? thickness
-                               : thickness * channel_of(sample_slot(in.primitive, in.c, slot), slot.info.w);
+    return layer_scalar(in, block, block + 10);
 }
 
 void volume_surface_hook(uint block, float thickness, inout Surface s)

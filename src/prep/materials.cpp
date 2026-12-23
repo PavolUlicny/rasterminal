@@ -579,9 +579,20 @@ namespace prep
                 {
                     extensions(material, out, sets);
                 }
-                else if (material.transmission || material.volume)
+                else
                 {
-                    m_notes.add("transmission and volume need the metallic-roughness model, ignored", m_current);
+                    const std::pair<bool, const char *> dropped[] = {
+                        { material.specular.has_value(), "specular" },
+                        { material.transmission.has_value(), "transmission" },
+                        { material.volume.has_value(), "volume" },
+                    };
+                    for (const auto &[present, name] : dropped)
+                    {
+                        if (present)
+                        {
+                            m_notes.add(std::string(name) + " needs the metallic-roughness model, ignored", m_current);
+                        }
+                    }
                 }
                 if (!out.unlit)
                 {
@@ -625,7 +636,8 @@ namespace prep
             }
 
             // KHR_materials_ior allows 0, which only glTF can author (the importers treat it as
-            // unset elsewhere): F0 of 1, a mirror that transmits nothing.
+            // unset elsewhere): F0 of 1, a mirror that transmits nothing unless the specular layer weakens
+            // it.
             float ior(float value)
             {
                 value = finite(value, scene::Material{}.ior, "ior");
@@ -876,12 +888,12 @@ namespace prep
 
             void extensions(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
             {
+                specular(material, out, sets);
                 transmission(material, out, sets);
                 const std::pair<bool, const char *> ignored[] = {
                     { material.clearcoat.has_value(), "clearcoat" },
                     { material.sheen.has_value(), "sheen" },
                     { material.volume_scatter.has_value(), "volume scatter" },
-                    { material.specular.has_value(), "specular" },
                     { material.iridescence.has_value(), "iridescence" },
                     { material.anisotropy.has_value(), "anisotropy" },
                     { material.diffuse_transmission.has_value(), "diffuse transmission" },
@@ -897,6 +909,37 @@ namespace prep
                         m_notes.add(std::string(name) + " is not supported yet, ignored", m_current);
                     }
                 }
+            }
+
+            void specular(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            {
+                if (!material.specular)
+                {
+                    return;
+                }
+                const scene::Specular &source = *material.specular;
+                const scene::Specular defaults;
+                const float weight = unit(source.factor, defaults.factor, "specular");
+                const vec3 color = {
+                    non_negative(source.color.x, defaults.color.x, "specular color"),
+                    non_negative(source.color.y, defaults.color.y, "specular color"),
+                    non_negative(source.color.z, defaults.color.z, "specular color"),
+                };
+                const TextureSlot color_texture = scene_slot(source.color_texture, Channel::R, true, sets);
+                const TextureSlot weight_texture =
+                    scene_slot(source.texture, resolve_channel(source.texture.channel, Channel::A), false, sets);
+                if (weight == 1.0f && color.x == 1.0f && color.y == 1.0f && color.z == 1.0f &&
+                    !color_texture.present() && !weight_texture.present())
+                {
+                    return;
+                }
+                const float r = (out.ior - 1.0f) / (out.ior + 1.0f);
+                const float f0 = r * r;
+                add_layer(
+                    out, Layer::Specular,
+                    SpecularParams{
+                        color_texture, weight_texture, { f0 * color.x, f0 * color.y, f0 * color.z }, weight }
+                );
             }
 
             void transmission(const scene::Material &material, Material &out, std::vector<UvSet> &sets)

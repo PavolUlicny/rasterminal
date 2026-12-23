@@ -280,6 +280,12 @@ namespace render::cpu
             {
                 throw std::out_of_range("a material's layer blocks lie past the layer table");
             }
+            if (prep::has_layer(material, prep::Layer::Specular))
+            {
+                const auto params = block_params<prep::SpecularParams>(material, table, prep::Layer::Specular);
+                out.at(slot_index(LayerSlot::SpecularColor)) = params.color_texture;
+                out.at(slot_index(LayerSlot::SpecularWeight)) = params.weight_texture;
+            }
             if (prep::has_layer(material, prep::Layer::Transmission))
             {
                 out.at(slot_index(LayerSlot::Transmission)) =
@@ -761,6 +767,11 @@ namespace render::cpu
         {
             const prep::Material &material = scene.materials[i];
             ShadeMaterial &out = m_materials[i];
+            prep::SpecularParams specular{ .f0 = { material.specular.x, material.specular.y, material.specular.z } };
+            if (prep::has_layer(material, prep::Layer::Specular))
+            {
+                specular = block_params<prep::SpecularParams>(material, scene.layer_table, prep::Layer::Specular);
+            }
             prep::TransmissionParams transmission;
             if (prep::has_layer(material, prep::Layer::Transmission))
             {
@@ -784,9 +795,9 @@ namespace render::cpu
             set(ValueRow::EmissiveRoughness, material.emissive, material.roughness);
             set(ValueRow::IorScales, { material.ior, material.normal_texture.scale, material.occlusion_texture.scale },
                 color.w);
-            set(ValueRow::Specular, material.specular, transmission.factor);
+            set(ValueRow::Specular, { specular.f0[0], specular.f0[1], specular.f0[2] }, specular.weight);
             set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
-            set(ValueRow::Volume, { volume.thickness, 0.0f, 0.0f }, 0.0f);
+            set(ValueRow::Volume, { volume.thickness, transmission.factor, 0.0f }, 0.0f);
 
             const MaterialSlots &slots = material_slots[i];
             for (size_t purpose = 0; purpose < PURPOSES; ++purpose)

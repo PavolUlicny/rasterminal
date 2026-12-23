@@ -705,7 +705,73 @@ TEST(prep_materials, volume_needs_thickness_and_transmission)
     expect_notes(result, expected);
 }
 
-TEST(prep_materials, transmission_needs_metallic_roughness)
+// The specular block holds F0 with its color factor, and a layer that changes nothing has none.
+TEST(prep_materials, specular)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t packed = add_texture(s, add_image(s, alpha_image({ 0, 255 })));
+    const auto shiny = [](const char *name, const scene::Specular &specular)
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.specular = specular;
+        return m;
+    };
+    const scene::Material neutral = shiny("neutral", {});
+    scene::Material tinted = shiny("tinted", { .factor = 0.5f, .color = { 1.0f, 0.5f, 30.0f } });
+    // An F0 of 0.25 exactly, above which the color may take it. Shading clamps it.
+    tinted.ior = 3.0f;
+    const scene::Material textured = shiny("textured", { .texture = ref(packed), .color_texture = ref(packed) });
+    scene::Material glass = shiny("glass", { .factor = 0.0f });
+    glass.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
+    // IOR 0 reflects as the color says at every angle.
+    scene::Material mirror = shiny("mirror", { .color = { 1.0f, 0.25f, 0.0f } });
+    mirror.ior = 0.0f;
+    const scene::Material strong = shiny("strong", { .factor = 2.0f });
+    const scene::Material negative = shiny("negative", { .color = { -1.0f, 1.0f, nan } });
+    s.materials = { neutral, tinted, textured, glass, mirror, strong, negative };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto &m = result.materials;
+    const auto params = [&result](size_t i)
+    { return block_of<prep::SpecularParams>(result, i, prep::Layer::Specular); };
+    ASSERT_EQ(m[1].layer_mask, 0u);
+    ASSERT_TRUE(params(2).f0 == (std::array{ 0.25f, 0.125f, 7.5f }));
+    ASSERT_EQ(params(2).weight, 0.5f);
+    ASSERT_FALSE(params(2).color_texture.present());
+    ASSERT_FALSE(params(2).weight_texture.present());
+
+    // One image holds both. Alpha reads the same through the sRGB view, so the weight adds no linear one.
+    ASSERT_TRUE(params(3).color_texture.present());
+    ASSERT_EQ(params(3).color_texture.texture, params(3).weight_texture.texture);
+    ASSERT_EQ(params(3).weight_texture.channel, static_cast<uint32_t>(prep::Channel::A));
+    ASSERT_TRUE(result.textures[params(3).color_texture.texture].srgb);
+    ASSERT_FALSE(result.textures[params(3).color_texture.texture].linear);
+
+    ASSERT_EQ(params(4).weight, 0.0f);
+    ASSERT_TRUE(
+        prep::layer_block(m[4], result.layer_table, prep::Layer::Transmission).data() ==
+        result.layer_table.data() + m[4].layer_offset + prep::block_words<prep::SpecularParams>()
+    );
+    ASSERT_EQ(block_of<prep::TransmissionParams>(result, 4, prep::Layer::Transmission).factor, 1.0f);
+
+    ASSERT_TRUE(params(5).f0 == (std::array{ 1.0f, 0.25f, 0.0f }));
+    // Clamped to the default, which changes nothing.
+    ASSERT_EQ(m[6].layer_mask, 0u);
+    ASSERT_EQ(params(7).f0[0], 0.0f);
+    ASSERT_NEAR(params(7).f0[1], 0.04, 1e-7);
+    ASSERT_NEAR(params(7).f0[2], 0.04, 1e-7);
+    const std::vector<std::string> expected = {
+        "material 'strong': specular outside [0, 1], clamped",
+        "material 'negative': specular color below 0, clamped",
+        "material 'negative': specular color is not finite, default used",
+    };
+    expect_notes(result, expected);
+}
+
+TEST(prep_materials, metallic_roughness_layers)
 {
     scene::Scene s;
     s.source.format = "glTF";
@@ -713,11 +779,13 @@ TEST(prep_materials, transmission_needs_metallic_roughness)
     unlit.model = scene::ShadingModel::Unlit;
     unlit.alpha_mode = scene::AlphaMode::Opaque;
     unlit.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
+    unlit.specular = scene::Specular{ .factor = 0.5f };
     scene::Material sg = named("sg");
     sg.model = scene::ShadingModel::SpecularGlossiness;
     sg.specular_glossiness.emplace();
     sg.alpha_mode = scene::AlphaMode::Opaque;
     sg.volume = scene::Volume{ .thickness = 1.0f };
+    sg.specular.emplace();
     s.materials = { unlit, sg };
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
@@ -728,7 +796,9 @@ TEST(prep_materials, transmission_needs_metallic_roughness)
     }
     ASSERT_FALSE(result.transmission.present);
     const std::vector<std::string> expected = {
-        "materials 'unlit', 'sg': transmission and volume need the metallic-roughness model, ignored",
+        "materials 'unlit', 'sg': specular needs the metallic-roughness model, ignored",
+        "material 'unlit': transmission needs the metallic-roughness model, ignored",
+        "material 'sg': volume needs the metallic-roughness model, ignored",
     };
     expect_notes(result, expected);
 }
@@ -812,7 +882,6 @@ TEST(prep_materials, unsupported_extension_notes)
     fancy.alpha_mode = scene::AlphaMode::Opaque;
     fancy.clearcoat.emplace();
     fancy.volume_scatter.emplace();
-    fancy.specular.emplace();
     fancy.iridescence.emplace();
     fancy.anisotropy.emplace();
     fancy.diffuse_transmission.emplace();
@@ -827,7 +896,6 @@ TEST(prep_materials, unsupported_extension_notes)
         "materials 'coated', #1: clearcoat is not supported yet, ignored",
         "material 'coated': sheen is not supported yet, ignored",
         "material #1: volume scatter is not supported yet, ignored",
-        "material #1: specular is not supported yet, ignored",
         "material #1: iridescence is not supported yet, ignored",
         "material #1: anisotropy is not supported yet, ignored",
         "material #1: diffuse transmission is not supported yet, ignored",

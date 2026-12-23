@@ -31,6 +31,16 @@ Slot layer_slot(LayerInputs in, uint at, bool srgb)
     return slot;
 }
 
+// The parameter at word `value` times the texel of the slot at word `slot` through its channel.
+float layer_scalar(LayerInputs in, uint slot, uint value)
+{
+    const float factor = asfloat(layer_table[value]);
+    const Slot texture = layer_slot(in, slot, false);
+    return texture.info.x == NONE ? factor
+                                  : factor * channel_of(sample_slot(in.primitive, in.c, texture), texture.info.w);
+}
+
+#include "layers/specular.slang"
 #include "layers/transmission.slang"
 #include "layers/volume.slang"
 #include "layers/lightmap.slang"
@@ -41,6 +51,7 @@ Slot layer_slot(LayerInputs in, uint at, bool srgb)
 struct LayerValues
 {
     uint mask;
+    Specular specular;
     float transmission;
     float thickness;
     uint volume; // the volume's block
@@ -48,10 +59,11 @@ struct LayerValues
 };
 
 // prep::Layer values: a material has layer k when bit k of its mask is set.
-static const uint LAYER_TRANSMISSION = 0;
-static const uint LAYER_VOLUME = 1;
-static const uint LAYER_LIGHTMAP = 2;
-static const uint LAYER_WORDS[3] = { TRANSMISSION_WORDS, VOLUME_WORDS, LIGHTMAP_WORDS };
+static const uint LAYER_SPECULAR = 0;
+static const uint LAYER_TRANSMISSION = 1;
+static const uint LAYER_VOLUME = 2;
+static const uint LAYER_LIGHTMAP = 3;
+static const uint LAYER_WORDS[4] = { SPECULAR_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS, LIGHTMAP_WORDS };
 
 // The first word of `layer`'s block: the blocks of the material's layers follow each other from
 // its offset in prep::Layer order, as prep::layer_block finds them.
@@ -69,10 +81,16 @@ LayerValues fetch_layers(LayerInputs in)
 {
     LayerValues values;
     values.mask = in.mask;
+    values.specular.f0 = float3(0.0, 0.0, 0.0);
+    values.specular.weight = 1.0;
     values.transmission = 0.0;
     values.thickness = 0.0;
     values.volume = 0;
     values.lightmap = float3(1.0, 1.0, 1.0);
+    if (has_layer(in.mask, LAYER_SPECULAR))
+    {
+        values.specular = specular_fetch(in, layer_block(in, LAYER_SPECULAR));
+    }
     if (has_layer(in.mask, LAYER_TRANSMISSION))
     {
         values.transmission = transmission_fetch(in, layer_block(in, LAYER_TRANSMISSION));
@@ -92,6 +110,10 @@ LayerValues fetch_layers(LayerInputs in)
 // Before lighting: may change the surface.
 void surface_hooks(LayerValues values, inout Surface s)
 {
+    if (has_layer(values.mask, LAYER_SPECULAR))
+    {
+        specular_surface_hook(values.specular, s);
+    }
     if (has_layer(values.mask, LAYER_TRANSMISSION))
     {
         transmission_surface_hook(values.transmission, s);

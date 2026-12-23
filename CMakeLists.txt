@@ -1213,6 +1213,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/test_cpu_ao.cpp
     tests/render/test_cpu_deformed.cpp
     tests/render/test_cpu_frame.cpp
+    tests/render/test_cpu_material_layers.cpp
     tests/render/test_cpu_overlay.cpp
     tests/render/test_cpu_points_lines.cpp
     tests/render/test_cpu_refraction.cpp
@@ -1287,7 +1288,8 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp tests/render/cpu/test_backdrop.cpp
     tests/render/cpu/test_runs.cpp
     tests/render/test_backends.cpp tests/render/test_cpu_aa.cpp tests/render/test_cpu_ao.cpp
-    tests/render/test_cpu_overlay.cpp tests/render/test_cpu_points_lines.cpp tests/render/test_cpu_refraction.cpp
+    tests/render/test_cpu_material_layers.cpp tests/render/test_cpu_overlay.cpp tests/render/test_cpu_points_lines.cpp
+    tests/render/test_cpu_refraction.cpp
     tests/render/test_cpu_shading.cpp tests/render/test_cpu_shadows.cpp tests/render/test_cpu_styles.cpp
     tests/render/test_cpu_transparency.cpp tests/render/test_texture_sampling.cpp)
   # The reference front end must compute what front_end.cpp does, so it compiles as that file does.
@@ -1300,6 +1302,7 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_deformed.cpp
       tests/render/test_gpu_selection.cpp
       tests/render/test_gpu_layer.cpp
+      tests/render/test_gpu_material_layers.cpp
       tests/render/test_gpu_memory.cpp
       tests/render/test_gpu_overlay.cpp
       tests/render/test_gpu_points_lines.cpp
@@ -1310,8 +1313,9 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_transparency.cpp
       tests/render/test_gpu_visibility.cpp)
     rasterminal_strict_fp(
-      tests/render/test_gpu_aa.cpp tests/render/test_gpu_ao.cpp tests/render/test_gpu_overlay.cpp
-      tests/render/test_gpu_points_lines.cpp tests/render/test_gpu_shading.cpp tests/render/test_gpu_shadows.cpp
+      tests/render/test_gpu_aa.cpp tests/render/test_gpu_ao.cpp tests/render/test_gpu_material_layers.cpp
+      tests/render/test_gpu_overlay.cpp tests/render/test_gpu_points_lines.cpp tests/render/test_gpu_shading.cpp
+      tests/render/test_gpu_shadows.cpp
       tests/render/test_gpu_shared_math.cpp tests/render/test_gpu_styles.cpp tests/render/test_gpu_transparency.cpp)
     rasterminal_embed_shaders(rasterminal_tests NAMESPACE test_shaders DIR tests/render/shaders
       MSL_COPIES shared_math_check
