@@ -337,13 +337,17 @@ namespace
     DVec direct(const prep::Material &m, const DVec &n, const DVec &v, const DVec &l, double radiance)
     {
         const DVec h = unit3(l + v);
+        const double f0 = ref::f0_from_ior(dbl(m.ior));
         std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
         x = { dbl(m.base_color.x),
               dbl(m.base_color.y),
               dbl(m.base_color.z),
               dbl(m.metallic),
               dbl(m.roughness),
-              dbl(m.ior),
+              f0,
+              f0,
+              f0,
+              1.0,
               clamp01(dot3(n, l)),
               std::clamp(dot3(n, v), 1e-4, 1.0),
               clamp01(dot3(n, h)),
@@ -840,12 +844,16 @@ TEST(cpu_shading, uniform_environment)
                 {
                     std::array<double, render::cpu::checks::SHARED_INPUTS> in{};
                     const double rough = std::max(static_cast<double>(mat.roughness), 0.03);
+                    const double f0 = ref::f0_from_ior(dbl(mat.ior));
                     in = { 0.5,
                            0.5,
                            0.5,
                            dbl(mat.metallic),
                            rough,
-                           dbl(mat.ior),
+                           f0,
+                           f0,
+                           f0,
+                           1.0,
                            n_dot_v,
                            lut(n_dot_v, rough, 0),
                            lut(n_dot_v, rough, 1),

@@ -68,6 +68,19 @@ namespace shading
         }
     };
 
+    // What the dielectric reflects at normal incidence, and the share of its Fresnel it reflects at every
+    // angle.
+    struct Dielectric
+    {
+        real3 f0;
+        f32v weight;
+    };
+
+    inline Dielectric dielectric_of(const Surface &s) noexcept
+    {
+        return { real3(wide::f0_from_ior(s.ior)), f32v(1.0f) };
+    }
+
     // The share of light the volume lets through along the refracted ray, per channel.
     inline real3 attenuation_of(const SurfaceLayers &layers) noexcept
     {
@@ -106,8 +119,10 @@ namespace shading
                 toward = wide::select(length2 > 0.0f, to_light * wide::rsqrt(length2), toward);
             }
             const real3 tint = s.base_color * attenuation_of(layers);
+            const Dielectric d = dielectric_of(s);
             return wide::transmission_btdf(
-                       tint, layers.transmission, s.metallic, s.roughness, s.ior, s.normal, in.hit.toward_eye, toward
+                       tint, layers.transmission, s.metallic, s.roughness, s.ior, d.f0, d.weight, s.normal,
+                       in.hit.toward_eye, toward
                    ) *
                    incident.radiance;
         }

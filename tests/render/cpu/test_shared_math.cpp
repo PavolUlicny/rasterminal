@@ -292,11 +292,17 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
         const size_t row = t / prep::BRDF_TABLE_SIZE;
         const float n_dot_v = (static_cast<float>(column) + 0.5f) / size;
         const float roughness = (static_cast<float>(row) + 0.5f) / size;
-        for (const float metallic : { 0.0f, 1.0f })
+        const auto add = [&](float metallic, float f0, float weight)
         {
-            in.push_back({ 1.0f, 1.0f, 1.0f, metallic, roughness, 1.5f, n_dot_v, scale, bias, 1.0f, 1.0f, 1.0f, pi, pi,
-                           pi, 1.0f });
-        }
+            in.push_back({ 1.0f, 1.0f, 1.0f, metallic, roughness, f0, f0, f0, weight, n_dot_v, scale, bias, 1.0f, 1.0f,
+                           1.0f, pi, pi, pi, 1.0f });
+        };
+        add(1.0f, 0.04f, 1.0f);
+        // What a gray specular lobe reflects and what it leaves add up at every weight.
+        add(0.0f, 0.04f, 1.0f);
+        add(0.0f, 0.04f, 0.0f);
+        add(0.0f, 0.6f, 0.5f);
+        add(0.0f, 1.0f, 1.0f);
     }
     for (const Kernels *k : render::cpu::available_kernels())
     {
@@ -311,7 +317,7 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
                     {
                         ASSERT_FAIL(
                             std::string(render::cpu::level_name(*k)) + ": " +
-                            shared_math_cases::describe(in[i], 16, 0, channel[i], 1.0)
+                            shared_math_cases::describe(in[i], 19, 0, channel[i], 1.0)
                         );
                     }
                 }
@@ -431,9 +437,9 @@ TEST(shared_math, range_window_and_spot_cone_meet_their_edges_exactly)
 TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_at_metallic_0)
 {
     // Material evaluation maps specular-glossiness onto the dielectric half of the
-    // metallic-roughness model. With F0 = f0_from_ior(ior) on every channel and the diffuse color
+    // metallic-roughness model. With a gray F0 at full weight and the diffuse color
     // chosen so that c_diff = diffuse (1 - F0) is the base color, nothing else differs, bit for
-    // bit. ior 1 and 3 give F0 0 and 0.25, which f0_from_ior computes exactly.
+    // bit. 1 - F0 is exact for an F0 of 0 and 0.25.
     const auto &all = shared_math_cases::cases();
     const auto case_of = [&all](SharedFn fn) { return *std::ranges::find(all, fn, &shared_math_cases::Case::fn); };
     const std::vector<Input> direct_in = shared_math_cases::inputs(case_of(SharedFn::BrdfDirect));
@@ -444,24 +450,20 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
     std::vector<Input> ibl_specular;
     for (size_t i = 0; i < direct_in.size(); ++i)
     {
-        const bool ior_3 = i % 2 == 0;
-        const float ior = ior_3 ? 3.0f : 1.0f;
-        const float f0 = ior_3 ? 0.25f : 0.0f;
+        const float f0 = i % 2 == 0 ? 0.25f : 0.0f;
         const Input &d = direct_in[i];
-        direct.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], ior, d[6], d[7],
-                           d[8], d[9], 1.0f });
-        direct_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[6], d[7], d[8], d[9] });
+        direct.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], f0, f0, f0, 1.0f,
+                           d[9], d[10], d[11], d[12], 1.0f });
+        direct_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[9], d[10], d[11], d[12] });
     }
     for (size_t i = 0; i < ibl_in.size(); ++i)
     {
-        const bool ior_3 = i % 2 == 0;
-        const float ior = ior_3 ? 3.0f : 1.0f;
-        const float f0 = ior_3 ? 0.25f : 0.0f;
+        const float f0 = i % 2 == 0 ? 0.25f : 0.0f;
         const Input &d = ibl_in[i];
-        ibl.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], ior, d[6], d[7], d[8],
-                        d[9], d[10], d[11], d[12], d[13], d[14], 1.0f });
-        ibl_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13],
-                                 d[14] });
+        ibl.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], f0, f0, f0, 1.0f, d[9],
+                        d[10], d[11], d[12], d[13], d[14], d[15], d[16], d[17], 1.0f });
+        ibl_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[9], d[10], d[11], d[12], d[13], d[14], d[15],
+                                 d[16], d[17] });
     }
     for (const Kernels *k : render::cpu::available_kernels())
     {
@@ -502,12 +504,17 @@ TEST(shared_math, transmission_lobe_is_finite_in_the_mirror_direction)
     // Light straight through the surface, l = -v, is where the lobe peaks. At ior 1 and at ior 0
     // the blur is 0 and the lobe is 0 rather than 0 / 0; just above ior 1 the alpha floor keeps the
     // peak finite, and roughness 0 at ior 1.5 is the sharpest lobe a material can ask for.
-    const auto lobe = [](float ior) {
-        return Input{ 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, ior, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f, -0.6f, -0.8f };
+    const auto lobe = [](float ior)
+    {
+        const float r = (ior - 1.0f) / (ior + 1.0f);
+        const float f0 = r * r;
+        return Input{ 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, ior,  f0,   f0,    f0,
+                      1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f, -0.6f, -0.8f };
     };
     std::vector<Input> in = { lobe(1.0f), lobe(0.0f), lobe(std::nextafter(1.0f, 2.0f)), lobe(1.5f) };
     // Off the mirror direction too: no lobe at ior 1 anywhere.
-    in.push_back({ 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.6f, 0.0f, -0.8f });
+    in.push_back({ 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.0f, 0.0f, 0.0f, 0.0f,
+                   1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.6f, 0.0f, -0.8f });
     for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })

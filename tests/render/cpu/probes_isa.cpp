@@ -190,23 +190,25 @@ namespace render::cpu::HWY_NAMESPACE
                 scalar_n<1>(a, [](X x) { return scalar::alpha_of(x[0]); });
                 break;
             case SharedFn::BrdfDirect:
-                scalar_n<11>(
+                scalar_n<14>(
                     a,
-                    [](X x) {
+                    [](X x)
+                    {
                         return scalar::brdf_direct(
-                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10]
+                            vec3_at<real3>(x, 0), x[3], x[4], vec3_at<real3>(x, 5), x[8], x[9], x[10], x[11], x[12],
+                            x[13]
                         );
                     }
                 );
                 break;
             case SharedFn::IblRadiance:
-                scalar_n<16>(
+                scalar_n<19>(
                     a,
                     [](X x)
                     {
                         return scalar::ibl_radiance(
-                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], vec3_at<real3>(x, 9),
-                            vec3_at<real3>(x, 12), x[15]
+                            vec3_at<real3>(x, 0), x[3], x[4], vec3_at<real3>(x, 5), x[8], x[9], x[10], x[11],
+                            vec3_at<real3>(x, 12), vec3_at<real3>(x, 15), x[18]
                         );
                     }
                 );
@@ -401,13 +403,13 @@ namespace render::cpu::HWY_NAMESPACE
                 scalar_n<2>(a, [](X x) { return scalar::apply_ior_to_roughness(x[0], x[1]); });
                 break;
             case SharedFn::TransmissionBtdf:
-                scalar_n<16>(
+                scalar_n<20>(
                     a,
                     [](X x)
                     {
                         return scalar::transmission_btdf(
-                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), vec3_at<real3>(x, 10),
-                            vec3_at<real3>(x, 13)
+                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), x[10],
+                            vec3_at<real3>(x, 11), vec3_at<real3>(x, 14), vec3_at<real3>(x, 17)
                         );
                     }
                 );
@@ -487,7 +489,10 @@ namespace render::cpu::HWY_NAMESPACE
                 );
                 break;
             case SharedFn::DielectricRemainder:
-                scalar_n<5>(a, [](X x) { return scalar::dielectric_remainder(x[0], x[1], x[2], x[3], x[4]); });
+                scalar_n<8>(
+                    a,
+                    [](X x) { return scalar::dielectric_remainder(x[0], vec3_at<real3>(x, 1), x[4], x[5], x[6], x[7]); }
+                );
                 break;
             }
         }
@@ -541,19 +546,25 @@ namespace render::cpu::HWY_NAMESPACE
                 wide_n<1>(a, [](X x) SIMD_LAMBDA { return wide::alpha_of(x[0]); });
                 break;
             case SharedFn::BrdfDirect:
-                wide_n<11>(
-                    a, [](X x) SIMD_LAMBDA
-                    { return wide::brdf_direct(vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10]); }
+                wide_n<14>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        return wide::brdf_direct(
+                            vec3_at<real3>(x, 0), x[3], x[4], vec3_at<real3>(x, 5), x[8], x[9], x[10], x[11], x[12],
+                            x[13]
+                        );
+                    }
                 );
                 break;
             case SharedFn::IblRadiance:
-                wide_n<16>(
+                wide_n<19>(
                     a,
                     [](X x) SIMD_LAMBDA
                     {
                         return wide::ibl_radiance(
-                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], x[7], x[8], vec3_at<real3>(x, 9),
-                            vec3_at<real3>(x, 12), x[15]
+                            vec3_at<real3>(x, 0), x[3], x[4], vec3_at<real3>(x, 5), x[8], x[9], x[10], x[11],
+                            vec3_at<real3>(x, 12), vec3_at<real3>(x, 15), x[18]
                         );
                     }
                 );
@@ -756,13 +767,13 @@ namespace render::cpu::HWY_NAMESPACE
                 wide_n<2>(a, [](X x) SIMD_LAMBDA { return wide::apply_ior_to_roughness(x[0], x[1]); });
                 break;
             case SharedFn::TransmissionBtdf:
-                wide_n<16>(
+                wide_n<20>(
                     a,
                     [](X x) SIMD_LAMBDA
                     {
                         return wide::transmission_btdf(
-                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), vec3_at<real3>(x, 10),
-                            vec3_at<real3>(x, 13)
+                            vec3_at<real3>(x, 0), x[3], x[4], x[5], x[6], vec3_at<real3>(x, 7), x[10],
+                            vec3_at<real3>(x, 11), vec3_at<real3>(x, 14), vec3_at<real3>(x, 17)
                         );
                     }
                 );
@@ -844,7 +855,10 @@ namespace render::cpu::HWY_NAMESPACE
                 );
                 break;
             case SharedFn::DielectricRemainder:
-                wide_n<5>(a, [](X x) SIMD_LAMBDA { return wide::dielectric_remainder(x[0], x[1], x[2], x[3], x[4]); });
+                wide_n<8>(
+                    a, [](X x) SIMD_LAMBDA
+                    { return wide::dielectric_remainder(x[0], vec3_at<real3>(x, 1), x[4], x[5], x[6], x[7]); }
+                );
                 break;
             }
         }

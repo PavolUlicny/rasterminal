@@ -15,7 +15,8 @@ inline real apply_ior_to_roughness(real roughness, real ior)
 // lobe is 0 where that is 0 (ior <= 1), where D would be 0 / 0 in the mirror direction. Volume
 // attenuation goes into `base_color`.
 inline real3 transmission_btdf(
-    real3 base_color, real transmission, real metallic, real roughness, real ior, real3 n, real3 v, real3 l)
+    real3 base_color, real transmission, real metallic, real roughness, real ior, real3 f0, real specular_weight,
+    real3 n, real3 v, real3 l)
 {
     const real alpha = apply_ior_to_roughness(alpha_of(roughness), ior);
     // An alpha below 1e-9 (ior within 6e-7 of 1) would put the peak's alpha^4 below the normal range,
@@ -33,8 +34,7 @@ inline real3 transmission_btdf(
     const real n_dot_l = min(abs(dot(n, mirrored)), 1.0f);
     const real n_dot_v = min(abs(dot(n, v)), 1.0f);
     const real lobe = ggx_distribution(n_dot_h, a) * smith_visibility(n_dot_l, n_dot_v, a);
-    const real f0 = f0_from_ior(ior);
-    const real fresnel = f0 + ((1.0f - f0) * schlick_weight(saturate(dot(n, v))));
+    const real fresnel = dielectric_fresnel(f0, specular_weight, schlick_weight(saturate(dot(n, v))));
     const real weight = transmission * (1.0f - fresnel) * (1.0f - metallic);
     return base_color * select(alpha > 0.0f, lobe * weight, 0.0f);
 }

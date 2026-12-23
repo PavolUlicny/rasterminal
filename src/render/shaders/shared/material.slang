@@ -43,12 +43,8 @@ inline real3 ibl_radiance_specular(
     real3 irradiance)
 {
     const real3 cosine_weighted = irradiance * (1.0f / PI); // NOLINT(modernize-use-std-numbers)
-    const real3 single = real3(
-        fss_ess(f0.x, roughness, n_dot_v, lut_scale, lut_bias), fss_ess(f0.y, roughness, n_dot_v, lut_scale, lut_bias),
-        fss_ess(f0.z, roughness, n_dot_v, lut_scale, lut_bias));
-    const real3 multiple = real3(
-        fms_ems(f0.x, single.x, lut_scale, lut_bias), fms_ems(f0.y, single.y, lut_scale, lut_bias),
-        fms_ems(f0.z, single.z, lut_scale, lut_bias));
+    const real3 single = fss_ess(f0, 1.0f, roughness, n_dot_v, lut_scale, lut_bias);
+    const real3 multiple = fms_ems(f0, 1.0f, single, lut_scale, lut_bias);
     const real3 c_diff = specular_glossiness_diffuse(diffuse, f0);
     return (prefiltered * single) + (cosine_weighted * multiple) +
            (c_diff * cosine_weighted * (1.0f - single - multiple));

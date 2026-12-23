@@ -290,12 +290,13 @@ namespace
         x[2] = base_color[2];
         x[3] = metallic;
         x[4] = roughness;
-        x[5] = ior;
-        x[6] = ref::clamp01(dot3(n, l));
-        x[7] = std::clamp(dot3(n, v), 1e-4, 1.0);
-        x[8] = ref::clamp01(dot3(n, h));
-        x[9] = ref::clamp01(dot3(v, h));
-        x[10] = 1.0;
+        x[5] = x[6] = x[7] = ref::f0_from_ior(ior);
+        x[8] = 1.0;
+        x[9] = ref::clamp01(dot3(n, l));
+        x[10] = std::clamp(dot3(n, v), 1e-4, 1.0);
+        x[11] = ref::clamp01(dot3(n, h));
+        x[12] = ref::clamp01(dot3(v, h));
+        x[13] = 1.0;
         return ref::brdf_direct(x);
     }
 
@@ -976,9 +977,9 @@ TEST(gpu_shading, environment)
             sh[29] = n[2];
             const D3 irradiance = ref::sh_irradiance(sh);
             const std::array<double, render::cpu::checks::SHARED_INPUTS> in = {
-                base_color[0], base_color[1], base_color[2], 0.0,      roughness, 1.5,
-                n_dot_v,       table[0],      table[1],      radiance, radiance,  radiance,
-                irradiance[0], irradiance[1], irradiance[2], 1.0
+                base_color[0], base_color[1], base_color[2], 0.0,           roughness, 0.04,     0.04,
+                0.04,          1.0,           n_dot_v,       table[0],      table[1],  radiance, radiance,
+                radiance,      irradiance[0], irradiance[1], irradiance[2], 1.0
             };
             expect_codes(image, x, y, ref::ibl_radiance(in), 2, "colored dielectric");
         }
@@ -1642,9 +1643,9 @@ TEST(gpu_shading, occlusion)
                             render_test::table_at(*scene.brdf_table, n_dot_v, roughness);
                         const D3 irradiance = irradiance_at(scene.environments[0], n);
                         const std::array<double, render::cpu::checks::SHARED_INPUTS> in = {
-                            base_color[0], base_color[1], base_color[2], 0.0,      roughness, 1.5,
-                            n_dot_v,       table[0],      table[1],      radiance, radiance,  radiance,
-                            irradiance[0], irradiance[1], irradiance[2], 1.0
+                            base_color[0], base_color[1], base_color[2], 0.0,           roughness, 0.04,     0.04,
+                            0.04,          1.0,           n_dot_v,       table[0],      table[1],  radiance, radiance,
+                            radiance,      irradiance[0], irradiance[1], irradiance[2], 1.0
                         };
                         expected = scale(ref::ibl_radiance(in), weight);
                     }

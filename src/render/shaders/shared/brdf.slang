@@ -54,21 +54,33 @@ inline real3 fresnel_schlick(real3 f0, real v_dot_h)
     return f0 + ((1.0f - f0) * schlick_weight(v_dot_h));
 }
 
+// The share of light a dielectric reflects at Schlick weight `p`, in its strongest channel. A colored
+// specular lobe weakens what lies under it by this one share, as KHR_materials_specular asks: a share
+// per channel would turn the light underneath to the complementary color.
+inline real dielectric_fresnel(real3 f0, real specular_weight, real p)
+{
+    const real f = max(f0.x, max(f0.y, f0.z));
+    return specular_weight * (f + ((1.0f - f) * p));
+}
+
 // Reflected radiance per unit incoming radiance, N.L included. Appendix B's mix
 // (1 - metallic) fresnel_mix(diffuse, specular) + metallic conductor_fresnel(specular) written
 // out: the dielectric Fresnel fd weakens the diffuse, and the two specular Fresnel terms add up to
-// one Schlick term of the mixed F0. Callers clamp n_dot_l, n_dot_h and v_dot_h to [0, 1] and
-// n_dot_v to [1e-4, 1].
+// one Schlick term of the mixed F0 and F90. The dielectric reflects f0 at normal incidence and white
+// at grazing, both times `specular_weight`: gray f0_from_ior and 1 without KHR_materials_specular.
+// Callers clamp n_dot_l, n_dot_h and v_dot_h to [0, 1] and n_dot_v to [1e-4, 1].
 // `diffuse_weight` scales the diffuse lobe alone: 1 - transmission on transmissive surfaces, else 1.
 inline real3 brdf_direct(
-    real3 base_color, real metallic, real roughness, real ior, real n_dot_l, real n_dot_v, real n_dot_h,
-    real v_dot_h, real diffuse_weight)
+    real3 base_color, real metallic, real roughness, real3 f0, real specular_weight, real n_dot_l, real n_dot_v,
+    real n_dot_h, real v_dot_h, real diffuse_weight)
 {
     const real alpha = alpha_of(roughness);
     const real s = ggx_distribution(n_dot_h, alpha) * smith_visibility(n_dot_l, n_dot_v, alpha);
-    const real f0d = f0_from_ior(ior);
-    const real fd = f0d + ((1.0f - f0d) * schlick_weight(v_dot_h));
-    const real3 f = fresnel_schlick(lerp(real3(f0d, f0d, f0d), base_color, metallic), v_dot_h);
+    const real p = schlick_weight(v_dot_h);
+    const real fd = dielectric_fresnel(f0, specular_weight, p);
+    const real3 mixed = lerp(specular_weight * f0, base_color, metallic);
+    const real f90 = lerp(specular_weight, 1.0f, metallic);
+    const real3 f = mixed + ((f90 - mixed) * p);
     const real diffuse =
         diffuse_weight * (1.0f - metallic) * (1.0f - fd) * (1.0f / PI); // NOLINT(modernize-use-std-numbers)
     return ((base_color * diffuse) + (f * s)) * n_dot_l;

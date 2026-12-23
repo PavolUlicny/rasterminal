@@ -157,7 +157,10 @@ struct Surface
     float metallic;
     float roughness;
     float ior;
-    float3 f0; // specular-glossiness only
+    // The dielectric's reflectance at normal incidence, and the share of its Fresnel it reflects at
+    // every angle. Specular-glossiness materials have a texture for the first and no use for the second.
+    float3 f0;
+    float specular_weight;
     bool specular_glossiness;
     float occlusion; // the material's weight of indirect light
     float3 n;        // unit, on the eye's side
@@ -200,7 +203,8 @@ float3 reflected(Surface s, float3 l, float3 incoming)
         return brdf_direct_specular(s.albedo, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
     }
     return brdf_direct(
-               s.albedo, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h, s.diffuse_weight) *
+               s.albedo, s.metallic, s.roughness, s.f0, s.specular_weight, n_dot_l, n_dot_v, n_dot_h, v_dot_h,
+               s.diffuse_weight) *
            incoming;
 }
 
@@ -723,7 +727,9 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     s.albedo = base_color.xyz;
     s.ior = m.emissive_ior.w;
     s.metallic = 0.0;
-    s.f0 = float3(0.0, 0.0, 0.0);
+    const float f0 = f0_from_ior(s.ior);
+    s.f0 = float3(f0, f0, f0);
+    s.specular_weight = 1.0;
     s.specular_glossiness = SCENE_SPECULAR_GLOSSINESS && (m.flags.x & MATERIAL_SPECULAR_GLOSSINESS) != 0;
     if (s.specular_glossiness)
     {
@@ -875,8 +881,8 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         }
         else
         {
-            image = ibl_radiance(s.albedo, s.metallic, clamped, s.ior, n_dot_v, table.x, table.y, prefiltered, irradiance,
-                                 s.diffuse_weight);
+            image = ibl_radiance(s.albedo, s.metallic, clamped, s.f0, s.specular_weight, n_dot_v, table.x, table.y,
+                                 prefiltered, irradiance, s.diffuse_weight);
         }
         indirect = image * f.scales.x * occlusion;
     }
@@ -891,7 +897,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
                                  .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, clamped), 0.0)
                                  .xy;
         const float3 tint = s.albedo * volume_attenuation(s.attenuation_color, s.attenuation_distance, s.path);
-        const float remainder = dielectric_remainder(clamped, s.ior, n_dot_v, table.x, table.y);
+        const float remainder = dielectric_remainder(clamped, s.f0, s.specular_weight, n_dot_v, table.x, table.y);
         out.weight = saturate(tint * ((1.0 - s.metallic) * s.transmission * remainder * occlusion));
         out.offset = refraction_offset(f, p, ray);
         out.blur = apply_ior_to_roughness(s.roughness, s.ior);

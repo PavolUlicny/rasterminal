@@ -197,67 +197,76 @@ namespace shared_math_cases
         { 0.99999994f },
         { 1.0f },
     } };
-    // base color, metallic, roughness, ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h, diffuse weight.
-    constexpr std::array<Domain, 11> BRDF_DOMAINS = { {
+    // base color, metallic, roughness, F0, specular weight, n_dot_l, n_dot_v, n_dot_h, v_dot_h, diffuse
+    // weight.
+    constexpr std::array<Domain, 14> BRDF_DOMAINS = { {
         { 0.0, 1.0, false },
         { 0.0, 1.0, false },
         { 0.0, 1.0, false },
         { 0.0, 1.0, false },
         { 0.0, 1.0, false },
-        { 1.0, 3.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
         { 0.0, 1.0, false },
         { 1e-4, 1.0, false },
         { 0.0, 1.0, false },
         { 0.0, 1.0, false },
         { 0.0, 1.0, false },
     } };
-    // No light, the mirror peak, grazing view, the smallest lobe just off its peak, ior 1, and no
-    // diffuse lobe (full transmission).
-    constexpr std::array<Input, 7> BRDF_EDGES = { {
-        { 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.5f, 0.0f, 1e-4f, 0.0f, 0.0f, 1.0f },
-        { 0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
-        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
-        { 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 3.0f, 1e-3f, 1e-4f, 0.5f, 0.0f, 1.0f },
-        { 0.9f, 0.6f, 0.3f, 1.0f, 0.03f, 1.5f, 0.7f, 0.7f, 0.99999994f, 0.7f, 1.0f },
-        { 0.2f, 0.4f, 0.8f, 0.5f, 0.5f, 1.0f, 0.5f, 0.5f, 0.9f, 0.7f, 1.0f },
-        { 0.9f, 0.6f, 0.3f, 0.0f, 0.5f, 1.5f, 0.7f, 0.7f, 0.9f, 0.7f, 0.0f },
+    // No light, the mirror peak, grazing view, the smallest lobe just off its peak, F0 0, no diffuse lobe
+    // (full transmission), a channel of F0 that leaves nothing underneath, a half-metal with a colored F0
+    // and half the weight, and no specular lobe.
+    constexpr std::array<Input, 10> BRDF_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.04f, 0.04f, 0.04f, 1.0f, 0.0f, 1e-4f, 0.0f, 0.0f, 1.0f },
+        { 0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 0.04f, 0.04f, 0.04f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.04f, 0.04f, 0.04f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+        { 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.25f, 0.25f, 0.25f, 1.0f, 1e-3f, 1e-4f, 0.5f, 0.0f, 1.0f },
+        { 0.9f, 0.6f, 0.3f, 1.0f, 0.03f, 0.04f, 0.04f, 0.04f, 1.0f, 0.7f, 0.7f, 0.99999994f, 0.7f, 1.0f },
+        { 0.2f, 0.4f, 0.8f, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 0.5f, 0.9f, 0.7f, 1.0f },
+        { 0.9f, 0.6f, 0.3f, 0.0f, 0.5f, 0.04f, 0.04f, 0.04f, 1.0f, 0.7f, 0.7f, 0.9f, 0.7f, 0.0f },
+        { 0.9f, 0.6f, 0.3f, 0.0f, 0.5f, 1.0f, 0.5f, 0.0f, 1.0f, 0.7f, 0.7f, 0.9f, 0.7f, 1.0f },
+        { 0.9f, 0.6f, 0.3f, 0.5f, 0.5f, 0.2f, 0.1f, 0.04f, 0.5f, 0.7f, 0.7f, 0.9f, 0.1f, 1.0f },
+        { 0.9f, 0.6f, 0.3f, 0.0f, 0.5f, 0.2f, 0.1f, 0.04f, 0.0f, 0.7f, 0.7f, 0.9f, 0.1f, 1.0f },
     } };
-    // base color, metallic, roughness, ior, N.V, BRDF table scale and bias, prefiltered radiance,
-    // irradiance, the diffuse lobe's weight. prep's table has scale in [0.019, 1], bias in [0, 0.98] and their sum Ess
-    // in [0.31, 1]. The box keeps Ess in [0.3, 1], where every term is positive: above 1, Ems and the diffuse weight
-    // turn negative and cancel the rest, which no table entry does. The edges add the table's corners. Radiance reaches
-    // the half-float maximum, irradiance pi times it.
-    constexpr std::array<Domain, 16> IBL_DOMAINS = { {
-        { 0.0, 1.0, false },
-        { 0.0, 1.0, false },
-        { 0.0, 1.0, false },
-        { 0.0, 1.0, false },
-        { 0.03, 1.0, false },
-        { 1.0, 3.0, false },
-        { 1e-4, 1.0, false },
-        { 0.3, 0.7, false },
-        { 0.0, 0.3, false },
-        { 1e-3, 65504.0, true },
-        { 1e-3, 65504.0, true },
-        { 1e-3, 65504.0, true },
-        { 1e-3, 205786.0, true },
-        { 1e-3, 205786.0, true },
-        { 1e-3, 205786.0, true },
-        { 0.0, 1.0, false },
+    // base color, metallic, roughness, F0, specular weight, N.V, BRDF table scale and bias, prefiltered
+    // radiance, irradiance, the diffuse lobe's weight. prep's table has scale in [0.019, 1], bias in [0, 0.98] and
+    // their sum Ess in [0.31, 1]. The box keeps Ess in [0.3, 1], where every term is positive: above 1, Ems and the
+    // diffuse weight turn negative and cancel the rest, which no table entry does. The edges add the table's corners.
+    // Radiance reaches the half-float maximum, irradiance pi times it.
+    constexpr std::array<Domain, 19> IBL_DOMAINS = { {
+        { 0.0, 1.0, false },      { 0.0, 1.0, false },      { 0.0, 1.0, false },     { 0.0, 1.0, false },
+        { 0.03, 1.0, false },     { 0.0, 1.0, false },      { 0.0, 1.0, false },     { 0.0, 1.0, false },
+        { 0.0, 1.0, false },      { 1e-4, 1.0, false },     { 0.3, 0.7, false },     { 0.0, 0.3, false },
+        { 1e-3, 65504.0, true },  { 1e-3, 65504.0, true },  { 1e-3, 65504.0, true }, { 1e-3, 205786.0, true },
+        { 1e-3, 205786.0, true }, { 1e-3, 205786.0, true }, { 0.0, 1.0, false },
     } };
     // A white metal and a white dielectric in a uniform environment of radiance 1, the table's
-    // corners at grazing and normal view, Ess = 1 (no multiple scattering), zero radiance, and no
-    // diffuse lobe (full transmission).
+    // corners at grazing and normal view, Ess = 1 (no multiple scattering), zero radiance, no
+    // diffuse lobe (full transmission), and a colored F0 at full, half (on a half-metal) and no weight.
     constexpr float PI_F = std::numbers::pi_v<float>;
-    constexpr std::array<Input, 7> IBL_EDGES = { {
-        { 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 1.5f, 0.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F, 1.0f },
-        { 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.5f, 0.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F, 1.0f },
-        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.5f, 1e-4f, 0.0194f, 0.294f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 1.0f },
-        { 0.5f, 0.2f, 0.1f, 0.5f, 0.03f, 3.0f, 1.0f, 1.0f, 0.0f, 65504.0f, 65504.0f, 65504.0f, 205786.0f, 205786.0f,
-          205786.0f, 1.0f },
-        { 0.5f, 0.2f, 0.1f, 0.5f, 0.7f, 1.0f, 0.3f, 0.5f, 0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 1.0f },
-        { 0.0f, 0.0f, 0.0f, 0.0f, 0.2f, 1.5f, 0.8f, 0.5f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f },
-        { 0.5f, 0.2f, 0.1f, 0.0f, 0.5f, 1.5f, 0.5f, 0.6f, 0.2f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 0.0f },
+    constexpr std::array<Input, 10> IBL_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.04f, 0.04f, 0.04f, 1.0f, 0.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F,
+          1.0f },
+        { 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 0.04f, 0.04f, 0.04f, 1.0f, 0.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F, PI_F,
+          1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.04f, 0.04f, 0.04f, 1.0f, 1e-4f, 0.0194f, 0.294f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f,
+          7.0f, 1.0f },
+        { 0.5f, 0.2f, 0.1f, 0.5f, 0.03f, 0.25f, 0.25f, 0.25f, 1.0f, 1.0f, 1.0f, 0.0f, 65504.0f, 65504.0f, 65504.0f,
+          205786.0f, 205786.0f, 205786.0f, 1.0f },
+        { 0.5f, 0.2f, 0.1f, 0.5f, 0.7f, 0.0f, 0.0f, 0.0f, 1.0f, 0.3f, 0.5f, 0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f,
+          1.0f },
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.2f, 0.04f, 0.04f, 0.04f, 1.0f, 0.8f, 0.5f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+          1.0f },
+        { 0.5f, 0.2f, 0.1f, 0.0f, 0.5f, 0.04f, 0.04f, 0.04f, 1.0f, 0.5f, 0.6f, 0.2f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f,
+          0.0f },
+        { 0.5f, 0.2f, 0.1f, 0.0f, 0.5f, 1.0f, 0.5f, 0.0f, 1.0f, 0.5f, 0.6f, 0.2f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f,
+          1.0f },
+        { 0.5f, 0.2f, 0.1f, 0.5f, 0.5f, 0.2f, 0.1f, 0.04f, 0.5f, 0.5f, 0.6f, 0.2f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f,
+          1.0f },
+        { 0.5f, 0.2f, 0.1f, 0.0f, 0.5f, 0.2f, 0.1f, 0.04f, 0.0f, 0.5f, 0.6f, 0.2f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f,
+          1.0f },
     } };
     // An sh_irradiance input: c0 and c2 (the Y10 term) on every channel, the normal (0, 0, nz).
     constexpr Input sh_edge(float c0, float c2, float nz)
@@ -790,37 +799,35 @@ namespace shared_math_cases
         { 1.0f, 0.0f },
         { 0.3f, 3.0f },
     } };
-    // base color, transmission, metallic, roughness, ior, n, v, l. The random lobes are wide (alpha
-    // at least 0.16): the vectors are not unit, and near the peak of a narrow lobe the rounding of
-    // n.h moves D by more than any useful bound.
-    constexpr std::array<Domain, 16> BTDF_DOMAINS = { {
-        { 0.0, 1.0, false },
-        { 0.0, 1.0, false },
-        { 0.0, 1.0, false },
-        { 0.0, 1.0, false },
-        { 0.0, 1.0, false },
-        { 0.4, 1.0, false },
-        { 1.5, 3.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
-        { -1.0, 1.0, false },
+    // base color, transmission, metallic, roughness, ior, F0, specular weight, n, v, l. The random lobes are wide
+    // (alpha at least 0.16): the vectors are not unit, and near the peak of a narrow lobe the rounding of n.h moves D
+    // by more than any useful bound.
+    constexpr std::array<Domain, 20> BTDF_DOMAINS = { {
+        { 0.0, 1.0, false },  { 0.0, 1.0, false },  { 0.0, 1.0, false },  { 0.0, 1.0, false },  { 0.0, 1.0, false },
+        { 0.4, 1.0, false },  { 1.5, 3.0, false },  { 0.0, 1.0, false },  { 0.0, 1.0, false },  { 0.0, 1.0, false },
+        { 0.0, 1.0, false },  { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false },
+        { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false }, { -1.0, 1.0, false },
     } };
     // The light straight behind the surface, so its mirror image is the view direction, at ior 1
-    // (no lobe) and 0 (Fresnel 1); a half vector that vanishes; the light in front; and a rough lobe
-    // seen off its peak.
-    constexpr std::array<Input, 6> BTDF_EDGES = { {
-        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f },
-        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f },
-        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f },
-        { 0.5f, 0.5f, 0.5f, 1.0f, 0.0f, 0.5f, 1.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f, -0.6f, 0.8f },
-        { 0.9f, 0.5f, 0.1f, 0.7f, 0.2f, 0.6f, 1.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f, 0.0f, -1.0f },
-        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 1.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f },
+    // (no lobe) and 0 (Fresnel 1); a half vector that vanishes; the light in front; a rough lobe seen off
+    // its peak; a metal; a colored F0 at half weight; and ior 0 with no weight, which leaves all the light.
+    constexpr std::array<Input, 8> BTDF_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+          1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f,
+          1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.5f, 0.04f, 0.04f, 0.04f,
+          1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f,  0.0f,  1.0f },
+        { 0.5f, 0.5f, 0.5f, 1.0f, 0.0f, 0.5f, 1.5f, 0.04f, 0.04f, 0.04f,
+          1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f,  -0.6f, 0.8f },
+        { 0.9f, 0.5f, 0.1f, 0.7f, 0.2f, 0.6f, 1.5f, 0.04f, 0.04f, 0.04f,
+          1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f,  0.0f,  -1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 1.5f, 0.04f, 0.04f, 0.04f,
+          1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f,  0.0f,  -1.0f },
+        { 0.9f, 0.5f, 0.1f, 1.0f, 0.0f, 0.6f, 1.5f, 0.2f, 0.1f, 0.04f,
+          0.5f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f, 0.0f, -1.0f },
+        { 0.9f, 0.5f, 0.1f, 1.0f, 0.0f, 0.6f, 0.0f, 1.0f, 0.5f, 0.2f,
+          0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.6f, 0.8f, 0.0f, 0.0f, -1.0f },
     } };
     // color, distance, x.
     constexpr std::array<Domain, 5> VOLUME_DOMAINS = { {
@@ -1013,19 +1020,24 @@ namespace shared_math_cases
         { 0.5f, 0.0f, -1.0f, 1.0f, 0.0f, 0.1f, 0.0f, 1e-3f },
         { 0.5f, 0.50005f, -1.0f, 1.0f, 0.0f, 0.1f, 0.0f, 1e-3f },
     } };
-    // roughness, ior, N.V, BRDF table scale and bias, in IBL_DOMAINS' ranges.
-    constexpr std::array<Domain, 5> REMAINDER_DOMAINS = { {
+    // roughness, F0, specular weight, N.V, BRDF table scale and bias, in IBL_DOMAINS' ranges.
+    constexpr std::array<Domain, 8> REMAINDER_DOMAINS = { {
         { 0.03, 1.0, false },
-        { 1.0, 3.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
         { 1e-4, 1.0, false },
         { 0.3, 0.7, false },
         { 0.0, 0.3, false },
     } };
-    // ior 1 (F0 0, nothing reflected), Ess = 1 at grazing view, and the table's smallest Ess.
-    constexpr std::array<Input, 3> REMAINDER_EDGES = { {
-        { 0.5f, 1.0f, 0.5f, 0.6f, 0.2f },
-        { 0.03f, 1.5f, 1e-4f, 0.7f, 0.3f },
-        { 1.0f, 3.0f, 1.0f, 0.3f, 0.0f },
+    // F0 0, Ess = 1 at grazing view, the table's smallest Ess, a colored F0, and no specular lobe.
+    constexpr std::array<Input, 5> REMAINDER_EDGES = { {
+        { 0.5f, 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 0.6f, 0.2f },
+        { 0.03f, 0.04f, 0.04f, 0.04f, 1.0f, 1e-4f, 0.7f, 0.3f },
+        { 1.0f, 0.25f, 0.25f, 0.25f, 1.0f, 1.0f, 0.3f, 0.0f },
+        { 0.5f, 0.1f, 0.3f, 0.2f, 0.5f, 0.5f, 0.6f, 0.2f },
+        { 0.5f, 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 0.6f, 0.2f },
     } };
 
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
@@ -1116,8 +1128,8 @@ namespace shared_math_cases
               3.5e-7,
               0.0 },
             { SharedFn::AlphaOf, "alpha_of", 1, 1, { 0.0, 1.0, false }, {}, 0.0, 8e-8, ALPHA_EDGES, 0.0, 9e-8 },
-            { SharedFn::BrdfDirect, "brdf_direct", 11, 3, {}, BRDF_DOMAINS, 0.0, 1e-4, BRDF_EDGES, 0.0, 1.4e-4 },
-            { SharedFn::IblRadiance, "ibl_radiance", 16, 3, {}, IBL_DOMAINS, 0.0, 3e-6, IBL_EDGES, 0.0, 3e-6 },
+            { SharedFn::BrdfDirect, "brdf_direct", 14, 3, {}, BRDF_DOMAINS, 0.0, 1e-4, BRDF_EDGES, 0.0, 1.4e-4 },
+            { SharedFn::IblRadiance, "ibl_radiance", 19, 3, {}, IBL_DOMAINS, 0.0, 3e-6, IBL_EDGES, 0.0, 3e-6 },
             { SharedFn::ShIrradiance,
               "sh_irradiance",
               30,
@@ -1461,7 +1473,7 @@ namespace shared_math_cases
             // Relative to the lobe, except where the weight cancels to near 0.
             { SharedFn::TransmissionBtdf,
               "transmission_btdf",
-              16,
+              20,
               3,
               {},
               BTDF_DOMAINS,
@@ -1551,7 +1563,7 @@ namespace shared_math_cases
             // Within [0, 1]: one minus terms up to 1.
             { SharedFn::DielectricRemainder,
               "dielectric_remainder",
-              5,
+              8,
               1,
               {},
               REMAINDER_DOMAINS,
@@ -1740,46 +1752,64 @@ namespace shared_math_cases
         {
             const double metallic = x[3];
             const double alpha = alpha_of(x[4]);
-            const double f0d = f0_from_ior(x[5]);
-            const double n_dot_l = x[6];
-            const double s = ggx_distribution(x[8], alpha) * smith_visibility(n_dot_l, x[7], alpha);
-            const double fd = fresnel_schlick(f0d, x[9]);
+            const double weight = x[8];
+            const double n_dot_l = x[9];
+            const double s = ggx_distribution(x[11], alpha) * smith_visibility(n_dot_l, x[10], alpha);
+            const double fd = weight * fresnel_schlick(std::max({ x[5], x[6], x[7] }), x[12]);
             DColor out{};
             for (size_t c = 0; c < 3; ++c)
             {
-                const double f = fresnel_schlick(f0d + ((x[c] - f0d) * metallic), x[9]);
-                out[c] = ((x[10] * (1.0 - metallic) * (1.0 - fd) * x[c] / PI) + (f * s)) * n_dot_l;
+                const double dielectric =
+                    (x[13] * (1.0 - fd) * x[c] / PI) + (weight * fresnel_schlick(x[5 + c], x[12]) * s);
+                const double metal = fresnel_schlick(x[c], x[12]) * s;
+                out[c] = (((1.0 - metallic) * dielectric) + (metallic * metal)) * n_dot_l;
             }
             return out;
         }
-        inline double fss_ess(double f0, double roughness, double n_dot_v, double scale, double bias)
+        inline double
+        fss_ess(double f0, double roughness, double n_dot_v, double scale, double bias, double weight = 1.0)
         {
             const double f = f0 + ((std::max(1.0 - roughness, f0) - f0) * std::pow(1.0 - n_dot_v, 5.0));
-            return (f * scale) + bias;
+            return weight * ((f * scale) + bias);
         }
-        inline double fms_ems(double f0, double single, double scale, double bias)
+        inline double fms_ems(double f0, double single, double scale, double bias, double weight = 1.0)
         {
             const double ems = 1.0 - (scale + bias);
-            const double f_avg = f0 + ((1.0 - f0) / 21.0);
+            const double f_avg = weight * (f0 + ((1.0 - f0) / 21.0));
             return single * f_avg * ems / (1.0 - (ems * f_avg));
+        }
+        // What the specular lobes of a dielectric leave of the environment's light, in the channel
+        // where they leave the least.
+        inline double dielectric_remainder(
+            const DColor &f0, double weight, double roughness, double n_dot_v, double scale, double bias
+        )
+        {
+            double least = 1.0;
+            for (const double f : f0)
+            {
+                const double single = fss_ess(f, roughness, n_dot_v, scale, bias, weight);
+                least = std::min(least, 1.0 - single - fms_ems(f, single, scale, bias, weight));
+            }
+            return least;
         }
         inline DColor ibl_radiance(const std::array<double, SHARED_INPUTS> &x)
         {
             const double metallic = x[3];
             const double roughness = x[4];
-            const double f0d = f0_from_ior(x[5]);
-            const double n_dot_v = x[6];
-            const double scale = x[7];
-            const double bias = x[8];
-            const double single_d = fss_ess(f0d, roughness, n_dot_v, scale, bias);
-            const double multiple_d = fms_ems(f0d, single_d, scale, bias);
+            const double weight = x[8];
+            const double n_dot_v = x[9];
+            const double scale = x[10];
+            const double bias = x[11];
+            const double remainder =
+                dielectric_remainder({ x[5], x[6], x[7] }, weight, roughness, n_dot_v, scale, bias);
             DColor out{};
             for (size_t c = 0; c < 3; ++c)
             {
-                const double prefiltered = x[9 + c];
-                const double e = x[12 + c] / PI;
-                const double dielectric =
-                    (prefiltered * single_d) + (e * multiple_d) + (x[c] * e * x[15] * (1.0 - single_d - multiple_d));
+                const double prefiltered = x[12 + c];
+                const double e = x[15 + c] / PI;
+                const double single_d = fss_ess(x[5 + c], roughness, n_dot_v, scale, bias, weight);
+                const double multiple_d = fms_ems(x[5 + c], single_d, scale, bias, weight);
+                const double dielectric = (prefiltered * single_d) + (e * multiple_d) + (x[c] * e * x[18] * remainder);
                 const double single_m = fss_ess(x[c], roughness, n_dot_v, scale, bias);
                 const double metal = (single_m * prefiltered) + (fms_ems(x[c], single_m, scale, bias) * e);
                 out[c] = dielectric + ((metal - dielectric) * metallic);
@@ -2071,9 +2101,9 @@ namespace shared_math_cases
         }
         inline DColor transmission_btdf(const std::array<double, SHARED_INPUTS> &x)
         {
-            const DColor n = vec3_of(x, 7);
-            const DColor v = vec3_of(x, 10);
-            const DColor l = vec3_of(x, 13);
+            const DColor n = vec3_of(x, 11);
+            const DColor v = vec3_of(x, 14);
+            const DColor l = vec3_of(x, 17);
             const double alpha = alpha_of(x[5]) * std::clamp((2.0 * x[6]) - 2.0, 0.0, 1.0);
             const double a = std::max(alpha, 1e-9);
             const double n_dot_l = dot(n, l);
@@ -2086,7 +2116,7 @@ namespace shared_math_cases
             const double lobe =
                 ggx_distribution(std::min(std::abs(dot(n, h)), 1.0), a) *
                 smith_visibility(std::min(std::abs(dot(n, mirrored)), 1.0), std::min(std::abs(dot(n, v)), 1.0), a);
-            const double fresnel = fresnel_schlick(f0_from_ior(x[6]), clamp01(dot(n, v)));
+            const double fresnel = x[10] * fresnel_schlick(std::max({ x[7], x[8], x[9] }), clamp01(dot(n, v)));
             const double weight = x[3] * (1.0 - fresnel) * (1.0 - x[4]);
             const double scale = alpha > 0.0 ? lobe * weight : 0.0;
             return { x[0] * scale, x[1] * scale, x[2] * scale };
@@ -2406,11 +2436,7 @@ namespace shared_math_cases
         case SharedFn::DepthGuard:
             return { reference::depth_guard(x), 0.0, 0.0 };
         case SharedFn::DielectricRemainder:
-        {
-            const double f0 = reference::f0_from_ior(x[1]);
-            const double single = reference::fss_ess(f0, x[0], x[2], x[3], x[4]);
-            return { 1.0 - single - reference::fms_ems(f0, single, x[3], x[4]), 0.0, 0.0 };
-        }
+            return { reference::dielectric_remainder({ x[1], x[2], x[3] }, x[4], x[0], x[5], x[6], x[7]), 0.0, 0.0 };
         case SharedFn::EncodeUnorm8Dithered:
             return {
                 std::min(

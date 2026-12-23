@@ -38,6 +38,7 @@ namespace shading
         const real3 &v = in.hit.toward_eye;
         const real3 &n = s.normal;
         const f32v n_dot_v = n_dot_v_of(in, s);
+        const Dielectric d = dielectric_of(s);
         // Whether light also reaches the lobes from behind the surface.
         const bool lobes = (LayerRows::lobes<Compiled>() & in.batch.program->layer_mask) != 0;
         real3 sum(0.0f);
@@ -62,7 +63,7 @@ namespace shading
                 in.batch.program->specular_glossiness
                     ? wide::brdf_direct_specular(s.base_color, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h)
                     : wide::brdf_direct(
-                          s.base_color, s.metallic, s.roughness, s.ior, n_dot_l, n_dot_v, n_dot_h, v_dot_h,
+                          s.base_color, s.metallic, s.roughness, d.f0, d.weight, n_dot_l, n_dot_v, n_dot_h, v_dot_h,
                           layers.diffuse_weight
                       );
             real3 lit = reflected * radiance * reach.falloff;
@@ -97,6 +98,7 @@ namespace shading
         const real3 &n = s.normal;
         const real3 &v = in.hit.toward_eye;
         const f32v n_dot_v = n_dot_v_of(in, s);
+        const Dielectric d = dielectric_of(s);
         // The roughness alpha_of clamps to, which the table and the cube are read at.
         const f32v roughness = simd::max(s.roughness, f32v(0.03f));
         const real3 reflected = (n * (2.0f * wide::dot(n, v))) - v;
@@ -125,7 +127,7 @@ namespace shading
                                       irradiance * intensity
                                   )
                                 : wide::ibl_radiance(
-                                      s.base_color, s.metallic, roughness, s.ior, n_dot_v, scale, bias,
+                                      s.base_color, s.metallic, roughness, d.f0, d.weight, n_dot_v, scale, bias,
                                       prefiltered * intensity, irradiance * intensity, layers.diffuse_weight
                                   );
         return light * s.occlusion;
@@ -174,12 +176,13 @@ namespace shading
         // The table gives the weight with or without image light.
         const LightPart &lights = in.frame.lights;
         const f32v n_dot_v = n_dot_v_of(in, s);
+        const Dielectric d = dielectric_of(s);
         const f32v roughness = simd::max(s.roughness, f32v(0.03f));
         f32v scale;
         f32v bias;
         environment::brdf_lookup(lights.brdf_table, lights.brdf_size, n_dot_v, roughness, scale, bias);
         const real3 tint = s.base_color * attenuation_of(layers);
-        const f32v remainder = wide::dielectric_remainder(roughness, s.ior, n_dot_v, scale, bias);
+        const f32v remainder = wide::dielectric_remainder(roughness, d.f0, d.weight, n_dot_v, scale, bias);
         return { wide::saturate(tint * ((1.0f - s.metallic) * layers.transmission * remainder * s.occlusion)),
                  refraction_offset(in.frame, in.hit.position, layers.ray),
                  wide::apply_ior_to_roughness(s.roughness, s.ior) };

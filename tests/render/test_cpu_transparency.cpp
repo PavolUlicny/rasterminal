@@ -1343,17 +1343,24 @@ TEST(cpu_transparency, transmission_lit)
         const DVec sum = { l[0] + v[0], l[1] + v[1], l[2] + v[2] };
         const double inv = 1.0 / std::sqrt(ref::dot(sum, sum));
         const DVec h = { sum[0] * inv, sum[1] * inv, sum[2] * inv };
-        const std::array<double, shared_math_cases::SHARED_INPUTS> reflected = {
-            dbl(albedo.x),           dbl(albedo.y),
-            dbl(albedo.z),           0.0,
-            dbl(roughness),          1.5,
-            clamp01(ref::dot(n, l)), n_dot_v,
-            clamp01(ref::dot(n, h)), clamp01(ref::dot(v, h)),
-            1.0 - dbl(transmission)
-        };
+        const std::array<double, shared_math_cases::SHARED_INPUTS> reflected = { dbl(albedo.x),
+                                                                                 dbl(albedo.y),
+                                                                                 dbl(albedo.z),
+                                                                                 0.0,
+                                                                                 dbl(roughness),
+                                                                                 0.04,
+                                                                                 0.04,
+                                                                                 0.04,
+                                                                                 1.0,
+                                                                                 clamp01(ref::dot(n, l)),
+                                                                                 n_dot_v,
+                                                                                 clamp01(ref::dot(n, h)),
+                                                                                 clamp01(ref::dot(v, h)),
+                                                                                 1.0 - dbl(transmission) };
         const std::array<double, shared_math_cases::SHARED_INPUTS> through = {
             dbl(albedo.x), dbl(albedo.y),  dbl(albedo.z), dbl(transmission),
-            0.0,           dbl(roughness), 1.5,           n[0],
+            0.0,           dbl(roughness), 1.5,           0.04,
+            0.04,          0.04,           1.0,           n[0],
             n[1],          n[2],           v[0],          v[1],
             v[2],          l[0],           l[1],          l[2]
         };

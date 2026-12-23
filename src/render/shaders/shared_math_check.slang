@@ -121,10 +121,10 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         r.x = alpha_of(arg(i, 0));
         break;
     case 14:
-        r = brdf_direct(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg(i, 9), arg(i, 10));
+        r = brdf_direct(arg3(i, 0), arg(i, 3), arg(i, 4), arg3(i, 5), arg(i, 8), arg(i, 9), arg(i, 10), arg(i, 11), arg(i, 12), arg(i, 13));
         break;
     case 15:
-        r = ibl_radiance(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7), arg(i, 8), arg3(i, 9), arg3(i, 12), arg(i, 15));
+        r = ibl_radiance(arg3(i, 0), arg(i, 3), arg(i, 4), arg3(i, 5), arg(i, 8), arg(i, 9), arg(i, 10), arg(i, 11), arg3(i, 12), arg3(i, 15), arg(i, 18));
         break;
     case 16:
     {
@@ -272,7 +272,7 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         r.x = apply_ior_to_roughness(arg(i, 0), arg(i, 1));
         break;
     case 59:
-        r = transmission_btdf(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg3(i, 7), arg3(i, 10), arg3(i, 13));
+        r = transmission_btdf(arg3(i, 0), arg(i, 3), arg(i, 4), arg(i, 5), arg(i, 6), arg3(i, 7), arg(i, 10), arg3(i, 11), arg3(i, 14), arg3(i, 17));
         break;
     case 60:
         r = volume_attenuation(arg3(i, 0), arg(i, 3), arg(i, 4));
@@ -311,7 +311,7 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         r.x = depth_guard(arg(i, 0), arg(i, 1), float4(arg(i, 2), arg(i, 3), arg(i, 4), arg(i, 5)), arg(i, 6), arg(i, 7));
         break;
     case 72:
-        r.x = dielectric_remainder(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3), arg(i, 4));
+        r.x = dielectric_remainder(arg(i, 0), arg3(i, 1), arg(i, 4), arg(i, 5), arg(i, 6), arg(i, 7));
         break;
     case 73:
         r.x = normal_usable(arg(i, 0)) ? 1.0 : 0.0;
