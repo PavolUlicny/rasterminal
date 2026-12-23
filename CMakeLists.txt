@@ -54,6 +54,8 @@ check_cxx_source_compiles(
   "#if !defined(__s390x__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_S390X)
 check_cxx_source_compiles(
   "#if !defined(__powerpc__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_POWER)
+check_cxx_source_compiles(
+  "#if !defined(__loongarch__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_LOONGARCH)
 # A portable build runs on every x86-64 CPU, but some GCC packages need newer ones by default: AVX2 in
 # Ubuntu's amd64v3, SSE3 in MSYS2. Flags the user passes win.
 if(RASTERMINAL_PORTABLE AND RASTERMINAL_GNU_STYLE AND RASTERMINAL_TARGET_X86_64 AND NOT APPLE)
@@ -597,6 +599,12 @@ option(RASTERMINAL_CPU_ALL_LEVELS
 set(RASTERMINAL_HWY_DEFS
   "HWY_DISABLED_TARGETS=(HWY_SSSE3|HWY_AVX3|HWY_AVX3_DL|HWY_AVX3_ZEN4|HWY_AVX3_SPR|HWY_AVX10_2|HWY_NEON|HWY_NEON_BF16|HWY_ALL_SVE|HWY_RVV)"
   HWY_DISABLE_PCLMUL_AES HWY_DISABLE_BMI2_FMA HWY_BROKEN_32BIT=0)
+# The checks below see this machine's instructions where the build will use them.
+include(CMakePushCheckState)
+cmake_push_check_state()
+if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+  string(APPEND CMAKE_REQUIRED_FLAGS " ${RASTERMINAL_NATIVE_OPT}")
+endif()
 # IBM Z compiles vector code from z14 on, and only with this flag, which changes how vectors pass
 # between functions, so every file that sees Highway's types needs it.
 set(RASTERMINAL_HWY_OPTS "")
@@ -605,9 +613,6 @@ if(RASTERMINAL_TARGET_S390X)
   check_cxx_source_compiles("#if __ARCH__ < 13\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_Z15)
   if(RASTERMINAL_TARGET_Z14)
     set(RASTERMINAL_HWY_OPTS -mzvector)
-  else()
-    message(WARNING "The CPU backend uses vectors from z14 on. Pass -march=z14 or newer in CMAKE_CXX_FLAGS "
-                    "for a build that needs no older machine.")
   endif()
 endif()
 # One level where the compiler's flags already allow the best one the build could have: arm64, where
@@ -620,6 +625,33 @@ if(RASTERMINAL_TARGET_ARM64 OR RASTERMINAL_TARGET_Z15 OR
    (RASTERMINAL_TARGET_POWER AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"))
   set(RASTERMINAL_ONE_LEVEL ON)
 endif()
+# These families have vectors only in machines newer than some compilers' default, and without them
+# the renderer computes on plain arrays.
+set(RASTERMINAL_VECTOR_FLAG "")
+if(RASTERMINAL_TARGET_S390X)
+  set(RASTERMINAL_VECTOR_FLAG "-march=z14")
+elseif(RASTERMINAL_TARGET_POWER)
+  set(RASTERMINAL_VECTOR_FLAG "-mcpu=power8")
+elseif(RASTERMINAL_TARGET_LOONGARCH)
+  set(RASTERMINAL_VECTOR_FLAG "-mlsx")
+endif()
+if(RASTERMINAL_VECTOR_FLAG)
+  string(APPEND CMAKE_REQUIRED_FLAGS " ${RASTERMINAL_HWY_OPTS}")
+  set(CMAKE_REQUIRED_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/vendor/highway)
+  set(CMAKE_REQUIRED_DEFINITIONS "")
+  if(RASTERMINAL_ONE_LEVEL)
+    set(CMAKE_REQUIRED_DEFINITIONS -DHWY_COMPILE_ONLY_STATIC)
+  endif()
+  check_cxx_source_compiles(
+    "#include \"hwy/detect_targets.h\"\n#if (HWY_TARGETS & ~(HWY_SCALAR | HWY_EMU128)) == 0\n#error\n#endif\nint main() { return 0; }"
+    RASTERMINAL_TARGET_HAS_VECTORS)
+  if(NOT RASTERMINAL_TARGET_HAS_VECTORS)
+    message(WARNING "This build's CPU renderer has no vector code: the compiler targets a machine without the "
+                    "instructions it needs. Pass ${RASTERMINAL_VECTOR_FLAG} or newer in CMAKE_CXX_FLAGS for a "
+                    "build that needs no older machine.")
+  endif()
+endif()
+cmake_pop_check_state()
 if(RASTERMINAL_CPU_ALL_LEVELS)
   if(NOT RASTERMINAL_PORTABLE)
     message(FATAL_ERROR "RASTERMINAL_CPU_ALL_LEVELS=ON needs RASTERMINAL_PORTABLE=ON: the compiler would "
@@ -656,7 +688,6 @@ target_link_libraries(rasterminal_hwy PRIVATE rasterminal_release_opts)
 # always_inline functions. Through them a memcpy of a SIMD vector keeps GCC from holding the vector
 # in registers, and an LTO link cannot inline them where libstdc++ calls them (vsnprintf in
 # std::to_string). The headers act only in optimized code.
-include(CMakePushCheckState)
 cmake_push_check_state(RESET)
 set(CMAKE_REQUIRED_FLAGS -O2)
 check_cxx_source_compiles(
