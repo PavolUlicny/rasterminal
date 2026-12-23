@@ -890,7 +890,7 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          -DRASTERMINAL_CPU_ALL_LEVELS=ON
+          -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_CPU_ALL_LEVELS=ON
 
       # Tests include headers the build generates (embedded SPIR-V); clang-tidy needs them.
       - name: Generate sources
