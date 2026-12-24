@@ -444,7 +444,7 @@ def layers():
     """Specular and clearcoat cases in a 3 by 3 grid in front of a checkered wall, under two lights.
 
     Rows from the top: a coat over a bumpy base, a bumpy coat over a smooth base, a coated blend quad;
-    a rough coat over glass, a colored coat over a colored reflectance, colored specular on glass; a
+    a rough coat over glass, a textured coat over a colored reflectance, colored specular on glass; a
     coated metal, a dielectric without specular and a coated emitter. The camera has no far plane.
     """
     g = Gltf()

@@ -292,7 +292,9 @@ Static checks on both sides compare their tables with `prep::LAYERS`. Pick the p
 what the result hook must cover: a coat goes over everything before it, and the lightmap comes last
 to darken the coat's reflections too. A layer that adds light over the rest keeps its own sum next
 to the coat's in `Sent`, in `shade.slang` and in `src/render/cpu/shade/layers.h`, and its result hook
-puts that over the color. Preparation drops a layer whose values change nothing.
+puts that over the color. Preparation drops a layer whose values change nothing. A layer
+with its own normal map also joins `normal_uvs` in `src/prep/materials.cpp`, which builds its
+tangents, and the test for `MATERIAL_NORMAL_MAPPED` in `src/render/gpu/scene_materials.cpp`.
 
 ### Parity and reference images
 

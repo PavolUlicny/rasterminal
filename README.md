@@ -234,7 +234,7 @@ On Linux and macOS the viewer draws on the controlling terminal, so stdin and st
 | --- | --- | --- |
 | glTF 2.0, GLB | native, on cgltf | PBR materials, textures, vertex colors, cameras, lights, animation, skins, morph targets, material variants, points and lines |
 | FBX | native, on ufbx | Binary and ASCII; node hierarchy, Phong and PBR materials, embedded textures, cameras, lights, animation, skins and blend shapes |
-| OBJ, MTL | native | Polygons of any size, smoothing groups, Phong and PBR materials with diffuse, normal or bump, emissive, roughness and metallic maps |
+| OBJ, MTL | native | Polygons of any size, smoothing groups, Phong and PBR materials with diffuse, normal or bump, emissive, roughness, metallic and clearcoat maps |
 | PLY | native | ASCII and binary of either byte order, polygons and triangle strips, vertex and face colors, MeshLab `TextureFile` textures, points |
 | STL | native | ASCII and binary, VisCAM/SolidView and Materialise Magics facet colors |
 | Collada, 3DS, Blender, X3D, 3MF, IFC, LightWave and 30 more | Assimp | Geometry, transforms, common materials and textures, cameras, lights, animation and lightmaps |

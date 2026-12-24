@@ -30,7 +30,7 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
 - `--flat-shading`, `--edges` over any style with `--edge-color`, `--backface-highlight` and `--no-textures`.
 - Points and lines draw, as round discs or shaded spheres (`--point-shape`, `--point-size`) and lines of `--line-width` pixels.
 - Blended materials sort exactly per pixel on both backends, with additive and multiply blending.
-- Clear coats from glTF `KHR_materials_clearcoat`, FBX and MTL: a second glossy layer over the material, such as car paint or varnish, with its own roughness and normal map. FBX coats keep their color and index of refraction.
+- Clear coats from glTF `KHR_materials_clearcoat`, FBX and MTL: a second glossy layer over the material, such as car paint or varnish, with its own roughness. glTF and FBX coats can have their own normal map, and FBX coats keep their color and index of refraction.
 - `KHR_materials_specular`: the strength and the color of a non-metal's reflections, on glass too. FBX materials that state them use it as well.
 - Glass from glTF `KHR_materials_transmission` and `KHR_materials_volume` and from FBX transmission. It lets the scene behind it through, tinted by its color and by its volume's attenuation over the distance the light travels inside. Glass with a volume refracts what lies behind it, and rough glass blurs it, in screen space as the Khronos glTF Sample Viewer does. Lights behind glass shine through it. The Solid and Unlit styles show glass unrefracted.
 - `--background gradient|color|environment` and `--background-color`, which takes one color or two for a gradient. `--transparent-background` leaves the background transparent in PNG output and kitty graphics.
