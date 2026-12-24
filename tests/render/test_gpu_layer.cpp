@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -262,6 +263,31 @@ TEST(gpu_layer, texture_levels_upload_and_copy_back)
     };
     ASSERT_TRUE(gpu->execute(passes));
     ASSERT_TRUE(read_words(*gpu, readback, 4) == level1);
+    gpu.expect_clean();
+}
+
+// A level larger than the staging buffer uploads in bands of rows, here two and a remainder, with
+// submits between them.
+TEST(gpu_layer, large_texture_level_uploads_whole)
+{
+    const Gpu gpu;
+    constexpr uint32_t width = 2049;
+    constexpr uint32_t height = 5000;
+    const TextureHandle texture =
+        gpu->create_texture({ .width = width, .height = height, .usage = { .sampled = true, .transfer_src = true } });
+    std::vector<uint32_t> texels(size_t{ width } * height);
+    std::iota(texels.begin(), texels.end(), 0U);
+    gpu->write_texture(texture, 0, 0, bytes_of(texels));
+    const BufferHandle readback = readback_buffer(*gpu, texels.size() * 4);
+    const std::array passes = {
+        Pass{ .name = "copy",
+              .accesses = { { .texture = texture, .usage = Usage::TransferSrc },
+                            { .buffer = readback, .usage = Usage::TransferDst } },
+              .record = [=](Commands &c) { c.copy_texture_to_buffer(texture, 0, readback, 0); } },
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    ASSERT_TRUE(read_words(*gpu, readback, texels.size()) == texels);
     gpu.expect_clean();
 }
 

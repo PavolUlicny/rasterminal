@@ -153,6 +153,8 @@ namespace render::gpu::vulkan
             TextureHandle texture;
             uint32_t level = 0;
             uint32_t layer = 0;
+            uint32_t first_row = 0;
+            uint32_t rows = 0;
         };
 
         VulkanDevice() = default;
