@@ -823,8 +823,9 @@ class InteractiveTest(unittest.TestCase):
             viewer.send(b"h")
             viewer.wait_frame(image_frame, mark)
             latencies.append(viewer.arrived(mark) - sent)
-        # A busy machine delays a frame now and then; an interval would delay most of them.
-        slow = [t for t in latencies if t >= 0.05]
+        # A busy machine delays a frame now and then; an interval would delay most of them. The limit
+        # leaves room for sanitizer builds. test_idle_wakeups fails for intervals below 0.2 s.
+        slow = [t for t in latencies if t >= 0.1]
         self.assertLessEqual(len(slow), 2, f"seconds from each key to the first byte: {latencies}")
         self.quit(viewer)
 
