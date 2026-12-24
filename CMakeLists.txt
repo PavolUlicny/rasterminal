@@ -75,6 +75,9 @@ else()
   set(RASTERMINAL_STRICT_FP /clang:-fno-fast-math /clang:-ffp-contract=off /clang:-Wno-overriding-option)
 endif()
 
+# Visual Studio compiles the files of a target one after another without these, whatever -j says.
+set(CMAKE_VS_GLOBALS "UseMultiToolTask=true" "EnforceProcessCountAcrossBuilds=true")
+
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 # Modern glibc may make Threads::Threads empty. Pass -pthread explicitly so its compile and
