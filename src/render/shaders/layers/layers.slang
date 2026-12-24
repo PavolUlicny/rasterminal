@@ -2,9 +2,10 @@
 // a test of the material's layer mask, which is uniform per material, and of SCENE_LAYERS, so a
 // pipeline whose materials lack a layer compiles none of its code: even an empty call in the light
 // loop raised NVIDIA's register count. Adding a layer is its file, its block size in LAYER_WORDS
-// (src/render/gpu/scene_materials.cpp checks the sizes and hook kinds against prep::LAYERS), the
-// values it samples in LayerValues and a line under each kind of hook it has. Needs shade.slang's
-// LayerInputs, Surface, LayerLight, Sent, Slot and sample_slot.
+// (src/render/gpu/scene_materials.cpp checks the sizes and hook kinds against prep::LAYERS), its
+// LAYER_ constant, the values it samples in LayerValues and a line under each kind of hook it has,
+// with its bit in LOBE_LAYERS for a lobe. Needs shade.slang's LayerInputs, Surface, LayerLight, Sent,
+// Slot and sample_slot.
 
 bool has_layer(uint mask, uint layer)
 {
@@ -68,8 +69,6 @@ static const uint LAYER_CLEARCOAT = 3;
 static const uint LAYER_LIGHTMAP = 4;
 static const uint LAYER_WORDS[5] = { SPECULAR_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS, CLEARCOAT_WORDS,
                                      LIGHTMAP_WORDS };
-// The layers with a lobe hook.
-static const uint LOBE_LAYERS = (1u << LAYER_TRANSMISSION) | (1u << LAYER_CLEARCOAT);
 
 // The first word of `layer`'s block: the blocks of the material's layers follow each other from
 // its offset in prep::Layer order, as prep::layer_block finds them.
@@ -138,6 +137,9 @@ void surface_hooks(LayerValues values, inout Surface s)
         clearcoat_surface_hook(values.clearcoat, s);
     }
 }
+
+// The layers lobe_hooks calls: a material with none of them skips it.
+static const uint LOBE_LAYERS = (1u << LAYER_TRANSMISSION) | (1u << LAYER_CLEARCOAT);
 
 // Per punctual light: adds the light the layers' lobes send to the eye.
 void lobe_hooks(LayerValues values, Surface s, LayerLight light, inout Sent sent)

@@ -21,10 +21,9 @@ inline real3 specular_glossiness_diffuse(real3 diffuse, real3 f0)
 }
 
 // Appendix B's BRDF on the extension's inputs: diffuse (1 - F) c_diff / pi with the per-channel
-// Schlick F of F0, and specular F D V. Against brdf_direct at metallic 0 with a gray F0 of
-// f0_from_ior(ior), the intended differences are c_diff's 1 - max(F0) factor and the Fresnel
-// weight of the diffuse taken per channel rather than from the scalar dielectric F0. Callers clamp
-// as for brdf_direct.
+// Schlick F of F0, and specular F D V. Against brdf_direct at metallic 0 and weight 1, the
+// intended differences are c_diff's 1 - max(F0) factor and the Fresnel weight of the diffuse taken
+// per channel rather than from the strongest one. Callers clamp as for brdf_direct.
 inline real3 brdf_direct_specular(
     real3 diffuse, real3 f0, real roughness, real n_dot_l, real n_dot_v, real n_dot_h, real v_dot_h)
 {
@@ -35,9 +34,9 @@ inline real3 brdf_direct_specular(
     return ((c_diff * ((1.0f - f) * (1.0f / PI))) + (f * s)) * n_dot_l; // NOLINT(modernize-use-std-numbers)
 }
 
-// ibl_radiance's dielectric lobes with the single- and multiple-scattering terms per channel of
-// F0, and c_diff in place of the base color. With a gray F0 of f0_from_ior(ior) and c_diff equal
-// to the base color it is ibl_radiance at metallic 0. Arguments as ibl_radiance takes them.
+// ibl_radiance's dielectric lobes with c_diff in place of the base color, lit by what each channel of
+// F0 leaves rather than the strongest. With a gray F0 and c_diff equal to the base color it is
+// ibl_radiance at metallic 0 and weight 1. Arguments as ibl_radiance takes them.
 inline real3 ibl_radiance_specular(
     real3 diffuse, real3 f0, real roughness, real n_dot_v, real lut_scale, real lut_bias, real3 prefiltered,
     real3 irradiance)

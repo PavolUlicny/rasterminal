@@ -905,6 +905,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
             {
                 const bool reached = facing > 0.0 && any(in.radiance > 0.0);
                 in.radiance *= reached ? shadow_visibility(shadow_maps[map], q, surface_normal, facing) : 0.0;
+                either = in.radiance;
             }
         }
         sent.color += reflected(s, in.l, in.radiance);
