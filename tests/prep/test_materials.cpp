@@ -994,7 +994,7 @@ TEST(prep_materials, bump_becomes_a_derived_normal_map)
     bumpy.bump_texture = ref(bump);
     bumpy.bump_texture.scale = 2.0f;
     scene::Material both = named("both");
-    both.bump_texture = ref(bump);
+    both.bump_texture = ref(bump, 1);
     both.normal_texture = ref(normal);
     both.normal_texture.scale = 0.5f;
     scene::Material plain = named("plain");
@@ -1017,6 +1017,8 @@ TEST(prep_materials, bump_becomes_a_derived_normal_map)
     ASSERT_NEAR(n.normal_texture.scale, 0.5, 0.0);
     ASSERT_TRUE((result.normal_uvs[2] == std::vector<prep::UvSet>{ { 0, "" } }));
     ASSERT_TRUE(result.normal_uvs[3].empty());
+    // The ignored bump map's UV set is not prepared.
+    ASSERT_EQ(result.uv_reads[2].size(), size_t{ 1 });
     expect_notes(result, { "material 'both': has both a normal map and a bump map, bump map ignored" });
 }
 
