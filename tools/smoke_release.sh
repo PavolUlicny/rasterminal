@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run a release binary the way a first user would: a headless bench and a PNG render of a cube on
-# the CPU backend and, when GPU is given, on the device that --gpu GPU selects, such as llvmpipe
-# for lavapipe or metal for the first Metal device.
+# the backend it picks itself, on the CPU backend and, when GPU is given, on the device that
+# --gpu GPU selects, such as llvmpipe for lavapipe or metal for the first Metal device.
 #   tools/smoke_release.sh BINARY [GPU]
 set -eu
 
@@ -36,6 +36,7 @@ render() {
   test -s "$dir/cube.png"
 }
 
+render
 render --backend cpu
 if [ -n "$gpu" ]; then
   render --backend gpu --gpu "$gpu"
