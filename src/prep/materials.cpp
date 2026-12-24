@@ -420,7 +420,7 @@ namespace prep
         // it, so they agree on every number.
         struct UvNumbers
         {
-            std::vector<UvSet> &linked;
+            std::vector<UvSet> *linked = nullptr;
             std::vector<UvRead> reads;
         };
 
@@ -534,14 +534,15 @@ namespace prep
             static std::optional<uint32_t> uv_index(UvNumbers &sets, const scene::TextureRef &ref)
             {
                 const UvSet wanted{ ref.uv_set, ref.uv_set_name };
-                const auto entry = static_cast<uint32_t>(std::ranges::find(sets.linked, wanted) - sets.linked.begin());
+                const auto entry =
+                    static_cast<uint32_t>(std::ranges::find(*sets.linked, wanted) - sets.linked->begin());
                 if (entry == MAX_UV_SETS)
                 {
                     return std::nullopt;
                 }
-                if (entry == sets.linked.size())
+                if (entry == sets.linked->size())
                 {
-                    sets.linked.push_back(wanted);
+                    sets.linked->push_back(wanted);
                 }
                 if (std::ranges::find(sets.reads, entry, &UvRead::entry) == sets.reads.end())
                 {
@@ -624,7 +625,7 @@ namespace prep
             {
                 m_current = index;
                 Material out;
-                UvNumbers sets{ .linked = m_uv_sets[m_linked[index]], .reads = {} };
+                UvNumbers sets{ .linked = &m_uv_sets[m_linked[index]], .reads = {} };
                 out.double_sided = material.sidedness != scene::Sidedness::Single;
 
                 // scene::validate guarantees the model's block; checking it keeps the access safe
@@ -696,7 +697,7 @@ namespace prep
                     add_coverage(out);
                 }
 
-                m_out.normal_uvs.push_back(normal_uvs(out, m_out.layer_table, sets.linked));
+                m_out.normal_uvs.push_back(normal_uvs(out, m_out.layer_table, *sets.linked));
                 m_out.materials.push_back(out);
                 m_out.uv_reads.push_back(std::move(sets.reads));
             }
