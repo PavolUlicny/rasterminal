@@ -355,13 +355,18 @@ namespace
         return status;
     }
 
-    char read_signal(int fd)
+    template <typename T> T read_value(int fd)
     {
         pollfd input = { fd, POLLIN, 0 };
         ASSERT_EQ(poll(&input, 1, 10000), 1);
-        char byte = 0;
-        ASSERT_EQ(read(fd, &byte, 1), static_cast<ssize_t>(1));
-        return byte;
+        T value{};
+        ASSERT_EQ(read(fd, &value, sizeof value), static_cast<ssize_t>(sizeof value));
+        return value;
+    }
+
+    char read_signal(int fd)
+    {
+        return read_value<char>(fd);
     }
 
     void send_signal(int fd, char byte)
@@ -371,6 +376,78 @@ namespace
             _exit(110);
         }
     }
+
+    // A process whose controlling terminal is `pty`, started by a session leader that stays until
+    // the test ends, as a shell does: FreeBSD drops the output the terminal has not read yet when
+    // the leader exits.
+    class TerminalChild
+    {
+      public:
+        template <typename Body> TerminalChild(const Pty &pty, Body body)
+        {
+            int report[2] = { -1, -1 };
+            ASSERT_EQ(pipe(report), 0);
+            m_report.fd = report[0];
+            const ScopedFd report_write(report[1]);
+            m_leader.pid = fork_child();
+            if (m_leader.pid == 0)
+            {
+                lead(pty, report_write.fd, body);
+            }
+            m_pid = read_value<pid_t>(m_report.fd);
+        }
+
+        void terminate() const { ASSERT_EQ(kill(m_pid, SIGTERM), 0); }
+        [[nodiscard]] int wait_status() const { return read_value<int>(m_report.fd); }
+
+      private:
+        template <typename Body> [[noreturn]] static void lead(const Pty &pty, int report, Body body)
+        {
+            alarm(30);
+            if (setsid() < 0)
+            {
+                _exit(100);
+            }
+            const int tty = open(pty.path.c_str(), O_RDWR);
+            if (tty < 0 || ioctl(tty, TIOCSCTTY, 0) != 0)
+            {
+                _exit(101);
+            }
+            const pid_t pid = fork();
+            if (pid == 0)
+            {
+                alarm(10);
+                if (std::signal(SIGTERM, SIG_DFL) == SIG_ERR)
+                {
+                    _exit(102);
+                }
+                try
+                {
+                    body();
+                }
+                catch (...)
+                {
+                    _exit(103);
+                }
+                _exit(104);
+            }
+            int status = 0;
+            if (pid < 0 || write(report, &pid, sizeof pid) != static_cast<ssize_t>(sizeof pid) ||
+                waitpid(pid, &status, 0) != pid ||
+                write(report, &status, sizeof status) != static_cast<ssize_t>(sizeof status))
+            {
+                _exit(105);
+            }
+            for (;;)
+            {
+                pause();
+            }
+        }
+
+        ScopedFd m_report{ -1 };
+        ScopedChild m_leader{ -1 };
+        pid_t m_pid = -1;
+    };
 } // namespace
 
 TEST(session, query_reports_every_capability_and_changes_nothing)
@@ -739,21 +816,9 @@ TEST(session, sigterm_restores_the_terminal_before_the_process_dies)
     ASSERT_EQ(pipe(ready), 0);
     ScopedFd ready_read(ready[0]);
     ScopedFd ready_write(ready[1]);
-    const pid_t pid = fork_child();
-    if (pid == 0)
-    {
-        alarm(10);
-        // The default constructor needs a controlling terminal: make the PTY this session's.
-        if (std::signal(SIGTERM, SIG_DFL) == SIG_ERR || setsid() < 0)
-        {
-            _exit(100);
-        }
-        const int tty = open(pty.path.c_str(), O_RDWR);
-        if (tty < 0 || ioctl(tty, TIOCSCTTY, 0) != 0)
-        {
-            _exit(101);
-        }
-        try
+    const TerminalChild child(
+        pty,
+        [&ready_write]
         {
             terminal::Session session;
             session.enter(true);
@@ -763,19 +828,14 @@ TEST(session, sigterm_restores_the_terminal_before_the_process_dies)
                 pause();
             }
         }
-        catch (...)
-        {
-            _exit(102);
-        }
-    }
-    ScopedChild child(pid);
+    );
     close(ready_write.fd);
     ready_write.fd = -1;
     Responder responder(pty.master.fd, full_reply());
     ASSERT_EQ(read_signal(ready_read.fd), 'r');
     const size_t entered = responder.wait_for_text("\033[?1002h").find("\033[?1002h");
-    ASSERT_EQ(kill(pid, SIGTERM), 0);
-    const int status = wait_status(child, 0);
+    child.terminate();
+    const int status = child.wait_status();
     ASSERT_TRUE(WIFSIGNALED(status));
     ASSERT_EQ(WTERMSIG(status), SIGTERM);
     const std::string out = responder.wait_for_text("\033[?1049l", entered);
@@ -789,34 +849,11 @@ TEST(session, sigterm_during_the_query_leaves_the_alternate_screen)
 {
     Pty pty;
     const termios before = mode_of(pty.master.fd);
-    const pid_t pid = fork_child();
-    if (pid == 0)
-    {
-        alarm(10);
-        if (std::signal(SIGTERM, SIG_DFL) == SIG_ERR || setsid() < 0)
-        {
-            _exit(100);
-        }
-        const int tty = open(pty.path.c_str(), O_RDWR);
-        if (tty < 0 || ioctl(tty, TIOCSCTTY, 0) != 0)
-        {
-            _exit(101);
-        }
-        try
-        {
-            const terminal::Session session;
-        }
-        catch (...)
-        {
-            _exit(102);
-        }
-        _exit(103);
-    }
-    ScopedChild child(pid);
+    const TerminalChild child(pty, [] { const terminal::Session session; });
     Responder responder(pty.master.fd, full_reply(), false);
     const size_t asked = responder.wait_for_text("\033[5n").find("\033[5n");
-    ASSERT_EQ(kill(pid, SIGTERM), 0);
-    const int status = wait_status(child, 0);
+    child.terminate();
+    const int status = child.wait_status();
     ASSERT_TRUE(WIFSIGNALED(status));
     ASSERT_EQ(WTERMSIG(status), SIGTERM);
     responder.wait_for_text("\033[?1049l", asked);
