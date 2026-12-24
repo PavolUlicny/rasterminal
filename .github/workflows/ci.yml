@@ -982,7 +982,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v6
 
@@ -1007,7 +1007,7 @@ jobs:
       # clang-tidy has no parallel flag. xargs supplies workers and propagates failed invocations.
       - name: Run clang-tidy
         run: >
-          find src tests -name '*.cpp' | LC_ALL=C sort | awk 'NR % 3 == ${{ matrix.part }} - 1'
+          find src tests -name '*.cpp' | LC_ALL=C sort | awk 'NR % 5 == ${{ matrix.part }} - 1'
           | xargs -r -P "$(nproc)" -n1
           clang-tidy-22 --warnings-as-errors='*' -p build --header-filter='(src|tests)/.*'
 
