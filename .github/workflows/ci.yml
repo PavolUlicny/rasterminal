@@ -684,7 +684,7 @@ jobs:
           key: ${{ matrix.name }}
 
       # Portable mode drops -march=native, which can conflict with -m32 on a 64-bit host.
-      - name: Build + ctest (i686)
+      - name: Build (i686)
         if: matrix.kind == 'linux'
         env:
           CXXFLAGS: -m32
@@ -694,10 +694,13 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
           cmake --build build -j"$(nproc)" --target rasterminal rasterminal_tests
-          ctest -j4 --timeout 3600 --test-dir build --output-on-failure
 
       - uses: ./.github/actions/ccache-save
-        if: runner.os == 'Linux' && !cancelled()
+        if: runner.os == 'Linux'
+
+      - name: Test (i686)
+        if: matrix.kind == 'linux'
+        run: ctest -j4 --timeout 3600 --test-dir build --output-on-failure
 
       # The long_paths tests skip without this machine policy, so set it here instead of
       # depending on the runner image.

@@ -68,3 +68,9 @@ runs:
         path: ${{ env.CCACHE_DIR }}
         key: ${{ env.CCACHE_SAVE_KEY }}
         restore-keys: ccache-${{ inputs.key }}-
+
+    # ccache-save keeps what this run used. A native build also keeps a day of other CPUs' output.
+    - shell: bash
+      run: |
+        ccache -z
+        echo "CCACHE_KEEP_SINCE=$(($(date +%s) - ${{ inputs.native == 'true' && 86400 || 0 }}))" >> "$GITHUB_ENV"
