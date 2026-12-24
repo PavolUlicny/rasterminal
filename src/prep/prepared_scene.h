@@ -62,7 +62,8 @@ namespace prep
         std::vector<vec3> positions;
         std::vector<vec3> normals; // generated where the file had none
         // Filled when any material the primitive can use, through variants too, samples a
-        // normal map; w is the handedness sign, bitangent = w * cross(normal, xyz).
+        // normal map; w is the handedness sign, bitangent = w * cross(normal, xyz). The normals and the
+        // xyz are then unit or zero.
         std::vector<vec4> tangents;
         // The UV sets the primitive's reachable materials read, at the indices their
         // TextureSlot::uv_set names. An index no material reads, or one naming a set the

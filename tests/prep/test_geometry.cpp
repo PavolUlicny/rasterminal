@@ -488,6 +488,105 @@ TEST(prep_geometry, tangents_for_normal_mapped_primitives)
     }
 }
 
+// Normal maps read the file's normals and tangents at unit length, whatever length it stores.
+TEST(prep_geometry, normal_mapped_directions_are_unit)
+{
+    scene::Scene s;
+    scene::Material mapped;
+    mapped.normal_texture = ref(add_texture(s), 0);
+    s.materials = { mapped, scene::Material{} };
+    scene::Primitive quad;
+    add_quad(quad, 0.0f, false);
+    quad.vertices.normals = { { 0.0f, 0.0f, 3.0f }, { 0.0f, 3.0f, 4.0f }, { 0.0f, 0.0f, 0.5f }, {} };
+    quad.vertices.tangents = {
+        { 0.25f, 0.0f, 0.0f, -1.0f }, { 2.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 0.0f, 1.0f }, { 3.0f, 4.0f, 0.0f, 1.0f }
+    };
+    quad.material = 0;
+    s.meshes = { scene::Mesh{ .primitives = { quad } } };
+    const prep::GeometryResult built = prepare(s);
+    const prep::PreparedPrimitive &p = only(built);
+    const std::array<vec3, 4> normals = { { { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.6f, 0.8f }, { 0.0f, 0.0f, 1.0f }, {} } };
+    const std::array<vec3, 4> tangents = { { { 1.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, {}, { 0.6f, 0.8f, 0.0f } } };
+    for (size_t i = 0; i < 4; ++i)
+    {
+        expect_near(p.normals.at(i), normals.at(i));
+        expect_near(p.tangents.at(i).xyz(), tangents.at(i));
+    }
+    ASSERT_EQ(p.tangents.at(0).w, -1.0f);
+}
+
+// The offsets of a morph target move with the base vectors they add to, here a normal of length 2 and a
+// tangent of length 4, through a shape that lists its vertices and one that does not.
+TEST(prep_geometry, morph_offsets_take_the_scale_of_unit_directions)
+{
+    scene::Scene s;
+    scene::Material mapped;
+    mapped.normal_texture = ref(add_texture(s), 0);
+    s.materials = { mapped, scene::Material{} };
+    scene::Primitive quad;
+    add_quad(quad, 0.0f, false);
+    quad.vertices.normals = { { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 2.0f }, {} };
+    quad.vertices.tangents.assign(4, { 4.0f, 0.0f, 0.0f, 1.0f });
+    scene::MorphShape every;
+    every.normals.assign(4, { 2.0f, 0.0f, -2.0f });
+    every.tangents.assign(4, { 0.0f, 2.0f, 0.0f });
+    scene::MorphShape listed;
+    listed.vertices = { 2 };
+    listed.normals = { { 2.0f, 0.0f, -2.0f } };
+    listed.tangents = { { 0.0f, 2.0f, 0.0f } };
+    quad.targets.resize(2);
+    quad.targets[0].shapes = { every };
+    quad.targets[1].shapes = { listed };
+    quad.material = 0;
+    scene::Primitive plain = quad;
+    plain.material = 1;
+    s.meshes = { scene::Mesh{ .primitives = { quad } }, scene::Mesh{ .primitives = { plain } } };
+    const prep::GeometryResult built = prepare(s);
+    const prep::PreparedPrimitive &p = built.meshes.at(0).primitives.at(0);
+    const scene::MorphShape &all = p.targets.at(0).shapes.at(0);
+    const scene::MorphShape &one = p.targets.at(1).shapes.at(0);
+    ASSERT_EQ(one.vertices.size(), size_t{ 1 });
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const bool twice = p.positions.at(i).x == 1.0f && p.positions.at(i).y == 1.0f;
+        expect_near(all.normals.at(i), twice ? vec3{ 1.0f, 0.0f, -1.0f } : vec3{ 2.0f, 0.0f, -2.0f });
+        expect_near(all.tangents.at(i), { 0.0f, 0.5f, 0.0f });
+        ASSERT_EQ(twice, one.vertices[0] == i);
+    }
+    expect_near(one.normals.at(0), { 1.0f, 0.0f, -1.0f });
+    expect_near(one.tangents.at(0), { 0.0f, 0.5f, 0.0f });
+    // Without a normal map both keep the file's lengths.
+    const prep::PreparedPrimitive &q = built.meshes.at(1).primitives.at(0);
+    for (const vec3 &offset : q.targets.at(0).shapes.at(0).normals)
+    {
+        expect_near(offset, { 2.0f, 0.0f, -2.0f });
+    }
+}
+
+// MikkTSpace projects onto the plane of the normal, which takes a unit one.
+TEST(prep_geometry, tangents_built_from_normals_of_any_length)
+{
+    for (const float length : { 1.0f, 0.5f, 3.0f })
+    {
+        scene::Scene s;
+        scene::Material mapped;
+        mapped.normal_texture = ref(add_texture(s), 0);
+        s.materials = { mapped };
+        scene::Primitive quad;
+        add_quad(quad, 0.0f, false);
+        quad.vertices.normals.assign(4, vec3{ 0.6f, 0.0f, 0.8f } * length);
+        quad.material = 0;
+        s.meshes = { scene::Mesh{ .primitives = { quad } } };
+        const prep::GeometryResult built = prepare(s);
+        const prep::PreparedPrimitive &p = only(built);
+        ASSERT_EQ(p.tangents.size(), size_t{ 4 });
+        for (const vec4 &t : p.tangents)
+        {
+            expect_near(t.xyz(), { 0.8f, 0.0f, -0.6f });
+        }
+    }
+}
+
 // Tangents follow the UV set of the base's normal map, else the coat's. One set of tangents cannot serve
 // two, which only matters where they are built here.
 TEST(prep_geometry, tangents_follow_the_first_normal_map)
@@ -783,15 +882,16 @@ TEST(prep_geometry, fetch_order_follows_first_use)
             }
             ASSERT_EQ(next, static_cast<uint32_t>(out.positions.size()));
 
-            // Moved data keeps its bits.
+            // Moved data keeps its bits, except the directions a normal map reads at unit length.
             const auto same = [](float a, float b) { return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b); };
             const scene::MorphShape &d = out.targets.at(0).shapes.at(0);
             for (size_t o = 0; o < out.positions.size(); ++o)
             {
                 const uint32_t v = find_point(p.vertices.positions, out.positions[o]);
                 const auto f = static_cast<float>(v);
-                ASSERT_TRUE(same_bits(std::vector{ out.normals[o] }, std::vector{ p.vertices.normals[v] }));
-                ASSERT_TRUE(same_bits(std::vector{ out.tangents[o] }, std::vector{ p.vertices.tangents[v] }));
+                expect_near(out.normals[o], p.vertices.normals[v], 1e-6f);
+                expect_near(out.tangents[o].xyz(), p.vertices.tangents[v].xyz(), 1e-6f);
+                ASSERT_TRUE(same(out.tangents[o].w, p.vertices.tangents[v].w));
                 ASSERT_TRUE(same(out.uvs.at(0)[o].x, f));
                 ASSERT_EQ(out.colors[o].r, static_cast<uint16_t>(v));
                 ASSERT_EQ(out.joints.at(0).joints[o][0], static_cast<uint16_t>(v));

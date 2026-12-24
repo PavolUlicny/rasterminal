@@ -1025,6 +1025,61 @@ namespace prep
             std::span<const Color16> face_colors;  // empty: vertex colors, if any
         };
 
+        // A normal map tilts by the lengths of the normal and the tangent, and files can store them at
+        // any. Zero vectors stay zero. `scales`, where given, gets what each vector was multiplied by.
+        template <class V>
+        void make_unit(std::vector<V> &directions, platform::ThreadPool *pool, std::vector<float> *scales = nullptr)
+        {
+            if (scales != nullptr)
+            {
+                scales->assign(directions.size(), 1.0f);
+            }
+            for_ranges(
+                pool, directions.size(),
+                [&](size_t begin, size_t end, size_t)
+                {
+                    for (size_t i = begin; i < end; ++i)
+                    {
+                        V &d = directions[i];
+                        const vec3 v{ d.x, d.y, d.z };
+                        const vec3 u = unit(v);
+                        if (scales != nullptr && !is_zero(u))
+                        {
+                            // The bound keeps the factor and what it multiplies finite.
+                            (*scales)[i] = 1.0f / std::max(dot(u, v), 1e-12f);
+                        }
+                        d.x = u.x;
+                        d.y = u.y;
+                        d.z = u.z;
+                    }
+                }
+            );
+        }
+
+        // Morph targets add to the base vector, so their offsets take its scale. No scales, no change.
+        void scale_offsets(
+            std::vector<scene::MorphTarget> &targets,
+            std::vector<vec3> scene::MorphShape::*offsets,
+            std::span<const float> scales
+        )
+        {
+            if (scales.empty())
+            {
+                return;
+            }
+            for (scene::MorphTarget &target : targets)
+            {
+                for (scene::MorphShape &shape : target.shapes)
+                {
+                    std::vector<vec3> &moved = shape.*offsets;
+                    for (size_t i = 0; i < moved.size(); ++i)
+                    {
+                        moved[i] = moved[i] * scales[shape.vertices.empty() ? i : shape.vertices[i]];
+                    }
+                }
+            }
+        }
+
         void fill_streams(
             PreparedPrimitive &out,
             const Streams &in,
@@ -1035,6 +1090,10 @@ namespace prep
         {
             const scene::VertexData &v = in.primitive->vertices;
             const size_t n = source.size();
+            const bool mapped = in.plan->normal_mapped && in.primitive->topology == scene::Topology::Triangles;
+            const bool morphs = !in.primitive->targets.empty();
+            std::vector<float> normal_scales;
+            std::vector<float> tangent_scales;
             out.positions = gather(v.positions, source);
             out.vertex_count = n;
             if (!in.corner_normals.empty())
@@ -1054,6 +1113,10 @@ namespace prep
             else
             {
                 out.normals = gather(v.normals, source);
+                if (mapped)
+                {
+                    make_unit(out.normals, pool, morphs ? &normal_scales : nullptr);
+                }
             }
             if (!in.corner_tangents.empty())
             {
@@ -1063,9 +1126,10 @@ namespace prep
                     out.tangents[o] = in.corner_tangents[first_corner[o]];
                 }
             }
-            else if (in.plan->normal_mapped && in.primitive->topology == scene::Topology::Triangles)
+            else if (mapped)
             {
                 out.tangents = gather(v.tangents, source);
+                make_unit(out.tangents, pool, morphs ? &tangent_scales : nullptr);
             }
             out.uvs.resize(in.plan->sources.size());
             for (size_t i = 0; i < in.plan->sources.size(); ++i)
@@ -1100,6 +1164,8 @@ namespace prep
             }
             out.bounds = bounds_of(out.positions);
             out.targets = remap_targets(in.primitive->targets, source, v.count());
+            scale_offsets(out.targets, &scene::MorphShape::normals, normal_scales);
+            scale_offsets(out.targets, &scene::MorphShape::tangents, tangent_scales);
             out.joints.reserve(v.joints.size());
             for (const scene::JointSet &set : v.joints)
             {
@@ -1273,8 +1339,12 @@ namespace prep
                     source[o] = source_corners[first_corner[o]];
                 }
                 const std::vector<vec3> positions = gather(vertices.positions, source);
-                const std::vector<vec3> normals =
+                std::vector<vec3> normals =
                     generate ? gather(corner_normals, first_corner) : gather(vertices.normals, source);
+                if (!generate)
+                {
+                    make_unit(normals, pool);
+                }
                 const std::vector<vec2> uvs = gather(vertices.uvs[plan.tangent_set].values, source);
                 corner_tangents.resize(indices.size());
                 for (size_t first = 0; first < indices.size(); first += MIKK_MAX_TRIANGLES * 3)

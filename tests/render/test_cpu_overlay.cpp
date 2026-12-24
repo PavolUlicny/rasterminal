@@ -207,7 +207,7 @@ namespace
         prep::PreparedPrimitive p;
         p.positions = { center - s - t, center + s - t, center + s + t, center - s + t };
         p.normals.assign(4, n);
-        p.tangents.assign(4, vec4{ s.x, s.y, s.z, 1.0f });
+        p.tangents.assign(4, vec4(normalize(s), 1.0f));
         p.uvs.push_back({ { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } });
         p.indices = { 0, 1, 2, 0, 2, 3 };
         quad_masks(p);
