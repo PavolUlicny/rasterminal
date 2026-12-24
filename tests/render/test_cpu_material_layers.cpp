@@ -86,3 +86,13 @@ TEST(cpu_material_layers, clearcoat_on_points_and_lines)
 {
     run(material_layer_cases::clearcoat_on_points_and_lines);
 }
+
+TEST(cpu_material_layers, clearcoat_over_volume)
+{
+    run(material_layer_cases::clearcoat_over_volume);
+}
+
+TEST(cpu_material_layers, clearcoat_roughness_floor)
+{
+    run(material_layer_cases::clearcoat_roughness_floor);
+}

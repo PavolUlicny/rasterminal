@@ -79,3 +79,15 @@ TEST(gpu_material_layers, clearcoat_on_points_and_lines)
     const gpu_test::GpuBackend backend;
     material_layer_cases::clearcoat_on_points_and_lines(*backend);
 }
+
+TEST(gpu_material_layers, clearcoat_over_volume)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat_over_volume(*backend);
+}
+
+TEST(gpu_material_layers, clearcoat_roughness_floor)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::clearcoat_roughness_floor(*backend);
+}

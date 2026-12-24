@@ -326,6 +326,49 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
     }
 }
 
+// Values worked out by hand from the extension's formulas, and a white coat that takes from what lies
+// under it exactly what it reflects.
+TEST(shared_math, clearcoat_values)
+{
+    const std::vector<Input> weights = { { 1.0f, 0.04f, 1.0f }, { 0.5f, 0.04f, 0.5f }, { 1.0f, 0.25f, 0.0f } };
+    const std::array<float, 3> weight = { 0.04f, 0.035f, 1.0f };
+    // Facing everything, D is 1 / (pi alpha^2) and V is 1 / 4.
+    const std::vector<Input> lobes = { { 1.0f, 1.0f, 1.0f, 1.0f }, { std::sqrt(0.5f), 1.0f, 1.0f, 1.0f } };
+    const std::array<float, 2> lobe = { 0.25f * std::numbers::inv_pi_v<float>, std::numbers::inv_pi_v<float> };
+    std::vector<Input> passes = { { 0.5f, 1.0f, 0.0f, 0.5f, 0.2f } };
+    const Color passed = { 0.6f, 0.8f, 0.4f };
+    for (const float w : { 0.0f, 0.04f, 0.5f, 1.0f })
+    {
+        passes.push_back({ 1.0f, 1.0f, 1.0f, 0.7f, w });
+    }
+    for (const Kernels *k : render::cpu::available_kernels())
+    {
+        for (const bool wide : { false, true })
+        {
+            const auto entry = entry_of(*k, wide);
+            const Outputs w = evaluate(entry, SharedFn::CoatWeight, weights);
+            for (size_t i = 0; i < weight.size(); ++i)
+            {
+                ASSERT_NEAR(w.channels[0][i], weight.at(i), 1e-6);
+            }
+            const Outputs l = evaluate(entry, SharedFn::CoatDirect, lobes);
+            for (size_t i = 0; i < lobe.size(); ++i)
+            {
+                ASSERT_NEAR(l.channels[0][i], lobe.at(i), 1e-6);
+            }
+            const Outputs t = evaluate(entry, SharedFn::CoatTransmittance, passes);
+            for (size_t c = 0; c < 3; ++c)
+            {
+                ASSERT_NEAR(t.channels.at(c)[0], passed.at(c), 1e-6);
+                for (size_t i = 1; i < passes.size(); ++i)
+                {
+                    ASSERT_NEAR(t.channels.at(c)[i] + passes[i][4], 1.0f, 1e-6);
+                }
+            }
+        }
+    }
+}
+
 TEST(shared_math, sh_irradiance_equals_prep_irradiance_at)
 {
     // Environments as prep sees them: a constant plus three directional lights, each projected

@@ -790,6 +790,89 @@ namespace material_layer_cases
         }
     }
 
+    // A coat over a volume takes a near light from where it reaches the surface, not from where the
+    // refracted ray leaves the volume. Everything under the coat is black.
+    inline void clearcoat_over_volume(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const Coat coat = { .factor = 1.0, .roughness = 0.5, .f0 = 0.5 };
+        const Shown black = { .base_color = { 0.0, 0.0, 0.0 } };
+        scene.materials = { with_clearcoat(
+            refraction_cases::with_volume(with_specular(material_of(black), { 0.0, 0.0, 0.0 }, 0.0, scene), 1.5, scene),
+            coat, scene
+        ) };
+        const Plane plane;
+        scene.meshes = { plane.mesh() };
+        platform::ThreadPool pool(1);
+        scene.brdf_table = prep::brdf_table(&pool);
+        refraction_cases::upload(backend, scene);
+        frame::FrameDesc f = refraction_cases::frame_of();
+        refraction_cases::add_draw(f, 0, 0, frame::DrawClass::Blend);
+        f.instances[0] = plane.transform();
+        frame::Light point;
+        point.type = frame::LightType::Point;
+        point.position = { 0.3f, 0.2f, -0.75f };
+        point.radiance = { 1.0f, 1.0f, 1.0f };
+        point.range = std::numeric_limits<float>::infinity();
+        f.lights.push_back(point);
+        const Pixels image = refraction_cases::pixels_of(backend.render(f));
+        const refraction_cases::Eye eye = refraction_cases::perspective_eye(1);
+        for (uint32_t y = 1; y < HEIGHT; y += 5)
+        {
+            for (uint32_t x = 1; x < WIDTH; x += 5)
+            {
+                const D3 r = eye.ray(x + 0.5, y + 0.5)[1];
+                const D3 v = unit({ -r[0], -r[1], -r[2] });
+                const D3 to_light = { 0.3 - (2.0 * r[0]), 0.2 - (2.0 * r[1]), 1.25 };
+                const D3 l = unit(to_light);
+                const D3 h = unit({ l[0] + v[0], l[1] + v[1], l[2] + v[2] });
+                const double lit = ref::coat_weight(coat.factor, coat.f0, v[2]) *
+                                   ref::coat_direct(coat.roughness, l[2], v[2], h[2]) / ref::dot(to_light, to_light);
+                refraction_cases::expect_codes(
+                    image.at(x, y), { lit, lit, lit }, 1, "at " + std::to_string(x) + "," + std::to_string(y)
+                );
+            }
+        }
+    }
+
+    // The smoothest coat reflects the environment and the lights as one of roughness 0.03, the least the
+    // lobe takes.
+    inline void clearcoat_roughness_floor(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        std::vector<prep::Material> materials;
+        for (const double roughness : { 0.0, 0.03, 0.1 })
+        {
+            const prep::Material black = with_specular(material_of({ .base_color = {} }), {}, 0.0, scene);
+            materials.push_back(with_clearcoat(black, { .factor = 1.0, .roughness = roughness, .f0 = 1.0 }, scene));
+        }
+        scene.materials = materials;
+        const Plane plane;
+        scene.meshes = { plane.mesh() };
+        platform::ThreadPool pool(1);
+        scene.brdf_table = prep::brdf_table(&pool);
+        scene.environments = { render_test::environment_of(
+            [](const render_test::Direction &d)
+            {
+                const double stripe = std::sin(40.0 * d[0]) > 0.0 ? 1.0 : 0.0;
+                return render_test::Radiance{ stripe, stripe, stripe };
+            },
+            pool
+        ) };
+        refraction_cases::upload(backend, scene);
+        std::vector<Pixels> images;
+        for (uint32_t i = 0; i < materials.size(); ++i)
+        {
+            frame::FrameDesc f = refraction_cases::frame_of();
+            refraction_cases::add_draw(f, 0, i, frame::DrawClass::Opaque);
+            f.instances[0] = plane.transform();
+            add_lights(f, { { { unit({ 0.1, 0.1, 1.0 }), { 0.1, 0.1, 0.1 } } } });
+            images.push_back(refraction_cases::pixels_of(backend.render(f)));
+        }
+        ASSERT_TRUE(images[0] == images[1]);
+        ASSERT_TRUE(images[1] != images[2]);
+    }
+
     // Points and lines have no tangents: a coat's normal map does nothing on them, and the coat faces the
     // eye as the element does.
     inline void clearcoat_on_points_and_lines(render::Backend &backend)
