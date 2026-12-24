@@ -24,8 +24,8 @@ namespace render::cpu
         const vec4 *tangents = nullptr; // null when the primitive has none
         const uint32_t *indices = nullptr;
         // Per UV set of the material (prep::TextureSlot::uv_set), null when the primitive lacks it.
-        // The UV checker shows set 0.
         const vec2 *uvs[MAX_UV_SETS] = {};
+        const vec2 *checker_uvs = nullptr; // the set the UV checker shows, null for none
         const ShadeMaterial *material = nullptr;
         // Local to camera-relative world: a row-major 3x4 (frame::InstanceTransform).
         float rows[3][4] = {};

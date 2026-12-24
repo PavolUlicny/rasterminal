@@ -77,7 +77,7 @@ inline real2 matcap_uv(real3 n)
     return uv;
 }
 
-// The UV checker view at (u, v) on UV set 0, whose pixel footprint spans (wu, wv) in UV units: 8 by
+// The UV checker view at (u, v), whose pixel footprint spans (wu, wv) in UV units: 8 by
 // 8 cells per unit square, box-filtered over the footprint with Inigo Quilez's analytic form, so
 // distant cells fade to their mean instead of aliasing. The light cells carry a gradient over the
 // unit square, blue at (0, 0), red at (1, 0), cyan at (0, 1) and yellow at (1, 1); dark cells are

@@ -454,6 +454,7 @@ namespace render::cpu
                 const std::vector<vec2> &uvs = primitive.uvs[set];
                 s.uvs[set] = uvs.size() == vertices ? uvs.data() : nullptr;
             }
+            s.checker_uvs = primitive.checker_uv < MAX_UV_SETS ? s.uvs[primitive.checker_uv] : nullptr;
             mat4 local = mat4::identity();
             for (size_t r = 0; r < 3; ++r)
             {

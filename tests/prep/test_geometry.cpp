@@ -276,7 +276,7 @@ namespace
         return a.topology == b.topology && same_bits(a.positions, b.positions) && same_bits(a.normals, b.normals) &&
                same_bits(a.tangents, b.tangents) && same_bits(a.colors, b.colors) && a.indices == b.indices &&
                a.edge_masks == b.edge_masks && a.material == b.material && a.variant_materials == b.variant_materials &&
-               a.source_primitive == b.source_primitive &&
+               a.source_primitive == b.source_primitive && a.checker_uv == b.checker_uv &&
                same_bits(
                    std::vector<vec3>{ a.bounds.min, a.bounds.max, a.bounds.center },
                    std::vector<vec3>{ b.bounds.min, b.bounds.max, b.bounds.center }
@@ -659,8 +659,8 @@ TEST(prep_geometry, uv_sets_by_name_and_index)
     scene::Scene s;
     const uint32_t tex = add_texture(s);
     scene::Material m;
-    m.base_color_texture = ref(tex, 0, "detail");
-    m.occlusion_texture = ref(tex, 2);
+    m.base_color_texture = ref(tex, 0, "other");
+    m.occlusion_texture = ref(tex, 1);
     m.emissive_texture = ref(tex, 5);
     s.materials = { m };
 
@@ -687,10 +687,13 @@ TEST(prep_geometry, uv_sets_by_name_and_index)
     const prep::PreparedPrimitive &b = result.meshes[0].primitives[1];
     // Three entries, all read; "main" is read by nothing and not prepared.
     ASSERT_EQ(a.uvs.size(), size_t{ 3 });
-    ASSERT_EQ(first_u(a, material.base_color_texture), 1.0f);
+    ASSERT_EQ(first_u(a, material.base_color_texture), 2.0f);
     ASSERT_EQ(first_u(b, material.base_color_texture), 0.0f);
-    ASSERT_EQ(first_u(a, material.occlusion_texture), 2.0f);
+    ASSERT_EQ(first_u(a, material.occlusion_texture), 1.0f);
     ASSERT_TRUE(a.uvs.at(material.emissive_texture.uv_set).empty());
+    // The UV checker shows the lowest set held: the occlusion's in one, the base color's in the other.
+    ASSERT_EQ(a.checker_uv, material.occlusion_texture.uv_set);
+    ASSERT_EQ(b.checker_uv, material.base_color_texture.uv_set);
     ASSERT_TRUE(
         result.notes == std::vector<std::string>{ "mesh #0: a material reads a UV set the mesh does not have" }
     );

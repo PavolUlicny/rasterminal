@@ -164,6 +164,7 @@ namespace prep
         struct UvPlan
         {
             std::vector<uint32_t> sources; // per prepared UV index, the scene set; NONE leaves it empty
+            uint32_t checker_uv = 0;       // the prepared UV index with the lowest scene set
             uint32_t tangent_set = NONE;   // the scene set MikkTSpace follows
             bool normal_mapped = false;
             uint8_t notes = 0;
@@ -203,6 +204,12 @@ namespace prep
                         plan.notes |= NOTE_UV_ORDER;
                     }
                 }
+            }
+
+            // NONE is the largest value, so an empty entry never wins over a filled one.
+            if (!plan.sources.empty())
+            {
+                plan.checker_uv = static_cast<uint32_t>(std::ranges::min_element(plan.sources) - plan.sources.begin());
             }
 
             const bool builds_tangents =
@@ -1209,6 +1216,7 @@ namespace prep
                 }
             }
             const UvPlan plan = plan_uvs(primitive, reachable, materials);
+            common.checker_uv = plan.checker_uv;
             result.notes = plan.notes;
             const auto moves_uvs_or_colors = [](const scene::MorphShape &shape)
             {

@@ -540,8 +540,8 @@ TEST(gpu_overlay, normals_view)
     }
 }
 
-// The UV checker shows uv_checker_color at UV set 0 with the analytic footprint, its light cell at
-// (0, 0); a mesh without UVs is sRGB 0.5 gray.
+// The UV checker shows uv_checker_color at the primitive's checker_uv, here its second set, with the analytic
+// footprint, its light cell at (0, 0); a mesh without UVs is sRGB 0.5 gray.
 TEST(gpu_overlay, uv_checker_view)
 {
     const gpu_test::GpuBackend owned;
@@ -549,6 +549,9 @@ TEST(gpu_overlay, uv_checker_view)
     prep::PreparedScene scene;
     // 32 pixels across: UVs grow 1 / 32 per pixel, and cells are 4 pixels wide.
     scene.meshes = { square(-3.0, 16.0), square(-3.0, 16.0, 0.0, 0.0, false) };
+    prep::PreparedPrimitive &mapped = scene.meshes[0].primitives[0];
+    mapped.uvs.insert(mapped.uvs.begin(), std::vector<vec2>(4, vec2{ 0.3f, 0.3f }));
+    mapped.checker_uv = 1;
     scene.materials = { lit_material({ 0.5, 0.5, 0.5 }) };
     upload(gpu, scene);
     frame::FrameDesc f = ortho_frame();

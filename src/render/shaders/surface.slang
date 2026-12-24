@@ -29,7 +29,7 @@ struct Primitive
     uint first_edge; // the byte of the first triangle's edge mask
     uint first_color;
     uint first_uv_set;
-    uint uv_set_count;
+    uint uv_set_count; // one more entry follows them, for the UV checker
     uint first_tangent;
     uint first_normal; // triangle lists
 };

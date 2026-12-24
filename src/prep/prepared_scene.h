@@ -69,6 +69,8 @@ namespace prep
         // TextureSlot::uv_set names. An index no material reads, or one naming a set the
         // primitive lacks, holds an empty array.
         std::vector<std::vector<vec2>> uvs;
+        // The entry of `uvs` the UV checker shows: of the sets it holds, the first in the file's order.
+        uint32_t checker_uv = 0;
         std::vector<Color16> colors;   // color set 0, face colors folded in; empty when none
         std::vector<uint32_t> indices; // triangle or segment lists; empty for points
         // Per triangle, bit i set when the edge from corner i to corner (i + 1) % 3 is an edge
