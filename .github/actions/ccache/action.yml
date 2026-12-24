@@ -1,0 +1,49 @@
+name: Set up ccache
+description: >-
+  Keep compiler output between runs of a job. A branch reads its own cache and the default branch's.
+inputs:
+  key:
+    description: What sets this build apart from the other jobs' builds.
+    required: true
+  native:
+    description: Whether the build is tuned to the runner's CPU, which differs between runs.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        if command -v ccache >/dev/null; then :
+        elif command -v brew >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install --quiet ccache
+        elif command -v apk >/dev/null; then apk add --no-cache ccache
+        else sudo apt-get update && sudo apt-get install -y ccache
+        fi
+        dir=$RUNNER_TEMP/ccache
+        if command -v cygpath >/dev/null; then dir=$(cygpath -m "$dir"); fi
+        {
+          echo "CCACHE_DIR=$dir"
+          echo "CCACHE_MAXSIZE=250M"
+          echo "CCACHE_COMPRESSLEVEL=6"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+        } >> "$GITHUB_ENV"
+
+    # ccache hashes the text -march=native, not the CPU it stands for.
+    - if: inputs.native == 'true'
+      shell: bash
+      run: |
+        { sysctl -n machdep.cpu.brand_string hw.optional 2>/dev/null \
+          || grep -m2 -E '^(model name|flags|Features|CPU part)' /proc/cpuinfo; } > "$RUNNER_TEMP/cpu.txt" || true
+        echo "CCACHE_EXTRAFILES=$RUNNER_TEMP/cpu.txt" >> "$GITHUB_ENV"
+
+    - id: dir
+      shell: bash
+      run: echo "path=$CCACHE_DIR" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v6
+      with:
+        path: ${{ steps.dir.outputs.path }}
+        key: ccache-${{ inputs.key }}-${{ github.sha }}
+        restore-keys: ccache-${{ inputs.key }}-

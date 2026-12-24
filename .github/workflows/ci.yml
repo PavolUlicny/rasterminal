@@ -10,8 +10,31 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
+  # A fast-forward merge pushes a commit that its branch already tested. Every other job runs only when
+  # no run of this workflow has passed for the commit.
+  untested:
+    name: untested commit
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.runs.outputs.run }}
+    steps:
+      - id: runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success" \
+            --jq .total_count) || passed=0
+          echo "runs that passed: $passed"
+          echo "run=$([ "$passed" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: ${{ matrix.os }} ${{ matrix.label }} ${{ matrix.build_type }}
       portable=${{ matrix.portable }}
     runs-on: ${{ matrix.os }}
@@ -190,6 +213,13 @@ jobs:
 
       - uses: ./.github/actions/slangc
 
+      # Visual Studio's generator ignores compiler launchers.
+      - uses: ./.github/actions/ccache
+        if: runner.os != 'Windows'
+        with:
+          key: ${{ matrix.os }}-${{ matrix.label }}-${{ matrix.build_type }}-${{ matrix.portable }}
+          native: ${{ matrix.portable == 'OFF' }}
+
       # GPU tests run on lavapipe under the validation layer, with synchronization checks, and fail
       # on any message it sends. RASTERMINAL_REQUIRE_GPU turns their no-device skip into a failure.
       - name: Install lavapipe
@@ -219,8 +249,8 @@ jobs:
           d="$RUNNER_TEMP/vulkan"
           mkdir -p "$d" && cd "$d"
           rt=VulkanRT-X64-1.4.363.0-Components
-          curl -sSfL -o rt.zip "https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/$rt.zip"
-          curl -sSfL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.2.8/mesa3d-26.2.8-release-msvc.7z
+          curl -sSfL --retry 5 --retry-all-errors -o rt.zip "https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/$rt.zip"
+          curl -sSfL --retry 5 --retry-all-errors -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.2.8/mesa3d-26.2.8-release-msvc.7z
           sha256sum -c <<'EOF'
           a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a  rt.zip
           e4d6da116961fc5ab94c0b94ec3717a2f1c6fb93571d39f7544a20bb56c13c53  mesa.7z
@@ -268,7 +298,7 @@ jobs:
       # ctest has no limit of its own. Without one a hung test holds its job until GitHub cancels it
       # after six hours, and the output that names the test is lost.
       - name: Test
-        run: ctest --timeout 3600 --test-dir build -C ${{ matrix.build_type }} --output-on-failure
+        run: ctest -j4 --timeout 3600 --test-dir build -C ${{ matrix.build_type }} --output-on-failure
 
       # A runner with AVX2 picks that level, so the whole suite runs at the lowest one only when
       # forced.
@@ -278,7 +308,7 @@ jobs:
           && matrix.build_type == 'Release' && matrix.portable == 'ON'
         env:
           RASTERMINAL_CPU_ISA: baseline
-        run: ctest --timeout 3600 --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
+        run: ctest -j4 --timeout 3600 --test-dir build -C Release -R '^rasterminal_tests_' --output-on-failure
 
       # The checked level stops the program at a conversion out of range or a gather below its array,
       # which the other levels let pass. No build picks it by itself.
@@ -296,7 +326,7 @@ jobs:
           && matrix.portable == 'ON' && !matrix.static_libstdcxx
         env:
           RASTERMINAL_GPU_VULKAN_FALLBACKS: '1'
-        run: ctest --timeout 3600 --test-dir build -C Release -R '^(rasterminal_tests|headless)$' --output-on-failure
+        run: ctest -j4 --timeout 3600 --test-dir build -C Release -R '^(rasterminal_tests_|headless$)' --output-on-failure
 
       # The references are this build's kind: portable Release at the AVX2 level.
       - name: Read the sample-assets commit
@@ -414,6 +444,8 @@ jobs:
   # -static leaves out the MinGW runtime DLLs. The GPU tests skip here: lavapipe runs them in the
   # clang-cl jobs.
   mingw:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: windows-latest mingw-w64 Release portable=ON
     runs-on: windows-latest
     timeout-minutes: 90
@@ -427,11 +459,16 @@ jobs:
         with:
           msystem: UCRT64
           update: false
-          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ninja
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-ccache
 
       - name: Put the toolchain on PATH
         shell: bash
         run: cygpath -w '${{ steps.msys2.outputs.msys2-location }}/ucrt64/bin' >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/ccache
+        with:
+          key: mingw
 
       - name: Configure
         shell: bash
@@ -448,32 +485,42 @@ jobs:
 
       - name: Test
         shell: bash
-        run: ctest --timeout 3600 --test-dir build --output-on-failure
+        run: ctest -j4 --timeout 3600 --test-dir build --output-on-failure
 
   # The processor families no runner has. QEMU runs their binaries wherever the shell or a test starts
   # one. The suite would take hours, so it runs the tests that compare CPU levels and operations, and
   # parity against the references, which are AVX2 images.
   emulated:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: emulated ${{ matrix.label }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          # cpus lists each CPU to emulate with the level it must choose.
+          # cpu is what QEMU emulates and level what the program must choose on it. One CPU per job, since
+          # parity takes most of the time.
           # Levels PPC8, PPC9 and PPC10 in one binary, which the tests compare on Power10. Ubuntu's own
           # libraries need Power9.
-          - { label: ppc64le, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, cpus: power10=PPC10 power9=PPC9 }
+          - { label: ppc64le power10, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, cpu: power10, level: PPC10 }
+          - { label: ppc64le power9, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, cpu: power9, level: PPC9 }
           # GCC compiles LASX only where the flags allow it everywhere.
-          - { label: loongarch64 lsx, arch: loongarch64, processor: loongarch64, flags: '', cpus: la464=LSX }
-          - { label: loongarch64 lasx, arch: loongarch64, processor: loongarch64, flags: -mlasx, cpus: la464=LASX }
+          - { label: loongarch64 lsx, arch: loongarch64, processor: loongarch64, flags: '', cpu: la464, level: LSX }
+          - { label: loongarch64 lasx, arch: loongarch64, processor: loongarch64, flags: -mlasx, cpu: la464, level: LASX }
           # The compiler turns the plain arrays into vector code of a length it does not know.
-          - { label: riscv64 gcc, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpus: 'max,vlen=128=plain max,vlen=256=plain' }
-          - { label: riscv64 clang, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpus: 'max,vlen=128=plain max,vlen=256=plain', clang: true }
+          - { label: riscv64 gcc vlen 128, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpu: 'max,vlen=128', level: plain }
+          - { label: riscv64 gcc vlen 256, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpu: 'max,vlen=256', level: plain }
+          - { label: riscv64 clang vlen 128, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpu: 'max,vlen=128', level: plain, clang: true }
+          - { label: riscv64 clang vlen 256, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpu: 'max,vlen=256', level: plain, clang: true }
     env:
       QEMU_LD_PREFIX: /usr/${{ matrix.arch }}-linux-gnu
     steps:
       - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/ccache
+        with:
+          key: emulated-${{ matrix.label }}
 
       - name: Install the cross compiler and QEMU
         run: |
@@ -492,35 +539,35 @@ jobs:
       - name: Build
         run: cmake --build build -j4 --target rasterminal rasterminal_tests rasterminal_compare
 
-      - name: Test the CPU levels
+      - name: Test the CPU level
+        env:
+          QEMU_CPU: ${{ matrix.cpu }}
         run: |
-          for cpu_level in ${{ matrix.cpus }}; do
-            cpu=${cpu_level%=*} level=${cpu_level##*=}
-            echo "== $cpu, expecting $level"
-            QEMU_CPU=$cpu ./build/rasterminal --no-config --backend cpu --bench 1 --bench-size 64x64 \
-              tests/fixtures/spot_wide.gltf 2>&1 | grep "cpu, $level,"
-            QEMU_CPU=$cpu ./build/rasterminal_tests cpu_levels cpu_points. simd. backdrop. shared_math.
-          done
+          ./build/rasterminal --no-config --backend cpu --bench 1 --bench-size 64x64 \
+            tests/fixtures/spot_wide.gltf 2>&1 | tee bench.txt
+          grep "cpu, ${{ matrix.level }}," bench.txt
+          ./build/rasterminal_tests cpu_levels cpu_points. simd. backdrop. shared_math.
 
       - name: Parity with the references
+        env:
+          QEMU_CPU: ${{ matrix.cpu }}
         run: |
           python3 tools/fetch_scenes.py --set ci > /dev/null
-          for cpu_level in ${{ matrix.cpus }}; do
-            cpu=${cpu_level%=*}
-            QEMU_CPU=$cpu python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
-              --set ci --backends cpu --out "parity-$cpu" -j 4
-          done
+          python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
+            --set ci --backends cpu --out parity -j 4
 
       - name: Upload the parity report
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: parity-report-${{ matrix.label }}
-          path: parity-*/
+          path: parity/
           if-no-files-found: ignore
 
   # The Linux release build of release.yml, on every push, so a tag is never the first to run it.
   release-linux:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: release / linux ${{ matrix.arch }} manylinux_2_28
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -556,8 +603,8 @@ jobs:
   # The container's lavapipe (Mesa 23.1 on EL8) creates no instance, so the GPU smoke test runs the
   # release binary on the runner, as a user's distribution would.
   release-linux-gpu:
-    name: release / linux ${{ matrix.arch }} on lavapipe
     needs: release-linux
+    name: release / linux ${{ matrix.arch }} on lavapipe
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -592,6 +639,8 @@ jobs:
 
   # Run 32-bit binaries on 64-bit hosts through multilib or WOW64.
   cross32:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: 32-bit / ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -609,6 +658,11 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib g++-multilib
 
+      - uses: ./.github/actions/ccache
+        if: runner.os == 'Linux'
+        with:
+          key: ${{ matrix.name }}
+
       # Portable mode drops -march=native, which can conflict with -m32 on a 64-bit host.
       - name: Build + ctest (i686)
         if: matrix.kind == 'linux'
@@ -620,7 +674,7 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
           cmake --build build -j"$(nproc)" --target rasterminal rasterminal_tests
-          ctest --timeout 3600 --test-dir build --output-on-failure
+          ctest -j4 --timeout 3600 --test-dir build --output-on-failure
 
       # The long_paths tests skip without this machine policy, so set it here instead of
       # depending on the runner image.
@@ -634,11 +688,13 @@ jobs:
         run: |
           cmake -B build -T ClangCL -A Win32 -DRASTERMINAL_PORTABLE=ON
           cmake --build build --config Release -j --target rasterminal rasterminal_tests
-          ctest --timeout 3600 --test-dir build -C Release --output-on-failure
+          ctest -j4 --timeout 3600 --test-dir build -C Release --output-on-failure
 
   # musl gives threads a 128 KiB stack by default, where glibc gives 8 MiB. The glibc slangc runs
   # through gcompat.
   musl:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: linux musl (alpine)
     runs-on: ubuntu-latest
     container: alpine:3.22
@@ -662,6 +718,10 @@ jobs:
 
       - uses: ./.github/actions/slangc
 
+      - uses: ./.github/actions/ccache
+        with:
+          key: musl
+
       - name: Use lavapipe
         run: |
           icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n1)
@@ -677,7 +737,7 @@ jobs:
           cmake --build build -j4 --target rasterminal rasterminal_tests
 
       - name: Test
-        run: ctest --timeout 3600 --test-dir build --output-on-failure
+        run: ctest -j4 --timeout 3600 --test-dir build --output-on-failure
 
       # Which level older and virtual CPUs get. Nehalem has SSE4 and no AES. The others report AVX2
       # and lack one instruction set that Highway asks for or that compilers use at that level:
@@ -704,6 +764,8 @@ jobs:
   # The only other POSIX terminal and libc++ on a BSD besides macOS. slang ships no FreeBSD build,
   # so the GPU backend is left out.
   freebsd:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: freebsd 15
     runs-on: ubuntu-latest
     steps:
@@ -717,6 +779,9 @@ jobs:
           release: "15.1"
           usesh: true
           copyback: false
+          # The image takes a gigabyte of the repository's ten for caches on every branch and downloads
+          # in a minute.
+          disable-cache: true
           prepare: pkg install -y cmake ninja python3 git bash
           # The copied workspace belongs to the runner's user, not the VM's root, and a parity test
           # runs tools/update_references.sh, which ends with git status. Steps start in the
@@ -731,16 +796,23 @@ jobs:
 
       - name: Test
         shell: freebsd {0}
-        run: ctest --timeout 3600 --test-dir /tmp/build --output-on-failure
+        run: ctest -j4 --timeout 3600 --test-dir /tmp/build --output-on-failure
 
   # Exercise commands documented for users and packagers.
   workflows:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: documented workflows
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/slangc
+
+      - uses: ./.github/actions/ccache
+        with:
+          key: workflows
+          native: true
 
       # Every configure preset needs matching build and test presets. Build presets must name
       # the EXCLUDE_FROM_ALL test target before ctest runs.
@@ -770,7 +842,7 @@ jobs:
         run: |
           cmake --preset release
           cmake --build --preset release -j"$(nproc)"
-          ctest --preset release --timeout 3600
+          ctest --preset release -j4 --timeout 3600
 
       - name: check target
         run: cmake --build build --target check -j"$(nproc)"
@@ -819,6 +891,8 @@ jobs:
   # The default Visual Studio configuration picks cl.exe, which cannot build rasterminal. The
   # error must name the way out.
   cl-rejected:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: windows cl.exe is rejected
     runs-on: windows-latest
     steps:
@@ -835,6 +909,8 @@ jobs:
           grep -q 'cmake -B build -T ClangCL' configure.log
 
   markdownlint:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: markdownlint
     runs-on: ubuntu-latest
     steps:
@@ -851,6 +927,8 @@ jobs:
           | xargs -0 npx --yes markdownlint-cli@0.50.0
 
   source-checks:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: source checks
     runs-on: ubuntu-latest
     steps:
@@ -870,6 +948,8 @@ jobs:
         run: python3 tests/fixtures/make_fixtures.py --check
 
   clang-format:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: clang-format
     runs-on: ubuntu-latest
     steps:
@@ -887,8 +967,14 @@ jobs:
           | xargs -r "$RUNNER_TEMP/clang-format/bin/clang-format" --dry-run --Werror
 
   clang-tidy:
-    name: clang-tidy
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
+    name: clang-tidy ${{ matrix.part }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v6
 
@@ -910,21 +996,16 @@ jobs:
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 22
           sudo apt-get install -y clang-tidy-22
 
-      # clang-tidy has no parallel flag. find includes nested sources; xargs supplies workers
-      # and propagates failed invocations.
-      - name: Run clang-tidy (src)
+      # clang-tidy has no parallel flag. xargs supplies workers and propagates failed invocations.
+      - name: Run clang-tidy
         run: >
-          find src -name '*.cpp'
-          | xargs -r -P "$(nproc)" -n1
-          clang-tidy-22 --warnings-as-errors='*' -p build --header-filter='src/.*'
-
-      - name: Run clang-tidy (tests)
-        run: >
-          find tests -name '*.cpp'
+          find src tests -name '*.cpp' | LC_ALL=C sort | awk 'NR % 3 == ${{ matrix.part }} - 1'
           | xargs -r -P "$(nproc)" -n1
           clang-tidy-22 --warnings-as-errors='*' -p build --header-filter='(src|tests)/.*'
 
   cppcheck:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: cppcheck
     runs-on: ubuntu-latest
     # Findings differ between cppcheck releases; this image pins the apt package to 2.13.
@@ -963,6 +1044,8 @@ jobs:
           $(find src -name '*.cpp')
 
   sanitizers:
+    needs: untested
+    if: needs.untested.outputs.run == 'true'
     name: sanitizer / ${{ matrix.label }}
     runs-on: ubuntu-latest
     strategy:
@@ -977,6 +1060,17 @@ jobs:
               -fno-omit-frame-pointer
             asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
             ubsan_options: halt_on_error=1:print_stacktrace=1
+          # The asan-ubsan job runs at the best level only. A vector kernel's loads and masked stores
+          # differ by level, so the others need their own pass. Threads do not, so TSan needs none.
+          - label: asan-ubsan levels
+            cc: gcc
+            cxx: g++
+            san_flags:
+              -fsanitize=address,undefined -fno-sanitize-recover=undefined
+              -fno-omit-frame-pointer
+            asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
+            ubsan_options: halt_on_error=1:print_stacktrace=1
+            levels: true
           - label: tsan
             cc: clang
             cxx: clang++
@@ -987,6 +1081,10 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/slangc
+
+      - uses: ./.github/actions/ccache
+        with:
+          key: ${{ matrix.label }}
 
       # The Vulkan host code runs under ASan and UBSan on lavapipe, as in the build jobs. The
       # suppressions cover the validation layer's state for the instance the process keeps until
@@ -1022,26 +1120,29 @@ jobs:
 
       # Pinned to commits and checked, so an upstream change cannot turn the job red.
       - name: Download models
+        if: '!matrix.levels'
         run: |
           set -euo pipefail
           mkdir -p bench
           BASE_KHRONOS="https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/2bac6f8c57bf471df0d2a1e8a8ec023c7801dddf/Models/Duck"
           BASE_BUNNY="https://raw.githubusercontent.com/reprap-io/reprapio_stanford_bunny/fd466db5079ed2f9a8ae3a4347f377902852545c"
-          curl -fsSL "$BASE_KHRONOS/glTF-Binary/Duck.glb" -o bench/Duck.glb
-          curl -fsSL "$BASE_BUNNY/bunny.stl"              -o bench/Stanford_Bunny.stl
+          curl -fsSL --retry 5 --retry-all-errors "$BASE_KHRONOS/glTF-Binary/Duck.glb" -o bench/Duck.glb
+          curl -fsSL --retry 5 --retry-all-errors "$BASE_BUNNY/bunny.stl"              -o bench/Stanford_Bunny.stl
           sha256sum -c <<'EOF'
           65bf938f54d6073e619e76e007820bbf980cdc3dc0daec0d94830ffc4ae54ab5  bench/Duck.glb
           4ab90cab24cb3998c93f6b0d85f4d6daf267aa2d4b37e65d8470392127ee8c0f  bench/Stanford_Bunny.stl
           EOF
 
       - name: Test
+        if: '!matrix.levels'
         env:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
           UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
           TSAN_OPTIONS: ${{ matrix.tsan_options }}
-        run: ctest --timeout 3600 --test-dir build -C Debug --output-on-failure
+        run: ctest -j4 --timeout 3600 --test-dir build -C Debug --output-on-failure
 
       - name: Bench (full-pipeline sanitizer coverage)
+        if: '!matrix.levels'
         env:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
           UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
@@ -1057,19 +1158,23 @@ jobs:
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics sixel bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 240x124 --bench-graphics blocks bench/Duck.glb
 
-      # The steps above ran at the best level only. A vector kernel's loads and masked stores differ
-      # by level, so the others need their own pass. Threads do not, so TSan skips this.
       - name: Test and render at the other CPU levels
-        if: matrix.label == 'asan-ubsan'
+        if: matrix.levels
         env:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
           UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
         run: |
           set -euo pipefail
           python3 tools/fetch_scenes.py --set ci > /dev/null
+          pids=()
           for level in SSE4 SSE2; do
-            RASTERMINAL_CPU_ISA=$level ./build/rasterminal_tests cpu_
+            for shard in 0 1; do
+              export TMPDIR=$RUNNER_TEMP/$level-$shard && mkdir "$TMPDIR"
+              RASTERMINAL_CPU_ISA=$level ./build/rasterminal_tests --shard=$shard/2 cpu_ & pids+=($!)
+            done
           done
+          unset TMPDIR
+          for pid in "${pids[@]}"; do wait "$pid"; done
           for level in AVX2 SSE4 SSE2; do
             export RASTERMINAL_CPU_ISA=$level
             python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
