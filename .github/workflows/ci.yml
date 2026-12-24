@@ -15,8 +15,8 @@ permissions:
   actions: read
 
 jobs:
-  # A fast-forward merge pushes a commit that its branch already tested. Every other job runs only when
-  # no run of this workflow has passed for the commit.
+  # A fast-forward merge pushes a commit that its branch already tested, and a pull request from a branch
+  # of this repository has the push's run. Every other job runs only when neither is the case.
   untested:
     name: untested commit
     runs-on: ubuntu-latest
@@ -26,7 +26,13 @@ jobs:
       - id: runs
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_FROM: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
+          if [ "$PR_FROM" = "$GITHUB_REPOSITORY" ]; then
+            echo "the push of this branch runs the jobs"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit
+          fi
           passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success" \
             --jq .total_count) || passed=0
           echo "runs that passed: $passed"
@@ -457,7 +463,7 @@ jobs:
 
       - uses: ./.github/actions/slangc
 
-      - uses: msys2/setup-msys2@v2
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         id: msys2
         with:
           msystem: UCRT64
@@ -786,7 +792,7 @@ jobs:
       # The VM stays up for the later steps, which run in it through the freebsd shell. The build
       # tree lives outside the workspace, which is copied into the VM before each step.
       - name: Start VM and configure
-        uses: vmactions/freebsd-vm@v1.6.0
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: "15.1"
           usesh: true
