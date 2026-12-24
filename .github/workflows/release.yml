@@ -153,15 +153,27 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Apple silicon only, since the Metal backend is arm64 only, on the macos-26 image that ci.yml
-  # tests. The binary is neither signed nor notarized; the README says how to clear its quarantine.
+  # On the images that ci.yml tests. The x86_64 binary has the Vulkan backend and no Metal, which is
+  # arm64 only, and its runner has no Vulkan driver to test with. The binaries are neither signed nor
+  # notarized; the README says how to clear their quarantine.
   build-macos:
-    name: Build (macos arm64)
-    runs-on: macos-26
+    name: Build (macos ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     needs: check
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              arch: arm64,
+              runner: macos-26,
+              options: -DRASTERMINAL_REQUIRE_METALLIB=ON,
+              gpu: metal,
+            }
+          - { arch: x86_64, runner: macos-15-intel }
     env:
-      ARTIFACT: rasterminal-${{ github.ref_name }}-macos-arm64
+      ARTIFACT: rasterminal-${{ github.ref_name }}-macos-${{ matrix.arch }}
 
     steps:
       - uses: actions/checkout@v6
@@ -170,11 +182,11 @@ jobs:
 
       - name: Build
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_REQUIRE_METALLIB=ON
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON ${{ matrix.options }}
           cmake --build build -j4
 
       - name: Smoke test
-        run: tools/smoke_release.sh build/rasterminal metal
+        run: tools/smoke_release.sh build/rasterminal ${{ matrix.gpu }}
 
       # Vendor licenses require THIRD_PARTY_NOTICES beside the executable. macOS tar otherwise
       # archives the files' extended attributes, some as extra ._ entries.
