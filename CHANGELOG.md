@@ -74,7 +74,7 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
 
 #### Platforms
 
-- Release binaries for Linux arm64, next to Linux x86_64, macOS arm64 and Windows x86_64.
+- Release binaries for Linux arm64 and for Intel Macs, next to Linux x86_64, macOS arm64 and Windows x86_64. The Intel Mac binary renders on the CPU, or through MoltenVK where it is installed.
 
 ### Changed
 

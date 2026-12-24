@@ -47,14 +47,14 @@ Each [release](https://github.com/PavolUlicny/rasterminal/releases) has one exec
 | Platform | Architecture | Archive |
 | --- | --- | --- |
 | Linux | x86_64, arm64 | `.tar.gz` |
-| macOS | arm64 | `.tar.gz` |
+| macOS | arm64, x86_64 | `.tar.gz` |
 | Windows | x86_64 | `.zip` |
 
-Linux binaries statically link libstdc++ and libgcc and need glibc 2.28 or newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. The macOS binary needs Apple silicon and macOS 13.3 or newer. Windows binaries statically link the C runtime.
+Linux binaries statically link libstdc++ and libgcc and need glibc 2.28 or newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. The macOS binaries need macOS 13.3 or newer; `arm64` is for Apple silicon and `x86_64` for Intel Macs. Windows binaries statically link the C runtime.
 
-The macOS binary's GPU backend draws with Metal, which needs nothing installed. Elsewhere rasterminal loads Vulkan when it starts. Without a Vulkan loader, a driver or a GPU that has the features it needs, it renders on the CPU and says why. On Linux the loader is `libvulkan.so.1`, from a package such as `libvulkan1`; on Windows the GPU driver installs it.
+The macOS arm64 binary's GPU backend draws with Metal, which needs nothing installed. Elsewhere rasterminal loads Vulkan when it starts. Without a Vulkan loader, a driver or a GPU that has the features it needs, it renders on the CPU and says why. On Linux the loader is `libvulkan.so.1`, from a package such as `libvulkan1`; on Windows the GPU driver installs it.
 
-Replace `<platform>` with `linux-x86_64`, `linux-arm64` or `macos-arm64`:
+Replace `<platform>` with `linux-x86_64`, `linux-arm64`, `macos-arm64` or `macos-x86_64`:
 
 ```sh
 tar xzf rasterminal-<version>-<platform>.tar.gz
@@ -62,7 +62,7 @@ cd rasterminal-<version>-<platform>
 ./rasterminal <model>
 ```
 
-The macOS binary is not signed or notarized. If macOS refuses to run it because it was downloaded, check the archive against the release's `checksums.txt`, then remove the quarantine attribute:
+The macOS binaries are not signed or notarized. If macOS refuses to run one because it was downloaded, check the archive against the release's `checksums.txt`, then remove the quarantine attribute:
 
 ```sh
 xattr -d com.apple.quarantine rasterminal
@@ -70,7 +70,7 @@ xattr -d com.apple.quarantine rasterminal
 
 On Windows, extract the `.zip` and run `rasterminal.exe` in Windows Terminal or another terminal with UTF-8 and ANSI escape support. Legacy `cmd.exe` is not supported. Paths of 260 characters or longer open only when [long paths are enabled](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation#enable-long-paths-in-windows-10-version-1607-and-later) in Windows.
 
-Intel Macs have no release binary. A source build runs there on the CPU backend. The GPU backend may run there through MoltenVK, but nobody has tried it on an Intel Mac's GPU yet. MoltenVK 1.4.2 prints false warnings about blending to stderr; its main branch fixes them. On Apple silicon, `--gpu vulkan` uses a Vulkan driver in place of Metal: MoltenVK, or KosmicKrisp, which the LunarG Vulkan SDK for macOS includes and which needs macOS 26 or newer.
+On Intel Macs rasterminal renders on the CPU and has no Metal backend. With a Vulkan loader and MoltenVK installed it picks the GPU through them, but nobody has tried that on an Intel Mac's GPU yet. If the picture is wrong there, use `--backend cpu` and please [report it](https://github.com/PavolUlicny/rasterminal/issues). MoltenVK 1.4.2 prints false warnings about blending to stderr; its main branch fixes them. On Apple silicon, `--gpu vulkan` uses a Vulkan driver in place of Metal: MoltenVK, or KosmicKrisp, which the LunarG Vulkan SDK for macOS includes and which needs macOS 26 or newer.
 
 ## Build from source
 
