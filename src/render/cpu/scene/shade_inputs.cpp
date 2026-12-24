@@ -449,12 +449,12 @@ namespace render::cpu
                     primitive.edge_masks.size() == primitive.indices.size() / 3 ? primitive.edge_masks.data() : nullptr;
                 s.winding = draw.flip_winding ? -1.0f : 1.0f;
             }
-            for (size_t set = 0; set < std::min(primitive.uvs.size(), MAX_UV_SETS); ++set)
+            for (size_t set = 0; set < std::min(primitive.uvs.size(), prep::MAX_UV_SETS); ++set)
             {
                 const std::vector<vec2> &uvs = primitive.uvs[set];
                 s.uvs[set] = uvs.size() == vertices ? uvs.data() : nullptr;
             }
-            s.checker_uvs = primitive.checker_uv < MAX_UV_SETS ? s.uvs[primitive.checker_uv] : nullptr;
+            s.checker_uvs = primitive.checker_uv < prep::MAX_UV_SETS ? s.uvs[primitive.checker_uv] : nullptr;
             mat4 local = mat4::identity();
             for (size_t r = 0; r < 3; ++r)
             {
@@ -646,7 +646,7 @@ namespace render::cpu
                 {
                     throw std::out_of_range("a material slot names a channel that does not exist");
                 }
-                if (s.uv_set >= MAX_UV_SETS)
+                if (s.uv_set >= prep::MAX_UV_SETS)
                 {
                     throw std::out_of_range("a material slot names a UV set past those a material can read");
                 }

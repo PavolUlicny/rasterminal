@@ -64,14 +64,12 @@ namespace prep
         }
 
         // Load notes, one bit per kind, in the order they are printed.
-        constexpr uint8_t NOTE_UV_ORDER = 1;
-        constexpr uint8_t NOTE_UV_MISSING = 2;
-        constexpr uint8_t NOTE_TANGENT_UV = 4;
-        constexpr uint8_t NOTE_TANGENT_NO_UV = 8;
-        constexpr uint8_t NOTE_MORPH_UV_COLOR = 16;
+        constexpr uint8_t NOTE_UV_MISSING = 1;
+        constexpr uint8_t NOTE_TANGENT_UV = 2;
+        constexpr uint8_t NOTE_TANGENT_NO_UV = 4;
+        constexpr uint8_t NOTE_MORPH_UV_COLOR = 8;
 
-        constexpr std::array<const char *, 5> NOTE_TEXT = {
-            "materials read UV sets in different orders, the base material's order used",
+        constexpr std::array<const char *, 4> NOTE_TEXT = {
             "a material reads a UV set the mesh does not have",
             "normal maps read different UV sets, tangents follow the first",
             "a normal map reads a UV set the mesh does not have, no tangents",
@@ -138,11 +136,6 @@ namespace prep
             return out;
         }
 
-        uint32_t prepared_material(uint32_t scene_material)
-        {
-            return scene_material == NONE ? 0 : scene_material + 1;
-        }
-
         // The scene UV set a material's entry names on this primitive: a name wins when the
         // primitive has a set of that name, else the index. NONE when the primitive has neither.
         uint32_t resolve_uv_set(const scene::Primitive &primitive, const UvSet &wanted)
@@ -170,42 +163,37 @@ namespace prep
             uint8_t notes = 0;
         };
 
-        // Prepared UV index i holds what entry i of the first reachable material that has one
-        // names, base material first. TextureSlot::uv_set lives in the shared material record, so
-        // a variant material whose entry i names another set cannot be served; the base order wins.
         UvPlan plan_uvs(
             const scene::Primitive &primitive, std::span<const uint32_t> reachable, const MaterialResult &materials
         )
         {
             UvPlan plan;
-            std::vector<uint8_t> claimed;
+            std::vector<const UvSet *> wanted;
             for (const uint32_t material : reachable)
             {
-                const std::vector<UvSet> &entries = materials.uv_sets[material];
-                for (size_t i = 0; i < entries.size(); ++i)
+                for (const UvRead &read : materials.uv_reads[material])
                 {
-                    const uint32_t source = resolve_uv_set(primitive, entries[i]);
-                    if (source == NONE)
+                    if (read.entry >= plan.sources.size())
+                    {
+                        plan.sources.resize(size_t{ read.entry } + 1, NONE);
+                        wanted.resize(size_t{ read.entry } + 1, nullptr);
+                    }
+                    if (wanted[read.entry] != nullptr)
+                    {
+                        if (*wanted[read.entry] != read.set)
+                        {
+                            throw std::logic_error("materials of one primitive number their UV sets apart");
+                        }
+                        continue;
+                    }
+                    wanted[read.entry] = &read.set;
+                    plan.sources[read.entry] = resolve_uv_set(primitive, read.set);
+                    if (plan.sources[read.entry] == NONE)
                     {
                         plan.notes |= NOTE_UV_MISSING;
                     }
-                    if (i >= plan.sources.size())
-                    {
-                        plan.sources.resize(i + 1, NONE);
-                        claimed.resize(i + 1, 0);
-                    }
-                    if (claimed[i] == 0)
-                    {
-                        plan.sources[i] = source;
-                        claimed[i] = 1;
-                    }
-                    else if (plan.sources[i] != source)
-                    {
-                        plan.notes |= NOTE_UV_ORDER;
-                    }
                 }
             }
-
             // NONE is the largest value, so an empty entry never wins over a filled one.
             if (!plan.sources.empty())
             {
@@ -216,9 +204,9 @@ namespace prep
                 primitive.topology == scene::Topology::Triangles && primitive.vertices.tangents.empty();
             for (const uint32_t material : reachable)
             {
-                for (const uint32_t entry : materials.normal_uvs[material])
+                for (const UvSet &set : materials.normal_uvs[material])
                 {
-                    const uint32_t source = resolve_uv_set(primitive, materials.uv_sets[material][entry]);
+                    const uint32_t source = resolve_uv_set(primitive, set);
                     plan.normal_mapped = true;
                     if (plan.tangent_set == NONE)
                     {
@@ -1199,7 +1187,6 @@ namespace prep
             common.source_primitive = source_index;
             common.material = prepared_material(primitive.material);
             common.variant_materials.assign(scene.variants.size(), NONE);
-            std::vector<uint32_t> reachable{ common.material };
             for (const scene::VariantMapping &mapping : primitive.variants)
             {
                 const uint32_t material = prepared_material(mapping.material);
@@ -1210,12 +1197,8 @@ namespace prep
                         common.variant_materials[variant] = material;
                     }
                 }
-                if (std::ranges::find(reachable, material) == reachable.end())
-                {
-                    reachable.push_back(material);
-                }
             }
-            const UvPlan plan = plan_uvs(primitive, reachable, materials);
+            const UvPlan plan = plan_uvs(primitive, reachable_materials(primitive), materials);
             common.checker_uv = plan.checker_uv;
             result.notes = plan.notes;
             const auto moves_uvs_or_colors = [](const scene::MorphShape &shape)

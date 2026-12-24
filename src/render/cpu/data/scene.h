@@ -23,8 +23,8 @@ namespace render::cpu
         const prep::Color16 *colors = nullptr;
         const vec4 *tangents = nullptr; // null when the primitive has none
         const uint32_t *indices = nullptr;
-        // Per UV set of the material (prep::TextureSlot::uv_set), null when the primitive lacks it.
-        const vec2 *uvs[MAX_UV_SETS] = {};
+        // prep::PreparedPrimitive::uvs, null for an empty one.
+        const vec2 *uvs[prep::MAX_UV_SETS] = {};
         const vec2 *checker_uvs = nullptr; // the set the UV checker shows, null for none
         const ShadeMaterial *material = nullptr;
         // Local to camera-relative world: a row-major 3x4 (frame::InstanceTransform).

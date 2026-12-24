@@ -26,6 +26,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -697,6 +698,75 @@ TEST(prep_geometry, uv_sets_by_name_and_index)
     ASSERT_TRUE(
         result.notes == std::vector<std::string>{ "mesh #0: a material reads a UV set the mesh does not have" }
     );
+}
+
+// Every material a primitive can switch to finds its UV sets, whatever order its slots read them in.
+// The primitive holds only the sets they read, and tangents follow the base's normal map.
+TEST(prep_geometry, uv_sets_of_variant_materials)
+{
+    scene::Scene s;
+    const uint32_t tex = add_texture(s);
+    scene::Material both;
+    both.normal_texture = ref(tex, 0);
+    both.occlusion_texture = ref(tex, 1);
+    scene::Material second;
+    second.occlusion_texture = ref(tex, 1);
+    scene::Material swapped;
+    swapped.base_color_texture = ref(tex, 1);
+    swapped.occlusion_texture = ref(tex, 0);
+    // `second` comes first, so set 1 gets number 0.
+    s.materials = { second, both, swapped };
+    s.variants = { "second", "swapped" };
+
+    scene::Primitive p;
+    add_quad(p, 0.0f, false);
+    p.vertices.uvs.push_back({ "", std::vector<vec2>(4, vec2{ 7.0f, 7.0f }) });
+    p.vertices.uvs.push_back({ "", std::vector<vec2>(4, vec2{ 9.0f, 9.0f }) });
+    p.material = 1;
+    p.variants = { { 0, { 0 } }, { 2, { 1 } } };
+    scene::Primitive bare = p;
+    bare.material = scene::NONE;
+    scene::Primitive alone = p;
+    alone.material = 0;
+    alone.variants.clear();
+    s.meshes = { scene::Mesh{ .primitives = { p, bare, alone } } };
+
+    prep::MaterialResult materials = prep::prepare_materials(s, nullptr);
+    const prep::GeometryResult result = prep::prepare_geometry(s, materials, {}, nullptr, nullptr);
+    ASSERT_TRUE(result.notes.empty());
+    const std::vector<prep::PreparedPrimitive> &out = result.meshes[0].primitives;
+    for (size_t i = 0; i < 2; ++i)
+    {
+        const auto holds_first = [&](const prep::TextureSlot &slot)
+        { return out[i].uvs.at(slot.uv_set).at(0).x <= 1.0f; };
+        const auto holds_second = [&](const prep::TextureSlot &slot)
+        { return out[i].uvs.at(slot.uv_set).at(0).x == 7.0f; };
+        ASSERT_EQ(out[i].uvs.size(), size_t{ 2 });
+        ASSERT_TRUE(holds_second(materials.materials[1].occlusion_texture));
+        ASSERT_TRUE(holds_first(materials.materials[2].normal_texture));
+        ASSERT_TRUE(holds_second(materials.materials[2].occlusion_texture));
+        ASSERT_TRUE(holds_second(materials.materials[3].base_color_texture));
+        ASSERT_TRUE(holds_first(materials.materials[3].occlusion_texture));
+        ASSERT_EQ(out[i].checker_uv, uint32_t{ 1 });
+    }
+    expect_near(out[0].tangents.at(0).xyz(), { 1.0f, 0.0f, 0.0f });
+    // The unlinked primitive reads set 1 alone.
+    ASSERT_EQ(out[2].uvs.size(), size_t{ 1 });
+    ASSERT_EQ(out[2].uvs[0].at(0).x, 7.0f);
+    ASSERT_EQ(out[2].checker_uv, uint32_t{ 0 });
+
+    // Numbers that disagree stop the load instead of drawing a wrong set.
+    materials.uv_reads[1][0].set.index = 2;
+    bool thrown = false;
+    try
+    {
+        (void)prep::prepare_geometry(s, materials, {}, nullptr, nullptr);
+    }
+    catch (const std::logic_error &)
+    {
+        thrown = true;
+    }
+    ASSERT_TRUE(thrown);
 }
 
 TEST(prep_geometry, colors_from_faces_and_vertices)

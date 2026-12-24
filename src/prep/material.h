@@ -20,6 +20,9 @@ namespace prep
 {
     inline constexpr uint32_t NO_TEXTURE = UINT32_MAX;
 
+    // TextureSlot::uv_set is below this.
+    inline constexpr size_t MAX_UV_SETS = 16;
+
     // The channel a scalar slot reads, after preparation resolved scene::Channel::Default to the
     // slot's own convention.
     enum class Channel : uint8_t

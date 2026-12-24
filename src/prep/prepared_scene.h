@@ -66,7 +66,7 @@ namespace prep
         // xyz are then unit or zero.
         std::vector<vec4> tangents;
         // The UV sets the primitive's reachable materials read, at the indices their
-        // TextureSlot::uv_set names. An index no material reads, or one naming a set the
+        // TextureSlot::uv_set names. An index none of them reads, or one naming a set the
         // primitive lacks, holds an empty array.
         std::vector<std::vector<vec2>> uvs;
         // The entry of `uvs` the UV checker shows: of the sets it holds, the first in the file's order.
