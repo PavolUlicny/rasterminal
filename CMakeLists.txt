@@ -1351,9 +1351,19 @@ if(RASTERMINAL_BUILD_TESTS)
 
   enable_testing()
   # A fixed working directory keeps relative test files independent of the build tree.
-  add_test(NAME rasterminal_tests
-           COMMAND rasterminal_tests
-           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  # Shards let ctest -j run the suite on every core. The cases name their temporary files after
+  # themselves or their suite, so each shard has a directory of its own.
+  set(shards 16)
+  math(EXPR last_shard "${shards} - 1")
+  foreach(shard RANGE ${last_shard})
+    set(shard_dir "${CMAKE_CURRENT_BINARY_DIR}/test-tmp/${shard}")
+    file(MAKE_DIRECTORY "${shard_dir}")
+    add_test(NAME rasterminal_tests_${shard}
+             COMMAND rasterminal_tests --shard=${shard}/${shards}
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(rasterminal_tests_${shard} PROPERTIES
+      ENVIRONMENT "TMPDIR=${shard_dir};TMP=${shard_dir};TEMP=${shard_dir}")
+  endforeach()
   # Shaders that the Metal table script (cmake/shader_tables.cmake) must reject, and one it must
   # accept, compiled with the build's flags.
   if(RASTERMINAL_GPU)
@@ -1436,13 +1446,16 @@ if(RASTERMINAL_BUILD_TESTS)
       add_test(NAME interactive
                COMMAND Python3::Interpreter tests/app/test_interactive.py --rasterminal $<TARGET_FILE:rasterminal>
                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+      # The longest test, so ctest -j starts it first.
+      set_tests_properties(interactive PROPERTIES COST 100)
     endif()
   endif()
   add_dependencies(rasterminal_tests rasterminal)
 
   # $<CONFIG> makes the check target work with single-config and multi-config generators.
+  cmake_host_system_information(RESULT cores QUERY NUMBER_OF_PHYSICAL_CORES)
   add_custom_target(check
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -C $<CONFIG>
+    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -C $<CONFIG> -j${cores}
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     USES_TERMINAL)
   add_dependencies(check rasterminal_tests)

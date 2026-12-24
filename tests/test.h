@@ -5,6 +5,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <stdexcept>
 #include <string>
@@ -127,9 +129,26 @@ namespace testing
 
     // Runs the cases whose suite.name starts with one of the arguments, or every case without
     // arguments. --list prints the names instead. An argument that selects nothing is an error.
+    // --shard=I/N in front runs only each Nth of them, from the Ith on, counted from 0. The cases of a
+    // suite cost about the same, so neighbors go to different shards.
     inline int run_tests(int argc, char *argv[])
     {
-        const std::vector<std::string> prefixes(argv + 1, argv + argc);
+        std::vector<std::string> prefixes(argv + 1, argv + argc);
+        size_t shard = 0;
+        size_t shards = 1;
+        if (!prefixes.empty() && prefixes[0].starts_with("--shard="))
+        {
+            const std::string &option = prefixes[0];
+            char *end = nullptr;
+            shard = std::strtoul(option.c_str() + std::strlen("--shard="), &end, 10);
+            shards = *end == '/' ? std::strtoul(end + 1, &end, 10) : 0;
+            if (*end != '\0' || shard >= shards)
+            {
+                std::printf("%s names no shard\n", option.c_str());
+                return 1;
+            }
+            prefixes.erase(prefixes.begin());
+        }
         if (prefixes.size() == 1 && prefixes[0] == "--list")
         {
             for (const auto &t : registry())
@@ -154,9 +173,10 @@ namespace testing
             return any;
         };
         int passed = 0, failed = 0, skipped = 0;
+        size_t index = 0;
         for (const auto &t : registry())
         {
-            if (!selected(t))
+            if (!selected(t) || index++ % shards != shard)
             {
                 continue;
             }
