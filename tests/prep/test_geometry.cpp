@@ -607,7 +607,7 @@ TEST(prep_geometry, tangents_follow_the_first_normal_map)
         }
         return m;
     };
-    s.materials = { material({}, 1), material(0, 0), material(0, 1), material(1, 0), material({}, {}) };
+    s.materials = { material({}, 1), material(0, 0), material(0, 1), material(1, 0), material(2, 1), material({}, {}) };
     scene::Primitive quad;
     add_quad(quad, 0.0f, false);
     // The second set's u runs along +y.
@@ -644,7 +644,13 @@ TEST(prep_geometry, tangents_follow_the_first_normal_map)
         ASSERT_TRUE(built.notes == (expected.at(i).split ? split : std::vector<std::string>{}));
         ASSERT_TRUE(prepared(i, true).notes.empty());
     }
-    ASSERT_TRUE(only(prepared(4, false)).tangents.empty());
+    // The base's map reads a set the quad lacks, so the coat's gives the tangents.
+    const prep::GeometryResult lacking = prepared(4, false);
+    expect_near(only(lacking).tangents.at(0).xyz(), y);
+    ASSERT_TRUE(
+        lacking.notes == (std::vector<std::string>{ "mesh #0: a material reads a UV set the mesh does not have" })
+    );
+    ASSERT_TRUE(only(prepared(5, false)).tangents.empty());
 }
 
 TEST(prep_geometry, uv_sets_by_name_and_index)

@@ -212,12 +212,12 @@ namespace prep
                 for (const uint32_t entry : materials.normal_uvs[material])
                 {
                     const uint32_t source = resolve_uv_set(primitive, materials.uv_sets[material][entry]);
-                    if (!plan.normal_mapped)
+                    plan.normal_mapped = true;
+                    if (plan.tangent_set == NONE)
                     {
-                        plan.normal_mapped = true;
                         plan.tangent_set = source;
                     }
-                    else if (source != plan.tangent_set && builds_tangents)
+                    else if (source != NONE && source != plan.tangent_set && builds_tangents)
                     {
                         plan.notes |= NOTE_TANGENT_UV;
                     }

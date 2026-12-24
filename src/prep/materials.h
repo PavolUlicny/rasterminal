@@ -67,7 +67,7 @@ namespace prep
         // Per prepared material, in the order its slots' uv_set indices refer to them.
         std::vector<std::vector<UvSet>> uv_sets;
         // Per prepared material, the entries of uv_sets its normal maps read. Geometry builds tangents
-        // along the first.
+        // along the first whose UV set the mesh has.
         std::vector<std::vector<uint32_t>> normal_uvs;
         std::vector<std::string> notes; // load notes, in material order, one per kind
         TransmissionFacts transmission;
