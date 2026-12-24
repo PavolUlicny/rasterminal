@@ -18,6 +18,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -368,16 +369,74 @@ namespace prep
             std::map<std::string, size_t> m_index;
         };
 
+        // For each scene material, the first of the materials linked to it, itself included. Two are
+        // linked when one primitive can draw with both, directly or through others.
+        std::vector<uint32_t> linked_materials(const scene::Scene &scene)
+        {
+            std::vector<uint32_t> first(scene.materials.size());
+            std::iota(first.begin(), first.end(), uint32_t{ 0 });
+            const auto root = [&first](uint32_t i)
+            {
+                while (first[i] != i)
+                {
+                    first[i] = first[first[i]];
+                    i = first[i];
+                }
+                return i;
+            };
+            for (const scene::Mesh &mesh : scene.meshes)
+            {
+                for (const scene::Primitive &primitive : mesh.primitives)
+                {
+                    if (primitive.variants.empty())
+                    {
+                        continue;
+                    }
+                    // The default material, 0, reads no UVs and links nothing.
+                    uint32_t joined = 0;
+                    for (const uint32_t material : reachable_materials(primitive))
+                    {
+                        if (material == 0)
+                        {
+                            continue;
+                        }
+                        if (joined != 0)
+                        {
+                            const auto [low, high] = std::minmax({ root(joined - 1), root(material - 1) });
+                            first[high] = low;
+                        }
+                        joined = material;
+                    }
+                }
+            }
+            for (uint32_t i = 0; i < first.size(); ++i)
+            {
+                first[i] = root(i);
+            }
+            return first;
+        }
+
+        // Numbers the UV sets of one material's slots: `linked` holds those of all materials linked to
+        // it, so they agree on every number.
+        struct UvNumbers
+        {
+            std::vector<UvSet> *linked = nullptr;
+            std::vector<UvRead> reads;
+        };
+
         class Builder
         {
           public:
-            Builder(const scene::Scene &scene, platform::ThreadPool *pool) : m_scene(&scene), m_pool(pool) {}
+            Builder(const scene::Scene &scene, platform::ThreadPool *pool)
+                : m_scene(&scene), m_pool(pool), m_linked(linked_materials(scene)), m_uv_sets(scene.materials.size())
+            {
+            }
 
             MaterialResult run()
             {
                 const size_t count = m_scene->materials.size() + 1;
                 m_out.materials.reserve(count);
-                m_out.uv_sets.reserve(count);
+                m_out.uv_reads.reserve(count);
                 m_out.normal_uvs.reserve(count);
 
                 Material fallback;
@@ -387,7 +446,7 @@ namespace prep
                 fallback.metallic = 0.0f;
                 fallback.double_sided = true;
                 m_out.materials.push_back(fallback);
-                m_out.uv_sets.emplace_back();
+                m_out.uv_reads.emplace_back();
                 m_out.normal_uvs.emplace_back();
 
                 for (uint32_t i = 0; i < m_scene->materials.size(); ++i)
@@ -414,10 +473,11 @@ namespace prep
             {
                 uint32_t image = scene::NONE;
                 uint32_t sampler = scene::NONE;
+                uint32_t uv_set = 0; // TextureSlot::uv_set
             };
 
             // The decoded image a scene texture samples: `image`, else `fallback`, else none.
-            [[nodiscard]] std::optional<Source> resolve(const scene::TextureRef &ref) const
+            [[nodiscard]] std::optional<Source> decoded(const scene::TextureRef &ref) const
             {
                 if (!ref.valid() || ref.texture >= m_scene->textures.size())
                 {
@@ -428,10 +488,32 @@ namespace prep
                 {
                     if (image < m_scene->images.size() && !m_scene->images[image].levels.empty())
                     {
-                        return Source{ image, texture.sampler };
+                        return Source{ .image = image, .sampler = texture.sampler };
                     }
                 }
                 return std::nullopt;
+            }
+
+            // What a slot reads for `ref`; none when its texture did not decode or its UV set does not
+            // fit. Every call numbers the set, so only ask for a slot the material keeps.
+            std::optional<Source> resolve(const scene::TextureRef &ref, UvNumbers &sets)
+            {
+                std::optional<Source> source = decoded(ref);
+                if (!source)
+                {
+                    return std::nullopt;
+                }
+                const std::optional<uint32_t> entry = uv_index(sets, ref);
+                if (!entry)
+                {
+                    m_notes.add(
+                        "reads a UV set past the limit of " + std::to_string(MAX_UV_SETS) + ", a texture is left out",
+                        m_current
+                    );
+                    return std::nullopt;
+                }
+                source->uv_set = *entry;
+                return source;
             }
 
             uint32_t use_index(const TextureUse &key, View view)
@@ -449,46 +531,48 @@ namespace prep
                 return it->second;
             }
 
-            static uint32_t uv_index(std::vector<UvSet> &sets, const scene::TextureRef &ref)
+            static std::optional<uint32_t> uv_index(UvNumbers &sets, const scene::TextureRef &ref)
             {
                 const UvSet wanted{ ref.uv_set, ref.uv_set_name };
-                const auto found = std::ranges::find(sets, wanted);
-                if (found != sets.end())
+                const auto entry =
+                    static_cast<uint32_t>(std::ranges::find(*sets.linked, wanted) - sets.linked->begin());
+                if (entry == MAX_UV_SETS)
                 {
-                    return static_cast<uint32_t>(found - sets.begin());
+                    return std::nullopt;
                 }
-                sets.push_back(wanted);
-                return static_cast<uint32_t>(sets.size() - 1);
+                if (entry == sets.linked->size())
+                {
+                    sets.linked->push_back(wanted);
+                }
+                if (std::ranges::find(sets.reads, entry, &UvRead::entry) == sets.reads.end())
+                {
+                    sets.reads.push_back({ entry, wanted });
+                }
+                return entry;
             }
 
-            TextureSlot slot_for(
-                const scene::TextureRef &ref,
-                const Source &source,
-                const TextureUse &key,
-                View view,
-                std::vector<UvSet> &sets
-            )
+            TextureSlot slot_for(const scene::TextureRef &ref, const Source &source, const TextureUse &key, View view)
             {
                 TextureUse use = key;
                 use.image = source.image;
                 use.sampler = source.sampler;
                 TextureSlot slot;
                 slot.texture = use_index(use, view);
-                slot.uv_set = uv_index(sets, ref);
+                slot.uv_set = source.uv_set;
                 slot.transform = uv_matrix(ref.transform);
                 return slot;
             }
 
             // A slot sampling the scene image itself; empty when the texture did not decode.
-            TextureSlot scene_slot(const scene::TextureRef &ref, Channel channel, bool srgb, std::vector<UvSet> &sets)
+            TextureSlot scene_slot(const scene::TextureRef &ref, Channel channel, bool srgb, UvNumbers &sets)
             {
-                const std::optional<Source> source = resolve(ref);
+                const std::optional<Source> source = resolve(ref, sets);
                 if (!source)
                 {
                     return {};
                 }
                 const View view = srgb ? View::Srgb : (channel == Channel::A ? View::Alpha : View::Linear);
-                TextureSlot slot = slot_for(ref, *source, TextureUse{}, view, sets);
+                TextureSlot slot = slot_for(ref, *source, TextureUse{}, view);
                 slot.channel = static_cast<uint32_t>(channel);
                 return slot;
             }
@@ -541,7 +625,7 @@ namespace prep
             {
                 m_current = index;
                 Material out;
-                std::vector<UvSet> sets;
+                UvNumbers sets{ .linked = &m_uv_sets[m_linked[index]], .reads = {} };
                 out.double_sided = material.sidedness != scene::Sidedness::Single;
 
                 // scene::validate guarantees the model's block; checking it keeps the access safe
@@ -613,27 +697,28 @@ namespace prep
                     add_coverage(out);
                 }
 
-                m_out.normal_uvs.push_back(normal_uvs(out, m_out.layer_table));
+                m_out.normal_uvs.push_back(normal_uvs(out, m_out.layer_table, *sets.linked));
                 m_out.materials.push_back(out);
-                m_out.uv_sets.push_back(std::move(sets));
+                m_out.uv_reads.push_back(std::move(sets.reads));
             }
 
-            static std::vector<uint32_t> normal_uvs(const Material &out, std::span<const uint32_t> layer_table)
+            static std::vector<UvSet>
+            normal_uvs(const Material &out, std::span<const uint32_t> layer_table, std::span<const UvSet> sets)
             {
-                std::vector<uint32_t> uvs;
+                std::vector<UvSet> uvs;
                 for (const TextureSlot &slot :
                      { out.normal_texture,
                        layer_params<ClearcoatParams>(out, layer_table, Layer::Clearcoat).normal_texture })
                 {
                     if (slot.present())
                     {
-                        uvs.push_back(slot.uv_set);
+                        uvs.push_back(sets[slot.uv_set]);
                     }
                 }
                 return uvs;
             }
 
-            void metallic_roughness(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            void metallic_roughness(const scene::Material &material, Material &out, UvNumbers &sets)
             {
                 const scene::Material defaults;
                 out.metallic = unit(material.metallic, defaults.metallic, "metallic");
@@ -679,10 +764,7 @@ namespace prep
 
             // Returns the color texture, whose alpha is the opacity source.
             const scene::TextureRef &specular_glossiness(
-                const scene::Material &material,
-                const scene::SpecularGlossiness &sg,
-                Material &out,
-                std::vector<UvSet> &sets
+                const scene::Material &material, const scene::SpecularGlossiness &sg, Material &out, UvNumbers &sets
             )
             {
                 const scene::SpecularGlossiness defaults;
@@ -700,7 +782,7 @@ namespace prep
             }
 
             // Returns the color texture, whose alpha is the opacity source.
-            const scene::TextureRef &phong(const scene::Phong &phong, Material &out, std::vector<UvSet> &sets)
+            const scene::TextureRef &phong(const scene::Phong &phong, Material &out, UvNumbers &sets)
             {
                 const scene::Phong defaults;
                 const vec3 diffuse = unit3(phong.diffuse, defaults.diffuse, "diffuse");
@@ -721,20 +803,20 @@ namespace prep
                 }
 
                 const scene::TextureRef &shininess = phong.shininess_texture;
-                if (const std::optional<Source> source = resolve(shininess))
+                if (const std::optional<Source> source = resolve(shininess, sets))
                 {
                     TextureUse key;
                     key.source = TextureUse::Source::ShininessToRoughness;
                     key.shininess = exponent;
                     key.channel = resolve_channel(shininess.channel, Channel::R);
-                    out.roughness_texture = slot_for(shininess, *source, key, View::Linear, sets);
+                    out.roughness_texture = slot_for(shininess, *source, key, View::Linear);
                     out.roughness = 1.0f;
                 }
                 return phong.diffuse_texture;
             }
 
             // Normal, occlusion and emission, which only lit materials read.
-            void lighting_slots(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            void lighting_slots(const scene::Material &material, Material &out, UvNumbers &sets)
             {
                 const scene::TextureRef &normal = material.normal_texture;
                 out.normal_texture = scene_slot(normal, Channel::R, false, sets);
@@ -742,18 +824,20 @@ namespace prep
                 {
                     out.normal_texture.scale = finite(normal.scale, 1.0f, "normal scale");
                 }
-                const std::optional<Source> bump = resolve(material.bump_texture);
-                if (bump && out.normal_texture.present())
+                if (out.normal_texture.present())
                 {
-                    m_notes.add("has both a normal map and a bump map, bump map ignored", m_current);
+                    if (decoded(material.bump_texture))
+                    {
+                        m_notes.add("has both a normal map and a bump map, bump map ignored", m_current);
+                    }
                 }
-                else if (bump)
+                else if (const std::optional<Source> bump = resolve(material.bump_texture, sets))
                 {
                     TextureUse key;
                     key.source = TextureUse::Source::BumpToNormal;
                     key.bump_scale = finite(material.bump_texture.scale, 1.0f, "bump scale");
                     key.channel = resolve_channel(material.bump_texture.channel, Channel::R);
-                    out.normal_texture = slot_for(material.bump_texture, *bump, key, View::Linear, sets);
+                    out.normal_texture = slot_for(material.bump_texture, *bump, key, View::Linear);
                 }
 
                 const scene::TextureRef &occlusion = material.occlusion_texture;
@@ -910,7 +994,7 @@ namespace prep
                 }
             }
 
-            void extensions(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            void extensions(const scene::Material &material, Material &out, UvNumbers &sets)
             {
                 specular(material, out, sets);
                 transmission(material, out, sets);
@@ -935,7 +1019,7 @@ namespace prep
                 }
             }
 
-            void specular(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            void specular(const scene::Material &material, Material &out, UvNumbers &sets)
             {
                 if (!material.specular)
                 {
@@ -965,7 +1049,7 @@ namespace prep
                 );
             }
 
-            void transmission(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            void transmission(const scene::Material &material, Material &out, UvNumbers &sets)
             {
                 const float factor =
                     material.transmission ? unit(material.transmission->factor, 0.0f, "transmission") : 0.0f;
@@ -1007,7 +1091,7 @@ namespace prep
 
             // False when the volume has no thickness: the surface is then thin, and its
             // attenuation has nothing to act over.
-            bool add_volume(const scene::Volume &volume, Material &out, std::vector<UvSet> &sets)
+            bool add_volume(const scene::Volume &volume, Material &out, UvNumbers &sets)
             {
                 const scene::Volume defaults;
                 const float thickness = non_negative(volume.thickness, defaults.thickness, "thickness");
@@ -1048,7 +1132,7 @@ namespace prep
                 return true;
             }
 
-            void clearcoat(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            void clearcoat(const scene::Material &material, Material &out, UvNumbers &sets)
             {
                 if (!material.clearcoat)
                 {
@@ -1080,7 +1164,7 @@ namespace prep
                 add_layer(out, Layer::Clearcoat, params);
             }
 
-            void lightmap(const scene::Material &material, Material &out, std::vector<UvSet> &sets)
+            void lightmap(const scene::Material &material, Material &out, UvNumbers &sets)
             {
                 const TextureSlot texture = scene_slot(material.lightmap_texture, Channel::R, true, sets);
                 if (texture.present())
@@ -1105,6 +1189,8 @@ namespace prep
 
             const scene::Scene *m_scene;
             platform::ThreadPool *m_pool;
+            std::vector<uint32_t> m_linked;            // linked_materials
+            std::vector<std::vector<UvSet>> m_uv_sets; // per first linked material, by TextureSlot::uv_set
             MaterialResult m_out;
             Notes m_notes;
             uint32_t m_current = 0;
@@ -1113,6 +1199,20 @@ namespace prep
             std::map<std::pair<uint32_t, Channel>, float> m_max_texel;
         };
     } // namespace
+
+    std::vector<uint32_t> reachable_materials(const scene::Primitive &primitive)
+    {
+        std::vector<uint32_t> out{ prepared_material(primitive.material) };
+        for (const scene::VariantMapping &mapping : primitive.variants)
+        {
+            const uint32_t material = prepared_material(mapping.material);
+            if (std::ranges::find(out, material) == out.end())
+            {
+                out.push_back(material);
+            }
+        }
+        return out;
+    }
 
     float phong_roughness(float exponent)
     {

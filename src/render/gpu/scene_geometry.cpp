@@ -199,7 +199,7 @@ namespace render::gpu
                         t.indices += primitive.indices.size();
                     }
                     t.colors += primitive.colors.size();
-                    t.uv_sets += primitive.uvs.size();
+                    t.uv_sets += primitive.uvs.size() + 1; // and the UV checker's
                     for (const std::vector<vec2> &set : primitive.uvs)
                     {
                         t.uvs += set.size();
@@ -304,6 +304,11 @@ namespace render::gpu
                         first_uvs.push_back(set.empty() ? NONE : static_cast<uint32_t>(placed_total.uvs));
                         placed_total.uvs += set.size();
                     }
+                    first_uvs.push_back(
+                        primitive.checker_uv < record.uv_set_count
+                            ? first_uvs[size_t{ record.first_uv_set } + primitive.checker_uv]
+                            : NONE
+                    );
                     vertices += primitive.positions.size();
                     placed_total.indices += placed.index_count;
                     if (triangles)

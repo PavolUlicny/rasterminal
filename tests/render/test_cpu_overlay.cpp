@@ -606,12 +606,15 @@ TEST(cpu_overlay, normals_view)
     }
 }
 
-// The UV checker's cells on a square with UVs 0 to 1, the light cell at (0, 0), and gray on a
-// mesh without UVs.
+// The UV checker's cells on a square whose second UV set runs from 0 to 1, the light cell at (0, 0),
+// and gray on a mesh without UVs.
 TEST(cpu_overlay, uv_checker_view)
 {
     prep::PreparedScene scene;
-    scene.meshes.push_back(mesh_of(rect(-0.75f, -0.75f, 0.0f, 0.75f)));
+    prep::PreparedPrimitive mapped = rect(-0.75f, -0.75f, 0.0f, 0.75f);
+    mapped.uvs.insert(mapped.uvs.begin(), std::vector<vec2>(4, vec2{ 0.3f, 0.3f }));
+    mapped.checker_uv = 1;
+    scene.meshes.push_back(mesh_of(mapped));
     prep::PreparedPrimitive bare = rect(0.25f, -0.25f, 0.75f, 0.25f);
     bare.uvs.clear();
     bare.tangents.clear();

@@ -104,14 +104,14 @@ namespace render::cpu::HWY_NAMESPACE
             );
         }
 
-        // The UV checker's color of a batch, and gray (sRGB 0.5) where the primitive has no UV set 0.
+        // The UV checker's color of a batch, and gray (sRGB 0.5) where the primitive has no UVs.
         real3 checker_of(const TriangleLanes &triangles, const Barycentrics &bary) noexcept
         {
             const vec2 none;
             uint32_t mapped = 0;
             for (size_t l = 0; l < LANES; ++l)
             {
-                mapped |= triangles.in[l]->uvs[0] != nullptr ? 1U << l : 0U;
+                mapped |= triangles.in[l]->checker_uvs != nullptr ? 1U << l : 0U;
             }
             f32v u(0.0f);
             f32v v(0.0f);
@@ -124,8 +124,8 @@ namespace render::cpu::HWY_NAMESPACE
                 const simd::Pair<f32v> uv = simd::load_pairs(
                     [&](int l) SIMD_LAMBDA
                     {
-                        const vec2 *uv0 = triangles.in[l]->uvs[0];
-                        return &(uv0 != nullptr ? uv0 + triangles.index[k][l] : &none)->x;
+                        const vec2 *uvs = triangles.in[l]->checker_uvs;
+                        return &(uvs != nullptr ? uvs + triangles.index[k][l] : &none)->x;
                     }
                 );
                 u = u + (bary.b[k] * uv.first);

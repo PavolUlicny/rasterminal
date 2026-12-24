@@ -596,6 +596,7 @@ TEST(gpu_deformed, no_reupload)
         platform::Progress progress;
         geometry.upload(scene, progress);
         const uint64_t rest_bytes = geometry.bytes();
+        ASSERT_EQ(rest_bytes, render::gpu::SceneGeometry::bytes_needed(scene));
         frame::FrameDesc f = frame_of();
         add_draw(f, 0, 0, 0);
         f.deformed = { moved(p, { 1.0f, 0.0f, 0.0f }) };

@@ -81,7 +81,7 @@ static const uint COLOR_RANDOM = 2;
 static const uint INSPECT_BASE_COLOR = 1;
 static const uint INSPECT_NORMALS = 2;
 static const uint INSPECT_UV_CHECKER = 3;
-// What the UV checker shows on a primitive without UV set 0: sRGB 0.5 as a linear display value.
+// What the UV checker shows on a primitive without UVs: sRGB 0.5 as a linear display value.
 static const float UV_CHECKER_GRAY = 0.214041;
 // prep::SPECULAR_LEVELS: level k of the specular cube holds roughness k / 5.
 static const float SPECULAR_LEVELS = 6.0;
@@ -1023,9 +1023,8 @@ float3 inspect_color(Triangle t)
         return normal_view_color(
             mapped_normal(frame, t.primitive, t.c, m.normal_texture, m.metallic_roughness.z));
     }
-    // The UV checker reads UV set 0 without the slots' transforms.
-    const Primitive primitive = t.primitive;
-    const uint first = primitive.uv_set_count > 0 ? uv_sets[primitive.first_uv_set] : NONE;
+    // The UV checker shows a UV set without the slots' transforms.
+    const uint first = uv_sets[t.primitive.first_uv_set + t.primitive.uv_set_count];
     if (first == NONE)
     {
         return float3(UV_CHECKER_GRAY, UV_CHECKER_GRAY, UV_CHECKER_GRAY);

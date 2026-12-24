@@ -39,10 +39,12 @@ namespace render::gpu
     {
         uint32_t first_vertex = 0; // positions
         uint32_t first_index = 0;
-        uint32_t first_edge = 0;    // the byte of the first triangle's edge mask
-        uint32_t first_color = 0;   // colors, or NONE
-        uint32_t first_uv_set = 0;  // the primitive's first entry in the UV set table
-        uint32_t uv_set_count = 0;  // entries hold each set's first UV, or NONE for an empty set
+        uint32_t first_edge = 0;  // the byte of the first triangle's edge mask
+        uint32_t first_color = 0; // colors, or NONE
+        // The primitive's first entry in the UV set table. Its uv_set_count entries hold each set's
+        // first UV, or NONE for an empty set, and one more holds that of the set the UV checker shows.
+        uint32_t first_uv_set = 0;
+        uint32_t uv_set_count = 0;
         uint32_t first_tangent = 0; // tangents, or NONE
         uint32_t first_normal = 0;  // normals of a triangle list, or NONE
     };

@@ -48,9 +48,8 @@ namespace prep
         std::vector<float> coverage_cutoffs;
     };
 
-    // A UV set a material reads. Geometry preparation builds PreparedPrimitive::uvs from a
-    // material's list per primitive: a name wins when the primitive has a set of that name,
-    // else the index.
+    // A UV set a material reads: a name wins when the primitive has a set of that name, else the
+    // index.
     struct UvSet
     {
         uint32_t index = 0;
@@ -59,19 +58,38 @@ namespace prep
         friend bool operator==(const UvSet &, const UvSet &) = default;
     };
 
+    // Geometry preparation puts `set` at index `entry` of PreparedPrimitive::uvs, where the
+    // material's slots look for it (TextureSlot::uv_set).
+    struct UvRead
+    {
+        uint32_t entry = 0;
+        UvSet set;
+    };
+
     struct MaterialResult
     {
         std::vector<Material> materials; // [0] the default material; scene material i is i + 1
         std::vector<uint32_t> layer_table;
         std::vector<TextureUse> textures;
-        // Per prepared material, in the order its slots' uv_set indices refer to them.
-        std::vector<std::vector<UvSet>> uv_sets;
-        // Per prepared material, the entries of uv_sets its normal maps read. Geometry builds tangents
-        // along the first whose UV set the mesh has.
-        std::vector<std::vector<uint32_t>> normal_uvs;
+        // Per prepared material, each entry once. Materials one primitive can switch between
+        // number their sets together, so an entry is the same set in all of them.
+        std::vector<std::vector<UvRead>> uv_reads;
+        // Per prepared material, the sets its normal maps read. Geometry builds tangents along the
+        // first the mesh has.
+        std::vector<std::vector<UvSet>> normal_uvs;
         std::vector<std::string> notes; // load notes, in material order, one per kind
         TransmissionFacts transmission;
     };
+
+    // The prepared materials a primitive can draw with, its own first and then its variants', each
+    // once.
+    [[nodiscard]] std::vector<uint32_t> reachable_materials(const scene::Primitive &primitive);
+
+    // The prepared material of a scene material, the default one for NONE.
+    [[nodiscard]] constexpr uint32_t prepared_material(uint32_t scene_material) noexcept
+    {
+        return scene_material == scene::NONE ? 0 : scene_material + 1;
+    }
 
     // Roughness for a Phong exponent of 0 or more. Shininess maps go through it per
     // texel, so a map and a constant exponent agree.

@@ -75,8 +75,6 @@ namespace render::cpu
     // The texture opacity reads (prep::OpacitySource) comes after them.
     inline constexpr size_t OPACITY_SLOT = TEXTURE_SLOTS;
     inline constexpr size_t SHADE_SLOTS = TEXTURE_SLOTS + 1;
-    // Prep numbers the UV sets a material reads from 0, and each slot reads one.
-    inline constexpr size_t MAX_UV_SETS = SHADE_SLOTS;
 
     constexpr size_t slot_index(CoreSlot slot)
     {

@@ -228,7 +228,7 @@ TEST(prep_materials, default_material_and_index_shift)
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
 
     ASSERT_EQ(result.materials.size(), size_t{ 3 });
-    ASSERT_EQ(result.uv_sets.size(), size_t{ 3 });
+    ASSERT_EQ(result.uv_reads.size(), size_t{ 3 });
     ASSERT_EQ(result.normal_uvs.size(), size_t{ 3 });
     // sRGB 0.8 stored linear.
     const prep::Material &fallback = result.materials[0];
@@ -529,8 +529,8 @@ TEST(prep_materials, specular_glossiness_unlit_and_lightmap)
         ASSERT_TRUE(result.textures[params.texture.texture].srgb);
         ASSERT_EQ(result.textures[params.texture.texture].image, 1u);
         ASSERT_EQ(params.texture.uv_set, 0u);
-        ASSERT_EQ(result.uv_sets[i].size(), size_t{ 1 });
-        ASSERT_EQ(result.uv_sets[i][0].index, 1u);
+        ASSERT_EQ(result.uv_reads[i].size(), size_t{ 1 });
+        ASSERT_EQ(result.uv_reads[i][0].set.index, 1u);
     }
     ASSERT_EQ(result.layer_table.size(), size_t{ 2 } * prep::block_words<prep::LightmapParams>());
     ASSERT_EQ(result.materials[1].layer_mask, 0u);
@@ -834,7 +834,7 @@ TEST(prep_materials, clearcoat)
     ASSERT_EQ(params(3).normal_texture.scale, 0.5f);
     ASSERT_EQ(params(3).normal_texture.uv_set, 1u);
     ASSERT_TRUE(result.textures[params(3).normal_texture.texture].linear);
-    ASSERT_TRUE(result.normal_uvs[3] == (std::vector<uint32_t>{ 0, 1 }));
+    ASSERT_TRUE(result.normal_uvs[3] == (std::vector<prep::UvSet>{ { 0, "" }, { 1, "" } }));
 
     ASSERT_EQ(params(4).factor, 1.0f);
     ASSERT_EQ(params(4).roughness, 0.0f);
@@ -994,7 +994,7 @@ TEST(prep_materials, bump_becomes_a_derived_normal_map)
     bumpy.bump_texture = ref(bump);
     bumpy.bump_texture.scale = 2.0f;
     scene::Material both = named("both");
-    both.bump_texture = ref(bump);
+    both.bump_texture = ref(bump, 1);
     both.normal_texture = ref(normal);
     both.normal_texture.scale = 0.5f;
     scene::Material plain = named("plain");
@@ -1009,14 +1009,16 @@ TEST(prep_materials, bump_becomes_a_derived_normal_map)
     ASSERT_EQ(derived.image, 0u);
     ASSERT_NEAR(derived.bump_scale, 2.0, 0.0);
     ASSERT_TRUE(derived.linear);
-    ASSERT_TRUE(result.normal_uvs[1] == std::vector<uint32_t>{ 0 });
+    ASSERT_TRUE((result.normal_uvs[1] == std::vector<prep::UvSet>{ { 0, "" } }));
 
     const prep::Material &n = result.materials[2];
     ASSERT_TRUE(result.textures[n.normal_texture.texture].source == prep::TextureUse::Source::Scene);
     ASSERT_EQ(result.textures[n.normal_texture.texture].image, 1u);
     ASSERT_NEAR(n.normal_texture.scale, 0.5, 0.0);
-    ASSERT_TRUE(result.normal_uvs[2] == std::vector<uint32_t>{ 0 });
+    ASSERT_TRUE((result.normal_uvs[2] == std::vector<prep::UvSet>{ { 0, "" } }));
     ASSERT_TRUE(result.normal_uvs[3].empty());
+    // The ignored bump map's UV set is not prepared.
+    ASSERT_EQ(result.uv_reads[2].size(), size_t{ 1 });
     expect_notes(result, { "material 'both': has both a normal map and a bump map, bump map ignored" });
 }
 
@@ -1110,17 +1112,127 @@ TEST(prep_materials, uv_sets_by_index_and_name)
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
     // Equal requests share an entry; the order of the list is free.
-    const std::vector<prep::UvSet> &sets = result.uv_sets[1];
+    const std::vector<prep::UvRead> &sets = result.uv_reads[1];
     ASSERT_EQ(sets.size(), size_t{ 3 });
     const prep::Material &out = result.materials[1];
-    const auto set_of = [&sets](const prep::TextureSlot &slot) { return sets.at(slot.uv_set); };
+    const auto set_of = [&sets](const prep::TextureSlot &slot) { return sets.at(slot.uv_set).set; };
     ASSERT_TRUE(set_of(out.base_color_texture) == (prep::UvSet{ 0, "" }));
     ASSERT_TRUE(set_of(out.normal_texture) == (prep::UvSet{ 1, "" }));
     ASSERT_TRUE(set_of(out.occlusion_texture) == (prep::UvSet{ 0, "" }));
     ASSERT_TRUE(set_of(out.emissive_texture) == (prep::UvSet{ 0, "UVMap" }));
     ASSERT_TRUE(set_of(out.metallic_texture) == (prep::UvSet{ 1, "" }));
-    ASSERT_TRUE(result.uv_sets[0].empty());
-    ASSERT_TRUE(result.uv_sets[2].empty());
+    ASSERT_TRUE(result.uv_reads[0].empty());
+    ASSERT_TRUE(result.uv_reads[2].empty());
+}
+
+namespace
+{
+    // A primitive that draws with `material` and, under each scene variant, with one of `variants`.
+    scene::Primitive switching(uint32_t material, const std::vector<uint32_t> &variants)
+    {
+        scene::Primitive p;
+        p.material = material;
+        for (uint32_t i = 0; i < variants.size(); ++i)
+        {
+            p.variants.push_back({ variants[i], { i } });
+        }
+        return p;
+    }
+} // namespace
+
+// Materials that one primitive can draw with, directly or through other primitives, give a UV set one
+// number, in core slots and in layers. Others number their own sets from 0.
+TEST(prep_materials, linked_materials_share_uv_numbers)
+{
+    scene::Scene s;
+    const uint32_t tex = add_texture(s, add_image(s, grey_image({ 128 })));
+    const auto reading = [tex](uint32_t color, uint32_t occlusion)
+    {
+        scene::Material m;
+        m.base_color_texture = ref(tex, color);
+        m.occlusion_texture = ref(tex, occlusion);
+        return m;
+    };
+    scene::Material coat;
+    coat.clearcoat = scene::Clearcoat{ .factor = 1.0f, .texture = ref(tex, 1) };
+    scene::Material by_name = reading(2, 0);
+    by_name.base_color_texture.uv_set_name = "UVMap";
+    s.materials = { reading(0, 1), reading(1, 0), coat,          reading(1, 1), by_name,
+                    reading(3, 1), reading(1, 0), reading(0, 1), reading(2, 2), reading(1, 0) };
+    s.variants = { "a", "b" };
+    s.meshes.resize(2);
+    // 1 links to 4 only through 2, and 5 and 6 only as variants of a primitive without a material.
+    s.meshes[0].primitives = { switching(0, { 1, 2 }), switching(4, { 2, scene::NONE }) };
+    s.meshes[1].primitives = { switching(scene::NONE, { 5, 6 }), switching(3, {}) };
+    // 9 links to 7 first and then to 8, which must not take it from 7.
+    s.meshes[1].primitives.push_back(switching(7, { 9 }));
+    s.meshes[1].primitives.push_back(switching(8, { 9 }));
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto numbers = [&result](size_t i)
+    {
+        const prep::Material &m = result.materials[i + 1];
+        return std::pair{ m.base_color_texture.uv_set, m.occlusion_texture.uv_set };
+    };
+    using Pair = std::pair<uint32_t, uint32_t>;
+    ASSERT_TRUE(numbers(0) == (Pair{ 0, 1 }));
+    ASSERT_TRUE(numbers(1) == (Pair{ 1, 0 }));
+    ASSERT_EQ(block_of<prep::ClearcoatParams>(result, 3, prep::Layer::Clearcoat).factor_texture.uv_set, 1u);
+    ASSERT_TRUE(numbers(4) == (Pair{ 2, 0 }));
+    ASSERT_TRUE(numbers(3) == (Pair{ 0, 0 }));
+    ASSERT_TRUE(numbers(5) == (Pair{ 0, 1 }));
+    ASSERT_TRUE(numbers(6) == (Pair{ 1, 2 }));
+    ASSERT_TRUE(numbers(7) == (Pair{ 0, 1 }));
+    ASSERT_TRUE(numbers(8) == (Pair{ 2, 2 }));
+    ASSERT_TRUE(numbers(9) == (Pair{ 1, 0 }));
+
+    // Only what the material itself reads, in the order its slots do.
+    ASSERT_EQ(result.uv_reads[3].size(), size_t{ 1 });
+    ASSERT_EQ(result.uv_reads[3][0].entry, 1u);
+    ASSERT_TRUE(result.uv_reads[3][0].set == (prep::UvSet{ 1, "" }));
+    ASSERT_EQ(result.uv_reads[5].size(), size_t{ 2 });
+    ASSERT_EQ(result.uv_reads[5][0].entry, 2u);
+    ASSERT_TRUE(result.uv_reads[5][0].set == (prep::UvSet{ 2, "UVMap" }));
+    ASSERT_EQ(result.uv_reads[5][1].entry, 0u);
+    expect_notes(result, {});
+}
+
+// Past the limit a texture is left out as if it had not decoded: nothing prepares it, and a value it
+// would have replaced stays. Sets already numbered still work.
+TEST(prep_materials, linked_materials_past_the_uv_limit)
+{
+    scene::Scene s;
+    const uint32_t image = add_image(s, grey_image({ 128 }));
+    const uint32_t tex = add_texture(s, image);
+    const uint32_t other = add_texture(s, add_image(s, grey_image({ 64 })));
+    std::vector<uint32_t> variants;
+    for (uint32_t i = 0; i < prep::MAX_UV_SETS; ++i)
+    {
+        s.materials.push_back(named("fits"));
+        s.materials.back().base_color_texture = ref(tex, i);
+        s.variants.emplace_back("v");
+        variants.push_back(i);
+    }
+    scene::Phong phong = exponent(200.0f);
+    phong.diffuse_texture = ref(tex, prep::MAX_UV_SETS - 1);
+    phong.shininess_texture = ref(other, prep::MAX_UV_SETS);
+    s.materials.push_back(phong_material("over", phong));
+    s.meshes.resize(1);
+    s.meshes[0].primitives = { switching(static_cast<uint32_t>(prep::MAX_UV_SETS), variants) };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    for (uint32_t i = 0; i < prep::MAX_UV_SETS; ++i)
+    {
+        ASSERT_TRUE(result.materials[i + 1].base_color_texture.present());
+        ASSERT_EQ(result.materials[i + 1].base_color_texture.uv_set, i);
+    }
+    const prep::Material &over = result.materials.back();
+    ASSERT_EQ(over.base_color_texture.uv_set, static_cast<uint32_t>(prep::MAX_UV_SETS - 1));
+    ASSERT_FALSE(over.roughness_texture.present());
+    ASSERT_EQ(over.roughness, prep::phong_roughness(200.0f));
+    ASSERT_EQ(result.textures.size(), size_t{ 1 });
+    ASSERT_EQ(result.textures[0].image, image);
+    expect_notes(result, { "material 'over': reads a UV set past the limit of 16, a texture is left out" });
 }
 
 TEST(prep_materials, uv_transform_on_sample_points)
