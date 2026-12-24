@@ -80,6 +80,8 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/slangc
+        with:
+          cache: false
 
       - name: Build
         run: |
@@ -130,6 +132,8 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/slangc
+        with:
+          cache: false
 
       - name: Build and check the system requirements
         run: tools/build_release_linux.sh
@@ -179,6 +183,8 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/slangc
+        with:
+          cache: false
 
       - name: Build
         run: |

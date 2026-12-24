@@ -1,5 +1,9 @@
 name: Install slangc
 description: Install the pinned slangc release (tools/install_slangc.sh) and put it on PATH.
+inputs:
+  cache:
+    description: Whether to reuse an earlier job's copy. Releases download theirs, whose checksum is checked.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -13,6 +17,7 @@ runs:
     # directory, which keeps container and host caches apart.
     - uses: actions/cache@v6
       id: cache
+      if: inputs.cache == 'true'
       with:
         path: ${{ steps.dir.outputs.path }}
         key: slangc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/install_slangc.sh') }}-${{ steps.dir.outputs.path }}
