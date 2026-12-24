@@ -193,7 +193,7 @@ namespace render::gpu
         push.top = padded(background.top, frame.overlay_color.x);
         push.bottom = padded(background.bottom, frame.overlay_color.y);
         push.ray_origin = padded(background.ray_origin, frame.overlay_color.z);
-        push.ray_x = padded(background.ray_x, 0.0f);
+        push.ray_x = padded(background.ray_x, background.equirect_level);
         push.ray_y = padded(background.ray_y, 0.0f);
         push.width = frame.width;
         push.height = frame.height;

@@ -35,10 +35,14 @@ namespace
     std::vector<uint8_t> environment_bytes(const prep::Environment &env)
     {
         std::vector<uint8_t> out(env.specular.texels);
-        out.insert(out.end(), env.background.texels.begin(), env.background.texels.end());
-        const size_t at = out.size();
-        out.resize(at + sizeof(env.irradiance));
-        std::memcpy(out.data() + at, env.irradiance.data(), sizeof(env.irradiance));
+        const auto append = [&](const void *data, size_t bytes)
+        {
+            const size_t at = out.size();
+            out.resize(at + bytes);
+            std::memcpy(out.data() + at, data, bytes);
+        };
+        append(env.background.texels.data(), env.background.texels.size() * sizeof(uint32_t));
+        append(env.irradiance.data(), sizeof(env.irradiance));
         return out;
     }
 } // namespace

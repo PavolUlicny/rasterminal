@@ -17,6 +17,7 @@
 #include "src/render/gpu/ao.h"
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
+#include "src/render/gpu/memory_plan.h"
 #include "src/render/gpu/post.h"
 #include "src/render/gpu/refraction.h"
 #include "src/render/gpu/scene_geometry.h"
@@ -307,16 +308,19 @@ namespace render
                     scene.materials, [](const prep::Material &m) { return m.alpha_class == prep::AlphaClass::Blend; }
                 );
                 m_upload_notes.clear();
-                const gpu::TexturePlan plan = plan_textures(scene);
-                // One unit per mebibyte of geometry and of uploaded texels, and one for the
-                // environments.
+                const gpu::MemoryPlan plan = plan_memory(scene);
+                // One unit per mebibyte of geometry and of uploaded texels, and one more.
                 progress.begin(
-                    "upload", gpu::SceneGeometry::progress_units(scene) + gpu::SceneMaterials::progress_units(plan) + 1
+                    "upload", gpu::SceneGeometry::progress_units(scene) +
+                                  gpu::SceneMaterials::progress_units(plan.textures) +
+                                  gpu::Environments::progress_units(plan.environments)
                 );
+                // The plan gives the new scene the whole budget, so the old one's texels go first.
+                m_materials.release();
+                m_environments.release();
                 m_geometry.upload(scene, progress);
-                m_materials.upload(scene, plan, gpu::Environments::slots_used(scene), progress);
-                m_environments.upload(scene);
-                progress.advance();
+                m_materials.upload(scene, plan.textures, gpu::Environments::slots_used(scene), progress);
+                m_environments.upload(scene, plan.environments, progress);
             }
 
             // Fills m_image and m_stats.
@@ -430,7 +434,7 @@ namespace render
                 const gpu::UploadedEnvironment &env = m_environments.at(chosen);
                 const std::vector<gpu::Access> lists = m_transparency.lists();
                 const gpu::PostFrame post{
-                    .background = background_of(frame, env.source, env.intensity),
+                    .background = background_of(frame, env.source, env.intensity, env.background_height),
                     .exposure = static_cast<float>(std::exp2(static_cast<double>(frame.look.exposure))),
                     .width = view.render_width,
                     .height = view.render_height,
@@ -525,33 +529,33 @@ namespace render
                 m_stats.render_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             }
 
-            // The levels each material texture uploads, and the notes when they are fewer than
-            // prepared. Textures fit what the budget leaves after the geometry, the environments
-            // and a reserve for render targets: the shadow maps, and the current targets or a 1920
-            // by 1080 frame at factor 1 with every look's targets, whichever is more, so the first
-            // frame and a default screenshot fit. Call once the upload has released the shadow maps
-            // and the targets that depend on the scene.
-            gpu::TexturePlan plan_textures(const prep::PreparedScene &scene)
+            // The levels each background and material texture uploads, and the notes when they are fewer
+            // than prepared. They fit what the budget leaves after the geometry and a reserve for
+            // render targets: the shadow maps, and the current targets or a 1920 by 1080 frame at factor
+            // 1 with every look's targets, whichever is more, so the first frame and a default
+            // screenshot fit. Call once the upload has released the shadow maps and the targets that
+            // depend on the scene.
+            gpu::MemoryPlan plan_memory(const prep::PreparedScene &scene)
             {
                 constexpr uint64_t mebibyte = uint64_t{ 1 } << 20U;
                 constexpr uint64_t reserve_pixels = uint64_t{ 1920 } * 1080;
                 const gpu::DeviceInfo &device = m_device->info();
                 const uint64_t geometry = gpu::SceneGeometry::bytes_needed(scene);
-                const uint64_t environments = gpu::Environments::bytes_needed(scene);
                 const uint64_t per_pixel = RESERVE_BYTES_PER_PIXEL +
                                            (m_blend_scene ? m_transparency.bytes_per_pixel() : 0) +
                                            m_refraction.bytes_per_pixel();
                 const uint64_t reserve = std::max(target_bytes(), reserve_pixels * per_pixel) + shadow_bytes(scene);
-                const uint64_t fixed = geometry + environments + reserve;
+                const uint64_t fixed = geometry + reserve;
                 const uint64_t budget = device.memory_budget;
                 const uint64_t available = budget > fixed ? budget - fixed : 0;
-                gpu::TexturePlan plan = gpu::SceneMaterials::plan(scene, device.max_texture_size, available);
+                gpu::MemoryPlan out = gpu::plan_memory(scene, device.max_texture_size, available);
+                const gpu::TexturePlan &plan = out.textures;
                 const uint64_t materials = plan.texel_bytes + plan.table_bytes;
-                if (materials > available)
+                if (!out.fits)
                 {
                     // Each part rounds up, and the total is their sum, so the message adds up.
                     const auto mib = [](uint64_t bytes) { return (bytes + mebibyte - 1) / mebibyte; };
-                    const std::array<uint64_t, 4> parts = { mib(geometry), mib(environments), mib(materials),
+                    const std::array<uint64_t, 4> parts = { mib(geometry), mib(out.environments.bytes), mib(materials),
                                                             mib(reserve) };
                     throw std::runtime_error(
                         "the scene needs " + std::to_string(parts[0] + parts[1] + parts[2] + parts[3]) +
@@ -578,7 +582,30 @@ namespace render
                         " size to fit the GPU memory budget (" + std::to_string(budget / mebibyte) + " MiB)"
                     );
                 }
-                return plan;
+                note_backgrounds(scene, out.environments, budget / mebibyte);
+                return out;
+            }
+
+            void
+            note_backgrounds(const prep::PreparedScene &scene, const gpu::EnvironmentPlan &plan, uint64_t budget_mib)
+            {
+                for (size_t i = 0; i < scene.environments.size(); ++i)
+                {
+                    const uint32_t first = plan.first_levels[i];
+                    if (first == 0)
+                    {
+                        continue;
+                    }
+                    const std::vector<prep::Panorama::Level> &levels = scene.environments[i].background.levels;
+                    const uint32_t limit = m_device->info().max_texture_size;
+                    const bool oversized = levels[first - 1].width > limit;
+                    m_upload_notes.push_back(
+                        "the environment background loads at " + std::to_string(levels[first].width) + " by " +
+                        std::to_string(levels[first].height) + " to fit the GPU" +
+                        (oversized ? "'s limit of " + std::to_string(limit) + " texels"
+                                   : " memory budget (" + std::to_string(budget_mib) + " MiB)")
+                    );
+                }
             }
 
             // Runs `body`, reporting a loss the layer found as DeviceLost. A loss is final: every

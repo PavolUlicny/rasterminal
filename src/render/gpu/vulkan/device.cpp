@@ -92,6 +92,8 @@ namespace render::gpu::vulkan
             return { VK_FORMAT_R16G16B16A16_SFLOAT, 8 };
         case Format::RGBA32Float:
             return { VK_FORMAT_R32G32B32A32_SFLOAT, 16 };
+        case Format::RGB9E5Float:
+            return { VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, 4 };
         case Format::RG16Float:
             return { VK_FORMAT_R16G16_SFLOAT, 4 };
         case Format::R16Float:

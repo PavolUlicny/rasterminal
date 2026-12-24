@@ -7,6 +7,7 @@
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
+#include "src/prep/panorama.h"
 #include "src/prep/prepare.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
@@ -294,7 +295,7 @@ TEST(prepare, moves_everything_into_place)
     ASSERT_FALSE(out.samplers.empty());
     ASSERT_EQ(out.environments.size(), size_t{ 1 });
     ASSERT_EQ(out.environments[0].specular.levels.size(), size_t{ prep::SPECULAR_LEVELS });
-    ASSERT_EQ(out.environments[0].background.levels.size(), size_t{ 1 });
+    ASSERT_FALSE(out.environments[0].background.texels.empty());
     ASSERT_TRUE(out.brdf_table != nullptr);
     ASSERT_TRUE(out.brdf_table == prep::brdf_table(nullptr));
     bool clamped = false;
@@ -352,7 +353,7 @@ TEST(prepare, environment_choices)
     const prep::Environment &flat = with_file.environments[0];
     ASSERT_EQ(flat.background.levels[0].width, 64u);
     ASSERT_EQ(flat.background.levels[0].height, 32u);
-    const vec3 texel = texel_rgb(flat.background, 100);
+    const vec3 texel = prep::rgb9e5_unpack(flat.background.texels[100]);
     ASSERT_NEAR(texel.x, radiance.x, 1e-3);
     ASSERT_NEAR(texel.y, radiance.y, 1e-3);
     ASSERT_NEAR(texel.z, radiance.z, 1e-3);
@@ -366,10 +367,9 @@ TEST(prepare, environment_choices)
     ASSERT_EQ(none.specular.levels[0].width, prep::SPECULAR_SIZE);
     ASSERT_EQ(none.specular.levels.back().width, prep::SPECULAR_SIZE >> (prep::SPECULAR_LEVELS - 1));
     ASSERT_TRUE(none.specular.format == prep::TexelFormat::RGBA16F);
-    ASSERT_EQ(none.background.levels.size(), size_t{ 1 });
     ASSERT_EQ(none.background.levels[0].width, 2 * none.background.levels[0].height);
     ASSERT_TRUE(all_black(none.specular));
-    ASSERT_TRUE(all_black(none.background));
+    ASSERT_TRUE(std::ranges::all_of(none.background.texels, [](uint32_t word) { return word == 0; }));
     for (size_t k = 0; k < 9; ++k)
     {
         ASSERT_TRUE(none.irradiance[k].x == 0.0f && none.irradiance[k].y == 0.0f && none.irradiance[k].z == 0.0f);

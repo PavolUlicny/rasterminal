@@ -161,6 +161,7 @@ namespace render::gpu
         RGBA16Unorm,
         RGBA16Float,
         RGBA32Float,
+        RGB9E5Float, // sampled only
         RG16Float,
         R16Float,
         R32Float,

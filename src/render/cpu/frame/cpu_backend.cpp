@@ -204,13 +204,15 @@ namespace render
 
                 EnvironmentSource source = EnvironmentSource::None;
                 float intensity = 1.0f;
+                uint32_t equirect_height = 0;
                 if (m_scene != nullptr && frame.look.environment < m_scene->environments.size())
                 {
                     const prep::Environment &env = m_scene->environments[frame.look.environment];
                     source = environment_source(env);
                     intensity = env.intensity;
+                    equirect_height = env.background.levels.empty() ? 0 : env.background.levels[0].height;
                 }
-                const Background background = background_of(frame, source, intensity);
+                const Background background = background_of(frame, source, intensity, equirect_height);
                 if (!frame.look.textures)
                 {
                     m_shade.build_untextured();

@@ -19,6 +19,7 @@
 #include "src/scene/scene.h"
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/background_cases.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
 #include "tests/render/transmission_materials.h"
@@ -1254,7 +1255,7 @@ TEST(gpu_shading, post)
     // An environment with a background and no light, so the square keeps its emission.
     prep::Environment env;
     env.intensity = static_cast<float>(own_intensity);
-    env.background = half_image(8, 4, [&](uint32_t, uint32_t) { return sky; });
+    env.background = render_test::panorama_of(8, 4, [](uint32_t, uint32_t) { return vec3{ 0.25f, 0.5f, 1.0f }; });
     scene.environments.push_back(std::move(env));
     upload(gpu, scene);
 
@@ -1325,6 +1326,25 @@ TEST(gpu_shading, post)
             }
         }
     }
+}
+
+// Texture units may weigh texels in steps of 1/256, which is up to a code per axis and level here.
+TEST(gpu_shading, background_footprints)
+{
+    const gpu_test::GpuBackend owned;
+    background_cases::footprints(*owned, 3);
+}
+
+TEST(gpu_shading, background_orthographic)
+{
+    const gpu_test::GpuBackend owned;
+    background_cases::orthographic(*owned, 3);
+}
+
+TEST(gpu_shading, background_minified_error)
+{
+    const gpu_test::GpuBackend owned;
+    background_cases::minified_error(*owned);
 }
 
 // The same frame twice gives the same bytes, also after a larger frame grew the targets.

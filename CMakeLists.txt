@@ -910,6 +910,7 @@ if(RASTERMINAL_GPU)
     src/render/gpu/refraction.cpp
     src/render/gpu/scene_geometry.cpp
     src/render/gpu/scene_materials.cpp
+    src/render/gpu/memory_plan.cpp
     src/render/gpu/selection.cpp
     src/render/gpu/shading.cpp
     src/render/gpu/shadows.cpp

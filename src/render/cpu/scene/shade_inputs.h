@@ -47,8 +47,8 @@ namespace render::cpu
     // The specular cube of `environment` with its borders in float, its irradiance, and its
     // equirectangular background in place. The pool runs rows of the cube, and null runs them on
     // the caller; the floats do not depend on it. Throws std::invalid_argument for a specular cube
-    // neither RGBA16F nor RGBA32F, or a background that is not RGBA16F or whose level 0 lies past
-    // its texels.
+    // neither RGBA16F nor RGBA32F, or a background with a level past its texels or with more
+    // texels than an int32_t indexes.
     [[nodiscard]] ConvertedEnvironment
     convert_environment(const prep::Environment &environment, platform::ThreadPool *pool);
 

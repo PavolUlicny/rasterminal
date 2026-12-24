@@ -24,7 +24,6 @@ namespace prep
 {
     inline constexpr uint32_t SPECULAR_SIZE = 256;
     inline constexpr uint32_t SPECULAR_LEVELS = 6; // level k holds roughness k / 5
-    inline constexpr uint32_t BACKGROUND_MAX_WIDTH = 2048;
     inline constexpr uint32_t BRDF_TABLE_SIZE = 128;
 
     // An equirectangular (2:1) image to an Environment. RGBA8 and RGBA16 are sRGB, RGBA32F is

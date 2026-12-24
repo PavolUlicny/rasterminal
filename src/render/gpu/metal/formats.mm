@@ -20,6 +20,8 @@ namespace render::gpu::metal
             return { MTLPixelFormatRGBA16Float, 8 };
         case Format::RGBA32Float:
             return { MTLPixelFormatRGBA32Float, 16 };
+        case Format::RGB9E5Float:
+            return { MTLPixelFormatRGB9E5Float, 4 };
         case Format::RG16Float:
             return { MTLPixelFormatRG16Float, 4 };
         case Format::R16Float:

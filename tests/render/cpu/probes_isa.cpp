@@ -929,38 +929,12 @@ namespace render::cpu::HWY_NAMESPACE
                     }
                 }
                 const real3 d(simd::load(in[0]), simd::load(in[1]), simd::load(in[2]));
+                const real3 r = probe == EnvironmentProbe::Cube ? environment::sample_cube(env, d, simd::load(in[3]))
+                                                                : environment::sample_panorama(env, d, in[3][0]);
                 alignas(LANE_ALIGN) float out[3][LANES] = {};
-                switch (probe)
-                {
-                case EnvironmentProbe::EquirectUv:
-                {
-                    f32v u;
-                    f32v v;
-                    environment::equirect_uv(d, u, v);
-                    simd::store(out[0], u);
-                    simd::store(out[1], v);
-                    break;
-                }
-                case EnvironmentProbe::EquirectRadiance:
-                {
-                    f32v u;
-                    f32v v;
-                    environment::equirect_uv(d, u, v);
-                    const real3 r = environment::sample_equirect(env, u, v);
-                    simd::store(out[0], r.x);
-                    simd::store(out[1], r.y);
-                    simd::store(out[2], r.z);
-                    break;
-                }
-                case EnvironmentProbe::Cube:
-                {
-                    const real3 r = environment::sample_cube(env, d, simd::load(in[3]));
-                    simd::store(out[0], r.x);
-                    simd::store(out[1], r.y);
-                    simd::store(out[2], r.z);
-                    break;
-                }
-                }
+                simd::store(out[0], r.x);
+                simd::store(out[1], r.y);
+                simd::store(out[2], r.z);
                 for (size_t c = 0; c < 3; ++c)
                 {
                     if (arrays.out[c] != nullptr)

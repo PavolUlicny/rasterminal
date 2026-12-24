@@ -83,24 +83,23 @@ namespace render::cpu
             std::memcpy(out, texel + (i * 16), RGB * sizeof(float));
         }
 
-        // The kernels sample the background in place: level 0 lies in the texels at a whole
-        // word, and every word index fits an int32_t.
-        void check_background(const prep::PreparedImage &image)
+        // The kernels sample the background in place: every level lies in the texels, and every texel
+        // index fits an int32_t.
+        void check_background(const prep::Panorama &background)
         {
-            if (image.format != prep::TexelFormat::RGBA16F)
-            {
-                throw std::invalid_argument("an environment background is not RGBA16F");
-            }
-            const prep::MipLevel &level = image.levels[0];
-            const uint64_t words = uint64_t{ level.width } * level.height * 2;
-            if (level.offset % 4 != 0 || level.offset > image.texels.size() ||
-                (image.texels.size() - level.offset) / 4 < words)
-            {
-                throw std::invalid_argument("an environment background's level lies past its texels");
-            }
-            if (words > uint64_t{ std::numeric_limits<int32_t>::max() })
+            if (background.levels.size() > MAX_TEXTURE_LEVELS ||
+                background.texels.size() > size_t{ std::numeric_limits<int32_t>::max() })
             {
                 throw std::invalid_argument("an environment background is too large for the CPU backend");
+            }
+            const auto outside = [&](const prep::Panorama::Level &level)
+            {
+                return level.width == 0 || level.height == 0 || level.first > background.texels.size() ||
+                       uint64_t{ level.width } * level.height > background.texels.size() - level.first;
+            };
+            if (std::ranges::any_of(background.levels, outside))
+            {
+                throw std::invalid_argument("an environment background's level lies past its texels");
             }
         }
 
@@ -564,10 +563,7 @@ namespace render::cpu
             require_float(environment.specular);
             floats += cube_floats(environment);
         }
-        if (!environment.background.levels.empty())
-        {
-            check_background(environment.background);
-        }
+        check_background(environment.background);
         return floats * sizeof(float);
     }
 
@@ -596,17 +592,20 @@ namespace render::cpu
             std::fill_n(&out.cube[first], CUBE_PADDING, 0.0f);
             view.cube_levels = static_cast<int32_t>(cube_levels(environment));
         }
-        const prep::PreparedImage &background = environment.background;
+        const prep::Panorama &background = environment.background;
+        check_background(background);
         if (!background.levels.empty())
         {
-            check_background(background);
-            const prep::MipLevel &level = background.levels[0];
-            // The kernels gather 4-byte words from the bytes check_background accepted. Prep writes
-            // them only through uint8_t stores and memcpy, which may alias those reads.
-            const void *texels = background.texels.data() + level.offset;
+            // A signed read of the words prep stores unsigned, which the two types may alias.
+            const void *texels = background.texels.data();
             view.equirect = static_cast<const int32_t *>(texels);
-            view.equirect_width = static_cast<int32_t>(level.width);
-            view.equirect_height = static_cast<int32_t>(level.height);
+            view.equirect_levels = static_cast<int32_t>(background.levels.size());
+            for (size_t k = 0; k < background.levels.size(); ++k)
+            {
+                view.equirect_width[k] = static_cast<int32_t>(background.levels[k].width);
+                view.equirect_height[k] = static_cast<int32_t>(background.levels[k].height);
+                view.equirect_first[k] = static_cast<int32_t>(background.levels[k].first);
+            }
         }
         for (size_t i = 0; i < environment.irradiance.size(); ++i)
         {

@@ -296,7 +296,7 @@ namespace
         shade.upload(scene, uint64_t{ 1 } << 32U, pool, progress);
         render::cpu::FrameTables tables;
         const render::cpu::FrameInputs frame =
-            tables.build(f, &scene, shade, render::background_of(f, render::EnvironmentSource::None, 1.0f), pool);
+            tables.build(f, &scene, shade, render::background_of(f, render::EnvironmentSource::None, 1.0f, 0), pool);
         render::cpu::FrontEnd front;
         const uint32_t width = f.view.output_width;
         const uint32_t height = f.view.output_height;

@@ -7,7 +7,7 @@
 
 // Environment lookups for the CPU shading and composite kernels, LANES at a time: the bordered
 // specular cube (ShadeEnvironment) with seamless bilinear and trilinear reads, the split-sum table,
-// and the equirectangular background with a polynomial atan2.
+// and the equirectangular background's mip chain.
 // Needs: data/scene.h
 
 #include "src/render/cpu/math/shared_math.h" // IWYU pragma: export
@@ -37,63 +37,14 @@ namespace environment
                  broadcast(coefficients[6]), broadcast(coefficients[7]), broadcast(coefficients[8]) };
     }
 
-    // atan2(y, x) in [-pi, pi]. The ratio of the smaller to the larger magnitude, in [0, 1], goes
-    // through Cephes atanf (Stephen L. Moshier, Cephes Math Library 2.2): a reduction by
-    // tan(pi / 8) and a degree-9 odd polynomial, 1.9e-7 peak relative error. atan2(0, 0) is 0.
-    inline f32v atan2(const f32v &y, const f32v &x) noexcept
+    // One level of the background, bilinear, wrapping in u and clamping in v.
+    inline wide::real3 sample_equirect(const ShadeEnvironment &env, const wide::real2 &uv, const i32v &level) noexcept
     {
-        constexpr float pi = std::numbers::pi_v<float>;
-        const f32v ax = simd::abs(x);
-        const f32v ay = simd::abs(y);
-        const f32v most = simd::max(ax, ay);
-        const f32v least = simd::min(ax, ay);
-        const m32v nonzero = most > 0.0f;
-        const f32v a = simd::select(nonzero, least / simd::select(nonzero, most, f32v(1.0f)), f32v(0.0f));
-        // Above tan(pi / 8) the argument becomes (a - 1) / (a + 1) and pi / 4 is added back.
-        const m32v reduced = a > 0.4142135623730950f;
-        const f32v r = simd::select(reduced, (a - 1.0f) / (a + 1.0f), a);
-        const f32v z = r * r;
-        f32v p(8.05374449538e-2f);
-        p = (p * z) - 1.38776856032e-1f;
-        p = (p * z) + 1.99777106478e-1f;
-        p = (p * z) - 3.33329491539e-1f;
-        f32v angle = (p * z * r) + r;
-        angle = simd::select(reduced, angle + (0.25f * pi), angle);
-        angle = simd::select(ay > ax, (0.5f * pi) - angle, angle);
-        angle = simd::select(x < 0.0f, pi - angle, angle);
-        return simd::select(y < 0.0f, -angle, angle);
-    }
-
-    // prep::equirect_uv for a direction of any nonzero length: u from the azimuth, and v from the
-    // polar angle written as atan2 of the horizontal length and y, which is acos(y / |d|) without
-    // normalizing and without acos's loss of precision near the poles. u and v are within 2e-7
-    // of the double results, under a thousandth of a texel of the widest background. The worst
-    // found over four million random directions is 1.12e-7; tests/render/test_cpu_shading.cpp
-    // checks the bound.
-    inline void equirect_uv(const wide::real3 &d, f32v &u, f32v &v) noexcept
-    {
-        constexpr float inverse_pi = std::numbers::inv_pi_v<float>;
-        u = 0.5f + (atan2(d.z, d.x) * (0.5f * inverse_pi));
-        const f32v horizontal = simd::sqrt((d.x * d.x) + (d.z * d.z));
-        v = atan2(horizontal, d.y) * inverse_pi;
-    }
-
-    // Texel `index` of RGBA16F texels read as 4-byte words, of two channels each.
-    inline wide::real3 half_rgb_at(const int32_t *words, const i32v &index) noexcept
-    {
-        const simd::Pair<i32v> texel = simd::gather_pair(words, index * 2);
-        const simd::Pair<i32v> rg = simd::unpack16(texel.first);
-        return { texture::half_to_float(rg.first), texture::half_to_float(rg.second),
-                 texture::half_to_float(simd::unpack16(texel.second).first) };
-    }
-
-    // prep::sample_equirect: bilinear, wrapping in u and clamping in v.
-    inline wide::real3 sample_equirect(const ShadeEnvironment &env, const f32v &u, const f32v &v) noexcept
-    {
-        const f32v width(static_cast<float>(env.equirect_width));
-        const f32v height(static_cast<float>(env.equirect_height));
-        const f32v x = (u * width) - 0.5f;
-        const f32v y = (v * height) - 0.5f;
+        const i32v row = simd::gather(env.equirect_width, level);
+        const f32v width = simd::to_f32(row);
+        const f32v height = simd::to_f32(simd::gather(env.equirect_height, level));
+        const f32v x = (uv.x * width) - 0.5f;
+        const f32v y = (uv.y * height) - 0.5f;
         const f32v x_floor = simd::floor(x);
         const f32v y_floor = simd::floor(y);
         const f32v fx = x - x_floor;
@@ -105,13 +56,40 @@ namespace environment
         const f32v x1 = simd::select(x_floor + 1.0f > last_x, x_floor + 1.0f - width, x_floor + 1.0f);
         const i32v c0 = simd::trunc_to_i32(simd::min(simd::max(x0, 0.0f), last_x));
         const i32v c1 = simd::trunc_to_i32(simd::min(simd::max(x1, 0.0f), last_x));
-        const i32v row = i32v(env.equirect_width);
-        const i32v r0 = simd::trunc_to_i32(simd::min(simd::max(y_floor, 0.0f), last_y)) * row;
-        const i32v r1 = simd::trunc_to_i32(simd::min(simd::max(y_floor + 1.0f, 0.0f), last_y)) * row;
-        const wide::real3 top = wide::lerp(half_rgb_at(env.equirect, r0 + c0), half_rgb_at(env.equirect, r0 + c1), fx);
-        const wide::real3 bottom =
-            wide::lerp(half_rgb_at(env.equirect, r1 + c0), half_rgb_at(env.equirect, r1 + c1), fx);
-        return wide::lerp(top, bottom, fy);
+        const i32v first = simd::gather(env.equirect_first, level);
+        const i32v r0 = first + (simd::trunc_to_i32(simd::min(simd::max(y_floor, 0.0f), last_y)) * row);
+        const i32v r1 = first + (simd::trunc_to_i32(simd::min(simd::max(y_floor + 1.0f, 0.0f), last_y)) * row);
+        const auto texel = [&](const i32v &index) SIMD_LAMBDA
+        { return wide::rgb9e5_unpack(simd::as_u32(simd::gather(env.equirect, index))); };
+        return wide::lerp(
+            wide::lerp(texel(r0 + c0), texel(r0 + c1), fx), wide::lerp(texel(r1 + c0), texel(r1 + c1), fx), fy
+        );
+    }
+
+    // The background along `ray`, trilinear at the level of the pixel's footprint. `center` is
+    // Background::equirect_level.
+    inline wide::real3 sample_panorama(const ShadeEnvironment &env, const wide::real3 &ray, float center) noexcept
+    {
+        const wide::real2 uv = wide::equirect_uv(ray);
+        const f32v last(static_cast<float>(env.equirect_levels - 1));
+        // The ray through the image's center has length 1 and no other is shorter, so no level is above
+        // `center`.
+        if (center <= 0.0f)
+        {
+            return sample_equirect(env, uv, i32v(0));
+        }
+        const f32v level = simd::min(simd::max(wide::equirect_level(ray, f32v(center)), 0.0f), last);
+        const f32v lower = simd::floor(level);
+        const f32v fraction = level - lower;
+        const i32v fine = simd::trunc_to_i32(lower);
+        const wide::real3 color = sample_equirect(env, uv, fine);
+        if (!simd::any(fraction > 0.0f))
+        {
+            return color;
+        }
+        return wide::lerp(
+            color, sample_equirect(env, uv, simd::min(fine + 1, i32v(env.equirect_levels - 1))), fraction
+        );
     }
 
     // The Vulkan face selection of prep::cube_coord: the face, and s and t in [0, 1] on it.
