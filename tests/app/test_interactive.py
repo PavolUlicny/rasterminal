@@ -506,7 +506,7 @@ class InteractiveTest(unittest.TestCase):
         mark = viewer.size()
         viewer.send(b"q")
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
-        self.assertIn(b"a=d,d=I,i=1", viewer.since(mark))
+        viewer.wait_for(lambda out: b"a=d,d=I,i=1" in out, mark)
 
     # Without kitty in the reply, auto takes sixel.
     def test_sixel(self):
@@ -1418,15 +1418,15 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_for(lambda out: DSR in out)
         os.killpg(viewer.pid, signal.SIGTSTP)
         self.assertEqual(viewer.next_report(), "stopped")
+        # The query runs on the alternate screen and leaves it before the stop.
+        before = viewer.drained(0)
+        self.assertGreater(before.rfind(ALT_LEAVE), before.rfind(ALT_ENTER))
         self.assert_restored(viewer)
         mark = viewer.size()
         viewer.command("fg")
         viewer.wait_for(lambda out: DSR in out, mark)
         viewer.send(PLAIN_REPLY)
         viewer.wait_frame(image_frame, mark)
-        # The query runs on the alternate screen and leaves it before the stop.
-        before = viewer.since(0)[:mark]
-        self.assertGreater(before.rfind(ALT_LEAVE), before.rfind(ALT_ENTER))
         self.quit(viewer)
 
     # Ctrl+Z and fg under a real interactive shell, which takes the terminal back in between and
