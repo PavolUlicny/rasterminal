@@ -67,6 +67,11 @@ TEST(cpu_material_layers, level_normal_maps)
     run(material_layer_cases::level_normal_maps);
 }
 
+TEST(cpu_material_layers, mixed_handedness)
+{
+    run(material_layer_cases::mixed_handedness);
+}
+
 TEST(cpu_material_layers, clearcoat_occluded)
 {
     run(material_layer_cases::clearcoat_occluded);

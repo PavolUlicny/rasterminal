@@ -501,7 +501,9 @@ namespace shading
         const f32v normal_length =
             simd::select(framed & normals.smooth, simd::sqrt(wide::dot(mesh_normal, mesh_normal)), f32v(1.0f));
         const f32v stretch = simd::sqrt(wide::dot(mesh_tangent, mesh_tangent) / simd::max(squared, f32v(1e-30f)));
-        return { normals.unit, normals.unit * normal_length, turned * stretch, bary.at(t.handedness) };
+        // A triangle's corners can disagree about the handedness, and the bitangent takes its sign alone.
+        const f32v w = simd::select(bary.at(t.handedness) < 0.0f, f32v(-1.0f), f32v(1.0f));
+        return { normals.unit, normals.unit * normal_length, turned * stretch, w };
     }
 } // namespace shading
 

@@ -695,6 +695,64 @@ namespace material_layer_cases
         }
     }
 
+    // A triangle whose corners disagree about the handedness bends the bitangent one way or the other,
+    // never by a part of it.
+    inline void mixed_handedness(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const NormalMap map = normal_map(scene, { 0.1, 0.5, 0.9 });
+        Shown shown;
+        shown.roughness = 0.3;
+        prep::Material mapped = material_of(shown);
+        mapped.normal_texture = map.slot;
+        scene.materials = { mapped };
+        for (const std::array<float, 4> &signs :
+             { std::array{ 1.0f, 1.0f, 1.0f, 1.0f }, std::array{ -1.0f, -1.0f, -1.0f, -1.0f },
+               std::array{ 1.0f, 1.0f, -1.0f, -1.0f } })
+        {
+            prep::PreparedMesh mesh = Plane{}.mesh();
+            for (size_t i = 0; i < 4; ++i)
+            {
+                mesh.primitives[0].tangents[i].w = signs.at(i);
+            }
+            mixed_scene::add_mesh(scene, mesh.primitives[0]);
+        }
+        platform::ThreadPool pool(1);
+        scene.brdf_table = prep::brdf_table(&pool);
+        const Lights lights = front_lights();
+        scene.environments = { render_test::uniform_environment(static_cast<float>(lights.environment), pool) };
+        refraction_cases::upload(backend, scene);
+        std::vector<std::vector<uint8_t>> images;
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            frame::FrameDesc f = refraction_cases::frame_of();
+            refraction_cases::add_draw(f, i, 0, frame::DrawClass::Opaque);
+            f.instances[0].rows = Plane{}.transform().rows;
+            add_lights(f, lights);
+            images.push_back(refraction_cases::pixels_of(backend.render(f)).rgba);
+        }
+        const auto near = [&](size_t image, size_t pixel)
+        {
+            int largest = 0;
+            for (size_t c = 0; c < 4; ++c)
+            {
+                largest = std::max(largest, std::abs(images[2][(pixel * 4) + c] - images[image][(pixel * 4) + c]));
+            }
+            return largest <= 1;
+        };
+        size_t right = 0;
+        size_t left = 0;
+        const size_t pixels = images[2].size() / 4;
+        for (size_t p = 0; p < pixels; ++p)
+        {
+            const bool as_right = near(0, p);
+            const bool as_left = near(1, p);
+            ASSERT_TRUE(as_right != as_left);
+            (as_right ? right : left) += 1;
+        }
+        ASSERT_TRUE(right > pixels / 4 && left > pixels / 4);
+    }
+
     // A lightmap darkens the coat's light too, and an occlusion texture its indirect light.
     inline void clearcoat_occluded(render::Backend &backend)
     {

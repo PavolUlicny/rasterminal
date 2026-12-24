@@ -56,6 +56,12 @@ TEST(gpu_material_layers, level_normal_maps)
     material_layer_cases::level_normal_maps(*backend);
 }
 
+TEST(gpu_material_layers, mixed_handedness)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::mixed_handedness(*backend);
+}
+
 TEST(gpu_material_layers, clearcoat_occluded)
 {
     const gpu_test::GpuBackend backend;
