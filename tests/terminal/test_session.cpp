@@ -85,11 +85,15 @@ namespace
     }
 
     // Through the master, which reports the slave's settings on Linux and macOS, so the check
-    // still works after the slave side is revoked.
+    // still works after the slave side is revoked. Without PENDIN, which BSD sets whenever ICANON
+    // turns on and clears at the next read or flush.
     termios mode_of(int master)
     {
         termios mode = {};
         ASSERT_EQ(tcgetattr(master, &mode), 0);
+#ifdef PENDIN
+        mode.c_lflag &= ~static_cast<tcflag_t>(PENDIN);
+#endif
         return mode;
     }
 
