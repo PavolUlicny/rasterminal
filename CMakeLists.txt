@@ -57,6 +57,8 @@ check_cxx_source_compiles(
   "#if !defined(__powerpc__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_POWER)
 check_cxx_source_compiles(
   "#if !defined(__loongarch__)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_LOONGARCH)
+check_cxx_source_compiles(
+  "#if !defined(__riscv)\n#error\n#endif\nint main() { return 0; }" RASTERMINAL_TARGET_RISCV)
 # A portable build runs on every x86-64 CPU, but some GCC packages need newer ones by default: AVX2 in
 # Ubuntu's amd64v3, SSE3 in MSYS2. Flags the user passes win.
 if(RASTERMINAL_PORTABLE AND RASTERMINAL_GNU_STYLE AND RASTERMINAL_TARGET_X86_64 AND NOT APPLE)
@@ -526,6 +528,9 @@ set(RASTERMINAL_RELEASE_OPTS
   # On Power10, GCC 15 leaves the relocation off the jump of a tail call without a PLT. The linker then
   # removes the load of the address and keeps the jump.
   $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>,$<NOT:$<BOOL:${RASTERMINAL_TARGET_POWER}>>>:-fno-plt>
+  # In RISC-V functions that keep vectors on the stack, GCC 15 can load the address of a tail call into
+  # the register it then restores the stack pointer with.
+  $<$<AND:$<NOT:$<CONFIG:Debug>>,$<CXX_COMPILER_ID:GNU>,$<BOOL:${RASTERMINAL_TARGET_RISCV}>>:-fno-optimize-sibling-calls>
   # Clang's fast math also lets the optimizer treat subnormals as zero, which holds only when
   # crtfastmath.o flushes them at run time. The link step leaves it out (see below), so the
   # optimizer keeps IEEE subnormals too.
@@ -722,7 +727,7 @@ list(APPEND RASTERMINAL_ISA_OPTS
 
 # GCC 15 fuses the multiply-adds it vectorizes for RISC-V in spite of -ffp-contract=off, and negates a
 # masked float as an integer.
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND RASTERMINAL_TARGET_RISCV)
   list(APPEND RASTERMINAL_ISA_OPTS -fno-tree-vectorize -fno-tree-slp-vectorize)
 endif()
 
