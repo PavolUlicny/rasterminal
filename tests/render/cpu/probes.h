@@ -103,6 +103,9 @@ namespace render::cpu::checks
         CoatWeight,
         CoatDirect,
         CoatTransmittance,
+        ArcTangent2,
+        EquirectUv,
+        EquirectLevel,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

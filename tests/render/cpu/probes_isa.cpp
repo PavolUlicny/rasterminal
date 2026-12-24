@@ -503,6 +503,22 @@ namespace render::cpu::HWY_NAMESPACE
             case SharedFn::CoatTransmittance:
                 scalar_n<5>(a, [](X x) { return scalar::coat_transmittance(vec3_at<real3>(x, 0), x[3], x[4]); });
                 break;
+            case SharedFn::ArcTangent2:
+                scalar_n<2>(a, [](X x) { return scalar::arc_tangent2(x[0], x[1]); });
+                break;
+            case SharedFn::EquirectUv:
+                scalar_n<3>(
+                    a,
+                    [](X x)
+                    {
+                        const scalar::real2 uv = scalar::equirect_uv(vec3_at<real3>(x, 0));
+                        return real3(uv.x, uv.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::EquirectLevel:
+                scalar_n<4>(a, [](X x) { return scalar::equirect_level(vec3_at<real3>(x, 0), x[3]); });
+                break;
             }
         }
 
@@ -879,6 +895,22 @@ namespace render::cpu::HWY_NAMESPACE
                 wide_n<5>(
                     a, [](X x) SIMD_LAMBDA { return wide::coat_transmittance(vec3_at<real3>(x, 0), x[3], x[4]); }
                 );
+                break;
+            case SharedFn::ArcTangent2:
+                wide_n<2>(a, [](X x) SIMD_LAMBDA { return wide::arc_tangent2(x[0], x[1]); });
+                break;
+            case SharedFn::EquirectUv:
+                wide_n<3>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        const wide::real2 uv = wide::equirect_uv(vec3_at<real3>(x, 0));
+                        return real3(uv.x, uv.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::EquirectLevel:
+                wide_n<4>(a, [](X x) SIMD_LAMBDA { return wide::equirect_level(vec3_at<real3>(x, 0), x[3]); });
                 break;
             }
         }

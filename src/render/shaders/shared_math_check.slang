@@ -31,6 +31,7 @@ typealias sreal = float;
 #include "shared/transmission.slang"
 #include "shared/clearcoat.slang"
 #include "shared/backdrop.slang"
+#include "shared/equirect.slang"
 
 struct Push
 {
@@ -325,6 +326,15 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 76:
         r = coat_transmittance(arg3(i, 0), arg(i, 3), arg(i, 4));
+        break;
+    case 77:
+        r.x = arc_tangent2(arg(i, 0), arg(i, 1));
+        break;
+    case 78:
+        r.xy = equirect_uv(arg3(i, 0));
+        break;
+    case 79:
+        r.x = equirect_level(arg3(i, 0), arg(i, 3));
         break;
     default:
         break;
