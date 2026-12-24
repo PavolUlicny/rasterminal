@@ -130,6 +130,10 @@ namespace prep
         const vec3 *src, uint32_t src_width, uint32_t src_height, vec3 *dst, uint32_t dst_width, uint32_t dst_height
     );
 
+    // The image at max(1, floor(size / 2)) on each side, box-filtered. The pool runs rows, and null
+    // runs them on the caller; the result does not depend on it.
+    [[nodiscard]] Equirect halve(const Equirect &image, platform::ThreadPool *pool);
+
     // Level 0 of a `size` cube sampled from the equirectangular image.
     [[nodiscard]] FloatCube equirect_to_cube(const Equirect &image, uint32_t size, platform::ThreadPool *pool);
 

@@ -400,8 +400,8 @@ rasterminal_strict_fp(src/import/triangulate.cpp src/import/numbers.cpp)
 # linker keeps one out-of-line copy, so both files need the same flags. The spherical harmonics
 # projection gives other bits out of line with fast math than inlined into environment.cpp, which
 # LTO decides.
-rasterminal_strict_fp(src/prep/environment.cpp src/prep/cube_map.cpp src/prep/brdf_table.cpp
-  src/prep/spherical_harmonics.cpp)
+rasterminal_strict_fp(src/prep/environment.cpp src/prep/cube_map.cpp src/prep/panorama.cpp
+  src/prep/brdf_table.cpp src/prep/spherical_harmonics.cpp)
 
 # The GPU backend has a Metal implementation in macOS arm64 builds. The checks above see neither
 # architecture in a universal build, which would leave its arm64 half without Metal.
@@ -855,6 +855,7 @@ rasterminal_module(prep
     src/prep/texture_mips.cpp
     src/prep/textures.cpp
     src/prep/cube_map.cpp
+    src/prep/panorama.cpp
     src/prep/spherical_harmonics.cpp
     src/prep/environment.cpp
     src/prep/brdf_table.cpp

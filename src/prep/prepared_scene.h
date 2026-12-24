@@ -135,6 +135,21 @@ namespace prep
         bool linear = false;
     };
 
+    // An equirectangular image of radiance for the background, with its mip chain down to 1 by 1.
+    // Texels are RGB9E5 words, red in the low bits, as rgb9e5_unpack of the shaders reads them.
+    struct Panorama
+    {
+        struct Level
+        {
+            uint32_t width = 0;
+            uint32_t height = 0;
+            size_t first = 0; // index of its first texel
+        };
+
+        std::vector<Level> levels;
+        std::vector<uint32_t> texels;
+    };
+
     enum class Filter : uint8_t
     {
         Nearest,

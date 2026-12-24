@@ -3,6 +3,7 @@
 #include "src/math/linalg.h"
 #include "src/platform/compiler.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/texture_mips.h"
 
 #include <algorithm>
 #include <array>
@@ -486,6 +487,31 @@ namespace prep
                 dst[(y * dst_width) + x] = sum;
             }
         }
+    }
+
+    Equirect halve(const Equirect &image, platform::ThreadPool *pool)
+    {
+        Equirect out;
+        out.width = std::max(1U, image.width / 2);
+        out.height = std::max(1U, image.height / 2);
+        out.texels.resize(size_t{ out.width } * out.height);
+        const Taps across = box_taps(image.width, out.width);
+        const Taps down = box_taps(image.height, out.height);
+        for_rows(
+            pool, out.height, image.width * 2,
+            [&](size_t begin, size_t end)
+            {
+                for (size_t y = begin; y < end; ++y)
+                {
+                    for (size_t x = 0; x < out.width; ++x)
+                    {
+                        out.texels[(y * out.width) + x] =
+                            box_texel(image.texels.data(), image.width, across, down, x, y);
+                    }
+                }
+            }
+        );
+        return out;
     }
 
     FloatCube equirect_to_cube(const Equirect &image, uint32_t size, platform::ThreadPool *pool)
