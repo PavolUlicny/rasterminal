@@ -25,6 +25,19 @@ runs:
             | shasum -a 256 -c
           tar -xzf "$RUNNER_TEMP/ccache.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+        elif [ "$RUNNER_OS" = Windows ]; then
+          if [ "$RUNNER_ARCH" = ARM64 ]; then
+            name=ccache-4.14.4-windows-aarch64 sum=e69a95ddc9772eb14dda60fd1e0cbb7b4b16f8a92f130654139f7f3edebc2b15
+          else
+            name=ccache-4.14.4-windows-x86_64 sum=e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
+          fi
+          tmp=$(cygpath -u "$RUNNER_TEMP")
+          curl -fsSL --retry 5 --retry-all-errors -o "$tmp/ccache.zip" \
+            "https://github.com/ccache/ccache/releases/download/v4.14.4/$name.zip"
+          echo "$sum  $tmp/ccache.zip" | sha256sum -c
+          # Git's bash has no unzip on arm64. The system's tar reads zip files, unlike Git's.
+          "$SYSTEMROOT/System32/tar.exe" -xf "$RUNNER_TEMP/ccache.zip" -C "$RUNNER_TEMP"
+          cygpath -w "$tmp/$name" >> "$GITHUB_PATH"
         elif command -v apk >/dev/null; then apk add --no-cache ccache
         else sudo apt-get update && sudo apt-get install -y ccache
         fi

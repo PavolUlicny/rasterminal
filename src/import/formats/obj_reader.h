@@ -35,6 +35,8 @@ namespace importer::obj
         Uninitialized() noexcept = default;
         template <typename U> explicit Uninitialized(const Uninitialized<U> & /*other*/) noexcept {}
 
+        // The standard library's containers call it.
+        // cppcheck-suppress unusedFunction
         template <typename U> void construct(U *place) noexcept(std::is_nothrow_default_constructible_v<U>)
         {
             ::new (static_cast<void *>(place)) U;

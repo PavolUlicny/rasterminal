@@ -180,19 +180,23 @@ jobs:
               build_type: Release,
               portable: ON,
             }
+          # Ninja, because Visual Studio's generator ignores ccache. The static CRT and Win32 jobs cover that
+          # generator.
           - {
               os: windows-latest,
               label: clang-cl,
+              cc: clang-cl,
+              cxx: clang-cl,
               build_type: Release,
               portable: OFF,
-              toolset: ClangCL,
             }
           - {
               os: windows-latest,
               label: clang-cl,
+              cc: clang-cl,
+              cxx: clang-cl,
               build_type: Debug,
               portable: OFF,
-              toolset: ClangCL,
             }
           # Windows release artifacts link the static CRT so the executable needs no VC++
           # redistributable. Nothing else configures that runtime, and release.yml runs only
@@ -209,9 +213,10 @@ jobs:
           - {
               os: windows-11-arm,
               label: clang-cl,
+              cc: clang-cl,
+              cxx: clang-cl,
               build_type: Release,
               portable: OFF,
-              toolset: ClangCL,
             }
 
     steps:
@@ -219,9 +224,11 @@ jobs:
 
       - uses: ./.github/actions/slangc
 
-      # Visual Studio's generator ignores compiler launchers.
+      - uses: ./.github/actions/vcvars
+        if: matrix.cxx == 'clang-cl'
+
       - uses: ./.github/actions/ccache
-        if: runner.os != 'Windows'
+        if: '!matrix.toolset'
         with:
           key: ${{ matrix.os }}-${{ matrix.label }}-${{ matrix.build_type }}-${{ matrix.portable }}
           native: ${{ matrix.portable == 'OFF' }}
@@ -287,7 +294,7 @@ jobs:
           ${{ matrix.cc  && format('-DCMAKE_C_COMPILER={0}',   matrix.cc)  || '' }} ${{ matrix.cxx
           && format('-DCMAKE_CXX_COMPILER={0}', matrix.cxx) || '' }} ${{ matrix.msvc_runtime
           && format('-DCMAKE_MSVC_RUNTIME_LIBRARY={0}', matrix.msvc_runtime) || '' }} ${{ matrix.toolset
-          && format('-T {0}', matrix.toolset) || '' }}
+          && format('-T {0}', matrix.toolset) || '' }} ${{ matrix.cxx == 'clang-cl' && '-G Ninja' || '' }}
 
       # The test target is EXCLUDE_FROM_ALL. Limit parallelism for smaller macOS runners.
       - name: Build
@@ -296,7 +303,7 @@ jobs:
           --target rasterminal rasterminal_tests
 
       - uses: ./.github/actions/ccache-save
-        if: runner.os != 'Windows'
+        if: '!matrix.toolset'
 
       # The long_paths tests skip without this machine policy, so set it here instead of
       # depending on the runner image.
@@ -1007,7 +1014,11 @@ jobs:
   cppcheck:
     needs: untested
     if: needs.untested.outputs.run == 'true'
-    name: cppcheck
+    name: cppcheck ${{ matrix.checks }}
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [all, unused functions]
     runs-on: ubuntu-latest
     # Findings differ between cppcheck releases; this image pins the apt package to 2.13.
     container: ubuntu:24.04
@@ -1021,8 +1032,9 @@ jobs:
       # would check only that configuration; --force keeps every #ifdef combination. basisu undefines
       # min and max, which -U keeps from being tried as macros: they break the names in our code.
       - name: Run cppcheck
+        if: matrix.checks == 'all'
         run: >
-          cppcheck --enable=all --std=c++20 --check-level=normal --error-exitcode=1
+          cppcheck -j4 --enable=all --std=c++20 --check-level=normal --error-exitcode=1
           --inline-suppr
           --suppress=missingIncludeSystem
           --suppressions-list=cppcheck-suppressions.txt
@@ -1042,6 +1054,20 @@ jobs:
           -I vendor/jsmn
           -I vendor/bcdec
           -I vendor/assimp/contrib/pugixml/src
+          $(find src -name '*.cpp')
+
+      # The check for unused functions needs the whole program in one thread, which -j turns it off for.
+      # It looks only at calls in our code, so it goes without the vendored headers, whose #ifdef
+      # combinations take most of the time.
+      - name: Look for unused functions
+        if: matrix.checks == 'unused functions'
+        run: >
+          cppcheck --enable=unusedFunction --std=c++20 --check-level=normal --error-exitcode=1
+          --inline-suppr
+          --suppress=missingIncludeSystem
+          --suppressions-list=cppcheck-suppressions.txt
+          -U min -U max --force
+          -I .
           $(find src -name '*.cpp')
 
   sanitizers:

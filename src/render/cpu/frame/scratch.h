@@ -26,10 +26,13 @@ namespace render::cpu
         // cppcheck-suppress noExplicitConstructor
         template <class U> constexpr explicit(false) LaneAllocator(const LaneAllocator<U> & /*other*/) noexcept {}
 
+        // The standard library's containers call both.
+        // cppcheck-suppress unusedFunction
         [[nodiscard]] T *allocate(size_t count)
         {
             return static_cast<T *>(::operator new(count * sizeof(T), ALIGNMENT));
         }
+        // cppcheck-suppress unusedFunction
         void deallocate(T *p, size_t /*count*/) noexcept { ::operator delete(p, ALIGNMENT); }
 
         template <class U> constexpr bool operator==(const LaneAllocator<U> & /*other*/) const noexcept { return true; }
