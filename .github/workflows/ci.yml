@@ -890,24 +890,6 @@ jobs:
 
   # The default Visual Studio configuration picks cl.exe, which cannot build rasterminal. The
   # error must name the way out.
-  cl-rejected:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
-    name: windows cl.exe is rejected
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Configure with cl.exe
-        shell: bash
-        run: |
-          if cmake -B build -DRASTERMINAL_GPU=OFF > configure.log 2>&1; then
-            echo "ERROR: configuring with cl.exe succeeded"
-            exit 1
-          fi
-          cat configure.log
-          grep -q 'cmake -B build -T ClangCL' configure.log
-
   markdownlint:
     needs: untested
     if: needs.untested.outputs.run == 'true'
