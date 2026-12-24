@@ -289,6 +289,9 @@ jobs:
           cmake --build build --config ${{ matrix.build_type }} -j4
           --target rasterminal rasterminal_tests
 
+      - uses: ./.github/actions/ccache-save
+        if: runner.os != 'Windows'
+
       # The long_paths tests skip without this machine policy, so set it here instead of
       # depending on the runner image.
       - name: Enable long paths
@@ -480,6 +483,8 @@ jobs:
         shell: bash
         run: cmake --build build -j4 --target rasterminal rasterminal_tests
 
+      - uses: ./.github/actions/ccache-save
+
       - name: Enable long paths
         run: reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f
 
@@ -538,6 +543,8 @@ jobs:
 
       - name: Build
         run: cmake --build build -j4 --target rasterminal rasterminal_tests rasterminal_compare
+
+      - uses: ./.github/actions/ccache-save
 
       - name: Test the CPU level
         env:
@@ -676,6 +683,9 @@ jobs:
           cmake --build build -j"$(nproc)" --target rasterminal rasterminal_tests
           ctest -j4 --timeout 3600 --test-dir build --output-on-failure
 
+      - uses: ./.github/actions/ccache-save
+        if: runner.os == 'Linux' && !cancelled()
+
       # The long_paths tests skip without this machine policy, so set it here instead of
       # depending on the runner image.
       - name: Enable long paths
@@ -735,6 +745,8 @@ jobs:
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON
           cmake --build build -j4 --target rasterminal rasterminal_tests
+
+      - uses: ./.github/actions/ccache-save
 
       - name: Test
         run: ctest -j4 --timeout 3600 --test-dir build --output-on-failure
@@ -888,8 +900,9 @@ jobs:
             exit 1
           fi
 
-  # The default Visual Studio configuration picks cl.exe, which cannot build rasterminal. The
-  # error must name the way out.
+      - uses: ./.github/actions/ccache-save
+        if: '!cancelled()'
+
   markdownlint:
     needs: untested
     if: needs.untested.outputs.run == 'true'
@@ -1099,6 +1112,8 @@ jobs:
 
       - name: Build
         run: cmake --build build --config Debug -j"$(nproc)" --target rasterminal rasterminal_tests rasterminal_compare
+
+      - uses: ./.github/actions/ccache-save
 
       # Pinned to commits and checked, so an upstream change cannot turn the job red.
       - name: Download models

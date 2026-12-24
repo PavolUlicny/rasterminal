@@ -1,0 +1,13 @@
+name: Save the ccache
+description: >-
+  Keep the compiler output of a job that set up ccache. Goes right after the build, so a job whose
+  tests fail or that a newer push cancels does not compile it all again.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: ccache -s
+    - uses: actions/cache/save@v6
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ${{ env.CCACHE_SAVE_KEY }}
