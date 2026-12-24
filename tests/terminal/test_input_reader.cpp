@@ -1,4 +1,5 @@
 #include "tests/test.h"
+#include "tests/platform/test_util.h"
 #include "src/platform/control.h"
 #include "src/terminal/input_reader.h"
 #include "src/terminal/input.h"
@@ -963,6 +964,7 @@ namespace
     // The process console as standard input, made for the test when the process has none.
     struct ScopedConsoleInput
     {
+        platform_test::ConsoleLock lock;
         HANDLE saved = GetStdHandle(STD_INPUT_HANDLE);
         HANDLE input = INVALID_HANDLE_VALUE;
         bool allocated = false;

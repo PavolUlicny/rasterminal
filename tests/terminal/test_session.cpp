@@ -300,8 +300,13 @@ namespace
         const size_t at = out.find(marker, from);
         // A synchronized frame begins just before the marker.
         const size_t sync = out.rfind("\033[?2026h", at);
-        const size_t end = sync != NOT_FOUND && sync >= from ? sync : at;
-        return out.substr(from, end - from);
+        if (sync == NOT_FOUND || sync < from)
+        {
+            return out.substr(from, at - from);
+        }
+        // Leaves nothing of the frame in flight for a caller that measures the output next.
+        responder.wait_for_text("\033[?2026l", at);
+        return out.substr(from, sync - from);
     }
 
     struct ScopedChild
@@ -671,7 +676,7 @@ TEST(session, write_delivers_every_byte_through_short_writes)
     {
         frame[i] = static_cast<char>('a' + (i % 26));
     }
-    const size_t from = responder.output().size();
+    const size_t from = after_query(responder);
     ASSERT_EQ(session.write(frame), terminal::WriteResult::Written);
     const std::string out = responder.wait_for_size(from + frame.size());
     ASSERT_TRUE(out.size() == from + frame.size());

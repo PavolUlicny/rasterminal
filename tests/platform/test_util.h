@@ -6,7 +6,10 @@
 #include <filesystem>
 #include <string>
 
-#ifndef _WIN32
+#ifdef _WIN32
+// Includes windows.h and removes its near and far macros.
+#include "src/platform/control.h"
+#else
 #include <csignal>
 #include <sys/types.h>
 #endif
@@ -120,7 +123,37 @@ namespace platform_test
         ScopedTmpFile &operator=(ScopedTmpFile &&) = delete;
     };
 
-#ifndef _WIN32
+#ifdef _WIN32
+    // ctest -j runs several test processes on one console, whose modes, code page and input they share.
+    // Its holder is the only one that uses them.
+    class ConsoleLock
+    {
+        HANDLE m_mutex = nullptr;
+
+      public:
+        explicit ConsoleLock(bool take = true)
+        {
+            if (take)
+            {
+                m_mutex = CreateMutexW(nullptr, FALSE, L"rasterminal-tests-console");
+                ASSERT_TRUE(m_mutex != nullptr);
+                WaitForSingleObject(m_mutex, INFINITE);
+            }
+        }
+        ~ConsoleLock()
+        {
+            if (m_mutex != nullptr)
+            {
+                ReleaseMutex(m_mutex);
+                CloseHandle(m_mutex);
+            }
+        }
+        ConsoleLock(const ConsoleLock &) = delete;
+        ConsoleLock &operator=(const ConsoleLock &) = delete;
+        ConsoleLock(ConsoleLock &&) = delete;
+        ConsoleLock &operator=(ConsoleLock &&) = delete;
+    };
+#else
     // Continues a child that waitpid reported as stopped. macOS wakes the parent just before it
     // suspends the child, and a SIGCONT sent in between leaves the child suspended for good.
     inline int continue_stopped(pid_t child)
