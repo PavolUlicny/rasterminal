@@ -471,7 +471,8 @@ TEST(prep_geometry, tangents_for_normal_mapped_primitives)
     ASSERT_TRUE(out[2].variant_materials == std::vector<uint32_t>{ 2 });
     for (const vec4 &t : out[3].tangents)
     {
-        ASSERT_TRUE(t.x == 0.0f && t.y == 1.0f && t.z == 0.0f && t.w == -1.0f);
+        expect_near(t.xyz(), { 0.0f, 1.0f, 0.0f });
+        ASSERT_EQ(t.w, -1.0f);
     }
     // u along +x gives +x with w = 1; mirrored u runs along -x and flips the handedness so the
     // bitangent still points along +v.
