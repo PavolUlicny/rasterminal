@@ -424,6 +424,12 @@ namespace importer::fbx
         // conditions are checked here and not at the call site.
         void read_specular(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
         {
+            // 3ds Max stores the values of a specular block that is switched off, and of a Physical
+            // Material's in Standard mode, which hides them.
+            if (m.features.specular.is_explicit && !m.features.specular.enabled)
+            {
+                return;
+            }
             if (!m.pbr.specular_factor.has_value && !m.pbr.specular_color.has_value &&
                 !connected(m.pbr.specular_factor) && !connected(m.pbr.specular_color))
             {

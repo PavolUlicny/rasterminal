@@ -2673,6 +2673,69 @@ TEST(fbx_scene, max_gltf_material_sheen)
     ASSERT_FALSE(model.materials[3].sheen.has_value());
 }
 
+// Max writes the specular values whether or not enableSpecular is on.
+TEST(fbx_scene, max_gltf_material_specular)
+{
+    const auto material = [](const std::string &id, const std::string &name, const std::string &enabled)
+    {
+        return "\tMaterial: " + id + ", \"Material::" + name + R"FBX(", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",943849874
+			P: "3dsMax|ClassIDb", "int", "Integer", "",1174294043
+			P: "3dsMax|extension|enableSpecular", "Bool", "", "A",)FBX" +
+               enabled + R"FBX(
+			P: "3dsMax|extension|Specular", "Float", "", "A",0.25
+			P: "3dsMax|extension|specularcolor", "ColorAndAlpha", "", "A",1,0.5,0,1
+		}
+	}
+)FBX";
+    };
+    const std::string connections = std::string(kMaterialConnections) + "\tC: \"OO\",304,200\n\tC: \"OO\",305,200\n";
+    const scene::Scene model = import_fbx_ok(
+        "max_gltf_specular",
+        material_objects(kPlainTextureProperties, material("304", "On", "1") + material("305", "Off", "0")), connections
+    );
+    const std::optional<scene::Specular> &on = model.materials[2].specular;
+    ASSERT_TRUE(on.has_value());
+    ASSERT_NEAR(on->factor, 0.25, 1e-6);
+    ASSERT_NEAR(on->color.y, 0.5, 1e-6);
+    ASSERT_FALSE(model.materials[3].specular.has_value());
+}
+
+// A Physical material's Standard mode, 0, hides the reflection weight and color.
+TEST(fbx_scene, physical_material_specular)
+{
+    const auto material = [](const std::string &id, const std::string &name, const std::string &mode)
+    {
+        return "\tMaterial: " + id + ", \"Material::" + name + R"FBX(", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "3dsMax|ClassIDa", "int", "Integer", "",1030429932
+			P: "3dsMax|ClassIDb", "int", "Integer", "",-559038463
+			P: "3dsMax|Parameters|material_mode", "Integer", "", "A",)FBX" +
+               mode + R"FBX(
+			P: "3dsMax|Parameters|reflectivity", "Float", "", "A",0.25
+			P: "3dsMax|Parameters|refl_color", "ColorAndAlpha", "", "A",1,0.5,0,1
+		}
+	}
+)FBX";
+    };
+    const std::string connections = std::string(kMaterialConnections) + "\tC: \"OO\",304,200\n\tC: \"OO\",305,200\n";
+    const scene::Scene model = import_fbx_ok(
+        "physical_specular",
+        material_objects(kPlainTextureProperties, material("304", "Advanced", "1") + material("305", "Standard", "0")),
+        connections
+    );
+    const std::optional<scene::Specular> &advanced = model.materials[2].specular;
+    ASSERT_TRUE(advanced.has_value());
+    ASSERT_NEAR(advanced->factor, 0.25, 1e-6);
+    ASSERT_NEAR(advanced->color.y, 0.5, 1e-6);
+    ASSERT_FALSE(model.materials[3].specular.has_value());
+}
+
 // A grayscale map on a scalar Physical parameter: the anisotropy block exists although its
 // weight is unset, and both slots read the map's intensity instead of their packed channels.
 TEST(fbx_scene, scalar_maps_read_luminance)
