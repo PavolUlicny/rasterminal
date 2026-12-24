@@ -336,7 +336,7 @@ git ls-files -z '*.md' ':!:vendor/*/**' | xargs -0 npx --yes markdownlint-cli@0.
 ```
 
 This excludes upstream documentation but includes the repository's `vendor/README.md`.
-CI runs the same command in the `markdownlint` job.
+CI runs the same command in the `source checks` job.
 
 Fix Markdown lint findings where practical. If a rule conflicts with intentional
 formatting or document structure, use the narrowest exception and add a comment
