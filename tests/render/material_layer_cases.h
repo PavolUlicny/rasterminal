@@ -654,6 +654,47 @@ namespace material_layer_cases
         expect_cases(backend, scene, on_flat, front_lights(), smooth, look);
     }
 
+    // A normal map at scale 0 changes nothing, also where the instance stretches normals that vary within
+    // each triangle.
+    inline void level_normal_maps(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const NormalMap map = normal_map(scene, { 0.5, 0.5, 0.7 }, 0.0);
+        Shown shown;
+        shown.roughness = 0.3;
+        shown.coat = { .factor = 1.0, .roughness = 0.2, .f0 = 0.1 };
+        prep::Material mapped = material_of(shown);
+        mapped.normal_texture = map.slot;
+        scene.materials = { with_clearcoat(material_of(shown), shown.coat, scene),
+                            with_clearcoat(mapped, shown.coat, scene),
+                            with_clearcoat(material_of(shown), shown.coat, scene, { .normal = map.slot }) };
+        mixed_scene::add_mesh(scene, mixed_scene::sphere(6, 8));
+        platform::ThreadPool pool(1);
+        scene.brdf_table = prep::brdf_table(&pool);
+        const Lights lights = front_lights();
+        scene.environments = { render_test::uniform_environment(static_cast<float>(lights.environment), pool) };
+        refraction_cases::upload(backend, scene);
+        std::vector<std::vector<uint8_t>> images;
+        for (uint32_t i = 0; i < scene.materials.size(); ++i)
+        {
+            frame::FrameDesc f = refraction_cases::frame_of();
+            refraction_cases::add_draw(f, 0, i, frame::DrawClass::Opaque);
+            f.instances[0].rows = { vec4{ 1.2f, 0.0f, 0.0f, 0.0f }, vec4{ 0.0f, 1.2f, 0.0f, 0.0f },
+                                    vec4{ 0.0f, 0.0f, 0.15f, -2.0f } };
+            add_lights(f, lights);
+            images.push_back(refraction_cases::pixels_of(backend.render(f)).rgba);
+        }
+        for (const size_t i : { 1U, 2U })
+        {
+            int largest = 0;
+            for (size_t b = 0; b < images[0].size(); ++b)
+            {
+                largest = std::max(largest, std::abs(images[i][b] - images[0][b]));
+            }
+            ASSERT_TRUE(largest <= 1);
+        }
+    }
+
     // A lightmap darkens the coat's light too, and an occlusion texture its indirect light.
     inline void clearcoat_occluded(render::Backend &backend)
     {

@@ -403,7 +403,7 @@ namespace mixed_scene
             { 0.3f, -0.8f, -4.6f });
         put(pane, material(slab), { 0.7f, 0.9f, 1.0f }, -0.5f, { 0.9f, 0.4f, -3.9f });
         put(ball, material(satin), round, 0.2f, { -1.3f, 2.6f, -6.5f });
-        put(ball, material(varnished), round, 0.2f, { 0.0f, 2.6f, -6.5f });
+        put(ball, material(varnished), { 0.6f, 0.4f, 0.2f }, 0.2f, { 0.0f, 2.6f, -6.5f });
         put(ball, material(coated_glass), round, 0.2f, { 1.3f, 2.6f, -6.5f });
         scene.transmission.max_blur = 0.5f;
         scene.brdf_table = prep::brdf_table(&pool);

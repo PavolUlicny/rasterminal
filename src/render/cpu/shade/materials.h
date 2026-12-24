@@ -190,25 +190,12 @@ namespace shading
         return wide::resolved_opacity(e.row(ValueRow::IorScales).w, source, vertex_alpha(bary, t));
     }
 
-    // `normals` under the normal map in `slot`, whose texels' x and y take `scale`, where the program has
-    // it.
+    // The shading normal under the normal map in `slot`, whose texels' x and y take `scale`, where the
+    // program has it.
     template <class Slot>
-    real3 mapped_normal(
-        const Evaluated &e,
-        const Barycentrics &bary,
-        const TriangleLanes &t,
-        const Normals &normals,
-        Slot slot,
-        const f32v &scale
-    ) noexcept
+    real3 mapped_normal(const Evaluated &e, const TangentFrame &frame, Slot slot, const f32v &scale) noexcept
     {
-        if (!e.has(slot))
-        {
-            return normals.unit;
-        }
-        return wide::normal_mapped(
-            normals.mesh, interpolate(bary, t.tangent), bary.at(t.handedness), e.color(slot), scale
-        );
+        return e.has(slot) ? wide::normal_mapped(frame.n, frame.t, frame.w, e.color(slot), scale) : frame.plain;
     }
 
     // What the core slots say about the lanes' surfaces, which the lights and the layers read.
@@ -225,7 +212,7 @@ namespace shading
     };
 
     inline Surface
-    surface_of(const Evaluated &e, const Barycentrics &bary, const TriangleLanes &t, const Normals &normals) noexcept
+    surface_of(const Evaluated &e, const Barycentrics &bary, const TriangleLanes &t, const TangentFrame &frame) noexcept
     {
         const real4 base = e.row(ValueRow::BaseColorMetallic);
         const real4 emissive = e.row(ValueRow::EmissiveRoughness);
@@ -237,7 +224,7 @@ namespace shading
         s.ior = scales.x;
         s.emissive = e.tinted(rgb(emissive), CoreSlot::Emissive);
         s.f0 = real3(0.0f);
-        s.normal = mapped_normal(e, bary, t, normals, CoreSlot::Normal, scales.y);
+        s.normal = mapped_normal(e, frame, CoreSlot::Normal, scales.y);
         s.occlusion = f32v(1.0f);
         if (e.program().specular_glossiness)
         {

@@ -90,10 +90,10 @@ namespace render::cpu::HWY_NAMESPACE
                             }
                             else
                             {
-                                const Normals normals = normals_at(frame, bary, triangles);
+                                const TangentFrame tangents =
+                                    tangent_frame(bary, triangles, normals_at(frame, bary, triangles), program.needs);
                                 shown = wide::normal_view_color(mapped_normal(
-                                    evaluated, bary, triangles, normals, CoreSlot::Normal,
-                                    evaluated.row(ValueRow::IorScales).y
+                                    evaluated, tangents, CoreSlot::Normal, evaluated.row(ValueRow::IorScales).y
                                 ));
                             }
                             color = wide::select(simd::lanes_of(lanes), shown, color);

@@ -50,6 +50,12 @@ TEST(gpu_material_layers, clearcoat_normals)
     material_layer_cases::clearcoat_normals(*backend);
 }
 
+TEST(gpu_material_layers, level_normal_maps)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::level_normal_maps(*backend);
+}
+
 TEST(gpu_material_layers, clearcoat_occluded)
 {
     const gpu_test::GpuBackend backend;

@@ -25,7 +25,7 @@
 namespace shading
 {
     // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members): both live for one batch
-    // What a hook reads besides the surface. `normals` are the ones before normal mapping.
+    // What a hook reads besides the surface.
     struct LayerInputs
     {
         const FrameInputs &frame;
@@ -35,7 +35,7 @@ namespace shading
         const Barycentrics &bary;
         const Evaluated &evaluated;
         const Hit &hit;
-        const Normals &normals;
+        const TangentFrame &tangents;
     };
 
     // One light at the lanes: its unit direction from the surface, and its radiance there with the
@@ -233,8 +233,7 @@ namespace shading
             const real4 values = e.row(ValueRow::Clearcoat);
             const f32v factor = e.scaled(values.x, LayerSlot::Clearcoat);
             layers.coat_roughness = e.scaled(values.y, LayerSlot::ClearcoatRoughness);
-            layers.coat_normal =
-                mapped_normal(e, in.bary, in.triangles, in.normals, LayerSlot::ClearcoatNormal, values.w);
+            layers.coat_normal = mapped_normal(e, in.tangents, LayerSlot::ClearcoatNormal, values.w);
             layers.coat_weight = wide::coat_weight(factor, values.z, n_dot_v_of(in, layers.coat_normal));
             layers.coat_transmittance =
                 wide::coat_transmittance(rgb(e.row(ValueRow::ClearcoatColor)), factor, layers.coat_weight);

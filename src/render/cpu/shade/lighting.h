@@ -74,7 +74,7 @@ namespace shading
             real3 either = front;
             if (light.shadow_map != scene::NONE)
             {
-                const real3 &normal = in.normals.unit;
+                const real3 &normal = in.tangents.plain;
                 const f32v facing = wide::dot(normal, l);
                 const f32v visible = visibility(frame, light, reach, in.hit.position, normal, facing, behind);
                 const f32v seen = behind ? simd::select(facing > 0.0f, visible, f32v(0.0f)) : visible;
@@ -116,7 +116,7 @@ namespace shading
         if (lights.derived_map != scene::NONE)
         {
             const ShadeShadowMap &map = lights.shadow_maps[lights.derived_map];
-            const real3 &normal = in.normals.unit;
+            const real3 &normal = in.tangents.plain;
             const f32v facing = wide::dot(normal, -broadcast(map.travel));
             irradiance = wide::split_irradiance(
                 irradiance, wide::sh_irradiance(environment::sh9(env.ambient), turned),
@@ -208,15 +208,16 @@ namespace shading
     ) noexcept
     {
         const Hit hit = hit_at(frame, bary, triangles);
-        const Normals normals = normals_at(frame, bary, triangles);
-        Surface s = surface_of(evaluated, bary, triangles, normals);
+        const TangentFrame tangents =
+            tangent_frame(bary, triangles, normals_at(frame, bary, triangles), batch.program->needs);
+        Surface s = surface_of(evaluated, bary, triangles, tangents);
         if (batch.ao != nullptr)
         {
             // The smaller, not the product: an occlusion map and ambient occlusion find the same
             // creases, and both would darken them twice.
             s.occlusion = simd::min(s.occlusion, visibility_of(batch));
         }
-        const LayerInputs in{ frame, tile, batch, triangles, bary, evaluated, hit, normals };
+        const LayerInputs in{ frame, tile, batch, triangles, bary, evaluated, hit, tangents };
         SurfaceLayers layers(s);
         LayerRows::surface<Compiled>(in, s, layers);
         Sent sent;

@@ -28,7 +28,8 @@ namespace shading
 
         f32v edge[3][3]; // reconstruct::clip_edges, [corner][coefficient]
         // With NEEDS_NORMALS. Positions are camera-relative. Normals point toward the viewer's side
-        // of the triangle: a back-facing surface's are flipped.
+        // of the triangle: a back-facing surface's are flipped. `normal` is 0 where the primitive has
+        // none.
         f32v position[3][3];
         f32v normal[3][3];
         f32v geometric[3];
@@ -37,9 +38,12 @@ namespace shading
         m32v colored;
         f32v color[3][3];
         f32v alpha[3];
-        // With NEEDS_TANGENTS: 0 where the primitive has none, whose normal map does nothing.
+        // With NEEDS_TANGENTS: 0 where the primitive has no tangents, whose normal map does nothing. The
+        // mesh's normals and tangents give the lengths that the instance's matrices change.
         f32v tangent[3][3];
         f32v handedness[3];
+        f32v mesh_normal[3][3];
+        f32v mesh_tangent[3][3];
         // u and v per texel group of the batch's program: 0 where the primitive lacks the set.
         f32v uv[SHADE_SLOTS][2][3];
 
@@ -73,18 +77,6 @@ namespace shading
         else
         {
             simd::load_rows3([&](int l) SIMD_LAMBDA { return row(*in[l]); }, out);
-        }
-    }
-
-    // `v` over its length, or 0 where that is 0.
-    inline void normalize3(f32v (&v)[3]) noexcept
-    {
-        const f32v squared = (v[0] * v[0]) + (v[1] * v[1]) + (v[2] * v[2]);
-        const m32v some = squared > 0.0f;
-        const f32v factor = simd::select(some, 1.0f / simd::sqrt(simd::select(some, squared, f32v(1.0f))), f32v(0.0f));
-        for (f32v &c : v)
-        {
-            c = c * factor;
         }
     }
 
@@ -157,11 +149,9 @@ namespace shading
 
         const vec3 no_normal;
         const vec4 no_tangent;
-        uint32_t smooth = 0;
         uint32_t framed = 0;
         for (size_t l = 0; l < LANES; ++l)
         {
-            smooth |= t.in[l]->normals != nullptr ? 1U << l : 0U;
             framed |= mapped && t.in[l]->tangents != nullptr ? 1U << l : 0U;
         }
         framed &= ~elements;
@@ -174,7 +164,7 @@ namespace shading
             // M b. Shading wants normal_mapped(n_f, t_f, w_f) times the facing f = sign d, and
             // negating all three arguments negates the result, so the frame here is
             // f n_f = sign C n, f t_f = sign d M t and f w_f = sign w. The tangent also takes C's power
-            // of two, before it is normalized.
+            // of two, which keeps its length in range.
             alignas(LANE_ALIGN) std::array<float, LANES> scale;
             for (size_t l = 0; l < LANES; ++l)
             {
@@ -182,7 +172,6 @@ namespace shading
             }
             turn = sign * simd::load(scale.data());
         }
-        const m32v has_normals = simd::lanes_of(smooth);
         const m32v has_frame = simd::lanes_of(framed);
         for (size_t k = 0; k < 3; ++k)
         {
@@ -191,14 +180,9 @@ namespace shading
                 [&](int l) SIMD_LAMBDA
                 { return &(t.in[l]->normals != nullptr ? t.in[l]->normals + t.index[k][l] : &no_normal)->x; }, v
             );
-            f32v n[3];
             for (size_t r = 0; r < 3; ++r)
             {
-                n[r] = sign * ((cofactor[r][0] * v[0]) + (cofactor[r][1] * v[1]) + (cofactor[r][2] * v[2]));
-                if (smooth != ALL_LANES)
-                {
-                    n[r] = simd::select(has_normals, n[r], t.geometric[r]);
-                }
+                t.normal[r][k] = sign * ((cofactor[r][0] * v[0]) + (cofactor[r][1] * v[1]) + (cofactor[r][2] * v[2]));
             }
             if (framed != 0)
             {
@@ -207,30 +191,22 @@ namespace shading
                     [&](int l) SIMD_LAMBDA
                     { return &(t.in[l]->tangents != nullptr ? t.in[l]->tangents + t.index[k][l] : &no_tangent)->x; }, w
                 );
-                f32v tangent[3];
                 for (size_t r = 0; r < 3; ++r)
                 {
-                    tangent[r] = turn * ((world[r][0] * w[0]) + (world[r][1] * w[1]) + (world[r][2] * w[2]));
-                }
-                // Unit vectors at the vertices, as a mesh baked with this transform stores them, so the
-                // map's tilt does not depend on the instance's scale.
-                normalize3(tangent);
-                f32v unit[3] = { n[0], n[1], n[2] };
-                normalize3(unit);
-                for (size_t r = 0; r < 3; ++r)
-                {
-                    n[r] = simd::select(has_frame, unit[r], n[r]);
-                    t.tangent[r][k] = simd::select(has_frame, tangent[r], f32v(0.0f));
+                    const f32v tangent = turn * ((world[r][0] * w[0]) + (world[r][1] * w[1]) + (world[r][2] * w[2]));
+                    t.tangent[r][k] = simd::select(has_frame, tangent, f32v(0.0f));
+                    t.mesh_tangent[r][k] = w[r];
+                    t.mesh_normal[r][k] = v[r];
                 }
                 t.handedness[k] = simd::select(has_frame, sign * w[3], f32v(0.0f));
             }
             else if (mapped)
             {
-                t.tangent[0][k] = t.tangent[1][k] = t.tangent[2][k] = t.handedness[k] = f32v(0.0f);
-            }
-            for (size_t r = 0; r < 3; ++r)
-            {
-                t.normal[r][k] = n[r];
+                for (size_t r = 0; r < 3; ++r)
+                {
+                    t.tangent[r][k] = t.mesh_tangent[r][k] = t.mesh_normal[r][k] = f32v(0.0f);
+                }
+                t.handedness[k] = f32v(0.0f);
             }
         }
     }
@@ -480,13 +456,12 @@ namespace shading
         return { position, frame.view.orthographic ? broadcast(frame.view.toward_eye) : wide::normalize(-position) };
     }
 
-    // The shading normal before a normal map, unit and toward the viewer's side, and the unnormalized
-    // one a normal map perturbs: the interpolated vertex normal, or the geometric one
-    // (reconstruct::smooth_lanes).
+    // The shading normal before a normal map, unit and toward the viewer's side: the interpolated vertex
+    // normal in the lanes `smooth`, else the geometric one (reconstruct::smooth_lanes).
     struct Normals
     {
         real3 unit;
-        real3 mesh;
+        m32v smooth;
     };
 
     inline Normals normals_at(const FrameInputs &frame, const Barycentrics &bary, const TriangleLanes &t) noexcept
@@ -495,8 +470,38 @@ namespace shading
         const real3 interpolated = interpolate(bary, t.normal);
         const f32v squared = wide::dot(interpolated, interpolated);
         const m32v smooth = reconstruct::smooth_lanes(frame.style, squared);
-        return { wide::select(smooth, interpolated * wide::rsqrt(squared), geometric),
-                 wide::select(smooth, interpolated, geometric) };
+        return { wide::select(smooth, interpolated * wide::rsqrt(squared), geometric), smooth };
+    }
+
+    // What the program's normal maps perturb, as wide::normal_mapped takes it; `plain` is the shading
+    // normal without a map. Without tangents t and w are 0, and a map gives `plain`.
+    struct TangentFrame
+    {
+        real3 plain;
+        real3 n;
+        real3 t;
+        f32v w;
+    };
+
+    // The frame at the pixels, for programs with `needs`. MikkTSpace's per-pixel form reads the
+    // interpolated normal and tangent at their lengths in the mesh, so the instance's matrices may turn
+    // them but not scale them. Flat shading's frame takes the unit geometric normal.
+    inline TangentFrame
+    tangent_frame(const Barycentrics &bary, const TriangleLanes &t, const Normals &normals, uint32_t needs) noexcept
+    {
+        if ((needs & NEEDS_TANGENTS) == 0)
+        {
+            return { normals.unit, normals.unit, real3(0.0f), f32v(0.0f) };
+        }
+        const real3 mesh_normal = interpolate(bary, t.mesh_normal);
+        const real3 mesh_tangent = interpolate(bary, t.mesh_tangent);
+        const real3 turned = interpolate(bary, t.tangent);
+        const f32v squared = wide::dot(turned, turned);
+        const m32v framed = squared > 0.0f;
+        const f32v normal_length =
+            simd::select(framed & normals.smooth, simd::sqrt(wide::dot(mesh_normal, mesh_normal)), f32v(1.0f));
+        const f32v stretch = simd::sqrt(wide::dot(mesh_tangent, mesh_tangent) / simd::max(squared, f32v(1e-30f)));
+        return { normals.unit, normals.unit * normal_length, turned * stretch, bary.at(t.handedness) };
     }
 } // namespace shading
 
