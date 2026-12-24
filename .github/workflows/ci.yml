@@ -1087,9 +1087,10 @@ jobs:
               -fno-omit-frame-pointer
             asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
             ubsan_options: halt_on_error=1:print_stacktrace=1
-          # The asan-ubsan job runs at the best level only. A vector kernel's loads and masked stores
-          # differ by level, so the others need their own pass. Threads do not, so TSan needs none.
-          - label: asan-ubsan levels
+          # The asan-ubsan job runs the tests at the best level only. A vector kernel's loads and masked
+          # stores differ by level, so the others need their own pass, and each level renders the parity
+          # scenes. Threads do not differ, so TSan needs none.
+          - label: asan-ubsan AVX2
             cc: gcc
             cxx: g++
             san_flags:
@@ -1097,7 +1098,25 @@ jobs:
               -fno-omit-frame-pointer
             asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
             ubsan_options: halt_on_error=1:print_stacktrace=1
-            levels: true
+            level: AVX2
+          - label: asan-ubsan SSE4
+            cc: gcc
+            cxx: g++
+            san_flags:
+              -fsanitize=address,undefined -fno-sanitize-recover=undefined
+              -fno-omit-frame-pointer
+            asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
+            ubsan_options: halt_on_error=1:print_stacktrace=1
+            level: SSE4
+          - label: asan-ubsan SSE2
+            cc: gcc
+            cxx: g++
+            san_flags:
+              -fsanitize=address,undefined -fno-sanitize-recover=undefined
+              -fno-omit-frame-pointer
+            asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
+            ubsan_options: halt_on_error=1:print_stacktrace=1
+            level: SSE2
           - label: tsan
             cc: clang
             cxx: clang++
@@ -1111,7 +1130,8 @@ jobs:
 
       - uses: ./.github/actions/ccache
         with:
-          key: ${{ matrix.label }}
+          # Every ASan job compiles the same.
+          key: ${{ matrix.tsan_options && 'tsan' || 'asan-ubsan' }}
 
       # The Vulkan host code runs under ASan and UBSan on lavapipe, as in the build jobs. The
       # suppressions cover the validation layer's state for the instance the process keeps until
@@ -1149,7 +1169,7 @@ jobs:
 
       # Pinned to commits and checked, so an upstream change cannot turn the job red.
       - name: Download models
-        if: '!matrix.levels'
+        if: '!matrix.level'
         run: |
           set -euo pipefail
           mkdir -p bench
@@ -1163,7 +1183,7 @@ jobs:
           EOF
 
       - name: Test
-        if: '!matrix.levels'
+        if: '!matrix.level'
         env:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
           UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
@@ -1171,7 +1191,7 @@ jobs:
         run: ctest -j4 --timeout 3600 --test-dir build -C Debug --output-on-failure
 
       - name: Bench (full-pipeline sanitizer coverage)
-        if: '!matrix.levels'
+        if: '!matrix.level'
         env:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
           UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
@@ -1187,28 +1207,31 @@ jobs:
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics sixel bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 240x124 --bench-graphics blocks bench/Duck.glb
 
-      - name: Test and render at the other CPU levels
-        if: matrix.levels
+      # The asan-ubsan job runs the tests at AVX2, the best level of the runners.
+      - name: Test at this CPU level
+        if: matrix.level && matrix.level != 'AVX2'
         env:
+          RASTERMINAL_CPU_ISA: ${{ matrix.level }}
           ASAN_OPTIONS: ${{ matrix.asan_options }}
           UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
         run: |
-          set -euo pipefail
-          python3 tools/fetch_scenes.py --set ci > /dev/null
           pids=()
-          for level in SSE4 SSE2; do
-            for shard in 0 1; do
-              export TMPDIR=$RUNNER_TEMP/$level-$shard && mkdir "$TMPDIR"
-              RASTERMINAL_CPU_ISA=$level ./build/rasterminal_tests --shard=$shard/2 cpu_ & pids+=($!)
-            done
+          for shard in 0 1 2 3; do
+            export TMPDIR=$RUNNER_TEMP/$shard && mkdir "$TMPDIR"
+            ./build/rasterminal_tests --shard=$shard/4 cpu_ & pids+=($!)
           done
-          unset TMPDIR
           for pid in "${pids[@]}"; do wait "$pid"; done
-          for level in AVX2 SSE4 SSE2; do
-            export RASTERMINAL_CPU_ISA=$level
-            python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
-              --set ci --backends cpu --out "parity-$level" -j "$(nproc)"
-            # Several frames with the camera between the glass and the wall, and all the overlays.
-            ./build/rasterminal --no-config --backend cpu --bench 5 --bench-warmup 1 --bench-size 320x180 \
-              --camera-position 0.2,0.1,-0.5 --camera-target 3,1,-2 --ao --edges --ground tests/fixtures/transmission.gltf
-          done
+
+      - name: Render at this CPU level
+        if: matrix.level
+        env:
+          RASTERMINAL_CPU_ISA: ${{ matrix.level }}
+          ASAN_OPTIONS: ${{ matrix.asan_options }}
+          UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
+        run: |
+          python3 tools/fetch_scenes.py --set ci > /dev/null
+          python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
+            --set ci --backends cpu --out parity -j "$(nproc)"
+          # Several frames with the camera between the glass and the wall, and all the overlays.
+          ./build/rasterminal --no-config --backend cpu --bench 5 --bench-warmup 1 --bench-size 320x180 \
+            --camera-position 0.2,0.1,-0.5 --camera-target 3,1,-2 --ao --edges --ground tests/fixtures/transmission.gltf
