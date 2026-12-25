@@ -1,17 +1,13 @@
 #pragma once
 
-// Header-only test registry. TEST cases self-register; assertion macros throw so
-// run_tests() can abort one case, report it, and continue.
+// Test registry. TEST cases self-register; assertion macros throw so run_tests() can abort one
+// case, report it, and continue.
 
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <exception>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
-#include <vector>
 
 // Portable fd helpers (used across several test files for stdio capture)
 #ifdef _WIN32
@@ -76,22 +72,9 @@ static const int TEST_STDERR = STDERR_FILENO;
 
 namespace testing
 {
-    struct TestCase
-    {
-        const char *suite;
-        const char *name;
-        void (*fn)();
-    };
-
-    inline std::vector<TestCase> &registry()
-    {
-        static std::vector<TestCase> r;
-        return r;
-    }
-
     struct Registrar
     {
-        Registrar(const char *suite, const char *name, void (*fn)()) { registry().push_back({ suite, name, fn }); }
+        Registrar(const char *suite, const char *name, void (*fn)());
     };
 
     class AssertionError : public std::runtime_error
@@ -127,96 +110,33 @@ namespace testing
         return difference <= eps;
     }
 
+    // The failure paths stay out of line: the suite has thousands of assertions, and each would
+    // otherwise compile its message's string code into the test.
+    [[noreturn, gnu::cold, gnu::noinline]] void fail(const char *file, int line, const char *message);
+    [[noreturn, gnu::cold, gnu::noinline]] void fail(const char *file, int line, const std::string &message);
+
+    template <typename A, typename B>
+    [[noreturn, gnu::cold, gnu::noinline]] void
+    fail_equal(const char *file, int line, const char *what, const A &a, const B &b)
+    {
+        fail(file, line, std::string(what) + assert_str(a) + " != " + assert_str(b));
+    }
+
+    template <typename A, typename B>
+    [[noreturn, gnu::cold, gnu::noinline]] void
+    fail_near(const char *file, int line, const char *what, const A &a, const B &b, double difference)
+    {
+        fail(
+            file, line,
+            std::string(what) + std::to_string(a) + " - " + std::to_string(b) + "| = " + std::to_string(difference)
+        );
+    }
+
     // Runs the cases whose suite.name starts with one of the arguments, or every case without
     // arguments. --list prints the names instead. An argument that selects nothing is an error.
     // --shard=I/N in front runs only each Nth of them, from the Ith on, counted from 0. The cases of a
     // suite cost about the same, so neighbors go to different shards.
-    inline int run_tests(int argc, char *argv[])
-    {
-        std::vector<std::string> prefixes(argv + 1, argv + argc);
-        size_t shard = 0;
-        size_t shards = 1;
-        if (!prefixes.empty() && prefixes[0].starts_with("--shard="))
-        {
-            const std::string &option = prefixes[0];
-            char *end = nullptr;
-            shard = std::strtoul(option.c_str() + std::strlen("--shard="), &end, 10);
-            shards = *end == '/' ? std::strtoul(end + 1, &end, 10) : 0;
-            if (*end != '\0' || shard >= shards)
-            {
-                std::printf("%s names no shard\n", option.c_str());
-                return 1;
-            }
-            prefixes.erase(prefixes.begin());
-        }
-        if (prefixes.size() == 1 && prefixes[0] == "--list")
-        {
-            for (const auto &t : registry())
-            {
-                std::printf("%s.%s\n", t.suite, t.name);
-            }
-            return 0;
-        }
-        std::vector<bool> used(prefixes.size(), false);
-        const auto selected = [&](const TestCase &t)
-        {
-            const std::string name = std::string(t.suite) + "." + t.name;
-            bool any = prefixes.empty();
-            for (size_t i = 0; i < prefixes.size(); ++i)
-            {
-                if (name.starts_with(prefixes[i]))
-                {
-                    used[i] = true;
-                    any = true;
-                }
-            }
-            return any;
-        };
-        int passed = 0, failed = 0, skipped = 0;
-        size_t index = 0;
-        for (const auto &t : registry())
-        {
-            if (!selected(t) || index++ % shards != shard)
-            {
-                continue;
-            }
-            try
-            {
-                t.fn();
-                std::printf("  \x1b[32mPASS\x1b[0m  %s.%s\n", t.suite, t.name);
-                passed++;
-            }
-            catch (const Skipped &e)
-            {
-                std::printf("  \x1b[33mSKIP\x1b[0m  %s.%s\n        %s\n", t.suite, t.name, e.what());
-                skipped++;
-            }
-            catch (const AssertionError &e)
-            {
-                std::printf("  \x1b[31mFAIL\x1b[0m  %s.%s\n        %s\n", t.suite, t.name, e.what());
-                failed++;
-            }
-            catch (const std::exception &e)
-            {
-                std::printf(
-                    "  \x1b[31mFAIL\x1b[0m  %s.%s (unexpected exception)\n        %s\n", t.suite, t.name, e.what()
-                );
-                failed++;
-            }
-            // A crash loses what stdout still buffers, and with it the name of the test that crashed.
-            std::fflush(stdout);
-        }
-        std::printf("\n%d passed, %d failed, %d skipped (%zu total)\n", passed, failed, skipped, registry().size());
-        for (size_t i = 0; i < prefixes.size(); ++i)
-        {
-            if (!used[i])
-            {
-                std::printf("no test starts with %s\n", prefixes[i].c_str());
-                failed++;
-            }
-        }
-        return failed == 0 ? 0 : 1;
-    }
+    int run_tests(int argc, char *argv[]);
 } // namespace testing
 
 #define TEST(suite, name)                                                                                              \
@@ -226,11 +146,7 @@ namespace testing
 
 #define SKIP(reason) throw testing::Skipped(reason)
 
-#define ASSERT_FAIL(msg)                                                                                               \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        throw testing::AssertionError(std::string(__FILE__) + ":" + std::to_string(__LINE__) + ": " + (msg));          \
-    } while (0)
+#define ASSERT_FAIL(msg) testing::fail(__FILE__, __LINE__, msg)
 
 #define ASSERT_TRUE(expr)                                                                                              \
     do                                                                                                                 \
@@ -252,9 +168,7 @@ namespace testing
         auto _va = (a);                                                                                                \
         auto _vb = (b);                                                                                                \
         if (!(_va == _vb))                                                                                             \
-            ASSERT_FAIL(                                                                                               \
-                "ASSERT_EQ(" #a ", " #b ") failed: " + testing::assert_str(_va) + " != " + testing::assert_str(_vb)    \
-            );                                                                                                         \
+            testing::fail_equal(__FILE__, __LINE__, "ASSERT_EQ(" #a ", " #b ") failed: ", _va, _vb);                   \
     } while (0)
 
 #define ASSERT_NEAR(a, b, eps)                                                                                         \
@@ -267,8 +181,5 @@ namespace testing
         if (!testing::within_tolerance(                                                                                \
                 static_cast<double>(_va), static_cast<double>(_vb), static_cast<double>(_eps), _d                      \
             ))                                                                                                         \
-            ASSERT_FAIL(                                                                                               \
-                "ASSERT_NEAR(" #a ", " #b ", " #eps ") failed: |" + std::to_string(_va) + " - " +                      \
-                std::to_string(_vb) + "| = " + std::to_string(_d)                                                      \
-            );                                                                                                         \
+            testing::fail_near(__FILE__, __LINE__, "ASSERT_NEAR(" #a ", " #b ", " #eps ") failed: |", _va, _vb, _d);   \
     } while (0)

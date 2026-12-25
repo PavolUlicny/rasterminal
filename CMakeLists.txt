@@ -1130,6 +1130,7 @@ if(RASTERMINAL_BUILD_TESTS)
   add_executable(rasterminal_tests EXCLUDE_FROM_ALL
     tests/allocations.cpp
     tests/guarded_array.cpp
+    tests/test.cpp
     tests/test_main.cpp
     tests/test_assertions.cpp
     tests/platform/test_console.cpp
