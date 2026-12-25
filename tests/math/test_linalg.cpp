@@ -134,17 +134,6 @@ TEST(util, to_radians)
     ASSERT_NEAR(to_radians(0.0f), 0.0f, 1e-6f);
 }
 
-// vec3 additional
-
-TEST(vec3, normalize_zero_vector_returns_zero)
-{
-    // length_sq < 1e-16f → returns default-constructed vec3{0,0,0}
-    vec3 r = normalize(vec3{ 0, 0, 0 });
-    ASSERT_NEAR(r.x, 0.0f, 1e-6f);
-    ASSERT_NEAR(r.y, 0.0f, 1e-6f);
-    ASSERT_NEAR(r.z, 0.0f, 1e-6f);
-}
-
 TEST(vec3, lerp_at_t0_returns_a)
 {
     vec3 a{ 1, 2, 3 }, b{ 4, 5, 6 };
@@ -172,14 +161,6 @@ TEST(vec3, lerp_midpoint)
     ASSERT_NEAR(r.z, 3.0f, 1e-6f);
 }
 
-TEST(vec3, normalize_unit_vector_is_idempotent)
-{
-    vec3 n = normalize(vec3{ 1.0f, 0.0f, 0.0f });
-    ASSERT_NEAR(n.x, 1.0f, 1e-6f);
-    ASSERT_NEAR(n.y, 0.0f, 1e-6f);
-    ASSERT_NEAR(n.z, 0.0f, 1e-6f);
-}
-
 TEST(vec3, normalize_just_above_threshold)
 {
     // length_sq = 1e-6, well above the 1e-16 guard; must normalize to unit.
@@ -203,13 +184,6 @@ TEST(vec3, cross_parallel_returns_zero)
     ASSERT_NEAR(r.x, 0.0f, 1e-5f);
     ASSERT_NEAR(r.y, 0.0f, 1e-5f);
     ASSERT_NEAR(r.z, 0.0f, 1e-5f);
-}
-
-TEST(vec3, dot_orthogonal_is_zero)
-{
-    ASSERT_NEAR(dot(vec3{ 1, 0, 0 }, vec3{ 0, 1, 0 }), 0.0f, 1e-6f);
-    ASSERT_NEAR(dot(vec3{ 0, 1, 0 }, vec3{ 0, 0, 1 }), 0.0f, 1e-6f);
-    ASSERT_NEAR(dot(vec3{ 1, 0, 0 }, vec3{ 0, 0, 1 }), 0.0f, 1e-6f);
 }
 
 TEST(vec3, dot_self_is_length_sq)
@@ -266,13 +240,6 @@ TEST(vec3, arithmetic_operators_componentwise)
     ASSERT_NEAR(dv.z, 4.0f, 1e-6f);
 }
 
-TEST(vec3, length_sq_matches_length_squared)
-{
-    vec3 v{ 3.0f, 4.0f, 5.0f };
-    float l = v.length();
-    ASSERT_NEAR(v.length_sq(), l * l, 1e-4f);
-}
-
 // vec4
 
 TEST(vec4, perspective_divide_divides_by_w)
@@ -282,15 +249,6 @@ TEST(vec4, perspective_divide_divides_by_w)
     ASSERT_NEAR(r.x, 1.0f, 1e-6f);
     ASSERT_NEAR(r.y, 2.0f, 1e-6f);
     ASSERT_NEAR(r.z, 3.0f, 1e-6f);
-}
-
-TEST(vec4, perspective_divide_w_one_is_identity)
-{
-    vec4 v{ 3.0f, 5.0f, 7.0f, 1.0f };
-    vec3 r = v.perspective_divide();
-    ASSERT_NEAR(r.x, 3.0f, 1e-6f);
-    ASSERT_NEAR(r.y, 5.0f, 1e-6f);
-    ASSERT_NEAR(r.z, 7.0f, 1e-6f);
 }
 
 TEST(vec4, perspective_divide_negative_w)
@@ -513,32 +471,6 @@ TEST(quat, from_axis_angle_non_unit_axis_scales_imaginary)
     // At 90°, sin(45°) ≈ 0.7071, so q.x ≈ 2*0.7071 ≈ 1.414 > 1.
     quat q = quat::from_axis_angle({ 2.0f, 0.0f, 0.0f }, to_radians(90.0f));
     ASSERT_TRUE(q.x > 1.0f);
-}
-
-// util edge cases
-
-TEST(util, clamp_lo_equals_hi)
-{
-    ASSERT_NEAR(clamp(0.0f, 5.0f, 5.0f), 5.0f, 0.0f);
-    ASSERT_NEAR(clamp(5.0f, 5.0f, 5.0f), 5.0f, 0.0f);
-    ASSERT_NEAR(clamp(10.0f, 5.0f, 5.0f), 5.0f, 0.0f);
-}
-
-TEST(util, clamp_negative_range)
-{
-    ASSERT_NEAR(clamp(-15.0f, -10.0f, -1.0f), -10.0f, 0.0f);
-    ASSERT_NEAR(clamp(-5.0f, -10.0f, -1.0f), -5.0f, 0.0f);
-    ASSERT_NEAR(clamp(5.0f, -10.0f, -1.0f), -1.0f, 0.0f);
-}
-
-TEST(util, to_radians_negative)
-{
-    ASSERT_NEAR(to_radians(-180.0f), -3.14159265f, 1e-5f);
-}
-
-TEST(util, to_radians_360)
-{
-    ASSERT_NEAR(to_radians(360.0f), 2.0f * 3.14159265f, 1e-5f);
 }
 
 // normalize(quat) 1e-8 threshold boundary

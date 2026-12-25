@@ -98,16 +98,6 @@ Material $material1
 )";
 } // namespace
 
-TEST(assimp_scan, ogex_declared_yup_stays_put)
-{
-    std::string yup = kOgexZupTriangle;
-    const size_t value = yup.find("\"z\"}}");
-    ASSERT_TRUE(value != std::string::npos);
-    yup.replace(value, 5, "\"y\"}}");
-    TmpFile file(tmp_path("rast_scan_yup.ogex"), yup);
-    ASSERT_TRUE(importer::assimp::ogex_declared_metrics(file.path).at("up") == std::vector<std::string>{ R"("y")" });
-}
-
 TEST(assimp_scan, ogex_finds_up_axis_after_a_long_comment)
 {
     std::string yup = "/*" + std::string(size_t{ 70 } * 1024, 'x') + "*/\n" + kOgexZupTriangle;

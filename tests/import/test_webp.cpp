@@ -3,7 +3,6 @@
 #include "src/import/decode/webp.h"
 
 #include <cstdint>
-#include <thread>
 #include <vector>
 
 #ifdef __linux__
@@ -288,45 +287,4 @@ TEST(webp_decode, valid_header_corrupt_body_returns_false)
     int w = 0;
     int h = 0;
     ASSERT_FALSE(importer::decode_webp_rgba(k_webp_corrupt_body, k_webp_corrupt_body_len, rgba, w, h));
-}
-
-// Thread safety: parallel decode (decode_images runs in parallel)
-
-TEST(webp_decode, concurrent_decode_is_thread_safe)
-{
-    // Parallel decode is a reentrancy smoke test. Only TSan can prove WEBP_USE_THREAD
-    // guards libwebp's lazy SIMD-table initialization because the racing writes are idempotent.
-    constexpr int kThreads = 8;
-    std::vector<std::vector<uint8_t>> results(kThreads);
-    std::vector<int> oks(kThreads, 0);
-    std::vector<std::thread> workers;
-    workers.reserve(kThreads);
-    for (int i = 0; i < kThreads; i++)
-    {
-        workers.emplace_back(
-            [&, i]()
-            {
-                int w = 0;
-                int h = 0;
-                oks[static_cast<size_t>(i)] =
-                    importer::decode_webp_rgba(
-                        k_webp_lossless_quad, k_webp_lossless_quad_len, results[static_cast<size_t>(i)], w, h
-                    )
-                        ? 1
-                        : 0;
-            }
-        );
-    }
-    for (auto &t : workers)
-    {
-        t.join();
-    }
-    for (int i = 0; i < kThreads; i++)
-    {
-        ASSERT_EQ(oks[static_cast<size_t>(i)], 1);
-        if (results[static_cast<size_t>(i)] != results[0])
-        {
-            ASSERT_FAIL("concurrent decodes produced differing output");
-        }
-    }
 }

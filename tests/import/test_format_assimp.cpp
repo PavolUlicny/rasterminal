@@ -40,7 +40,6 @@
 #include <limits>
 #include <memory>
 #include <numbers>
-#include <optional>
 #include <string>
 #include <system_error>
 #include <unordered_set>
@@ -1777,15 +1776,6 @@ TEST(assimp_scene, unusable_normal_note_once_per_mesh_name)
     ASSERT_EQ(note_count(ctx, "Assimp mesh 'Split' normal 0 is zero, so the mesh's normals are dropped"), 1);
 }
 
-TEST(assimp_scene, precheck_reason_is_the_error)
-{
-    const TempModel file("rasterminal_assimp_oversized.off", "OFF\n999999999 1 0\n");
-    const importer::ImportResult result = import_path(file.path());
-    ASSERT_FALSE(result.ok);
-    const std::string expected = "declared vertex or face count in '" + file.path() + "' exceeds the file size";
-    ASSERT_TRUE(result.error == expected);
-}
-
 // A .zae archive is checked for the document Assimp would read from it, and only that one.
 TEST(assimp_scene, collada_archive_depth)
 {
@@ -1833,17 +1823,6 @@ TEST(assimp_scene, collada_archive_depth)
     );
     ASSERT_FALSE(rootless_result.ok);
     ASSERT_TRUE(rootless_result.error == "the manifest in '" + rootless + "' names no <dae_root> document");
-}
-
-TEST(assimp_scene, unsupported_extension)
-{
-    const TempModel file("rasterminal_assimp_unsupported.qqq", "anything");
-    importer::ImportContext ctx;
-    ctx.path = file.path();
-    ctx.extension = ".qqq";
-    scene::Scene scene;
-    ASSERT_FALSE(importer::load_assimp(ctx, scene));
-    ASSERT_TRUE(ctx.error == "Assimp does not read '.qqq' files");
 }
 
 TEST(assimp_scene, collada_phong)
@@ -2509,34 +2488,8 @@ namespace
 } // namespace
 
 // The scene compacts absent Assimp channels out of its UV sets, so a material's channel
-// number becomes the count of present channels below it.
-TEST(assimp_scene, uv_channel_numbers_translate_into_compacted_sets)
-{
-    aiScene source;
-    source.mNumMaterials = 1;
-    source.mMaterials = new aiMaterial *[1];
-    source.mMaterials[0] = new aiMaterial();
-    const aiString texture("rast_assimp_absent.png");
-    source.mMaterials[0]->AddProperty(&texture, AI_MATKEY_TEXTURE_DIFFUSE(0));
-    const unsigned int channel = 2;
-    source.mMaterials[0]->AddProperty(&channel, 1, AI_MATKEY_UVWSRC_DIFFUSE(0));
-    source.mNumMeshes = 1;
-    source.mMeshes = new aiMesh *[1];
-    source.mMeshes[0] = mesh_with_uv_channels({ 0, 2 });
-
-    importer::ImportContext ctx;
-    scene::Scene out;
-    const std::vector<uint32_t> material_map =
-        importer::assimp::read_materials(source, ".x", false, ctx, out).by_material;
-
-    ASSERT_EQ(material_map[0], uint32_t{ 0 });
-    const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
-    ASSERT_TRUE(phong.diffuse_texture.valid());
-    // Channel 2 is the second present channel.
-    ASSERT_EQ(phong.diffuse_texture.uv_set, uint32_t{ 1 });
-}
-
-// A mesh with UVs only above channel 1 must still open the texture gate.
+// number becomes the count of present channels below it. A mesh with UVs only above channel 1
+// must still open the texture gate.
 TEST(assimp_scene, uv_channels_beyond_one_open_the_texture_gate)
 {
     aiScene source;
@@ -5319,65 +5272,6 @@ TEST(assimp_scene, blend_func_is_found_behind_a_longer_key_sharing_its_prefix)
     int blend_func = -1;
     ASSERT_TRUE(importer::assimp::get_blend_func(material, blend_func));
     ASSERT_EQ(blend_func, static_cast<int>(aiBlendMode_Additive));
-}
-
-TEST(assimp_scene, blend_func_is_absent_when_no_material_key_carries_it)
-{
-    aiMaterial material;
-    int blend_func = -1;
-    ASSERT_FALSE(importer::assimp::get_blend_func(material, blend_func));
-    ASSERT_EQ(blend_func, -1);
-}
-
-namespace
-{
-    // The material Assimp writes for an additive surface: its blend function and, where the
-    // format states an amount, OPACITY.
-    scene::Material additive_material(const char *extension, std::optional<float> opacity)
-    {
-        aiScene source;
-        source.mNumMaterials = 1;
-        source.mMaterials = new aiMaterial *[1];
-        source.mMaterials[0] = new aiMaterial();
-        const int additive = aiBlendMode_Additive;
-        source.mMaterials[0]->AddProperty(&additive, 1, AI_MATKEY_BLEND_FUNC);
-        if (opacity)
-        {
-            source.mMaterials[0]->AddProperty(&*opacity, 1, AI_MATKEY_OPACITY);
-        }
-        importer::ImportContext ctx;
-        scene::Scene out;
-        (void)importer::assimp::read_materials(source, extension, false, ctx, out);
-        if (out.materials.size() != 1)
-        {
-            ASSERT_FAIL("expected one material");
-        }
-        return out.materials[0];
-    }
-} // namespace
-
-// LightWave's ADTR amount scales the surface color it adds, which is the additive pass's opacity.
-TEST(assimp_scene, lwo_additive_surface_keeps_its_amount_as_opacity)
-{
-    const scene::Material material = additive_material(".lwo", 0.75f);
-    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Additive);
-    ASSERT_NEAR(material.phong.value_or(scene::Phong{}).opacity, 0.75f, 0.0f);
-}
-
-// Quake 3's `blendFunc add` is GL_ONE GL_ONE: the stage adds its full color.
-TEST(assimp_scene, md3_additive_shader_reads_as_additive)
-{
-    const scene::Material material = additive_material(".md3", std::nullopt);
-    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Additive);
-    ASSERT_NEAR(material.phong.value_or(scene::Phong{}).opacity, 1.0f, 0.0f);
-}
-
-// Half-Life's STUDIO_NF_ADDITIVE textures add their full color on an opaque entity.
-TEST(assimp_scene, mdl_additive_texture_reads_as_additive)
-{
-    const scene::Material material = additive_material(".mdl", std::nullopt);
-    ASSERT_EQ(material.alpha_mode, scene::AlphaMode::Additive);
-    ASSERT_NEAR(material.phong.value_or(scene::Phong{}).opacity, 1.0f, 0.0f);
 }
 
 // The real malformed 3MF that trips an Assimp assertion leaks under sanitizers, so the

@@ -445,21 +445,6 @@ TEST(prepare, cancellation)
     ASSERT_TRUE(result->error() == "cancelled");
 }
 
-TEST(prepare, pool_size_keeps_the_result)
-{
-    const scene::Image image = constant_equirect(128, { 0.75f, 0.5f, 0.25f });
-    prep::PrepareOptions options;
-    options.environment = environment_of(image, nullptr);
-    const std::vector<uint8_t> serial = bytes_of(prepare_ok(fixture(48), options, nullptr));
-    ASSERT_FALSE(serial.empty());
-    for (const size_t threads : { size_t{ 1 }, size_t{ 8 } })
-    {
-        platform::ThreadPool pool(threads);
-        options.environment = environment_of(image, &pool);
-        ASSERT_TRUE(bytes_of(prepare_ok(fixture(48), options, &pool)) == serial);
-    }
-}
-
 // The caller may prepare the environment before prepare_scene, beside it on another thread
 // sharing the pool, or when prepare_scene asks; no byte depends on which, or on the pool size.
 TEST(prepare, environment_order_is_invisible)
@@ -471,6 +456,7 @@ TEST(prepare, environment_order_is_invisible)
     prep::PrepareOptions options;
     options.environment = environment_of(image, nullptr);
     const std::vector<uint8_t> serial = bytes_of(prepare_ok(fixture(48), options, nullptr));
+    ASSERT_FALSE(serial.empty());
     for (const size_t threads : { size_t{ 1 }, size_t{ 16 } })
     {
         platform::ThreadPool pool(threads);

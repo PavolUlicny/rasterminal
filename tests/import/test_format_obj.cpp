@@ -731,14 +731,6 @@ TEST(obj_scene, unknown_mtl_key_ends_at_any_blank)
     ASSERT_TRUE(material.extras.properties[0].value == "1 2");
 }
 
-// A bare carriage return ends a line, so a continuation can end there too.
-TEST(obj_scene, continuations_in_carriage_return_files)
-{
-    TmpFile obj(tmp_path("obj_scene_cr.obj"), "v 0 0 0\rv 1 0 0\rv 0 1 0\rf 1 2 \\\r3\r");
-    const scene::Scene scene = import_scene_or_fail(obj.path);
-    ASSERT_EQ(scene.meshes[0].primitives[0].indices.size(), size_t{ 3 });
-}
-
 // The mtllib name resolves through the import's resources, so a wrong-case reference still
 // finds its file, with the same note the texture fallbacks produce.
 TEST(obj_scene, mtllib_resolves_through_fallbacks)

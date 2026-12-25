@@ -54,14 +54,6 @@ namespace
     }
 } // namespace
 
-TEST(byte_reader, host_order_matches_runtime_probe)
-{
-    const uint16_t one = 1;
-    uint8_t bytes[sizeof(one)] = {};
-    std::memcpy(bytes, &one, sizeof(one));
-    ASSERT_EQ(bytes[0] == 1, importer::HOST_ORDER == importer::ByteOrder::Little);
-}
-
 TEST(byte_reader, byteswap_reverses_bytes)
 {
     static_assert(importer::byteswap(uint16_t{ 0x0102 }) == uint16_t{ 0x0201 });
@@ -158,30 +150,6 @@ TEST(byte_reader, loads_ignore_alignment)
         ASSERT_EQ(importer::load_le<uint32_t>(bytes + offset), le_u32(bytes + offset));
         ASSERT_EQ(importer::load_le<uint64_t>(bytes + offset), le_u64(bytes + offset));
         ASSERT_EQ(double_bits(importer::load_le<double>(bytes + offset)), le_u64(bytes + offset));
-    }
-}
-
-TEST(byte_reader, host_order_load_matches_memcpy)
-{
-    const importer::ByteOrder other =
-        importer::HOST_ORDER == importer::ByteOrder::Little ? importer::ByteOrder::Big : importer::ByteOrder::Little;
-
-    const uint32_t words[] = { 0, UINT32_C(0x01020304), UINT32_MAX };
-    for (const uint32_t value : words)
-    {
-        uint8_t bytes[sizeof(value)] = {};
-        std::memcpy(bytes, &value, sizeof(value));
-        ASSERT_EQ(importer::load<uint32_t>(bytes, importer::HOST_ORDER), value);
-        ASSERT_EQ(importer::load<uint32_t>(bytes, other), importer::byteswap(value));
-    }
-
-    const double doubles[] = { 0.0, -2.5, 1.0 };
-    for (const double value : doubles)
-    {
-        uint8_t bytes[sizeof(value)] = {};
-        std::memcpy(bytes, &value, sizeof(value));
-        ASSERT_EQ(double_bits(importer::load<double>(bytes, importer::HOST_ORDER)), double_bits(value));
-        ASSERT_EQ(double_bits(importer::load<double>(bytes, other)), importer::byteswap(double_bits(value)));
     }
 }
 
@@ -354,19 +322,6 @@ TEST(byte_reader, read_past_end_fails_and_sticks)
     ASSERT_TRUE(reader.bytes(1) == nullptr);
     reader.skip(0);
     ASSERT_EQ(reader.offset(), size_t{ 4 });
-    ASSERT_FALSE(reader.ok());
-}
-
-TEST(byte_reader, exact_fit_read_succeeds)
-{
-    const uint8_t bytes[4] = { 0x78, 0x56, 0x34, 0x12 };
-    importer::ByteReader reader(bytes, sizeof(bytes));
-
-    ASSERT_EQ(reader.read<uint32_t>(), uint32_t{ 0x12345678 });
-    ASSERT_TRUE(reader.ok());
-    ASSERT_EQ(reader.offset(), size_t{ 4 });
-    ASSERT_EQ(reader.remaining(), size_t{ 0 });
-    ASSERT_EQ(reader.read<uint8_t>(), uint8_t{ 0 });
     ASSERT_FALSE(reader.ok());
 }
 

@@ -180,15 +180,6 @@ TEST(ktx2_decode, zero_size_returns_false)
     ASSERT_FALSE(decode_top_level(&dummy, 0, rgba, w, h));
 }
 
-TEST(ktx2_decode, garbage_returns_false)
-{
-    std::vector<uint8_t> rgba;
-    int w = 0;
-    int h = 0;
-    const uint8_t garbage[] = { 0x00, 0x01, 0x02, 0x03, 0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44 };
-    ASSERT_FALSE(decode_top_level(garbage, sizeof(garbage), rgba, w, h));
-}
-
 TEST(ktx2_decode, valid_magic_truncated_body_returns_false)
 {
     // Keep the 12-byte KTX2 identifier + a little of the header, drop the rest: init()

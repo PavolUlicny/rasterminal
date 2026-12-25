@@ -17,16 +17,11 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <limits>
 #include <memory>
 #include <numbers>
@@ -183,19 +178,6 @@ namespace
         { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } }
     };
 
-    using Clock = std::chrono::steady_clock;
-
-    double milliseconds(Clock::duration d)
-    {
-        return std::chrono::duration<double, std::milli>(d).count();
-    }
-
-    double median(std::vector<double> values)
-    {
-        std::ranges::sort(values);
-        return values[values.size() / 2];
-    }
-
     // Trilinear between the two levels around `lod`, clamped to the chain, from sample_cube's
     // bilinear reads.
     vec3 trilinear(const prep::FloatCube &cube, float lod, const vec3 &d)
@@ -328,52 +310,6 @@ namespace
             errors.push_back(e);
         }
         return errors;
-    }
-
-    // Milliseconds from the start of prepare_environment to each progress step, read by a
-    // watcher thread so the timed code carries no instrumentation. Entry 0 is begin(), entry i
-    // the i-th advance(); a step the watcher missed takes the time it was seen or the end.
-    std::vector<double> progress_marks(const scene::Image &image, platform::ThreadPool &pool)
-    {
-        platform::Progress progress;
-        std::atomic<bool> finished{ false };
-        std::vector<Clock::time_point> marks;
-        const Clock::time_point start = Clock::now();
-        std::thread watcher(
-            [&]
-            {
-                uint64_t seen = 0;
-                bool begun = false;
-                while (!finished.load(std::memory_order_acquire))
-                {
-                    const platform::Progress::Snapshot s = progress.snapshot();
-                    const Clock::time_point now = Clock::now();
-                    if (!begun && s.total > 0)
-                    {
-                        begun = true;
-                        marks.push_back(now);
-                    }
-                    for (; begun && seen < s.done; ++seen)
-                    {
-                        marks.push_back(now);
-                    }
-                    std::this_thread::sleep_for(std::chrono::microseconds(20));
-                }
-            }
-        );
-        const platform::Expected<prep::Environment, std::string> env =
-            prep::prepare_environment(image, &pool, &progress);
-        const Clock::time_point end = Clock::now();
-        finished.store(true, std::memory_order_release);
-        watcher.join();
-        ASSERT_TRUE(env.has_value());
-        std::vector<double> out;
-        for (size_t i = 0; i <= progress.snapshot().total; ++i)
-        {
-            out.push_back(milliseconds((i < marks.size() ? std::min(marks[i], end) : end) - start));
-        }
-        out.push_back(milliseconds(end - start));
-        return out;
     }
 } // namespace
 
@@ -1100,7 +1036,9 @@ TEST(default_environment, decodes_and_prepares)
 // samples for time, which leaves them near 4% RMS.
 TEST(default_environment, prefilter_stays_near_a_1024_sample_reference)
 {
-#ifdef NDEBUG
+#ifndef NDEBUG
+    SKIP("the references take about 130 million filtered reads; builds with NDEBUG run it");
+#endif
     constexpr std::array<LevelError, prep::SPECULAR_LEVELS - 1> BOUNDS = { {
         { .rms = 0.050, .max = 0.25 },
         { .rms = 0.041, .max = 0.17 },
@@ -1118,83 +1056,5 @@ TEST(default_environment, prefilter_stays_near_a_1024_sample_reference)
                 std::to_string(errors[i].max)
             );
         }
-    }
-#else
-    SKIP("the references take about 130 million filtered reads; builds with NDEBUG run it");
-#endif
-}
-
-// Decode plus prepare of the default environment at 16 threads and at 1, against a budget of
-// 30 ms at 16, the stage split, and each prefiltered level's error against a 1024-sample
-// reference. Prints only, and only with RASTERMINAL_TIMING set, since the medians take seconds.
-// Minimums print beside the medians: other load on a shared machine moves them less. CPU time is
-// std::clock, which is process time on POSIX.
-TEST(default_environment, timing)
-{
-    if (std::getenv("RASTERMINAL_TIMING") == nullptr) // NOLINT(concurrency-mt-unsafe)
-    {
-        SKIP("set RASTERMINAL_TIMING to time decode and preparation");
-    }
-    constexpr size_t RUNS = 9;
-    for (const size_t threads : { size_t{ 16 }, size_t{ 1 } })
-    {
-        platform::ThreadPool pool(threads);
-        std::vector<double> decode;
-        std::vector<double> prepare;
-        std::vector<double> total;
-        std::vector<double> cpu;
-        for (size_t run = 0; run < RUNS; ++run)
-        {
-            const std::clock_t cpu_start = std::clock();
-            const Clock::time_point start = Clock::now();
-            const scene::Image image = importer::default_environment();
-            const Clock::time_point decoded = Clock::now();
-            const prep::Environment env = prepare_ok(image, &pool);
-            const Clock::time_point end = Clock::now();
-            cpu.push_back(1000.0 * static_cast<double>(std::clock() - cpu_start) / CLOCKS_PER_SEC);
-            decode.push_back(milliseconds(decoded - start));
-            prepare.push_back(milliseconds(end - decoded));
-            total.push_back(milliseconds(end - start));
-        }
-        std::printf(
-            "        pool %zu, median of %zu: decode %.1f ms, prepare %.1f ms, total %.1f ms, CPU %.1f ms\n", threads,
-            RUNS, median(decode), median(prepare), median(total), median(cpu)
-        );
-        std::printf(
-            "        pool %zu, minimum: decode %.1f ms, prepare %.1f ms, total %.1f ms, CPU %.1f ms\n", threads,
-            std::ranges::min(decode), std::ranges::min(prepare), std::ranges::min(total), std::ranges::min(cpu)
-        );
-    }
-
-    const scene::Image image = importer::default_environment();
-    platform::ThreadPool pool(16);
-    std::vector<std::vector<double>> marks(RUNS);
-    for (std::vector<double> &m : marks)
-    {
-        m = progress_marks(image, pool);
-    }
-    const std::array<const char *, 11> stages = { "equirect conversion", "source cube and mips",    "SH and light",
-                                                  "background chain",    "specular level 0",        "specular level 1",
-                                                  "specular level 2",    "specular level 3",        "specular level 4",
-                                                  "specular level 5",    "specular encode and rest" };
-    ASSERT_EQ(marks[0].size(), stages.size());
-    std::printf("        pool 16 stage split, median of %zu:\n", RUNS);
-    for (size_t i = 0; i < stages.size(); ++i)
-    {
-        std::vector<double> spans(RUNS);
-        for (size_t run = 0; run < RUNS; ++run)
-        {
-            spans[run] = marks[run][i] - (i == 0 ? 0.0 : marks[run][i - 1]);
-        }
-        std::printf("          %-30s %6.2f ms (minimum %.2f)\n", stages[i], median(spans), std::ranges::min(spans));
-    }
-
-    const std::vector<LevelError> errors = default_environment_errors();
-    for (size_t i = 0; i < errors.size(); ++i)
-    {
-        std::printf(
-            "        level %zu against 1024 samples: RMS %.3f%%, max %.3f%% over %zu texels\n", i + 1,
-            100.0 * errors[i].rms, 100.0 * errors[i].max, errors[i].texels
-        );
     }
 }

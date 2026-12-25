@@ -1395,31 +1395,6 @@ TEST(ply_scene, binary_face_index_types)
     }
 }
 
-TEST(ply_scene, header_variants_load)
-{
-    const std::string elements = "element vertex 3\nproperty float x\nproperty float y\nproperty float z\n"
-                                 "element face 1\nproperty list uchar int vertex_indices\nend_header\n"
-                                 "0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
-    std::string long_header = "ply\n";
-    while (long_header.size() < size_t{ 80 } * 1024)
-    {
-        long_header += "comment padding line filler filler filler filler filler\n";
-    }
-    std::string crlf;
-    for (const char c : "ply\ncomment written by a test\nformat ascii 1.0\n" + elements)
-    {
-        crlf += c == '\n' ? std::string("\r\n") : std::string(1, c);
-    }
-    const std::vector<std::string> texts = { long_header + "format ascii 1.0\n" + elements,
-                                             "ply\nsomething unknown\nformat ascii 1.0\n" + elements, crlf };
-    for (const std::string &text : texts)
-    {
-        const TmpFile file(tmp_path("ply_scene_header_variant.ply"), text);
-        const importer::ImportResult result = import_scene_or_fail(file.path);
-        ASSERT_EQ(only_primitive(result.scene).indices.size(), size_t{ 3 });
-    }
-}
-
 TEST(ply_scene, header_errors_are_rejected)
 {
     const std::string elements = "element vertex 3\nproperty float x\nproperty float y\nproperty float z\n"

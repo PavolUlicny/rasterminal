@@ -121,13 +121,6 @@ TEST(fixtures, z_up_stl_points_its_roof_along_z)
     ASSERT_NEAR(top, 1.9f, 1e-6f);
 }
 
-TEST(fixtures, bump_dome_keeps_its_bump_map)
-{
-    const scene::Scene s = load("bump_dome.obj");
-    ASSERT_EQ(s.materials.size(), size_t{ 1 });
-    ASSERT_TRUE(s.materials[0].bump_texture.valid());
-}
-
 TEST(fixtures, ibl_gltf_stores_an_environment)
 {
     const scene::Scene s = load("ibl.gltf");

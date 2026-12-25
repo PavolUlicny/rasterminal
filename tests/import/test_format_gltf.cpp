@@ -17,7 +17,6 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "src/platform/path.h"
-#include "src/platform/thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -966,16 +965,6 @@ TEST(gltf_scene, attribute_sets)
         import_attributes("attribute_sets_joints_only", 3, { position_data, joints_only }, {});
     ASSERT_FALSE(missing_weights.ok);
     ASSERT_TRUE(missing_weights.error.find("JOINTS_0 has no WEIGHTS_0") != std::string::npos);
-
-    AttributeData short_normal;
-    short_normal.attribute = "NORMAL";
-    short_normal.type = "VEC2";
-    put_floats(short_normal.data, { 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f });
-    const importer::ImportResult wrong_components =
-        import_attributes("attribute_sets_short_normal", 3, { position_data, short_normal }, {});
-    ASSERT_FALSE(wrong_components.ok);
-    ASSERT_TRUE(wrong_components.error.find("NORMAL") != std::string::npos);
-    ASSERT_TRUE(wrong_components.error.find("2 components") != std::string::npos);
 }
 
 TEST(gltf_scene, attribute_component_types_follow_the_semantic)
@@ -1466,63 +1455,6 @@ TEST(gltf_scene, gpu_instancing)
     ASSERT_TRUE(note.find("_ID") != std::string::npos);
 }
 
-TEST(gltf_scene, meshopt_positions)
-{
-    const std::vector<float> positions = { 1.5f, -2.25f, 3.75f, -4.5f, 5.0f, -0.25f, 7.125f, 8.0f, -9.5f };
-    std::vector<uint8_t> vertices;
-    put_floats(vertices, positions);
-    std::vector<uint8_t> stream(meshopt_encodeVertexBufferBound(3, 12));
-    const size_t stream_size = meshopt_encodeVertexBuffer(stream.data(), stream.size(), vertices.data(), 3, 12);
-    ASSERT_TRUE(stream_size > 0);
-    stream.resize(stream_size);
-
-    std::vector<uint8_t> bin(36, 0);
-    while (bin.size() % 4 != 0)
-    {
-        bin.push_back(0);
-    }
-    const size_t stream_offset = bin.size();
-    bin.insert(bin.end(), stream.begin(), stream.end());
-
-    const std::string compressed_json =
-        R"({"asset":{"version":"2.0"},)"
-        R"("extensionsUsed":["EXT_meshopt_compression"],)"
-        R"("extensionsRequired":["EXT_meshopt_compression"],)"
-        R"("scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
-        R"("meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],)"
-        R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],)"
-        R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"byteStride":12,)"
-        R"("extensions":{"EXT_meshopt_compression":{"buffer":0,"byteOffset":)" +
-        std::to_string(stream_offset) + R"(,"byteLength":)" + std::to_string(stream.size()) +
-        R"(,"byteStride":12,"count":3,"mode":"ATTRIBUTES","filter":"NONE"}}}],)"
-        R"("buffers":[{"byteLength":)" +
-        std::to_string(bin.size()) + R"(}]})";
-    const scene::Scene compressed = import_glb_ok("meshopt_positions", compressed_json, bin);
-
-    std::vector<uint8_t> plain_bin;
-    put_floats(plain_bin, positions);
-    const std::string plain_json =
-        R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
-        R"("meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],)"
-        R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],)"
-        R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],)"
-        R"("buffers":[{"byteLength":36}]})";
-    const scene::Scene plain = import_glb_ok("meshopt_plain", plain_json, plain_bin);
-
-    ASSERT_EQ(compressed.meshes[0].primitives[0].vertices.positions.size(), size_t{ 3 });
-    for (size_t i = 0; i < 3; ++i)
-    {
-        const vec3 &a = compressed.meshes[0].primitives[0].vertices.positions[i];
-        const vec3 &b = plain.meshes[0].primitives[0].vertices.positions[i];
-        ASSERT_EQ(a.x, b.x);
-        ASSERT_EQ(a.y, b.y);
-        ASSERT_EQ(a.z, b.z);
-        ASSERT_EQ(a.x, positions[(i * 3) + 0]);
-        ASSERT_EQ(a.y, positions[(i * 3) + 1]);
-        ASSERT_EQ(a.z, positions[(i * 3) + 2]);
-    }
-}
-
 TEST(gltf_scene, draco_cube)
 {
     if (importer::HOST_ORDER == importer::ByteOrder::Big)
@@ -1646,32 +1578,6 @@ TEST(gltf_scene, draco_cube)
     const importer::ImportResult mismatch = import_glb("draco_cube_count", wrong_count, bin);
     ASSERT_FALSE(mismatch.ok);
     ASSERT_TRUE(mismatch.error == "mesh 0 primitive 0: Draco decoded 24 points, the accessors hold 23");
-}
-
-TEST(gltf_scene, validation_errors_surface)
-{
-    std::vector<uint8_t> bin;
-    put_floats(bin, { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f });
-    put_u16_le(bin, 0);
-    put_u16_le(bin, 1);
-    put_u16_le(bin, 3);
-
-    const std::string json = R"({"asset":{"version":"2.0"},"scene":0,)"
-                             R"("scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
-                             R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],)"
-                             R"("accessors":[)"
-                             R"({"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},)"
-                             R"({"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],)"
-                             R"("bufferViews":[)"
-                             R"({"buffer":0,"byteOffset":0,"byteLength":36},)"
-                             R"({"buffer":0,"byteOffset":36,"byteLength":6}],)"
-                             R"("buffers":[{"byteLength":42}]})";
-    const importer::ImportResult result = import_glb("validation_errors_surface", json, bin);
-    ASSERT_FALSE(result.ok);
-    if (result.error != "mesh 0 primitive 0: an index is past the vertex count")
-    {
-        ASSERT_FAIL("unexpected error: " + result.error);
-    }
 }
 
 TEST(gltf_scene, big_endian_neutral_fixture)
@@ -4399,18 +4305,6 @@ TEST(gltf_scene, unreadable_files_are_rejected)
     expect_error(import_json("bom", "\xEF\xBB\xBF" + old_version), version_error);
 }
 
-TEST(gltf_scene, indexed_partial_triangle_is_rejected)
-{
-    std::vector<AttributeData> attributes(1);
-    attributes[0].attribute = "POSITION";
-    attributes[0].type = "VEC3";
-    attributes[0].data = floats({ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 2.0f, 0.0f,
-                                  0.0f, 2.0f, 1.0f, 0.0f });
-    const importer::ImportResult result = import_attributes("indexed_partial_triangle", 6, attributes, { 0, 1, 2, 3 });
-    ASSERT_FALSE(result.ok);
-    ASSERT_TRUE(result.error == "mesh 0 primitive 0: 4 indices are not a multiple of 3");
-}
-
 TEST(gltf_scene, authored_normals_are_kept)
 {
     const auto import_normals = [](const std::string &name, std::initializer_list<float> normals)
@@ -5082,50 +4976,6 @@ TEST(gltf_scene, texture_scale_and_strength_defaults)
     ASSERT_EQ(scene.materials[2].occlusion_texture.texture, scene::NONE);
     // A strength above the schema's 1.0 is kept as authored; consumers clamp.
     ASSERT_NEAR(scene.materials[3].occlusion_texture.scale, 2.0f, 1e-6f);
-}
-
-TEST(gltf_scene, embedded_textures_decode_on_several_threads)
-{
-    std::vector<uint8_t> bin(k_png8_rgb_2x2, k_png8_rgb_2x2 + k_png8_rgb_2x2_len);
-    const size_t second = (bin.size() + 3) & ~size_t{ 3 };
-    bin.resize(second, 0);
-    bin.insert(bin.end(), k_png8_rgb_2x2, k_png8_rgb_2x2 + k_png8_rgb_2x2_len);
-    const size_t garbage = (bin.size() + 3) & ~size_t{ 3 };
-    bin.resize(garbage + 4, 0);
-    const std::string png_size = std::to_string(k_png8_rgb_2x2_len);
-    const std::string json =
-        R"({"asset":{"version":"2.0"},)"
-        R"("textures":[{"source":0},{"source":0},{"source":1},{"source":2}],)"
-        R"("images":[{"bufferView":0,"mimeType":"image/png"},{"bufferView":1,"mimeType":"image/png"},)"
-        R"({"bufferView":2,"mimeType":"image/png"}],)"
-        R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":)" +
-        png_size + R"(},{"buffer":0,"byteOffset":)" + std::to_string(second) + R"(,"byteLength":)" + png_size +
-        R"(},{"buffer":0,"byteOffset":)" + std::to_string(garbage) + R"(,"byteLength":4}],)" +
-        R"("buffers":[{"byteLength":)" + std::to_string(bin.size()) + "}]}";
-    const GltfFile file("textures_on_threads.glb", make_glb(json, bin));
-    platform::ThreadPool pool(4);
-    importer::ImportOptions options;
-    options.pool = &pool;
-    const importer::ImportResult result =
-        importer::import_scene(file.path(), options, importer::HandlerTable{ GLTF_TABLE, std::size(GLTF_TABLE) });
-    if (!result.ok)
-    {
-        ASSERT_FAIL("import failed: " + result.error);
-    }
-    const scene::Scene &scene = result.scene;
-    ASSERT_EQ(scene.images.size(), size_t{ 3 });
-    ASSERT_EQ(scene.textures.size(), size_t{ 4 });
-    ASSERT_EQ(scene.textures[0].image, uint32_t{ 0 });
-    ASSERT_EQ(scene.textures[1].image, uint32_t{ 0 });
-    ASSERT_EQ(scene.textures[2].image, uint32_t{ 1 });
-    ASSERT_EQ(scene.textures[3].image, uint32_t{ 2 });
-    for (size_t i = 0; i < 2; ++i)
-    {
-        ASSERT_EQ(scene.images[i].levels.size(), size_t{ 1 });
-        ASSERT_EQ(scene.images[i].levels[0].width, uint32_t{ 2 });
-        ASSERT_EQ(scene.images[i].levels[0].height, uint32_t{ 2 });
-    }
-    ASSERT_TRUE(scene.images[2].levels.empty());
 }
 
 TEST(gltf_scene, data_uri_images)

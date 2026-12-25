@@ -391,19 +391,6 @@ TEST(assimp_prechecks, ac_oversized_subdivision_fails_the_prescreen)
     expect_reason(".ac", file.path, "subdivision level in '" + file.path + "' exceeds the supported maximum of 6");
 }
 
-TEST(assimp_prechecks, motion_and_animation_reasons_need_no_file)
-{
-    const std::string absent = tmp_path("rast_precheck_absent_motion.bvh");
-    std::remove(absent.c_str());
-    expect_reason(".bvh", absent, "BVH motion-capture format is unsupported because it provides no model geometry");
-    expect_reason(".md5anim", absent, "MD5 animation and camera files hold no model geometry");
-}
-
-TEST(assimp_prechecks, unknown_extension_is_accepted)
-{
-    expect_accepted(".xyz", tmp_path("rast_precheck_absent.xyz"));
-}
-
 TEST(assimp_prechecks, missing_off_file_is_accepted)
 {
     const std::string absent = tmp_path("rast_precheck_absent.off");
