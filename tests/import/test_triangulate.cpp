@@ -573,6 +573,14 @@ TEST(triangulate, degenerate_polygon_fans)
 // would cover area outside every concave polygon.
 TEST(triangulate, huge_polygons_keep_their_area)
 {
+    const auto check = [](const std::vector<vec3> &corners)
+    {
+        const std::vector<uint32_t> triangles = triangulate(corners);
+        check_xy_triangles(corners, triangles);
+        const double area = shoelace_area(corners);
+        ASSERT_NEAR(exact_area(corners, triangles), area, 1e-9 * area);
+    };
+    check(star(50000, nullptr));
     constexpr size_t count = 10000;
     Lcg rng{ 7 };
     const std::vector<std::vector<vec3>> shapes = { star(count, nullptr), star(count, &rng), comb(count / 4) };
@@ -585,10 +593,7 @@ TEST(triangulate, huge_polygons_keep_their_area)
             {
                 std::ranges::reverse(corners);
             }
-            const std::vector<uint32_t> triangles = triangulate(corners);
-            check_xy_triangles(corners, triangles);
-            const double area = shoelace_area(corners);
-            ASSERT_NEAR(exact_area(corners, triangles), area, 1e-9 * area);
+            check(corners);
         }
     }
 }
