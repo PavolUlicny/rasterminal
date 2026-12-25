@@ -132,6 +132,9 @@ TEST(dquat, slerp_nearly_parallel)
     const dquat a = from_axis_angle({ 1, 0, 0 }, 0.3);
     const dquat b = from_axis_angle({ 1, 0, 0 }, 0.3 + 1e-9);
     assert_same_rotation(slerp(a, b, 0.5), from_axis_angle({ 1, 0, 0 }, 0.3 + 5e-10), 1e-15);
+    // Far enough apart to tell the weights from each other, and still on the nearly parallel path.
+    const dquat c = from_axis_angle({ 1, 0, 0 }, 0.31);
+    assert_same_rotation(slerp(a, c, 0.25), from_axis_angle({ 1, 0, 0 }, 0.3025), 1e-14);
 }
 
 TEST(dmat4, from_trs_is_t_r_s)
