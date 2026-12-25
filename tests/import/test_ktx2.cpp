@@ -179,15 +179,21 @@ TEST(ktx2_decode, zero_size_returns_false)
     ASSERT_FALSE(decode_top_level(&dummy, 0, rgba, w, h));
 }
 
-TEST(ktx2_decode, valid_magic_truncated_body_returns_false)
+// The fixture's level data is its last byte, so every shorter file must fail. Each copy is a heap
+// block of its exact size, so ASan sees a read past it.
+TEST(ktx2_decode, every_truncation_fails)
 {
-    // Keep the 12-byte KTX2 identifier + a little of the header, drop the rest: init()
-    // or start_transcoding() must reject it rather than read past the buffer.
-    std::vector<uint8_t> truncated(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid + 40);
-    std::vector<uint8_t> rgba;
-    int w = 0;
-    int h = 0;
-    ASSERT_FALSE(decode_top_level(truncated.data(), truncated.size(), rgba, w, h));
+    for (size_t size = 1; size < k_ktx2_etc1s_solid_len; size++)
+    {
+        const std::vector<uint8_t> truncated(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid + size);
+        std::vector<uint8_t> rgba;
+        int w = 0;
+        int h = 0;
+        if (decode_top_level(truncated.data(), truncated.size(), rgba, w, h))
+        {
+            ASSERT_FAIL("decoded the first " + std::to_string(size) + " bytes");
+        }
+    }
 }
 
 TEST(ktx2_decode, oversized_declared_dimension_fails_loud)
@@ -266,6 +272,8 @@ TEST(ktx2_decode, uastc_level_lengths_match_their_blocks)
     ASSERT_FALSE(decode_top_level(longer.data(), longer.size(), rgba, w, h));
     const std::vector<uint8_t> disagreeing = build(16, 32, 32);
     ASSERT_FALSE(decode_top_level(disagreeing.data(), disagreeing.size(), rgba, w, h));
+    const std::vector<uint8_t> padded = build(32, 16, 32);
+    ASSERT_FALSE(decode_top_level(padded.data(), padded.size(), rgba, w, h));
 }
 
 TEST(ktx2_decode, cube_maps_are_rejected)
@@ -308,11 +316,18 @@ TEST(ktx2_decode, failure_leaves_outputs_untouched)
     ASSERT_FALSE(error.empty());
 }
 
-// The ETC1S fixture states sRGB in its data format descriptor, which the image records.
+// The data format descriptor states the transfer function, which the image records.
 TEST(ktx2_decode, transfer_function_is_recorded)
 {
     scene::Image image;
     std::string error;
     ASSERT_TRUE(importer::decode_ktx2(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len, image, error));
     ASSERT_TRUE(image.declared_space == scene::ColorSpace::SRGB);
+
+    // transferFunction is byte 14 of the descriptor, which starts at byte 104: 2 is sRGB, 1 linear.
+    std::vector<uint8_t> linear(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid + k_ktx2_etc1s_solid_len);
+    ASSERT_EQ(linear[118], 2);
+    linear[118] = 1;
+    ASSERT_TRUE(importer::decode_ktx2(linear.data(), linear.size(), image, error));
+    ASSERT_TRUE(image.declared_space == scene::ColorSpace::Linear);
 }

@@ -1,6 +1,7 @@
 #include "tests/test.h"
 #include "src/import/decode/draco.h"
 #include "src/import/byte_reader.h"
+#include "src/math/linalg.h"
 
 #include "tests/draco_cube_alpha.h"
 #include "tests/draco_cube_bitstream.h"
@@ -66,6 +67,22 @@ TEST(draco_decode, cube_positions_normals_uvs)
     ASSERT_EQ(attributes[0].floats.size(), 72u);
     ASSERT_EQ(attributes[1].floats.size(), 48u);
     ASSERT_EQ(attributes[2].floats.size(), 72u);
+    // Each triangle winds counterclockwise about its corners' normal.
+    const auto vector_of = [](const std::vector<float> &floats, uint32_t point) {
+        return vec3{ floats[size_t{ point } * 3], floats[(size_t{ point } * 3) + 1],
+                     floats[(size_t{ point } * 3) + 2] };
+    };
+    for (size_t t = 0; t < geometry.indices.size(); t += 3)
+    {
+        const vec3 a = vector_of(attributes[0].floats, geometry.indices[t]);
+        const vec3 b = vector_of(attributes[0].floats, geometry.indices[t + 1]);
+        const vec3 c = vector_of(attributes[0].floats, geometry.indices[t + 2]);
+        const vec3 face = normalize(cross(b - a, c - a));
+        for (size_t corner = 0; corner < 3; corner++)
+        {
+            ASSERT_TRUE(dot(face, vector_of(attributes[2].floats, geometry.indices[t + corner])) > 0.99f);
+        }
+    }
     // The fixture header documents positions[0] as (-1, 1, -1) and the cube spanning [-1, 1].
     ASSERT_NEAR(attributes[0].floats[0], -1.0f, 1e-3f);
     ASSERT_NEAR(attributes[0].floats[1], 1.0f, 1e-3f);
@@ -217,11 +234,7 @@ TEST(draco_decode, integer_request_reads_uints)
     std::string error;
     ASSERT_TRUE(importer::decode::decode_draco(kDracoTriUv1, kDracoTriUv1Len, uvs, geometry, error));
     ASSERT_TRUE(error.empty());
-    ASSERT_EQ(uvs[0].uints.size(), 6u);
-    for (const uint32_t v : uvs[0].uints)
-    {
-        ASSERT_TRUE(v == 0u || v == 1u);
-    }
+    ASSERT_TRUE(uvs[0].uints == (std::vector<uint32_t>{ 0, 0, 1, 0, 0, 1 }));
 
     // The cube's POSITION holds negative values, which Draco's conversion rejects.
     std::vector<importer::decode::DracoAttribute> positions = { request(0, 3, true) };
