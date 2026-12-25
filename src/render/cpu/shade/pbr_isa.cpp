@@ -16,14 +16,15 @@
 #include "src/render/cpu/data/triangles.h" // IWYU pragma: keep
 #include "src/scene/types.h"               // IWYU pragma: keep
 
-#include <algorithm> // IWYU pragma: keep
-#include <array>     // IWYU pragma: keep
-#include <bit>       // IWYU pragma: keep
-#include <cstdint>   // IWYU pragma: keep
-#include <cstring>   // IWYU pragma: keep
-#include <iterator>  // IWYU pragma: keep
-#include <limits>    // IWYU pragma: keep
-#include <utility>   // IWYU pragma: keep
+#include <algorithm>   // IWYU pragma: keep
+#include <array>       // IWYU pragma: keep
+#include <bit>         // IWYU pragma: keep
+#include <cstdint>     // IWYU pragma: keep
+#include <cstring>     // IWYU pragma: keep
+#include <iterator>    // IWYU pragma: keep
+#include <limits>      // IWYU pragma: keep
+#include <type_traits> // IWYU pragma: keep
+#include <utility>     // IWYU pragma: keep
 
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "src/render/cpu/shade/pbr_isa.cpp"

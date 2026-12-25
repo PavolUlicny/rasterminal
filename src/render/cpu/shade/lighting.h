@@ -19,19 +19,59 @@ namespace shading
 {
     // Without the layers that change it compiled in, the three channels of F0 are one value to the compiler too,
     // and it computes one.
-    template <uint32_t Compiled> Dielectric dielectric_of(const Surface &s, const SurfaceLayers &layers) noexcept
+    template <uint32_t Compiled> Dielectric dielectric_of(const Surface &s, const LayerState<Compiled> &layers) noexcept
     {
-        return (Compiled & REFLECTANCE_LAYERS) != 0 ? layers.dielectric : plain_dielectric(s);
+        if constexpr ((Compiled & REFLECTANCE_LAYERS) != 0)
+        {
+            return layers.dielectric;
+        }
+        return plain_dielectric(s);
     }
 
-    template <uint32_t Compiled> const real3 &metal_f0_of(const Surface &s, const SurfaceLayers &layers) noexcept
+    template <uint32_t Compiled> real3 metal_f0_of(const Surface &s, const LayerState<Compiled> &layers) noexcept
     {
-        return (Compiled & REFLECTANCE_LAYERS) != 0 ? layers.metal_f0 : s.base_color;
+        if constexpr ((Compiled & REFLECTANCE_LAYERS) != 0)
+        {
+            return layers.metal_f0;
+        }
+        return s.base_color;
+    }
+
+    template <uint32_t Compiled> f32v diffuse_weight_of(const LayerState<Compiled> &layers) noexcept
+    {
+        if constexpr (Compiled != 0)
+        {
+            return layers.diffuse_weight;
+        }
+        return f32v(1.0f);
     }
 
     template <uint32_t Compiled> bool is_stretched(const LayerInputs &in) noexcept
     {
         return (Compiled & in.batch.program->layer_mask & ANISOTROPY_LAYER) != 0;
+    }
+
+    // The specular lobe D V toward the eye from a light along unit `l`, with `h` halfway.
+    template <uint32_t Compiled>
+    f32v specular_lobe_of(
+        const LayerInputs &in,
+        const Surface &s,
+        const LayerState<Compiled> &layers,
+        const real3 &l,
+        const real3 &h,
+        const f32v &n_dot_l,
+        const f32v &n_dot_v,
+        const f32v &n_dot_h
+    ) noexcept
+    {
+        if constexpr ((Compiled & ANISOTROPY_LAYER) != 0)
+        {
+            if (is_stretched<Compiled>(in))
+            {
+                return wide::stretched_lobe(layers.stretch, l, h, n_dot_l, n_dot_h);
+            }
+        }
+        return wide::specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h);
     }
 
     // The environment's radiance through the surface's stretched lobe, before its intensity.
@@ -55,11 +95,34 @@ namespace shading
 
     // The roughness at which image light reads the BRDF table and the specular cube.
     template <uint32_t Compiled>
-    f32v image_roughness(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers) noexcept
+    f32v image_roughness(const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers) noexcept
     {
+        if constexpr ((Compiled & ANISOTROPY_LAYER) != 0)
+        {
+            if (is_stretched<Compiled>(in))
+            {
+                return wide::stretched_roughness(layers.stretch);
+            }
+        }
         // The least alpha_of takes.
-        return is_stretched<Compiled>(in) ? wide::stretched_roughness(layers.stretch)
-                                          : simd::max(s.roughness, f32v(0.03f));
+        return simd::max(s.roughness, f32v(0.03f));
+    }
+
+    // The environment's radiance through the specular lobe, whose image_roughness is `roughness`, before its
+    // intensity.
+    template <uint32_t Compiled>
+    real3 reflection_of(
+        const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers, const f32v &roughness
+    ) noexcept
+    {
+        if constexpr ((Compiled & ANISOTROPY_LAYER) != 0)
+        {
+            if (is_stretched<Compiled>(in))
+            {
+                return stretched_reflection(in, s.normal, layers.stretch);
+            }
+        }
+        return environment_reflection(in, s.normal, roughness);
     }
 
     inline real3 diffuse_albedo(const LayerInputs &in, const Surface &s) noexcept
@@ -72,7 +135,9 @@ namespace shading
     // Ambient lights light the diffuse albedo; they are indirect light, so the surface's occlusion
     // weights them as it weights image light.
     template <uint32_t Compiled>
-    void direct_light(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, Sent &sent) noexcept
+    void direct_light(
+        const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers, Sent<Compiled> &sent
+    ) noexcept
     {
         const FrameInputs &frame = in.frame;
         const real3 &v = in.hit.toward_eye;
@@ -83,7 +148,6 @@ namespace shading
         const bool lobes = (LayerRows::lobes<Compiled>() & mask) != 0;
         // Whether light from behind the surface counts too.
         const bool behind = (TRANSMISSION_LAYER & mask) != 0;
-        const bool stretched = is_stretched<Compiled>(in);
         real3 ambient(0.0f);
         bool ambient_lit = false;
         for (const ShadeLight &light : lights_of(frame, in.tile))
@@ -106,9 +170,8 @@ namespace shading
                     ? wide::brdf_direct_specular(s.base_color, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h)
                     : wide::brdf_direct(
                           s.base_color, metal_f0_of<Compiled>(s, layers), s.metallic, d.f0, d.weight,
-                          stretched ? wide::stretched_lobe(layers.stretch, l, h, n_dot_l, n_dot_h)
-                                    : wide::specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h),
-                          n_dot_l, v_dot_h, layers.diffuse_weight
+                          specular_lobe_of<Compiled>(in, s, layers, l, h, n_dot_l, n_dot_v, n_dot_h), n_dot_l, v_dot_h,
+                          diffuse_weight_of<Compiled>(layers)
                       );
             real3 lit = reflected * radiance * reach.falloff;
             real3 front = radiance * reach.falloff;
@@ -131,10 +194,14 @@ namespace shading
         }
         if (ambient_lit)
         {
-            sent.color = sent.color + (ambient * diffuse_albedo(in, s) * (layers.diffuse_weight * s.occlusion));
-            if ((SHEEN_LAYER & mask) != 0)
+            sent.color =
+                sent.color + (ambient * diffuse_albedo(in, s) * (diffuse_weight_of<Compiled>(layers) * s.occlusion));
+            if constexpr ((Compiled & SHEEN_LAYER) != 0)
             {
-                sent.arriving = ambient * s.occlusion;
+                if ((SHEEN_LAYER & mask) != 0)
+                {
+                    sent.arriving = ambient * s.occlusion;
+                }
             }
         }
     }
@@ -143,7 +210,9 @@ namespace shading
     // occlusion. With the derived light's map, the diffuse term is the ambient part's plus the
     // light's part times its visibility.
     template <uint32_t Compiled>
-    void image_light(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, Sent &sent) noexcept
+    void image_light(
+        const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers, Sent<Compiled> &sent
+    ) noexcept
     {
         const LightPart &lights = in.frame.lights;
         const ShadeEnvironment &env = *lights.environment;
@@ -151,8 +220,7 @@ namespace shading
         const f32v n_dot_v = n_dot_v_of(in, n);
         const Dielectric d = dielectric_of<Compiled>(s, layers);
         const f32v roughness = image_roughness<Compiled>(in, s, layers);
-        const real3 prefiltered = is_stretched<Compiled>(in) ? stretched_reflection(in, n, layers.stretch)
-                                                             : environment_reflection(in, n, roughness);
+        const real3 prefiltered = reflection_of<Compiled>(in, s, layers, roughness);
         f32v scale;
         f32v bias;
         environment::brdf_lookup(lights.brdf_table, lights.brdf_size, n_dot_v, roughness, scale, bias);
@@ -177,13 +245,16 @@ namespace shading
                   )
                 : wide::ibl_radiance(
                       s.base_color, metal_f0_of<Compiled>(s, layers), s.metallic, roughness, d.f0, d.weight, n_dot_v,
-                      scale, bias, prefiltered * intensity, irradiance * intensity, layers.diffuse_weight
+                      scale, bias, prefiltered * intensity, irradiance * intensity, diffuse_weight_of<Compiled>(layers)
                   );
         sent.color = sent.color + (light * s.occlusion);
-        if ((Compiled & in.batch.program->layer_mask & SHEEN_LAYER) != 0)
+        if constexpr ((Compiled & SHEEN_LAYER) != 0)
         {
-            const real3 even = irradiance * (1.0f / wide::PI); // NOLINT(modernize-use-std-numbers)
-            sent.arriving = sent.arriving + (even * (intensity * s.occlusion));
+            if ((in.batch.program->layer_mask & SHEEN_LAYER) != 0)
+            {
+                const real3 even = irradiance * (1.0f / wide::PI); // NOLINT(modernize-use-std-numbers)
+                sent.arriving = sent.arriving + (even * (intensity * s.occlusion));
+            }
         }
         LayerRows::image<Compiled>(in, s, layers, sent);
     }
@@ -227,7 +298,7 @@ namespace shading
     }
 
     template <uint32_t Compiled>
-    Glass glass_of(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers) noexcept
+    Glass glass_of(const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers) noexcept
     {
         // The table gives the weight with or without image light.
         const LightPart &lights = in.frame.lights;
@@ -237,7 +308,7 @@ namespace shading
         f32v scale;
         f32v bias;
         environment::brdf_lookup(lights.brdf_table, lights.brdf_size, n_dot_v, roughness, scale, bias);
-        const real3 tint = s.base_color * attenuation_of(layers);
+        const real3 tint = s.base_color * layers.attenuation;
         const f32v remainder = wide::dielectric_remainder(roughness, d.f0, d.weight, n_dot_v, scale, bias);
         return { wide::saturate(tint * ((1.0f - s.metallic) * layers.transmission * remainder * s.occlusion)),
                  refraction_offset(in.frame, in.hit.position, layers.ray),
@@ -269,9 +340,9 @@ namespace shading
             s.occlusion = simd::min(s.occlusion, visibility_of(batch));
         }
         const LayerInputs in{ frame, tile, batch, triangles, bary, evaluated, hit, tangents };
-        SurfaceLayers layers(s);
+        LayerState<Compiled> layers(s);
         LayerRows::surface<Compiled>(in, s, layers);
-        Sent sent;
+        Sent<Compiled> sent;
         direct_light<Compiled>(in, s, layers, sent);
         sent.color = s.emissive + sent.color;
         if (frame.lights.image_light)

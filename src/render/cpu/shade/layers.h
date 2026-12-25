@@ -11,11 +11,12 @@
 // Lighting compiles with no hooks, with those of OPAQUE_LAYERS or with every layer's (ALL_LAYERS),
 // and a batch takes the smallest set that holds its program's layers. Opaque pixels never take the
 // third: transmissive materials are blend class. In a set, a hook runs when the program has its
-// layer. Adding a layer is its texture slots in LayerSlot, their kinds in slot_kind and its values in
-// ValueRow (data/materials.h), its block's conversion in scene/shade_inputs.cpp, a hook struct here
-// and its row in LayerTable.
+// layer. A set carries the state of its own layers only (LayerState, Sent): a hook struct names what its
+// surface hook stores as State and what its lobe and image hooks add up as Sums. Adding a layer is its
+// texture slots in LayerSlot, their kinds in slot_kind and its values in ValueRow (data/materials.h), its
+// block's conversion in scene/shade_inputs.cpp, a hook struct here and its row in LayerTable.
 // Needs: data/frame.h, data/materials.h, data/scene.h, data/tile.h, src/frame/frame_desc.h,
-// Needs: src/prep/environment.h, src/prep/material.h, src/scene/types.h, <algorithm>
+// Needs: src/prep/environment.h, src/prep/material.h, src/scene/types.h, <algorithm>, <type_traits>
 
 #include "src/render/cpu/shade/attributes.h"    // IWYU pragma: export
 #include "src/render/cpu/shade/batch.h"         // IWYU pragma: export
@@ -50,15 +51,12 @@ namespace shading
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 
     // What the lanes send to the eye, as the light and the result hooks build it up.
-    struct Sent
+    struct SentBase
     {
-        real3 color;      // of the base; each result hook adds its layer to it
-        real3 sheen;      // what the sheen reflects of the punctual lights, before its color
-        real3 arriving;   // for the sheen: the light from everywhere, as the radiance of an even environment
-        real3 coat;       // what the clearcoat reflects, before its weight
+        real3 color;      // each result hook adds its layer to it
         real3 background; // the weight of the background seen through the surface
 
-        Sent() noexcept : color(0.0f), sheen(0.0f), arriving(0.0f), coat(0.0f), background(0.0f) {}
+        SentBase() noexcept : color(0.0f), background(0.0f) {}
     };
 
     // What the dielectric reflects at normal incidence, and the share of its Fresnel it reflects at every
@@ -75,48 +73,25 @@ namespace shading
         return { real3(wide::f0_from_ior(s.ior)), f32v(1.0f) };
     }
 
-    // What the surface hooks add to Surface, for the lights and the other hooks.
-    struct SurfaceLayers
+    // What the layers change of the core lobes: several of them write it and the lights read it, through
+    // dielectric_of, metal_f0_of and diffuse_weight_of.
+    struct CoreState
     {
         Dielectric dielectric;
-        real3 metal_f0;        // what the metal reflects at normal incidence
-        wide::Stretch stretch; // the specular lobe of a program with the anisotropy layer, unset in others
-        f32v diffuse_weight;   // the share of the diffuse lobe the layers left
-        f32v transmission;
-        // The volume behind the surface: its thickness in mesh units, its attenuation distance (0
-        // for infinity) and color, the refracted ray through it and that ray's length.
-        f32v thickness;
-        f32v attenuation_distance;
-        real3 attenuation_color;
-        real3 ray;
-        f32v path;
-        // The sheen: its color, its lobe toward the eye and the share of white light from everywhere that a
-        // white one reflects there. Only its own hooks read them.
-        real3 sheen_color;
-        wide::SheenLobe sheen_lobe;
-        f32v sheen_albedo;
-        // The clearcoat: its unit normal toward the viewer's side, the share of its light it reflects and
-        // the share of the light from below it lets through.
-        real3 coat_normal;
-        f32v coat_roughness;
-        f32v coat_weight;
-        real3 coat_transmittance;
+        real3 metal_f0;      // what the metal reflects at normal incidence
+        f32v diffuse_weight; // the share of the diffuse lobe the layers left
 
-        // The values that leave the surface as it is.
-        explicit SurfaceLayers(const Surface &s) noexcept
-            : dielectric(plain_dielectric(s)), metal_f0(s.base_color), diffuse_weight(1.0f), transmission(0.0f),
-              thickness(0.0f), attenuation_distance(0.0f), attenuation_color(1.0f), ray(0.0f), path(0.0f),
-              sheen_color(0.0f), sheen_albedo(0.0f), coat_normal(0.0f), coat_roughness(0.0f), coat_weight(0.0f),
-              coat_transmittance(1.0f)
+        explicit CoreState(const Surface &s) noexcept
+            : dielectric(plain_dielectric(s)), metal_f0(s.base_color), diffuse_weight(1.0f)
         {
         }
     };
 
-    // The share of light the volume lets through along the refracted ray, per channel.
-    inline real3 attenuation_of(const SurfaceLayers &layers) noexcept
+    // Of programs without layers.
+    struct NoState
     {
-        return wide::volume_attenuation(layers.attenuation_color, layers.attenuation_distance, layers.path);
-    }
+        explicit NoState(const Surface & /*s*/) noexcept {}
+    };
 
     // N.V as the lobes and the BRDF table take it.
     inline f32v n_dot_v_of(const LayerInputs &in, const real3 &normal) noexcept
@@ -147,7 +122,8 @@ namespace shading
         static constexpr prep::Layer LAYER = prep::Layer::Specular;
         static constexpr prep::Hooks HOOKS{ .surface = true };
 
-        static void surface(const LayerInputs &in, const Surface & /*s*/, SurfaceLayers &layers) noexcept
+        template <class Layers>
+        static void surface(const LayerInputs &in, const Surface & /*s*/, Layers &layers) noexcept
         {
             const Evaluated &e = in.evaluated;
             const real4 values = e.row(ValueRow::Specular);
@@ -162,7 +138,7 @@ namespace shading
         static constexpr prep::Layer LAYER = prep::Layer::Iridescence;
         static constexpr prep::Hooks HOOKS{ .surface = true };
 
-        static void surface(const LayerInputs &in, const Surface &s, SurfaceLayers &layers) noexcept
+        template <class Layers> static void surface(const LayerInputs &in, const Surface &s, Layers &layers) noexcept
         {
             const Evaluated &e = in.evaluated;
             const real4 values = e.row(ValueRow::Iridescence);
@@ -183,7 +159,12 @@ namespace shading
         static constexpr prep::Layer LAYER = prep::Layer::Anisotropy;
         static constexpr prep::Hooks HOOKS{ .surface = true };
 
-        static void surface(const LayerInputs &in, const Surface &s, SurfaceLayers &layers) noexcept
+        struct State
+        {
+            wide::Stretch stretch; // the specular lobe
+        };
+
+        template <class Layers> static void surface(const LayerInputs &in, const Surface &s, Layers &layers) noexcept
         {
             const Evaluated &e = in.evaluated;
             const real4 values = e.row(ValueRow::Anisotropy);
@@ -214,14 +195,21 @@ namespace shading
         static constexpr prep::Layer LAYER = prep::Layer::Transmission;
         static constexpr prep::Hooks HOOKS{ .surface = true, .lobe = true };
 
-        static void surface(const LayerInputs &in, const Surface & /*s*/, SurfaceLayers &layers) noexcept
+        struct State
+        {
+            f32v transmission;
+        };
+
+        template <class Layers>
+        static void surface(const LayerInputs &in, const Surface & /*s*/, Layers &layers) noexcept
         {
             layers.transmission = transmission_of(in.evaluated);
             layers.diffuse_weight = layers.diffuse_weight * (1.0f - layers.transmission);
         }
 
+        template <class Layers, class Out>
         static void lobe(
-            const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, const Incident &incident, Sent &sent
+            const LayerInputs &in, const Surface &s, const Layers &layers, const Incident &incident, Out &sent
         ) noexcept
         {
             // Point and spot lights shine through from where the refracted ray leaves the volume.
@@ -233,7 +221,7 @@ namespace shading
                 const f32v length2 = wide::dot(to_light, to_light);
                 toward = wide::select(length2 > 0.0f, to_light * wide::rsqrt(length2), toward);
             }
-            const real3 tint = s.base_color * attenuation_of(layers);
+            const real3 tint = s.base_color * layers.attenuation;
             const Dielectric &d = layers.dielectric;
             const real3 through = wide::transmission_btdf(
                 tint, layers.transmission, s.metallic, s.roughness, s.ior, d.f0, d.weight, s.normal, in.hit.toward_eye,
@@ -267,15 +255,24 @@ namespace shading
         static constexpr prep::Layer LAYER = prep::Layer::Volume;
         static constexpr prep::Hooks HOOKS{ .surface = true };
 
-        static void surface(const LayerInputs &in, const Surface &s, SurfaceLayers &layers) noexcept
+        // Of a material without a volume: a thin surface.
+        struct State
         {
-            const real4 attenuation = in.evaluated.row(ValueRow::Attenuation);
-            layers.attenuation_color = rgb(attenuation);
-            layers.attenuation_distance = attenuation.w;
+            f32v thickness;    // in mesh units
+            real3 ray;         // the refracted one from the surface to the volume's far side
+            real3 attenuation; // the share of light the volume lets through along it
+
+            State() noexcept : thickness(0.0f), ray(0.0f), attenuation(1.0f) {}
+        };
+
+        template <class Layers> static void surface(const LayerInputs &in, const Surface &s, Layers &layers) noexcept
+        {
             layers.thickness = in.evaluated.scaled(in.evaluated.row(ValueRow::Volume).x, LayerSlot::Thickness);
             const real3 d = wide::refraction_direction(s.normal, in.hit.toward_eye, s.ior);
-            layers.path = refracted_length(in.triangles, layers.thickness, d);
-            layers.ray = d * layers.path;
+            const f32v path = refracted_length(in.triangles, layers.thickness, d);
+            const real4 medium = in.evaluated.row(ValueRow::Attenuation);
+            layers.ray = d * path;
+            layers.attenuation = wide::volume_attenuation(rgb(medium), medium.w, path);
         }
     };
 
@@ -285,7 +282,21 @@ namespace shading
         static constexpr prep::Layer LAYER = prep::Layer::Sheen;
         static constexpr prep::Hooks HOOKS{ .surface = true, .lobe = true, .result = true };
 
-        static void surface(const LayerInputs &in, const Surface &s, SurfaceLayers &layers) noexcept
+        struct State
+        {
+            real3 sheen_color;
+            wide::SheenLobe sheen_lobe; // toward the eye
+            f32v sheen_albedo;          // the share of white light from everywhere that a white sheen reflects there
+        };
+        struct Sums
+        {
+            real3 sheen;    // what the sheen reflects of the punctual lights, before its color
+            real3 arriving; // the light from everywhere, as the radiance of an even environment
+
+            Sums() noexcept : sheen(0.0f), arriving(0.0f) {}
+        };
+
+        template <class Layers> static void surface(const LayerInputs &in, const Surface &s, Layers &layers) noexcept
         {
             const Evaluated &e = in.evaluated;
             const real4 values = e.row(ValueRow::Sheen);
@@ -296,8 +307,9 @@ namespace shading
             layers.sheen_albedo = wide::sheen_albedo(roughness, n_dot_v);
         }
 
+        template <class Layers, class Out>
         static void lobe(
-            const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, const Incident &incident, Sent &sent
+            const LayerInputs &in, const Surface &s, const Layers &layers, const Incident &incident, Out &sent
         ) noexcept
         {
             const real3 h = wide::normalize(incident.toward + in.hit.toward_eye);
@@ -308,7 +320,8 @@ namespace shading
             sent.sheen = sent.sheen + (incident.front * reflected);
         }
 
-        static void result(const LayerInputs & /*in*/, const SurfaceLayers &layers, Sent &sent) noexcept
+        template <class Layers, class Out>
+        static void result(const LayerInputs & /*in*/, const Layers &layers, Out &sent) noexcept
         {
             const f32v under = wide::sheen_transmittance(layers.sheen_color, layers.sheen_albedo);
             const real3 reflected = sent.sheen + (sent.arriving * layers.sheen_albedo);
@@ -324,7 +337,22 @@ namespace shading
         static constexpr prep::Layer LAYER = prep::Layer::Clearcoat;
         static constexpr prep::Hooks HOOKS{ .surface = true, .lobe = true, .image = true, .result = true };
 
-        static void surface(const LayerInputs &in, const Surface & /*s*/, SurfaceLayers &layers) noexcept
+        struct State
+        {
+            real3 coat_normal; // unit, toward the viewer's side
+            f32v coat_roughness;
+            f32v coat_weight;         // the share of its light the coat reflects
+            real3 coat_transmittance; // the share of the light from below that it lets through
+        };
+        struct Sums
+        {
+            real3 coat; // what the coat reflects, before its weight
+
+            Sums() noexcept : coat(0.0f) {}
+        };
+
+        template <class Layers>
+        static void surface(const LayerInputs &in, const Surface & /*s*/, Layers &layers) noexcept
         {
             const Evaluated &e = in.evaluated;
             const real4 values = e.row(ValueRow::Clearcoat);
@@ -336,12 +364,9 @@ namespace shading
                 wide::coat_transmittance(rgb(e.row(ValueRow::ClearcoatColor)), factor, layers.coat_weight);
         }
 
+        template <class Layers, class Out>
         static void lobe(
-            const LayerInputs &in,
-            const Surface & /*s*/,
-            const SurfaceLayers &layers,
-            const Incident &incident,
-            Sent &sent
+            const LayerInputs &in, const Surface & /*s*/, const Layers &layers, const Incident &incident, Out &sent
         ) noexcept
         {
             const real3 &n = layers.coat_normal;
@@ -353,7 +378,8 @@ namespace shading
             sent.coat = sent.coat + (incident.front * reflected);
         }
 
-        static void image(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, Sent &sent) noexcept
+        template <class Layers, class Out>
+        static void image(const LayerInputs &in, const Surface &s, const Layers &layers, Out &sent) noexcept
         {
             // The roughness alpha_of clamps to.
             const f32v roughness = simd::max(layers.coat_roughness, f32v(0.03f));
@@ -362,7 +388,8 @@ namespace shading
                 sent.coat + (environment_reflection(in, layers.coat_normal, roughness) * (intensity * s.occlusion));
         }
 
-        static void result(const LayerInputs & /*in*/, const SurfaceLayers &layers, Sent &sent) noexcept
+        template <class Layers, class Out>
+        static void result(const LayerInputs & /*in*/, const Layers &layers, Out &sent) noexcept
         {
             sent.color = (sent.color * layers.coat_transmittance) + (sent.coat * layers.coat_weight);
             sent.background = sent.background * layers.coat_transmittance;
@@ -375,15 +402,42 @@ namespace shading
         static constexpr prep::Layer LAYER = prep::Layer::Lightmap;
         static constexpr prep::Hooks HOOKS{ .result = true };
 
-        static void result(const LayerInputs &in, const SurfaceLayers & /*layers*/, Sent &sent) noexcept
+        template <class Layers, class Out>
+        static void result(const LayerInputs &in, const Layers & /*layers*/, Out &sent) noexcept
         {
             sent.color = wide::lightmap_result(sent.color, in.evaluated.color(LayerSlot::Lightmap));
         }
     };
 
+    // What a set holds of `Layer`: its State and its Sums where it names them and is in the set. The
+    // constructors are written out because GCC compiles implicit ones without the SIMD target.
+    template <class Layer, bool In> struct StateOf
+    {
+    };
+    template <class Layer>
+        requires requires { typename Layer::State; }
+    struct StateOf<Layer, true> : Layer::State
+    {
+        StateOf() noexcept {}
+    };
+    template <class Layer, bool In> struct SumsOf
+    {
+    };
+    template <class Layer>
+        requires requires { typename Layer::Sums; }
+    struct SumsOf<Layer, true> : Layer::Sums
+    {
+        SumsOf() noexcept {}
+    };
+
+    constexpr uint32_t layer_bit(prep::Layer layer)
+    {
+        return 1U << static_cast<uint32_t>(layer);
+    }
+
     template <class... Row> struct LayerTable
     {
-        static constexpr uint32_t ALL = ((1U << static_cast<uint32_t>(Row::LAYER)) | ...);
+        static constexpr uint32_t ALL = (layer_bit(Row::LAYER) | ...);
 
         static constexpr bool matches_prep()
         {
@@ -396,22 +450,42 @@ namespace shading
             return ok;
         }
 
-        // Whether the hooks of `Row` are compiled into `Compiled` and the program of `in` has the layer.
-        template <uint32_t Compiled, class L> static bool runs(const LayerInputs &in) noexcept
+        // What the surface hooks of the set store, with neutral values where the lights or another layer read
+        // them without the layer.
+        template <uint32_t Compiled>
+        struct State : std::conditional_t<Compiled != 0, CoreState, NoState>,
+                       StateOf<Row, (Compiled & layer_bit(Row::LAYER)) != 0>...
         {
-            constexpr uint32_t bit = 1U << static_cast<uint32_t>(L::LAYER);
-            return (Compiled & bit) != 0 && (in.batch.program->layer_mask & bit) != 0;
+            static_assert(
+                (Compiled & layer_bit(prep::Layer::Transmission)) == 0 ||
+                    (Compiled & layer_bit(prep::Layer::Volume)) != 0,
+                "transmission reads the volume's state"
+            );
+
+            explicit State(const Surface &s) noexcept : std::conditional_t<Compiled != 0, CoreState, NoState>(s) {}
+        };
+
+        // What the light and the result hooks of the set build up.
+        template <uint32_t Compiled> struct Sent : SentBase, SumsOf<Row, (Compiled & layer_bit(Row::LAYER)) != 0>...
+        {
+            Sent() noexcept {}
+        };
+
+        // Whether the program of `in` has the layer of `L`.
+        template <class L> static bool runs(const LayerInputs &in) noexcept
+        {
+            return (in.batch.program->layer_mask & layer_bit(L::LAYER)) != 0;
         }
 
         // Each calls the hooks that run in table order.
         template <uint32_t Compiled>
-        static void surface(const LayerInputs &in, Surface &s, SurfaceLayers &layers) noexcept
+        static void surface(const LayerInputs &in, const Surface &s, State<Compiled> &layers) noexcept
         {
             const auto hook = [&]<class L>() SIMD_LAMBDA
             {
-                if constexpr (L::HOOKS.surface)
+                if constexpr (L::HOOKS.surface && (Compiled & layer_bit(L::LAYER)) != 0)
                 {
-                    if (runs<Compiled, L>(in))
+                    if (runs<L>(in))
                     {
                         L::surface(in, s, layers);
                     }
@@ -422,14 +496,18 @@ namespace shading
 
         template <uint32_t Compiled>
         static void lobe(
-            const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, const Incident &incident, Sent &sent
+            const LayerInputs &in,
+            const Surface &s,
+            const State<Compiled> &layers,
+            const Incident &incident,
+            Sent<Compiled> &sent
         ) noexcept
         {
             const auto hook = [&]<class L>() SIMD_LAMBDA
             {
-                if constexpr (L::HOOKS.lobe)
+                if constexpr (L::HOOKS.lobe && (Compiled & layer_bit(L::LAYER)) != 0)
                 {
-                    if (runs<Compiled, L>(in))
+                    if (runs<L>(in))
                     {
                         L::lobe(in, s, layers, incident, sent);
                     }
@@ -439,13 +517,14 @@ namespace shading
         }
 
         template <uint32_t Compiled>
-        static void image(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, Sent &sent) noexcept
+        static void
+        image(const LayerInputs &in, const Surface &s, const State<Compiled> &layers, Sent<Compiled> &sent) noexcept
         {
             const auto hook = [&]<class L>() SIMD_LAMBDA
             {
-                if constexpr (L::HOOKS.image)
+                if constexpr (L::HOOKS.image && (Compiled & layer_bit(L::LAYER)) != 0)
                 {
-                    if (runs<Compiled, L>(in))
+                    if (runs<L>(in))
                     {
                         L::image(in, s, layers, sent);
                     }
@@ -455,13 +534,13 @@ namespace shading
         }
 
         template <uint32_t Compiled>
-        static void result(const LayerInputs &in, const SurfaceLayers &layers, Sent &sent) noexcept
+        static void result(const LayerInputs &in, const State<Compiled> &layers, Sent<Compiled> &sent) noexcept
         {
             const auto hook = [&]<class L>() SIMD_LAMBDA
             {
-                if constexpr (L::HOOKS.result)
+                if constexpr (L::HOOKS.result && (Compiled & layer_bit(L::LAYER)) != 0)
                 {
-                    if (runs<Compiled, L>(in))
+                    if (runs<L>(in))
                     {
                         L::result(in, layers, sent);
                     }
@@ -473,7 +552,7 @@ namespace shading
         // The layers of `Compiled` with a lobe.
         template <uint32_t Compiled> static constexpr uint32_t lobes() noexcept
         {
-            return (... | (Row::HOOKS.lobe ? Compiled & (1U << static_cast<uint32_t>(Row::LAYER)) : 0U));
+            return (... | (Row::HOOKS.lobe ? Compiled & layer_bit(Row::LAYER) : 0U));
         }
     };
 
@@ -489,16 +568,18 @@ namespace shading
         LightmapHooks>;
     static_assert(LayerRows::matches_prep(), "the CPU layer table must list prep::LAYERS in order");
 
+    template <uint32_t Compiled> using LayerState = LayerRows::State<Compiled>;
+    template <uint32_t Compiled> using Sent = LayerRows::Sent<Compiled>;
+
     inline constexpr uint32_t ALL_LAYERS = LayerRows::ALL;
     // The layers that change what the dielectric and the metal reflect.
     inline constexpr uint32_t REFLECTANCE_LAYERS =
-        (1U << static_cast<uint32_t>(prep::Layer::Specular)) | (1U << static_cast<uint32_t>(prep::Layer::Iridescence));
-    inline constexpr uint32_t ANISOTROPY_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Anisotropy);
-    inline constexpr uint32_t TRANSMISSION_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
-    inline constexpr uint32_t SHEEN_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Sheen);
+        layer_bit(prep::Layer::Specular) | layer_bit(prep::Layer::Iridescence);
+    inline constexpr uint32_t ANISOTROPY_LAYER = layer_bit(prep::Layer::Anisotropy);
+    inline constexpr uint32_t TRANSMISSION_LAYER = layer_bit(prep::Layer::Transmission);
+    inline constexpr uint32_t SHEEN_LAYER = layer_bit(prep::Layer::Sheen);
     // The layers only transmissive materials have.
-    inline constexpr uint32_t TRANSMISSION_LAYERS =
-        TRANSMISSION_LAYER | (1U << static_cast<uint32_t>(prep::Layer::Volume));
+    inline constexpr uint32_t TRANSMISSION_LAYERS = TRANSMISSION_LAYER | layer_bit(prep::Layer::Volume);
     // The layers an opaque or masked material can have.
     inline constexpr uint32_t OPAQUE_LAYERS = ALL_LAYERS & ~TRANSMISSION_LAYERS;
 } // namespace shading
