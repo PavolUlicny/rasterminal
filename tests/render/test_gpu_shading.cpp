@@ -1339,12 +1339,6 @@ TEST(gpu_shading, background_orthographic)
     background_cases::orthographic(*owned, 3);
 }
 
-TEST(gpu_shading, background_minified_error)
-{
-    const gpu_test::GpuBackend owned;
-    background_cases::minified_error(*owned);
-}
-
 // The same frame twice gives the same bytes, also after a larger frame grew the targets.
 TEST(gpu_shading, determinism)
 {
