@@ -22,14 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {
-              os: ubuntu-latest,
-              label: gcc,
-              cc: gcc,
-              cxx: g++,
-              build_type: Release,
-              portable: OFF,
-            }
+          # The documented workflows job covers GCC's Release build tuned for the machine. This one has
+          # the static GNU runtimes of the release binaries.
           - {
               os: ubuntu-latest,
               label: gcc,
@@ -37,6 +31,7 @@ jobs:
               cxx: g++,
               build_type: Release,
               portable: ON,
+              static_libstdcxx: ON,
             }
           - {
               os: ubuntu-latest,
@@ -73,25 +68,6 @@ jobs:
               build_type: Debug,
               portable: OFF,
             }
-          # Linux release artifacts use portable code generation and static GNU runtimes.
-          - {
-              os: ubuntu-latest,
-              label: gcc dist,
-              cc: gcc,
-              cxx: g++,
-              build_type: Release,
-              portable: ON,
-              static_libstdcxx: ON,
-            }
-          - {
-              os: ubuntu-latest,
-              label: clang dist,
-              cc: clang,
-              cxx: clang++,
-              build_type: Release,
-              portable: ON,
-              static_libstdcxx: ON,
-            }
           # Exercise Clang C++ with the default C compiler. The vendored C object library must
           # remain linkable without cross-compiler LTO objects.
           - {
@@ -100,6 +76,7 @@ jobs:
               cxx: clang++,
               build_type: Release,
               portable: ON,
+              static_libstdcxx: ON,
             }
           # NEON next to plain arrays, which GCC turns into NEON code of its own.
           - {
@@ -216,19 +193,7 @@ jobs:
       # on any message it sends. RASTERMINAL_REQUIRE_GPU turns their no-device skip into a failure.
       - name: Install lavapipe
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers vulkan-tools
-          # Newer Mesa packages drop the architecture from the manifest name.
-          d=/usr/share/vulkan/icd.d
-          for icd in "$d/lvp_icd.$(uname -m).json" "$d/lvp_icd.json"; do
-            [ -e "$icd" ] && break
-          done
-          VK_DRIVER_FILES=$icd vulkaninfo --summary
-          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
-          echo "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation" >> "$GITHUB_ENV"
-          echo "VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true" >> "$GITHUB_ENV"
-          echo "RASTERMINAL_REQUIRE_GPU=1" >> "$GITHUB_ENV"
+        uses: ./.github/actions/lavapipe
 
       # The loader ignores VK_DRIVER_FILES in an elevated process, and runner jobs are elevated,
       # so lavapipe goes into the registry as an installed driver would. vulkaninfo comes without
@@ -293,15 +258,14 @@ jobs:
       - name: Test
         run: ctest --timeout 3600 --test-dir build -C ${{ matrix.build_type }} --output-on-failure
 
-      # A runner with AVX2 picks that level, so the whole suite runs at the lowest one only when
-      # forced.
+      # A runner with AVX2 picks that level. These are the tests whose results depend on it.
       - name: Test at the baseline CPU level
         if: >-
           runner.os == 'Linux' && runner.arch == 'X64' && matrix.label == 'gcc'
           && matrix.build_type == 'Release' && matrix.portable == 'ON'
         env:
           RASTERMINAL_CPU_ISA: baseline
-        run: ctest --timeout 3600 --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
+        run: ./build/rasterminal_tests cpu_ backends. texture_sampling.
 
       # The checked level stops the program at a conversion out of range or a gather below its array,
       # which the other levels let pass. No build picks it by itself.
@@ -316,7 +280,7 @@ jobs:
       - name: Test with the Vulkan fallbacks
         if: >-
           runner.os == 'Linux' && startsWith(matrix.label, 'gcc') && matrix.build_type == 'Release'
-          && matrix.portable == 'ON' && !matrix.static_libstdcxx
+          && matrix.portable == 'ON'
         env:
           RASTERMINAL_GPU_VULKAN_FALLBACKS: '1'
         run: ctest --timeout 3600 --test-dir build -C Release -R '^(rasterminal_tests|headless)$' --output-on-failure
@@ -360,14 +324,14 @@ jobs:
           && matrix.build_type == 'Release' && matrix.portable == 'ON'
         run: python3 tools/check_vectorized.py build/rasterminal
 
-      - name: Verify static link (dist)
+      - name: Verify static link (static runtimes)
         if: matrix.static_libstdcxx == 'ON'
         run: |
           ldd build/rasterminal
           ! ldd build/rasterminal | grep -E 'libstdc\+\+|libgcc_s'
 
       # Cover the release smoke and packaging path before a tag is pushed.
-      - name: Smoke test and package (dist)
+      - name: Smoke test and package (static runtimes)
         if: matrix.static_libstdcxx == 'ON'
         run: |
           set -euo pipefail
@@ -796,6 +760,8 @@ jobs:
 
       - uses: ./.github/actions/slangc
 
+      - uses: ./.github/actions/lavapipe
+
       # Every configure preset needs matching build and test presets. Build presets must name
       # the EXCLUDE_FROM_ALL test target before ctest runs.
       - name: Presets are complete
@@ -1000,15 +966,15 @@ jobs:
           - { label: asan-ubsan app, san: asan-ubsan, tests: "-E '^rasterminal_tests$'", bench: true }
           - { label: tsan, san: tsan, tests: "-R '^rasterminal_tests$'" }
           - { label: tsan app, san: tsan, tests: "-E '^rasterminal_tests$'", bench: true }
-          # A vector kernel's loads and masked stores differ by level, so the other levels need their own
-          # pass, and each level renders the parity scenes. Threads do not differ, so TSan needs none.
-          - { label: asan-ubsan SSE4, san: asan-ubsan, level: SSE4, tests: "-R '^rasterminal_tests$'" }
-          - { label: asan-ubsan SSE2, san: asan-ubsan, level: SSE2, tests: "-R '^rasterminal_tests$'" }
-          - { label: asan-ubsan AVX2 scenes, san: asan-ubsan, level: AVX2, scenes: true }
-          - { label: asan-ubsan SSE4 scenes, san: asan-ubsan, level: SSE4, scenes: true }
-          - { label: asan-ubsan SSE2 scenes, san: asan-ubsan, level: SSE2, scenes: true }
+          # A vector kernel's loads and masked stores differ by level, so each level renders the parity
+          # scenes, and the ones not yet tested run the tests that depend on it. Threads do not differ,
+          # so TSan needs none.
+          - { label: asan-ubsan AVX2, san: asan-ubsan, level: AVX2 }
+          - { label: asan-ubsan SSE4, san: asan-ubsan, level: SSE4 }
+          - { label: asan-ubsan SSE2, san: asan-ubsan, level: SSE2 }
     env:
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
+      LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan-vulkan.supp
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
       TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
@@ -1027,22 +993,10 @@ jobs:
       # The Vulkan host code runs under ASan and UBSan on lavapipe, as in the build jobs. The
       # suppressions cover the validation layer's state for the instance the process keeps until
       # exit. TSan stays on the CPU backend: lavapipe's own threads would need suppressions too.
-      # The benches and scenes below name the CPU backend, which they cover.
+      # The benches and scenes below name the CPU backend, which they cover. The job for AVX2 runs no tests.
       - name: Install lavapipe
-        if: matrix.san == 'asan-ubsan' && matrix.tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers vulkan-tools
-          d=/usr/share/vulkan/icd.d
-          for icd in "$d/lvp_icd.$(uname -m).json" "$d/lvp_icd.json"; do
-            [ -e "$icd" ] && break
-          done
-          VK_DRIVER_FILES=$icd vulkaninfo --summary
-          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
-          echo "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation" >> "$GITHUB_ENV"
-          echo "VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true" >> "$GITHUB_ENV"
-          echo "RASTERMINAL_REQUIRE_GPU=1" >> "$GITHUB_ENV"
-          echo "LSAN_OPTIONS=suppressions=$GITHUB_WORKSPACE/tests/lsan-vulkan.supp" >> "$GITHUB_ENV"
+        if: matrix.san == 'asan-ubsan' && matrix.level != 'AVX2'
+        uses: ./.github/actions/lavapipe
 
       - name: Configure
         env:
@@ -1074,11 +1028,8 @@ jobs:
           4ab90cab24cb3998c93f6b0d85f4d6daf267aa2d4b37e65d8470392127ee8c0f  bench/Stanford_Bunny.stl
           EOF
 
-      # Without a level the runners pick AVX2, their best.
       - name: Test
         if: matrix.tests
-        env:
-          RASTERMINAL_CPU_ISA: ${{ matrix.level }}
         run: ctest ${{ matrix.tests }} --timeout 3600 --test-dir build -C Debug --output-on-failure
 
       - name: Bench (full-pipeline sanitizer coverage)
@@ -1094,8 +1045,15 @@ jobs:
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics sixel bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 240x124 --bench-graphics blocks bench/Duck.glb
 
-      - name: Render the scenes
-        if: matrix.scenes
+      # The jobs without a level run every test at AVX2, the best level of the runners.
+      - name: Test at this CPU level
+        if: matrix.level && matrix.level != 'AVX2'
+        env:
+          RASTERMINAL_CPU_ISA: ${{ matrix.level }}
+        run: ./build/rasterminal_tests cpu_ backends. texture_sampling.
+
+      - name: Render at this CPU level
+        if: matrix.level
         env:
           RASTERMINAL_CPU_ISA: ${{ matrix.level }}
         run: |
