@@ -55,6 +55,15 @@ namespace
         return std::move(settings).value();
     }
 
+    // The settings after giving the option the default its help states.
+    viewer::Settings documented(std::string_view name)
+    {
+        const viewer::OptionInfo *option = viewer::find_option(name);
+        ASSERT_TRUE(option != nullptr);
+        const std::string argument = "--" + std::string(name) + "=" + std::string(option->default_text);
+        return settings_of({ argument });
+    }
+
     void expect_error(Args args, std::string_view expected)
     {
         auto settings = parse(args);
@@ -108,17 +117,25 @@ namespace
     }
 } // namespace
 
-TEST(viewer_command_line, defaults_match_options_md)
+TEST(viewer_command_line, defaults_match_the_help)
 {
     const viewer::Settings s;
-    ASSERT_EQ(s.yaw, 0.0);
-    ASSERT_EQ(s.pitch, -17.2);
-    ASSERT_EQ(s.zoom, 1.0);
-    ASSERT_EQ(s.fov, 40.0);
-    ASSERT_EQ(s.output_fps, 30u);
-    ASSERT_TRUE(s.max_fps == 30u);
-    ASSERT_TRUE(s.screenshot_file == "{model}_{n}.png");
-    ASSERT_TRUE(s.up == scene::Axis::PosY);
+    ASSERT_EQ(s.yaw, documented("yaw").yaw);
+    ASSERT_EQ(s.pitch, documented("pitch").pitch);
+    ASSERT_EQ(s.zoom, documented("zoom").zoom);
+    ASSERT_EQ(s.fov, documented("fov").fov);
+    ASSERT_EQ(s.output_fps, documented("output-fps").output_fps);
+    ASSERT_TRUE(s.max_fps == documented("max-fps").max_fps);
+    ASSERT_TRUE(s.screenshot_file == documented("screenshot-file").screenshot_file);
+    ASSERT_TRUE(s.up == documented("up").up);
+    ASSERT_EQ(s.size.width, documented("size").size.width);
+    ASSERT_EQ(s.size.height, documented("size").size.height);
+    ASSERT_EQ(s.bench_size.width, documented("bench-size").bench_size.width);
+    ASSERT_EQ(s.bench_size.height, documented("bench-size").bench_size.height);
+    ASSERT_EQ(s.bench_warmup, documented("bench-warmup").bench_warmup);
+    ASSERT_EQ(s.max_anisotropy, documented("max-anisotropy").max_anisotropy);
+    ASSERT_EQ(s.smooth_angle, documented("smooth-angle").smooth_angle);
+    ASSERT_EQ(s.spin_speed, documented("spin-speed").spin_speed);
     ASSERT_TRUE(s.watch && s.input && s.hud && s.cull && s.textures && s.scene_lights);
     ASSERT_FALSE(s.show_fps || s.edges || s.flat_shading || s.spin || s.first_person || s.bench_json || s.play);
     // Measured, auto and "the file's default" stay unset.

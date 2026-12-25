@@ -291,6 +291,7 @@ TEST(launch, look_provisional_defaults)
     viewer::Settings color;
     color.background = frame::Background::Color;
     const frame::Look solid = viewer::launch_look(color, viewer::KITTY_DEFAULTS);
+    ASSERT_EQ(solid.background, frame::Background::Color);
     expect_vec(solid.background_colors[0], encoded(viewer::KITTY_BACKGROUND.color));
 
     // The presenter's defaults, for either background mode, and its FXAA unless --[no-]fxaa says.

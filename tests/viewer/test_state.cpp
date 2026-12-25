@@ -255,7 +255,7 @@ TEST(viewer_state, help_blocks_other_actions_but_quit)
     ASSERT_TRUE(state.hud_visible());
     ASSERT_FALSE(hud.render || hud.hud || hud.viewport);
     state.apply(viewer::Action::NextStyle, Clock::now());
-    expect_text(message_text(state), std::string("(none)"));
+    ASSERT_EQ(state.frame_input().look.style, frame::Style::Pbr);
     ASSERT_TRUE(state.apply(viewer::Action::Quit, Clock::now()).quit);
 }
 
@@ -801,36 +801,54 @@ TEST(viewer_state, orthographic_near_plane_keeps_the_scene)
     ASSERT_TRUE(depth_of_center - 1.0 > c.znear);
 }
 
-// F frames the bounding sphere at the current aspect, keeping the orientation.
+// F frames the bounding sphere at the current aspect, keeping the orientation. The sphere's
+// silhouette touches the top and bottom of the viewport at 16:9 and its left and right at 9:16.
 TEST(viewer_state, frame_fits_the_sphere)
 {
-    for (const scene::Projection projection : { scene::Projection::Perspective, scene::Projection::Orthographic })
+    for (const bool wide : { true, false })
     {
-        viewer::LaunchCamera camera = framed_camera();
-        camera.projection = projection;
-        camera.scene_center = { 1.0, 2.0, 3.0 };
-        camera.scene_radius = 2.0;
-        viewer::State state = camera_state(camera);
-        const dvec3 look = forward(camera_of(state));
-        state.apply(viewer::Action::Frame, Clock::now());
-        assert_vec_near(forward(camera_of(state)), look, 1e-12);
-        assert_screen_near(project(state, camera.scene_center), {}, 1e-12);
-        // The sphere's silhouette touches the top and bottom of the 16:9 viewport.
-        const frame::FreeCamera &c = camera_of(state);
-        double widest = 0.0;
-        double tallest = 0.0;
-        for (int i = 0; i < 64; ++i)
+        for (const scene::Projection projection : { scene::Projection::Perspective, scene::Projection::Orthographic })
         {
-            const double a = i * (2.0 * std::numbers::pi / 64.0);
-            const dvec3 rim = rotate(c.orientation, { std::cos(a), std::sin(a), 0.0 });
-            // Perspective sees the sphere's outline nearer the eye than the center's plane.
-            dvec3 point = camera.scene_center + (rim * camera.scene_radius);
-            if (projection == scene::Projection::Perspective)
+            viewer::LaunchCamera camera = framed_camera();
+            camera.projection = projection;
+            camera.scene_center = { 1.0, 2.0, 3.0 };
+            camera.scene_radius = 2.0;
+            viewer::State state = camera_state(camera);
+            state.set_output_size(wide ? 160 : 90, wide ? 90 : 160);
+            const dvec3 look = forward(camera_of(state));
+            state.apply(viewer::Action::Frame, Clock::now());
+            assert_vec_near(forward(camera_of(state)), look, 1e-12);
+            assert_screen_near(project(state, camera.scene_center), {}, 1e-12);
+            const frame::FreeCamera &c = camera_of(state);
+            double widest = 0.0;
+            double tallest = 0.0;
+            for (int i = 0; i < 64; ++i)
             {
-                const double d = length(c.position - camera.scene_center);
-                const double r = camera.scene_radius;
-                point = camera.scene_center + (rim * (r * std::sqrt(1.0 - ((r * r) / (d * d))))) -
-                        (forward(c) * ((r * r) / d));
+                const double a = i * (2.0 * std::numbers::pi / 64.0);
+                const dvec3 rim = rotate(c.orientation, { std::cos(a), std::sin(a), 0.0 });
+                // Perspective sees the sphere's outline nearer the eye than the center's plane.
+                dvec3 point = camera.scene_center + (rim * camera.scene_radius);
+                if (projection == scene::Projection::Perspective)
+                {
+                    const double d = length(c.position - camera.scene_center);
+                    const double r = camera.scene_radius;
+                    point = camera.scene_center + (rim * (r * std::sqrt(1.0 - ((r * r) / (d * d))))) -
+                            (forward(c) * ((r * r) / d));
+                }
+                const Screen s = project(c, point);
+                widest = std::max(widest, std::fabs(s.x));
+                tallest = std::max(tallest, std::fabs(s.y));
+            }
+            // In viewport heights, so half the width is 8/9 at 16:9 and 9/32 at 9:16.
+            if (wide)
+            {
+                ASSERT_NEAR(tallest, 0.5, 1e-3);
+                ASSERT_TRUE(widest <= 8.0 / 9.0);
+            }
+            else
+            {
+                ASSERT_NEAR(widest, 9.0 / 32.0, 1e-3);
+                ASSERT_TRUE(tallest < 0.5);
             }
         }
     }
@@ -1108,9 +1126,10 @@ TEST(viewer_state, negative_speed_plays_backward)
 // its sign.
 TEST(viewer_state, steps_and_speed)
 {
-    viewer::Settings settings;
+    viewer::Settings settings = playing();
     settings.animation_speed = -1.0;
     viewer::State state = animated({ 1.0 }, settings);
+    ASSERT_TRUE(state.continuous());
     ASSERT_TRUE(state.apply(viewer::Action::StepForward, Clock::now()).render);
     ASSERT_FALSE(state.continuous());
     ASSERT_NEAR(state.frame_input().time, 1.0 / 30.0, 1e-12);
@@ -1125,6 +1144,11 @@ TEST(viewer_state, steps_and_speed)
         state.apply(viewer::Action::Slower, Clock::now());
     }
     ASSERT_NEAR(animation_of(state).speed, -1.0 / 64.0, 0.0);
+    for (int i = 0; i < 20; ++i)
+    {
+        state.apply(viewer::Action::Faster, Clock::now());
+    }
+    ASSERT_NEAR(animation_of(state).speed, -64.0, 0.0);
 }
 
 // Speed 0 holds the pose without drawing frames; > starts it at the slowest speed and < keeps it.
@@ -1491,8 +1515,11 @@ TEST(viewer_state, up_axis_cycles_and_reframes)
     relaunched.orbit.pivot = { 0.0, 3.0, 0.0 };
     state.relaunch(relaunched);
     ASSERT_TRUE(state.first_person());
+    const dvec3 eye = viewer::free_camera(relaunched).position;
+    assert_vec_near(camera_of(state).position, eye, 1e-12);
     state.apply(viewer::Action::Reset, Clock::now());
     ASSERT_FALSE(state.first_person());
+    assert_vec_near(camera_of(state).position, eye, 1e-12);
     state.apply(viewer::Action::CycleUp, Clock::now());
     ASSERT_TRUE(state.frame_input().up == scene::Axis::PosY);
 }

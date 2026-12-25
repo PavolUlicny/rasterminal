@@ -530,8 +530,6 @@ namespace
     }
 } // namespace
 
-// Three levels: TRS, a matrix with scale, TRS. The leaf's origin lands at
-// Ry(90) * (2 * (0, 0, 3) + (0, 1, 0)) + (1, 0, 0) = (7, 1, 0).
 // Which primitives keep their position, normal and tangent streams after an upload: those
 // any node may draw morphed or skinned.
 TEST(frame, deformable_primitives_have_targets_or_joint_sets)
@@ -545,6 +543,8 @@ TEST(frame, deformable_primitives_have_targets_or_joint_sets)
     ASSERT_TRUE(frame::deformable(p));
 }
 
+// Three levels: TRS, a matrix with scale, TRS. The leaf's origin lands at
+// Ry(90) * (2 * (0, 0, 3) + (0, 1, 0)) + (1, 0, 0) = (7, 1, 0).
 TEST(frame, world_transforms_compose_trs_and_matrix_nodes)
 {
     prep::PreparedScene s = scene_with_meshes(1);
@@ -1370,29 +1370,18 @@ TEST(frame, a_moving_camera_reuses_every_array)
     ASSERT_EQ(out.instances.size(), size_t{ 60 });
 }
 
-TEST(frame, update_is_deterministic)
+// std::sort is unstable, and it keeps short ranges in order by itself, so this takes many instances.
+TEST(frame, instances_of_one_draw_keep_the_node_order)
 {
-    prep::PreparedScene s = scene_with_meshes(2);
-    for (int i = 0; i < 8; ++i)
+    prep::PreparedScene s = scene_with_meshes(1);
+    for (int i = 0; i < 64; ++i)
     {
-        scene::Node node = mesh_node(static_cast<uint32_t>(i % 2), { 0.1 * i, 1e6, -0.3 * i });
-        node.local.trs.scale = { i % 3 == 0 ? -1.0 : 1.0, 1.0, 1.0 };
-        add_node(s, node);
+        add_node(s, mesh_node(0, { static_cast<double>(i), 0.0, 0.0 }));
     }
-    const frame::FrameInput input = input_at({ 0.5, 1e6 + 2.0, 4.0 });
-    const frame::FrameDesc a = frame_of(s, input);
-    const frame::FrameDesc b = frame_of(s, input);
-    ASSERT_EQ(a.instances.size(), b.instances.size());
-    for (size_t i = 0; i < a.instances.size(); ++i)
-    {
-        for (size_t r = 0; r < 3; ++r)
-        {
-            const vec4 &x = a.instances[i].rows[r];
-            const vec4 &y = b.instances[i].rows[r];
-            ASSERT_TRUE(x.x == y.x && x.y == y.y && x.z == y.z && x.w == y.w);
-        }
-    }
-    ASSERT_TRUE(a.instance_nodes == b.instance_nodes);
+    const frame::FrameDesc desc = frame_of(s, input_at({ 0.0, 0.0, 10.0 }));
+    ASSERT_EQ(desc.draws.size(), size_t{ 1 });
+    ASSERT_EQ(desc.instance_nodes.size(), size_t{ 64 });
+    ASSERT_TRUE(std::ranges::is_sorted(desc.instance_nodes));
 }
 
 // The committed fixture: a floor, a box and a spot turned -90 degrees about X, 2 units up.
