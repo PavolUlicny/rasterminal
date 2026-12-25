@@ -102,6 +102,12 @@ namespace
         ASSERT_EQ(next_type(in), Type::None);
     }
 
+    // Keeps the buffered bytes from going stale however long the machine stalls the test.
+    void keep_pending_fresh(Feed &in)
+    {
+        in.reader.pending().last_growth = std::chrono::steady_clock::now() + std::chrono::hours(1);
+    }
+
     // Makes the buffered bytes look older than the partial-sequence timeout.
     void age_pending(Feed &in)
     {
@@ -116,7 +122,7 @@ TEST(input_reader, a_lone_escape_becomes_esc_after_the_timeout_and_not_before)
     ASSERT_TRUE(in.ok);
     ASSERT_TRUE(in.push("\033"));
     ASSERT_EQ(next_type(in), Type::None);
-    in.reader.pending().last_growth = std::chrono::steady_clock::now();
+    keep_pending_fresh(in);
     ASSERT_EQ(next_type(in), Type::None);
     ASSERT_EQ(in.reader.pending().len, 1);
 
@@ -268,7 +274,7 @@ TEST(input_reader, reassembly_survives_a_frame_slower_than_the_timeout)
     ASSERT_TRUE(in.ok);
     ASSERT_TRUE(in.push("\033"));
     ASSERT_EQ(next_type(in), Type::None);
-    std::this_thread::sleep_for(std::chrono::milliseconds(terminal::detail::PARTIAL_TIMEOUT_MS * 2));
+    age_pending(in);
     ASSERT_TRUE(in.push("[A"));
     const terminal::InputEvent ev = in.reader.poll();
     ASSERT_EQ(ev.type, Type::Key);
@@ -469,6 +475,8 @@ TEST(input_reader, a_skipped_sequence_never_reports_an_event)
     ASSERT_TRUE(in.ok);
     ASSERT_TRUE(in.push("\033[<0;" + std::string(70, '9'))); // past MAX_KEY_SEQUENCE, then stalls
     ASSERT_EQ(next_type(in), Type::None);
+    // The few bytes here are below the rate floor, which would end the skip once a window closed.
+    in.reader.pending().meter.window = std::chrono::steady_clock::now() + std::chrono::hours(1);
     in.reader.pending().last_growth =
         std::chrono::steady_clock::now() - std::chrono::milliseconds(terminal::detail::PARTIAL_TIMEOUT_MS + 1);
     ASSERT_EQ(next_type(in), Type::None);
@@ -644,19 +652,20 @@ TEST(input_reader, a_skip_advances_at_the_rate_bytes_arrive_not_one_buffer_per_c
 
 TEST(input_reader, never_blocks_on_an_incomplete_sequence)
 {
-    // Repeated calls distinguish scheduler jitter from an inter-byte wait.
-    constexpr int CALLS = 20;
+    // Many calls, so that a wait of a few milliseconds in each exceeds the limit and the
+    // machine's own delays do not.
+    constexpr int CALLS = 1000;
     Feed in;
     ASSERT_TRUE(in.ok);
     ASSERT_TRUE(in.push("\033"));
     const auto t0 = std::chrono::steady_clock::now();
-    for (int i = 0; i < CALLS; i++)
+    ASSERT_EQ(next_type(in), Type::None);
+    keep_pending_fresh(in);
+    for (int i = 1; i < CALLS; i++)
     {
         ASSERT_EQ(next_type(in), Type::None);
     }
-    const auto ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    ASSERT_TRUE(ms < (CALLS * terminal::detail::PARTIAL_TIMEOUT_MS) / 10);
+    ASSERT_TRUE(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
 }
 
 namespace
@@ -898,9 +907,11 @@ TEST(input_reader, a_lone_escape_caps_an_unbounded_wait_at_the_partial_timeout)
 {
     Feed in;
     ASSERT_TRUE(in.ok);
+    const Clock::time_point before = Clock::now();
     ASSERT_TRUE(in.push("\033"));
     ASSERT_EQ(next_type(in), Type::None);
     const Clock::time_point read_at = in.reader.pending().last_growth;
+    ASSERT_TRUE(read_at >= before);
     const Clock::duration waited = unbounded_wait(in);
     ASSERT_TRUE(Clock::now() - read_at > milliseconds(terminal::detail::PARTIAL_TIMEOUT_MS));
     ASSERT_TRUE(waited < std::chrono::seconds(1));

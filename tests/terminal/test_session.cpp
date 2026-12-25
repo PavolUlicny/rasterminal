@@ -508,12 +508,13 @@ TEST(session, kitty_keyboard_needs_the_flags_reply_before_da1)
 
 TEST(session, pixel_mouse_needs_a_set_or_reset_mode_report)
 {
-    for (const int value : { 1, 2, 0 })
+    // DECRPM: 0 is unknown, 1 set, 2 reset, 3 permanently set and 4 permanently reset.
+    for (const int value : { 0, 1, 2, 3, 4 })
     {
         Pty pty;
         Responder responder(pty.master.fd, plain_reply("\033[?1016;" + std::to_string(value) + "$y"));
         const terminal::Session session(pty.slave.fd, pty.slave.fd);
-        ASSERT_EQ(session.capabilities().pixel_mouse, value != 0);
+        ASSERT_EQ(session.capabilities().pixel_mouse, value == 1 || value == 2);
         ASSERT_FALSE(session.capabilities().synchronized_output);
     }
 }
@@ -722,7 +723,9 @@ TEST(session, title_is_saved_once_set_twice_and_restored_on_leave)
 
     ASSERT_EQ(count_of(entered, "\033[22;0t"), static_cast<size_t>(1));
     ASSERT_EQ(count_of(entered, "\033]2;"), static_cast<size_t>(2));
-    ASSERT_TRUE(entered.find("\033]2;first\033\\") < entered.find("\033]2;second]0;evil\033\\"));
+    const size_t second = entered.find("\033]2;second]0;evil\033\\");
+    ASSERT_TRUE(second != NOT_FOUND);
+    ASSERT_TRUE(entered.find("\033]2;first\033\\") < second);
     ASSERT_TRUE(entered.find('\a') == NOT_FOUND);
     ASSERT_TRUE(entered.find("\xc2\x9c") == NOT_FOUND);
     ASSERT_EQ(count_of(left, "\033[23;0t"), static_cast<size_t>(1));
@@ -853,7 +856,17 @@ TEST(session, sigterm_during_the_query_leaves_the_alternate_screen)
 {
     Pty pty;
     const termios before = mode_of(pty.master.fd);
-    const TerminalChild child(pty, [] { const terminal::Session session; });
+    // Query after query, since each gives up after a second and a loaded machine may signal later.
+    const TerminalChild child(
+        pty,
+        []
+        {
+            for (;;)
+            {
+                const terminal::Session session;
+            }
+        }
+    );
     Responder responder(pty.master.fd, full_reply(), false);
     const size_t asked = responder.wait_for_text("\033[5n").find("\033[5n");
     child.terminate();

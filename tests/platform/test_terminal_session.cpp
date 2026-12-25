@@ -382,9 +382,16 @@ TEST(platform, terminal_cleanup_survives_xoff_without_losing_bytes)
     ASSERT_EQ(tcsetattr(slave.fd, TCSANOW, &configured), 0);
     const termios captured = configured;
 
-    const char stop = static_cast<char>(configured.c_cc[VSTOP]);
-    ASSERT_EQ(write(master.fd, &stop, 1), 1);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    // The terminal handles input in order, so once the slave reads the newline the stop is in effect.
+    const char stop[] = { static_cast<char>(configured.c_cc[VSTOP]), '\n' };
+    ASSERT_EQ(write(master.fd, stop, sizeof stop), static_cast<ssize_t>(sizeof stop));
+    char line = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (read(slave.fd, &line, 1) != 1 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(line, '\n');
     const ssize_t blocked_write = write(slave.fd, "x", 1);
     // Output must remain hidden until cleanup releases XOFF.
     ASSERT_TRUE(

@@ -122,13 +122,22 @@ namespace platform_test
 
 #ifndef _WIN32
     // Continues a child that waitpid reported as stopped. macOS wakes the parent just before it
-    // suspends the child, and a SIGCONT sent in between leaves the child suspended for good.
+    // suspends the child, and a SIGCONT sent in between leaves the child suspended for good, so
+    // more follow. They change nothing for a child that runs or has ended.
     inline int continue_stopped(pid_t child)
     {
 #ifdef __APPLE__
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-#endif
+        const int result = kill(child, SIGCONT);
+        for (int i = 0; i < 2; i++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            static_cast<void>(kill(child, SIGCONT));
+        }
+        return result;
+#else
         return kill(child, SIGCONT);
+#endif
     }
 #endif
 } // namespace platform_test

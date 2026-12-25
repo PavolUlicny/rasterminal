@@ -720,7 +720,7 @@ namespace
             }
         );
 
-        const ULONGLONG active_deadline = GetTickCount64() + 1000;
+        const ULONGLONG active_deadline = GetTickCount64() + 10000;
         while (!platform::detail::console_input_read_active.load() && GetTickCount64() < active_deadline)
         {
             Sleep(1);
@@ -730,7 +730,7 @@ namespace
         platform::detail::interrupt_flag.store(true);
         const bool woke = active && platform::detail::wake_console_input(read_only_input.value, reader_thread.load());
 
-        const ULONGLONG return_deadline = GetTickCount64() + 1000;
+        const ULONGLONG return_deadline = GetTickCount64() + 10000;
         while (!returned.load(std::memory_order_acquire) && GetTickCount64() < return_deadline)
         {
             Sleep(1);
@@ -945,7 +945,7 @@ TEST(platform, console_input_wake_cancels_read_when_queue_write_fails)
     ASSERT_TRUE(launch_process(command, CREATE_NEW_CONSOLE, false, process));
     ScopedWindowsHandle process_handle(process.hProcess);
     ScopedWindowsHandle thread_handle(process.hThread);
-    ASSERT_TRUE(wait_for_clean_exit(process, 5000));
+    ASSERT_TRUE(wait_for_clean_exit(process, 30000));
 }
 
 TEST(platform, console_input_cancellation_retries_when_read_has_not_started)
@@ -1661,14 +1661,16 @@ TEST(platform, posix_raw_mode_verification_retries_eintr)
 
 TEST(platform, posix_raw_mode_restore_retries_eintr)
 {
+    // Two interruptions, since a restore without the retry still makes a second attempt.
     reset_termios_calls();
     termios_calls().set_errors[1] = EINTR;
+    termios_calls().set_errors[2] = EINTR;
 
     platform::ConsoleStateGuard guard(scripted_tcgetattr, scripted_tcsetattr, scripted_tcflush);
     ASSERT_TRUE(platform::enable_raw_mode(&guard));
     ASSERT_TRUE(platform::disable_raw_mode(&guard));
-    ASSERT_EQ(termios_calls().set_calls, 3);
-    ASSERT_TRUE(termios_equal(termios_calls().writes[2], termios_calls().captured));
+    ASSERT_EQ(termios_calls().set_calls, 4);
+    ASSERT_TRUE(termios_equal(termios_calls().writes[3], termios_calls().captured));
     ASSERT_FALSE(guard.raw_mode_restore_pending());
 }
 

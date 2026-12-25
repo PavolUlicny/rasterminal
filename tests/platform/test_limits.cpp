@@ -44,15 +44,20 @@ namespace
     };
 } // namespace
 
-// The tightest limit anywhere up the tree applies, and "max" is no limit.
+// The tightest limit anywhere up the tree applies, and "max" is no limit. It is in the middle here,
+// so neither the first nor the last value read passes for it.
 TEST(limits, cgroup_v2_takes_the_smallest_limit_up_the_tree)
 {
     const FakeCgroups cgroups("v2");
-    cgroups.write("self_cgroup", "0::/a/b");
+    cgroups.write("self_cgroup", "0::/a/b/c");
+    cgroups.write("fs/memory.max", std::to_string(3 * GIB));
     cgroups.write("fs/a/memory.max", std::to_string(GIB));
-    cgroups.write("fs/a/b/memory.max", "max");
-    cgroups.write("fs/a/cpu.max", "max 100000");
-    cgroups.write("fs/a/b/cpu.max", "250000 100000");
+    cgroups.write("fs/a/b/memory.max", std::to_string(2 * GIB));
+    cgroups.write("fs/a/b/c/memory.max", "max");
+    cgroups.write("fs/cpu.max", "800000 100000");
+    cgroups.write("fs/a/cpu.max", "250000 100000");
+    cgroups.write("fs/a/b/cpu.max", "max 100000");
+    cgroups.write("fs/a/b/c/cpu.max", "400000 100000");
     ASSERT_EQ(platform::detail::cgroup_memory_limit(cgroups.membership(), cgroups.mount()), GIB);
     ASSERT_EQ(platform::detail::cgroup_cpu_limit(cgroups.membership(), cgroups.mount()), size_t{ 3 });
 }
