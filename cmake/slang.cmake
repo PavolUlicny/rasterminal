@@ -297,6 +297,11 @@ function(rasterminal_embed_shaders target)
     add_dependencies(${target} ${target}_metal_check)
   endif()
   rasterminal_shader_tables(${target} shaders ${E_NAMESPACE} "${cpp}" "${h}" RECORDS ${embed} DEPENDS ${embed_files})
+  if(NOT RASTERMINAL_METAL)
+    # Both targets read the reflection of the SPIR-V. Makefiles would run its slangc once for each,
+    # possibly at the same time over the same files.
+    add_dependencies(${target}_shaders ${target}_metal_tables)
+  endif()
   add_dependencies(${target} ${target}_shaders)
   target_sources(${target} PRIVATE "${cpp}")
   target_include_directories(${target} PUBLIC "${out_dir}")
