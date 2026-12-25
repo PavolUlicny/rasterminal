@@ -472,18 +472,14 @@ namespace
         ASSERT_TRUE(on_axis > 100);
     }
 
-    // The final AO of a plane facing the camera from `shot`, filling the frame, with `extra`
-    // meshes in front of it: the plane at z = 0, the camera on +z.
-    std::vector<uint8_t> facing_plane_ao(const std::vector<prep::PreparedMesh> &extra, double radius, const Shot &shot)
+    // The final AO of `meshes` from `shot`.
+    std::vector<uint8_t> final_ao(std::vector<prep::PreparedMesh> meshes, double radius, const Shot &shot)
     {
         render::gpu::AoReport report;
         const AoBackend owned(&report);
         render::Backend &gpu = *owned;
         prep::PreparedScene scene;
-        scene.meshes.push_back(
-            quad({ -10.0, -10.0, 0.0 }, { 10.0, -10.0, 0.0 }, { 10.0, 10.0, 0.0 }, { -10.0, 10.0, 0.0 })
-        );
-        scene.meshes.insert(scene.meshes.end(), extra.begin(), extra.end());
+        scene.meshes = std::move(meshes);
         scene.materials = { diffuse(0.8f) };
         upload(gpu, scene);
         frame::FrameDesc f = frame_of(shot, radius);
@@ -499,6 +495,12 @@ namespace
         return report.final;
     }
 
+    // A plane at z = 0, which fills the frame from FACING.
+    prep::PreparedMesh facing_plane()
+    {
+        return quad({ -10.0, -10.0, 0.0 }, { 10.0, -10.0, 0.0 }, { 10.0, 10.0, 0.0 }, { -10.0, 10.0, 0.0 });
+    }
+
     const Shot FACING{ { 0.0, 0.0, 4.0 }, { 0.0, 0.0, 0.0 } };
 } // namespace
 
@@ -509,10 +511,10 @@ namespace
 // corners, 42 degrees out.
 TEST(gpu_ao, open_plane)
 {
-    const std::vector<uint8_t> flat = facing_plane_ao({}, 0.2, { FACING.eye, FACING.target, true, 1.0 });
+    const std::vector<uint8_t> flat = final_ao({ facing_plane() }, 0.2, { FACING.eye, FACING.target, true, 1.0 });
     ASSERT_TRUE(std::ranges::all_of(flat, [](uint8_t code) { return code == 255; }));
 
-    const std::vector<uint8_t> ao = facing_plane_ao({}, 0.2, FACING);
+    const std::vector<uint8_t> ao = final_ao({ facing_plane() }, 0.2, FACING);
     uint32_t on_axis = 0;
     for (uint32_t y = 0; y < HEIGHT; ++y)
     {
@@ -581,11 +583,11 @@ TEST(gpu_ao, radius)
     const double beyond_gap = effect * 1.05;
     const double inside_gap = effect * 0.6;
     const Shot shot{ { 0.0, 2.0, 3.0 }, { 0.0, 0.0, 0.0 } };
+    render::gpu::AoReport report;
+    const AoBackend owned(&report);
+    render::Backend &gpu = *owned;
     const auto floor_ao = [&](std::optional<double> gap)
     {
-        render::gpu::AoReport report;
-        const AoBackend owned(&report);
-        render::Backend &gpu = *owned;
         prep::PreparedScene scene;
         scene.meshes.push_back(quad({ -6.0, 0.0, -6.0 }, { -6.0, 0.0, 6.0 }, { 6.0, 0.0, 6.0 }, { 6.0, 0.0, -6.0 }));
         if (gap)
@@ -695,51 +697,54 @@ TEST(gpu_ao, pattern)
     ASSERT_TRUE(noisy_rows >= 4);
 }
 
-// A box well in front of a plane: its silhouette is no edge the denoiser blurs across, so plane
-// pixels beside it keep the plane's AO without the box.
+// A step with its own crease far in front of an open plane: the denoiser keeps the step's low AO out
+// of the plane's pixels beside its silhouette, which keep the AO of the plane alone.
 TEST(gpu_ao, edges)
 {
-    const std::vector<uint8_t> without = facing_plane_ao({}, 0.1, FACING);
-    const std::vector<uint8_t> with = facing_plane_ao({ box({ -0.5, -0.5, 1.5 }, { 0.5, 0.5, 2.0 }) }, 0.1, FACING);
-    // The box's pixels: from the eye at z = 4 its front face at z = 2 spans 0.5 / 2 in tangent.
-    const double t = std::tan(static_cast<double>(YFOV) * 0.5);
-    const double aspect = static_cast<double>(WIDTH) / HEIGHT;
-    const auto covered = [&](int x, int y)
+    constexpr double radius = 0.25;
+    constexpr double pitch = 0.3;
+    const Shot shot{ {}, { 0.0, -std::sin(pitch), -std::cos(pitch) } };
+    const prep::PreparedMesh floor =
+        quad({ -1.0, -1.5, -3.0 }, { 1.0, -1.5, -3.0 }, { 1.0, -1.5, -6.0 }, { -1.0, -1.5, -6.0 });
+    const prep::PreparedMesh wall =
+        quad({ -1.0, -1.5, -6.0 }, { 1.0, -1.5, -6.0 }, { 1.0, -0.5, -6.0 }, { -1.0, -0.5, -6.0 });
+    const prep::PreparedMesh plane =
+        quad({ -40.0, -40.0, -20.0 }, { 40.0, -40.0, -20.0 }, { 40.0, 40.0, -20.0 }, { -40.0, 40.0, -20.0 });
+    const std::vector<uint8_t> with = final_ao({ floor, wall, plane }, radius, shot);
+    const std::vector<uint8_t> alone = final_ao({ plane }, radius, shot);
+    const auto on_step = [&](uint32_t x, uint32_t y)
     {
-        const double nx = (2.0 * (x + 0.5) / WIDTH) - 1.0;
-        const double ny = 1.0 - (2.0 * (y + 0.5) / HEIGHT);
-        return std::abs(nx * t * aspect) < 0.25 && std::abs(ny * t) < 0.25;
+        const auto ray = shot.ray(x, y);
+        const std::optional<dvec3> f = hit_plane(ray, { 0.0, -1.5, 0.0 }, { 0.0, 1.0, 0.0 });
+        const std::optional<dvec3> w = hit_plane(ray, { 0.0, 0.0, -6.0 }, { 0.0, 0.0, 1.0 });
+        return (f && std::abs(f->x) < 1.0 && f->z < -3.0 && f->z > -6.0) ||
+               (w && std::abs(w->x) < 1.0 && w->y > -1.5 && w->y < -0.5);
     };
     uint32_t beside = 0;
-    for (int y = 2; y < static_cast<int>(HEIGHT) - 2; ++y)
+    for (uint32_t y = 2; y + 2 < HEIGHT; ++y)
     {
-        for (int x = 2; x < static_cast<int>(WIDTH) - 2; ++x)
+        for (uint32_t x = 2; x + 2 < WIDTH; ++x)
         {
-            if (covered(x, y))
+            if (on_step(x, y))
             {
                 continue;
             }
-            bool near = false;
-            for (int dy = -2; dy <= 2; ++dy)
+            bool dark_neighbor = false;
+            for (uint32_t qy = y - 2; qy <= y + 2; ++qy)
             {
-                for (int dx = -2; dx <= 2; ++dx)
+                for (uint32_t qx = x - 2; qx <= x + 2; ++qx)
                 {
-                    near = near || covered(x + dx, y + dy);
+                    dark_neighbor = dark_neighbor || (at(with, qx, qy) < 200 && on_step(qx, qy));
                 }
             }
-            // A pixel straddling the silhouette is neither; the analytic test is a pixel center's.
-            const bool clear = !covered(x - 1, y) || !covered(x + 1, y);
-            if (!near || !clear)
+            if (dark_neighbor)
             {
-                continue;
+                ASSERT_TRUE(std::abs(int{ at(with, x, y) } - int{ at(alone, x, y) }) <= 2);
+                ++beside;
             }
-            ++beside;
-            const auto ux = static_cast<uint32_t>(x);
-            const auto uy = static_cast<uint32_t>(y);
-            ASSERT_TRUE(std::abs(static_cast<int>(at(with, ux, uy)) - static_cast<int>(at(without, ux, uy))) <= 2);
         }
     }
-    ASSERT_TRUE(beside > 40);
+    ASSERT_TRUE(beside >= 4);
 }
 
 // A frame whose surfaces leave pixels empty keeps the background there and the AO-off image
