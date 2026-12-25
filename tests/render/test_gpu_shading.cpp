@@ -649,7 +649,7 @@ namespace
         return ref::brdf_direct_specular(x);
     }
 
-    // The environment's irradiance at normal `n`, from its SH.
+    // The environment's irradiance at normal `n`, from its SH and its intensity.
     D3 irradiance_at(const prep::Environment &environment, const D3 &n)
     {
         std::array<double, render::cpu::checks::SHARED_INPUTS> sh{};
@@ -659,7 +659,7 @@ namespace
             std::ranges::copy(coefficient, sh.begin() + static_cast<ptrdiff_t>(k * 3));
         }
         std::ranges::copy(n, sh.begin() + 27);
-        return ref::sh_irradiance(sh);
+        return scale(ref::sh_irradiance(sh), static_cast<double>(environment.intensity));
     }
 
     // A material's layer block as the layer table stores it.
@@ -964,18 +964,7 @@ TEST(gpu_shading, environment)
             const D3 n = sub(scale(ray.direction, t), center);
             const double n_dot_v = std::clamp(-dot3(n, ray.direction), 1e-4, 1.0);
             const std::array<double, 2> table = render_test::table_at(*scene.brdf_table, n_dot_v, roughness);
-            std::array<double, render::cpu::checks::SHARED_INPUTS> sh{};
-            for (size_t k = 0; k < 9; ++k)
-            {
-                const D3 coefficient = widen(scene.environments[0].irradiance.at(k));
-                sh.at(k * 3) = coefficient[0];
-                sh.at((k * 3) + 1) = coefficient[1];
-                sh.at((k * 3) + 2) = coefficient[2];
-            }
-            sh[27] = n[0];
-            sh[28] = n[1];
-            sh[29] = n[2];
-            const D3 irradiance = ref::sh_irradiance(sh);
+            const D3 irradiance = irradiance_at(scene.environments[0], n);
             const std::array<double, render::cpu::checks::SHARED_INPUTS> in = {
                 base_color[0], base_color[1], base_color[2], 0.0,           roughness, 0.04,     0.04,
                 0.04,          1.0,           n_dot_v,       table[0],      table[1],  radiance, radiance,
