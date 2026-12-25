@@ -2,6 +2,7 @@
 
 // Texel encodings and mip chains of prepared images.
 
+#include "src/platform/compiler.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/prepared_scene.h"
 
@@ -60,6 +61,12 @@ namespace prep
     // 45 ms off Sponza's startup.
     inline constexpr size_t ROW_CHUNK_TEXELS = 16384;
 
+    // One copy of the body serves both ways for_rows runs it, so the bytes do not depend on the pool.
+    template <class Body> RASTERMINAL_ONE_COPY void row_range(const Body &body, size_t begin, size_t end)
+    {
+        body(begin, end);
+    }
+
     // Calls body(first_row, end_row) over [0, rows), on the pool when the rows hold enough texels
     // to be worth splitting.
     template <class Body> void for_rows(platform::ThreadPool *pool, uint32_t rows, uint32_t width, const Body &body)
@@ -67,9 +74,9 @@ namespace prep
         const size_t grain = std::max<size_t>(1, ROW_CHUNK_TEXELS / std::max<uint32_t>(width, 1));
         if (pool == nullptr || rows <= grain)
         {
-            body(size_t{ 0 }, size_t{ rows });
+            row_range(body, 0, rows);
             return;
         }
-        pool->parallel_for(rows, grain, [&](size_t begin, size_t end, size_t) { body(begin, end); });
+        pool->parallel_for(rows, grain, [&](size_t begin, size_t end, size_t) { row_range(body, begin, end); });
     }
 } // namespace prep
