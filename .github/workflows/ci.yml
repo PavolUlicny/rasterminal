@@ -921,7 +921,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v6
 
@@ -946,7 +946,7 @@ jobs:
       # clang-tidy has no parallel flag. xargs supplies workers and propagates failed invocations.
       - name: Run clang-tidy
         run: >
-          find src tests -name '*.cpp' | LC_ALL=C sort | awk 'NR % 5 == ${{ matrix.part }} - 1'
+          find src tests -name '*.cpp' | LC_ALL=C sort | awk 'NR % 2 == ${{ matrix.part }} - 1'
           | xargs -r -P "$(nproc)" -n1
           clang-tidy-22 --warnings-as-errors='*' -p build --header-filter='(src|tests)/.*'
 
@@ -1002,9 +1002,11 @@ jobs:
           - { label: tsan app, san: tsan, tests: "-E '^rasterminal_tests$'", bench: true }
           # A vector kernel's loads and masked stores differ by level, so the other levels need their own
           # pass, and each level renders the parity scenes. Threads do not differ, so TSan needs none.
-          - { label: asan-ubsan AVX2, san: asan-ubsan, level: AVX2 }
-          - { label: asan-ubsan SSE4, san: asan-ubsan, level: SSE4 }
-          - { label: asan-ubsan SSE2, san: asan-ubsan, level: SSE2 }
+          - { label: asan-ubsan SSE4, san: asan-ubsan, level: SSE4, tests: "-R '^rasterminal_tests$'" }
+          - { label: asan-ubsan SSE2, san: asan-ubsan, level: SSE2, tests: "-R '^rasterminal_tests$'" }
+          - { label: asan-ubsan AVX2 scenes, san: asan-ubsan, level: AVX2, scenes: true }
+          - { label: asan-ubsan SSE4 scenes, san: asan-ubsan, level: SSE4, scenes: true }
+          - { label: asan-ubsan SSE2 scenes, san: asan-ubsan, level: SSE2, scenes: true }
     env:
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
@@ -1025,9 +1027,9 @@ jobs:
       # The Vulkan host code runs under ASan and UBSan on lavapipe, as in the build jobs. The
       # suppressions cover the validation layer's state for the instance the process keeps until
       # exit. TSan stays on the CPU backend: lavapipe's own threads would need suppressions too.
-      # The benches below name the CPU backend, which they cover. The job for AVX2 runs no tests.
+      # The benches and scenes below name the CPU backend, which they cover.
       - name: Install lavapipe
-        if: matrix.san == 'asan-ubsan' && matrix.level != 'AVX2'
+        if: matrix.san == 'asan-ubsan' && matrix.tests
         run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers vulkan-tools
@@ -1072,8 +1074,11 @@ jobs:
           4ab90cab24cb3998c93f6b0d85f4d6daf267aa2d4b37e65d8470392127ee8c0f  bench/Stanford_Bunny.stl
           EOF
 
+      # Without a level the runners pick AVX2, their best.
       - name: Test
         if: matrix.tests
+        env:
+          RASTERMINAL_CPU_ISA: ${{ matrix.level }}
         run: ctest ${{ matrix.tests }} --timeout 3600 --test-dir build -C Debug --output-on-failure
 
       - name: Bench (full-pipeline sanitizer coverage)
@@ -1089,15 +1094,8 @@ jobs:
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics sixel bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 240x124 --bench-graphics blocks bench/Duck.glb
 
-      # The jobs without a level run the tests at AVX2, the best level of the runners.
-      - name: Test at this CPU level
-        if: matrix.level && matrix.level != 'AVX2'
-        env:
-          RASTERMINAL_CPU_ISA: ${{ matrix.level }}
-        run: ctest --timeout 3600 --test-dir build -C Debug -R '^rasterminal_tests$' --output-on-failure
-
-      - name: Render at this CPU level
-        if: matrix.level
+      - name: Render the scenes
+        if: matrix.scenes
         env:
           RASTERMINAL_CPU_ISA: ${{ matrix.level }}
         run: |
