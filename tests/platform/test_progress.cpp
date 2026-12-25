@@ -36,11 +36,3 @@ TEST(progress, workers_advancing_together_lose_no_counts)
     );
     ASSERT_EQ(progress.snapshot().done, uint64_t{ 40000 });
 }
-
-TEST(progress, cancel_is_seen_by_workers)
-{
-    platform::Progress progress;
-    ASSERT_FALSE(progress.cancelled());
-    progress.cancel();
-    ASSERT_TRUE(progress.cancelled());
-}

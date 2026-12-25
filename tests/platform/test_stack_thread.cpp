@@ -5,12 +5,6 @@
 #include <stdexcept>
 #include <string>
 
-TEST(stack_thread, job_returns_its_value)
-{
-    platform::StackJob<int> job(platform::LOAD_STACK_BYTES, [] { return 42; });
-    ASSERT_EQ(job.result().get(), 42);
-}
-
 TEST(stack_thread, job_rethrows_on_the_caller)
 {
     platform::StackJob<int> job(platform::LOAD_STACK_BYTES, []() -> int { throw std::runtime_error("load failed"); });

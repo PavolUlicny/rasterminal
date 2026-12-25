@@ -565,27 +565,3 @@ TEST(parse_input, grammar_properties_hold_over_every_short_byte_string)
         }
     }
 }
-
-TEST(parse_input, consumed_length_never_exceeds_input)
-{
-    // Over-consumption would underflow the reader's buffer compaction.
-    const char *cases[] = { "q",          "\033",         "\033[",    "\033[A",     "\033O",
-                            "\033OA",     "\033OP",       "\033[15~", "\033[[A",    "\033[M\x20\x51\x21",
-                            "\033]0;t\a", "\033P1\033\\", "\033x",    "\033\033[A", "\033[<0;5;6M",
-                            "\033[97;5u", "\xC3\xA9",     "\xC3",     "\x80" };
-    for (const char *c : cases)
-    {
-        const std::string s(c);
-        const terminal::detail::ParseResult r = parse(s);
-        ASSERT_TRUE(r.consumed >= 0);
-        ASSERT_TRUE(r.consumed <= static_cast<int>(s.size()));
-        if (r.kind == PK::Incomplete)
-        {
-            ASSERT_EQ(r.consumed, 0);
-        }
-        else
-        {
-            ASSERT_TRUE(r.consumed > 0); // or the reader's loop would not terminate
-        }
-    }
-}

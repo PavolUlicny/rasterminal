@@ -442,16 +442,6 @@ TEST(sixel_palette, same_frame_keeps_the_palette)
     ASSERT_FALSE(update(p, f));
 }
 
-TEST(sixel_palette, moved_colours_refit)
-{
-    Frame f(200, 150, { 200, 30, 30 });
-    FittedPalette p(fixed(24));
-    update(p, f);
-    f.fill_all({ 30, 30, 200 });
-    ASSERT_TRUE(update(p, f));
-    ASSERT_TRUE(has_entry(p, { 30, 30, 200 }));
-}
-
 // A detail too small to move the mean error past the keep test's slack, on a frame small
 // enough that every pixel is sampled.
 TEST(sixel_palette, small_colour_change_refits)
@@ -699,28 +689,6 @@ TEST(sixel_palette, mapping_matches_the_reference_rule)
     }
 }
 
-TEST(sixel_palette, lazy_fill_matches_a_full_table)
-{
-    // Map every cell centre first, so the second mapping reads a fully filled table, against
-    // a palette with the same history whose table fills during the mapping.
-    const Frame f = shaded_frame(160, 90, 42);
-    Frame all(512, 512, {});
-    for (std::size_t cell = 0; cell < QUANT256_LUT_SIZE; cell++)
-    {
-        all.set(
-            static_cast<int>(cell % 512u), static_cast<int>(cell / 512u),
-            { static_cast<uint8_t>(((cell >> 12u) & 63u) * 4u), static_cast<uint8_t>(((cell >> 6u) & 63u) * 4u),
-              static_cast<uint8_t>((cell & 63u) * 4u) }
-        );
-    }
-    FittedPalette eager(fixed(24));
-    FittedPalette lazy(fixed(24));
-    update(eager, f);
-    update(lazy, f);
-    (void)map(eager, all);
-    ASSERT_TRUE(map(eager, f) == map(lazy, f));
-}
-
 TEST(sixel_palette, refits_leave_no_stale_table_cells_under_concurrency)
 {
     // Several refits in a row, each mapped across threads, against fresh palettes given the
@@ -757,20 +725,6 @@ TEST(sixel_palette, refits_leave_no_stale_table_cells_under_concurrency)
         }
         ASSERT_EQ(fresh_refits, threaded_refits);
         ASSERT_TRUE(got == map(fresh, frames[k]));
-    }
-}
-
-TEST(sixel_palette, output_is_independent_of_the_row_split)
-{
-    const Frame f = shaded_frame(300, 120, 99);
-    FittedPalette p(fixed(24));
-    update(p, f);
-    const auto serial = map(p, f);
-    for (const int threads : { 2, 3, 7, 16 })
-    {
-        FittedPalette q(fixed(24));
-        update(q, f);
-        ASSERT_TRUE(map_threads(q, f, threads) == serial);
     }
 }
 

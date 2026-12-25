@@ -305,10 +305,6 @@ TEST(kitty_presenter, shared_memory_holds_the_image_rows)
         const auto p = output::make_kitty_presenter(shm_caps(), nullptr);
         const std::string out = encode(*p, img, { 1, 1, 8, 2 });
         const std::vector<unsigned char> got = read_shm_slot(0, size_t{ 64 } * 30u * 4u);
-        if (got.empty())
-        {
-            SKIP("no POSIX shared memory");
-        }
         ASSERT_TRUE(out.rfind("\033[2;2H\033_G", 0) == 0);
         const std::string keys = first_keys(out);
         ASSERT_TRUE(keys.find(",t=s,") != std::string::npos);

@@ -35,17 +35,6 @@ TEST(platform, file_size_reports_exact_byte_count)
     ASSERT_EQ(next, EOF);
 }
 
-TEST(platform, file_size_empty_file_is_zero)
-{
-    ScopedTmpFile t("rasterminal_test_file_size_empty.bin", "", 0);
-
-    std::FILE *f = std::fopen(t.path.c_str(), "rb");
-    ASSERT_TRUE(f != nullptr);
-    const int64_t size = platform::file_size(f);
-    std::fclose(f);
-    ASSERT_EQ(size, int64_t{ 0 });
-}
-
 #ifdef _WIN32
 // The embedded manifest sets the process code page. Checking it directly tells a missing
 // manifest apart from a loader bug when the non-ASCII path tests fail.

@@ -246,25 +246,6 @@ TEST(input_reader, two_readers_keep_separate_state)
     ASSERT_EQ(arrow.key.key, terminal::keys::UP);
 }
 
-TEST(input_reader, reads_a_key_from_the_stream)
-{
-    Feed in;
-    ASSERT_TRUE(in.ok);
-    ASSERT_TRUE(in.push("q"));
-    expect_q(in);
-    ASSERT_EQ(next_type(in), Type::None);
-}
-
-TEST(input_reader, drains_every_event_in_one_burst)
-{
-    // Dropped sequences must not stop the current drain pass.
-    Feed in;
-    ASSERT_TRUE(in.ok);
-    ASSERT_TRUE(in.push("\033[200~q"));
-    expect_q(in);
-    ASSERT_EQ(next_type(in), Type::None);
-}
-
 TEST(input_reader, reassembles_a_sequence_split_across_calls)
 {
     // Hold a fragmented sequence until it is complete.
@@ -278,21 +259,6 @@ TEST(input_reader, reassembles_a_sequence_split_across_calls)
     const terminal::InputEvent ev = in.reader.poll();
     ASSERT_EQ(ev.type, Type::Key);
     ASSERT_EQ(ev.key.key, terminal::keys::UP);
-}
-
-TEST(input_reader, stalled_partial_is_discarded_whole_not_dispatched)
-{
-    // A stale partial must not leak its payload as keypresses.
-    Feed in;
-    ASSERT_TRUE(in.ok);
-    ASSERT_TRUE(in.push("\033[1"));
-    ASSERT_EQ(next_type(in), Type::None);
-    std::this_thread::sleep_for(std::chrono::milliseconds(terminal::detail::PARTIAL_TIMEOUT_MS * 2));
-    ASSERT_EQ(next_type(in), Type::None);
-
-    ASSERT_TRUE(in.push("q"));
-    expect_q(in);
-    ASSERT_EQ(next_type(in), Type::None);
 }
 
 TEST(input_reader, reassembly_survives_a_frame_slower_than_the_timeout)

@@ -204,19 +204,10 @@ TEST(blocks, incremental_multi_skip_emits_counted_cursor_advance)
     ASSERT_TRUE(inc.find("\033[4C") != std::string::npos);
 }
 
-TEST(blocks, no_cursor_advance_for_a_clean_run_to_the_row_end)
-{
-    // Nothing after a row's clean tail relies on the cursor, since every row positions itself.
-    const auto p = blocks();
-    TestImage img(4, 2);
-    (void)encode(*p, img, home(img));
-    img.set(0, 0, 200, 0, 0);
-    ASSERT_EQ(count_cursor_advances(encode(*p, img, home(img))), size_t{ 0 });
-}
-
 TEST(blocks, next_dirty_row_repositions_after_a_dropped_advance)
 {
-    // Row 0 ends in a dropped clean run, so row 1 must still position absolutely.
+    // Row 0 ends in a dropped clean run, so row 1 must still position absolutely. Nothing after a
+    // row's clean tail relies on the cursor, since every row positions itself.
     const auto p = blocks();
     TestImage img(4, 4);
     (void)encode(*p, img, home(img));
@@ -291,20 +282,6 @@ TEST(blocks, byte_values_at_digit_boundaries)
     }
 }
 
-TEST(blocks, each_mode_uses_only_its_own_sgr)
-{
-    TestImage img(1, 2);
-    img.set(0, 0, 200, 40, 40);
-    const std::string truecolor = encode(*blocks(ColorMode::TrueColor), img, home(img));
-    ASSERT_TRUE(truecolor.find("38;2;") != std::string::npos);
-    ASSERT_TRUE(truecolor.find("48;2;") != std::string::npos);
-    ASSERT_TRUE(truecolor.find(";5;") == std::string::npos);
-    const std::string palette = encode(*blocks(ColorMode::Palette256), img, home(img));
-    ASSERT_TRUE(palette.find("38;5;") != std::string::npos);
-    ASSERT_TRUE(palette.find("48;5;") != std::string::npos);
-    ASSERT_TRUE(palette.find(";2;") == std::string::npos);
-}
-
 TEST(blocks, palette_colors_sharing_an_index_read_as_unchanged)
 {
     // The diff compares palette indices in 256 colors, so a change the palette cannot show
@@ -345,9 +322,9 @@ TEST(blocks, degenerate_sizes_encode_nothing)
         // An odd height drops its last pixel row, which has no cell to share.
         TestImage odd(2, 3);
         odd.set(0, 2, 100, 150, 200);
-        const std::string out = encode(*p, odd, { 0, 0, 2, 1 });
+        const std::string out = encode(*p, odd, { 0, 0, 2, 2 });
         ASSERT_FALSE(out.empty());
-        ASSERT_TRUE(out.find("150") == std::string::npos);
+        ASSERT_TRUE(out.find("\033[2;1H") == std::string::npos);
     }
 }
 

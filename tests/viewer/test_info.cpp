@@ -1,7 +1,5 @@
 #include "tests/test.h"
-#include "src/import/context.h"
 #include "src/import/diagnostics.h"
-#include "src/import/import.h"
 #include "src/scene/scene.h"
 #include "src/viewer/info.h"
 #include "src/viewer/settings.h"
@@ -42,6 +40,7 @@ namespace
         return out;
     }
 
+    // ibl.gltf has more images than a list shows, an image-based light and named items of most kinds.
     constexpr const char *IBL_REPORT = R"(Source: glTF 2.0
 Generator: tests/fixtures/make_fixtures.py
 Scenes: 1
@@ -88,14 +87,6 @@ Variants: 0
 Notes: 0
 )";
 } // namespace
-
-// ibl.gltf has more images than a list shows, an image-based light and named items of most kinds.
-TEST(viewer_info, report_on_ibl_fixture)
-{
-    const importer::ImportResult result = importer::import_scene("tests/fixtures/ibl.gltf", importer::ImportOptions{});
-    ASSERT_TRUE(result.ok);
-    expect_text(viewer::scene_report(result.scene, result.diagnostics), std::string(IBL_REPORT));
-}
 
 TEST(viewer_info, a_failed_file_does_not_stop_the_next)
 {

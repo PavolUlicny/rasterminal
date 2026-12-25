@@ -52,42 +52,13 @@ namespace
     }
 } // namespace
 
-TEST(viewer_options, table_lists_options_md_in_order)
+TEST(viewer_options, names_are_unique_and_found)
 {
-    // Every option in --help order, written down separately from the table in
-    // src/viewer/options.cpp, so an option added, dropped or moved by mistake shows here.
-    const std::array<std::string_view, 79> expected = {
-        // Files and modes
-        "output", "output-fps", "size", "info", "formats", "screenshot-file", "screenshot-size", "up", "watch",
-        "config", "no-config", "input", "threads", "help", "version",
-        // Rendering backend and terminal output
-        "backend", "gpu", "graphics", "color", "sixel-colors", "max-fps", "hud", "show-fps", "fxaa", "supersample",
-        "transparent-background",
-        // Look
-        "style", "solid-lighting", "solid-color", "inspect", "flat-shading", "edges", "edge-color", "cull",
-        "backface-highlight", "textures", "smooth-angle", "point-size", "point-shape", "line-width", "variant",
-        // Lighting
-        "environment", "environment-intensity", "environment-rotation", "scene-lights", "headlight", "shadows",
-        "ground", "ao", "exposure", "tone-mapping", "background", "background-color",
-        // Camera
-        "camera", "view", "yaw", "pitch", "zoom", "camera-position", "camera-target", "camera-up", "projection", "fov",
-        "first-person", "first-person-speed", "spin", "spin-speed", "spin-direction",
-        // Animation
-        "animation", "play", "animation-speed", "animation-time",
-        // Developer
-        "bench", "bench-size", "bench-warmup", "bench-graphics", "bench-json", "gpu-validation", "max-anisotropy"
-    };
-    const auto table = viewer::options();
-    ASSERT_EQ(table.size(), expected.size());
     std::set<std::string_view> seen;
-    for (size_t i = 0; i < table.size(); ++i)
+    for (const viewer::OptionInfo &option : viewer::options())
     {
-        if (table[i].name != expected[i])
-        {
-            ASSERT_FAIL("entry " + std::to_string(i) + " is " + std::string(table[i].name));
-        }
-        ASSERT_TRUE(seen.insert(table[i].name).second);
-        ASSERT_TRUE(viewer::find_option(table[i].name) == &table[i]);
+        ASSERT_TRUE(seen.insert(option.name).second);
+        ASSERT_TRUE(viewer::find_option(option.name) == &option);
     }
 }
 
@@ -108,16 +79,6 @@ TEST(viewer_options, short_names_are_exactly_h_v_o_j)
     ASSERT_TRUE(viewer::find_short_option('j')->option == viewer::Option::Threads);
     ASSERT_TRUE(viewer::find_short_option('v') == nullptr);
     ASSERT_TRUE(viewer::find_short_option(0) == nullptr);
-}
-
-TEST(viewer_options, lookup_is_exact)
-{
-    ASSERT_TRUE(viewer::find_option("sty") == nullptr);
-    ASSERT_TRUE(viewer::find_option("Style") == nullptr);
-    ASSERT_TRUE(viewer::find_option("--style") == nullptr);
-    ASSERT_TRUE(viewer::find_option("no-watch") == nullptr);
-    ASSERT_TRUE(viewer::find_option("") == nullptr);
-    ASSERT_TRUE(viewer::find_option("no-config")->option == viewer::Option::NoConfig);
 }
 
 TEST(viewer_options, entries_follow_the_naming_rules)

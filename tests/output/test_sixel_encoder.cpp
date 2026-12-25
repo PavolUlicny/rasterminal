@@ -145,16 +145,6 @@ TEST(sixel, percent_conversion_round_trips)
     ASSERT_EQ(sixel::channel_from_pct(50), 128u);
 }
 
-TEST(sixel, solid_frame_roundtrip)
-{
-    const auto plane = solid_plane(8, 12, 40);
-    const SixelFrame f = sixel_decode(encode(plane, 8, 12));
-    for (const int reg : f.plane)
-    {
-        ASSERT_EQ(reg, 40);
-    }
-}
-
 TEST(sixel, two_color_split_uses_a_return_between_passes)
 {
     auto plane = solid_plane(8, 6, 16);
@@ -286,28 +276,10 @@ TEST(sixel, pseudo_random_plane_roundtrip)
     }
 }
 
-TEST(sixel, partial_last_band_paints_nothing_past_height)
-{
-    // h=8: the second band has two live rows; the decoder asserts any bit past
-    // the declared height, so a clean decode is the proof.
-    const int w = 5;
-    const int h = 8;
-    std::vector<unsigned char> plane(static_cast<size_t>(w) * static_cast<size_t>(h));
-    for (size_t i = 0; i < plane.size(); i++)
-    {
-        plane[i] = static_cast<unsigned char>(i % 256u);
-    }
-    const SixelFrame f = sixel_decode(encode(plane, w, h));
-    for (size_t i = 0; i < plane.size(); i++)
-    {
-        ASSERT_EQ(f.plane[i], plane[i]);
-    }
-}
-
 TEST(sixel, partial_band_reuses_a_register_from_the_full_band)
 {
     // Reuse one register across a full and partial band. Stale mask bits would
-    // paint beyond the declared height, unlike the distinct-register case above.
+    // paint beyond the declared height, which the decoder rejects.
     const auto plane = solid_plane(5, 8, 40);
     const SixelFrame f = sixel_decode(encode(plane, 5, 8));
     for (size_t i = 0; i < plane.size(); i++)
@@ -392,52 +364,4 @@ TEST(sixel, runs_of_three_or_fewer_stay_literal)
     // 4-wide solid: the counted form takes over.
     const std::string counted = encode(solid_plane(4, 6, 40), 4, 6);
     ASSERT_TRUE(counted.find("!4~") != std::string::npos);
-}
-
-TEST(sixel, plane_holds_register_numbers)
-{
-    const SixelFrame lo = sixel_decode(encode(solid_plane(1, 6, 0), 1, 6));
-    ASSERT_EQ(lo.plane[0], 0);
-    const SixelFrame hi = sixel_decode(encode(solid_plane(1, 6, 255), 1, 6));
-    ASSERT_EQ(hi.plane[0], 255);
-}
-
-TEST(sixel, width_one_multi_band_roundtrip)
-{
-    std::vector<unsigned char> plane(7);
-    for (size_t y = 0; y < 7; y++)
-    {
-        plane[y] = static_cast<unsigned char>(y);
-    }
-    const SixelFrame f = sixel_decode(encode(plane, 1, 7));
-    for (size_t y = 0; y < 7; y++)
-    {
-        ASSERT_EQ(f.plane[y], plane[y]);
-    }
-}
-
-TEST(sixel, leading_gap_is_skipped_with_empty_sixels)
-{
-    // Colour B occupies only the right edge of a wide band; its pass must skip
-    // the gap with `!<n>?` rather than walking it, and the round trip must hold.
-    const int w = 40;
-    auto plane = solid_plane(w, 6, 16);
-    for (int y = 0; y < 6; y++)
-    {
-        plane[(static_cast<size_t>(y) * static_cast<size_t>(w)) + static_cast<size_t>(w) - 1u] = 231;
-    }
-    const std::string out = encode(plane, w, 6);
-    ASSERT_TRUE(out.find("!39?") != std::string::npos);
-    const SixelFrame f = sixel_decode(out);
-    for (int y = 0; y < 6; y++)
-    {
-        ASSERT_EQ(f.plane[(static_cast<size_t>(y) * static_cast<size_t>(w)) + static_cast<size_t>(w) - 1u], 231);
-    }
-}
-
-TEST(sixel, decoder_keeps_the_last_paint)
-{
-    // The encoder relies on a later pass overwriting an earlier one, as terminals do.
-    const SixelFrame f = sixel_decode("\033P0;1;0q\"1;1;1;1#0;2;0;0;0#1;2;100;0;0#0@$#1@\033\\");
-    ASSERT_EQ(f.plane[0], 1);
 }

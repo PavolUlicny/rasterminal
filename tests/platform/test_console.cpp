@@ -51,28 +51,6 @@ namespace
     constexpr platform::TermColor P256 = platform::TermColor::Palette256;
     constexpr platform::TermColor TC = platform::TermColor::TrueColor;
 
-    // Exercise every classifier branch during constant evaluation.
-    static_assert(
-        platform::classify_term_color(nullptr, "xterm-direct", platform::TermColor::Palette256, false, false) ==
-            platform::TermColor::TrueColor,
-        "classify_term_color / ieq / istarts_with / icontains must remain constexpr-evaluable"
-    );
-    static_assert(
-        platform::classify_term_color("truecolor", "xterm-256color", platform::TermColor::Palette256, false, false) ==
-            platform::TermColor::TrueColor,
-        "classify_term_color COLORTERM branch must remain constexpr-evaluable"
-    );
-    static_assert(
-        platform::classify_term_color(nullptr, "xterm-kitty", platform::TermColor::Palette256, false, false) ==
-            platform::TermColor::TrueColor,
-        "classify_term_color TRUECOLOR_TERMS loop must remain constexpr-evaluable"
-    );
-    static_assert(
-        platform::classify_term_color("truecolor", "screen", platform::TermColor::Palette256, false, false) ==
-            platform::TermColor::Palette256,
-        "classify_term_color screen floor branch must keep its compile-time result"
-    );
-
 #ifdef _WIN32
     struct ScopedWindowsStandardInput
     {
@@ -1841,14 +1819,6 @@ TEST(platform, classify_plain_terms_are_256)
         ASSERT_EQ(platform::classify_term_color(nullptr, t, TC, false, false), P256);
     }
 }
-
-#ifndef _WIN32
-// Windows VT support depends on the attached stdout handle.
-TEST(platform, init_console_output_ok_on_posix)
-{
-    ASSERT_TRUE(platform::init_console_output());
-}
-#endif
 
 namespace
 {

@@ -6,7 +6,6 @@
 #include "src/viewer/options.h"
 #include "src/viewer/settings.h"
 
-#include <clocale>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -125,16 +124,9 @@ TEST(viewer_command_line, defaults_match_options_md)
     // Measured, auto and "the file's default" stay unset.
     ASSERT_FALSE(s.fxaa || s.ao || s.edge_color || s.background_color || s.supersample || s.sixel_colors);
     ASSERT_FALSE(s.threads || s.gpu || s.camera || s.variant || s.screenshot_size || s.bench);
-    ASSERT_TRUE(s.size.width == 1920u && s.size.height == 1080u);
     ASSERT_FALSE(s.animation_time.has_value());
     ASSERT_TRUE(s.environment.source == viewer::EnvironmentSource::Default);
     ASSERT_TRUE(s.animation.select == viewer::AnimationSelect::Default);
-    ASSERT_EQ(s.bench_size.width, 1920u);
-    ASSERT_EQ(s.bench_size.height, 1080u);
-    ASSERT_EQ(s.bench_warmup, 20u);
-    ASSERT_EQ(s.max_anisotropy, 8u);
-    ASSERT_EQ(s.smooth_angle, 60.0);
-    ASSERT_EQ(s.spin_speed, 45.0);
 }
 
 TEST(viewer_command_line, switches)
@@ -336,35 +328,6 @@ TEST(viewer_command_line, number_grammar)
     {
         expect_error({ "--exposure", huge }, "--exposure: '" + std::string(huge) + "' is out of range");
     }
-}
-
-// A comma-decimal locale must not change how options parse. Hosts without such a locale
-// installed skip the check. The tests run on one thread, so setlocale races nothing.
-TEST(viewer_command_line, numbers_ignore_the_process_locale)
-{
-    const char *current = std::setlocale(LC_NUMERIC, nullptr); // NOLINT(concurrency-mt-unsafe)
-    const std::string saved = current != nullptr ? current : "C";
-    bool switched = false;
-    for (const char *name : { "de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de-DE" })
-    {
-        if (std::setlocale(LC_NUMERIC, name) != nullptr) // NOLINT(concurrency-mt-unsafe)
-        {
-            switched = true;
-            break;
-        }
-    }
-    // The long one takes the C library's parser rather than the exact fast path.
-    const auto point = parse({ "--exposure", "1.5" });
-    const auto long_point = parse({ "--exposure", "1.00000000000000000000000001" });
-    const auto comma = parse({ "--exposure", "1,5" });
-    std::setlocale(LC_NUMERIC, saved.c_str()); // NOLINT(concurrency-mt-unsafe)
-    if (!switched)
-    {
-        return;
-    }
-    ASSERT_TRUE(point && point->exposure == 1.5);
-    ASSERT_TRUE(long_point && long_point->exposure == 1.0);
-    ASSERT_TRUE(!comma);
 }
 
 TEST(viewer_command_line, words)

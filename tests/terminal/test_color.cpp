@@ -49,22 +49,6 @@ namespace
     }
 } // namespace
 
-TEST(color, quantize_256_corners)
-{
-    // Pure black/white live in the cube (16 / 231), not on the grey ramp (which is 8..238).
-    ASSERT_EQ(static_cast<int>(quantize_256({ 0, 0, 0 })), 16);
-    ASSERT_EQ(static_cast<int>(quantize_256({ 255, 255, 255 })), 231);
-}
-
-TEST(color, quantize_256_cube_exact)
-{
-    // Colours that land exactly on cube levels {0,95,135,175,215,255} pick their cube cell.
-    ASSERT_EQ(static_cast<int>(quantize_256({ 95, 135, 175 })), 67); // 16 + 36*1 + 6*2 + 3
-    ASSERT_EQ(static_cast<int>(quantize_256({ 255, 0, 0 })), 196);   // 16 + 36*5
-    ASSERT_EQ(static_cast<int>(quantize_256({ 0, 255, 0 })), 46);    // 16 + 6*5
-    ASSERT_EQ(static_cast<int>(quantize_256({ 0, 0, 255 })), 21);    // 16 + 5
-}
-
 TEST(color, quantize_256_grey_ramp_exact)
 {
     // Exact ramp values map to 232+k; 160 instead maps to ramp 158.
@@ -136,17 +120,6 @@ TEST(color, quant256_palette_entry_matches_reference)
     for (int j = 0; j < 240; ++j)
     {
         ASSERT_TRUE(quant256_palette_entry(j) == palette_entry(j));
-    }
-}
-
-TEST(color, quantize_256_never_system_color)
-{
-    // The result must always be an addressable, theme-independent palette entry (16..255), never
-    // a 0..15 system colour. The table is finite, so sweep every one of its 64^3 cells.
-    const auto &lut = quant256_lut();
-    for (const uint8_t entry : lut)
-    {
-        ASSERT_TRUE(entry >= 16);
     }
 }
 

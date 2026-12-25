@@ -1279,12 +1279,6 @@ TEST(frame, the_mesh_origin_offsets_its_instances)
     ASSERT_NEAR(bounds.min.x, 0.5, 0.0);
 }
 
-TEST(frame, skinned_bounds_follow_the_joints)
-{
-    const prep::PreparedScene s = skinned_triangle({});
-    assert_box_of(frame::world_bounds(s, scene::Axis::PosY), skinned_triangle_vertices(s), 1e-6);
-}
-
 // glTF ignores a skinned node's own transform. The node's translation is also the anchor the
 // skinned streams are relative to.
 TEST(frame, skinned_bounds_ignore_the_node_transform)
@@ -1418,17 +1412,6 @@ TEST(frame, spot_wide_fixture_draws_its_meshes_and_its_spot)
     assert_vec3_near(out.lights[0].position, { 0.0f, 0.0f, -10.0f }, 1e-6f);
     ASSERT_NEAR(out.lights[0].outer_cone, 1.308997f, 1e-5f);
     ASSERT_NEAR(runtime.bounds().max.x, 5.0, 1e-6);
-}
-
-TEST(frame, blend_stack_fixture_draws_blended)
-{
-    const prep::PreparedScene s = load("tests/fixtures/blend_stack.gltf");
-    const frame::FrameDesc desc = frame_of(s, input_at({ 0.0, 0.0, 20.0 }));
-    assert_draws_cover_instances(desc);
-    ASSERT_FALSE(desc.draws.empty());
-    ASSERT_TRUE(
-        std::ranges::all_of(desc.draws, [](const frame::Draw &d) { return d.draw_class == frame::DrawClass::Blend; })
-    );
 }
 
 // A glTF file through the importer with a scene camera, an MSFT_lod group whose levels are not

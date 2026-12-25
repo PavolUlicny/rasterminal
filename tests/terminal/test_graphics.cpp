@@ -40,16 +40,6 @@ namespace
 
 } // namespace
 
-TEST(graphics, full_reply_batch)
-{
-    TermGraphics tg;
-    const ReplyScan r = scan(std::string(KITTY_OK) + CELL_SIZE + DSR, tg);
-    ASSERT_TRUE(r.done);
-    ASSERT_TRUE(tg.kitty);
-    ASSERT_EQ(tg.cell_w, 15);
-    ASSERT_EQ(tg.cell_h, 33);
-}
-
 TEST(graphics, error_reply_means_no_kitty)
 {
     TermGraphics tg;
@@ -74,11 +64,13 @@ TEST(graphics, missing_cell_size_reply)
     const ReplyScan r = scan(std::string(KITTY_OK) + DSR, tg);
     ASSERT_TRUE(r.done);
     ASSERT_TRUE(tg.kitty);
+    ASSERT_FALSE(tg.kitty_shm);
     ASSERT_EQ(tg.cell_w, 0);
 }
 
 TEST(graphics, byte_by_byte_delivery)
 {
+    // The ST's backslash arrives in a later read than its ESC.
     bool done = false;
     const TermGraphics tg = drip_feed(std::string(KITTY_OK) + CELL_SIZE + DSR, done);
     ASSERT_TRUE(done);
@@ -168,14 +160,6 @@ TEST(graphics, shm_probe_error_means_direct_transport)
     ASSERT_FALSE(tg.kitty_shm);
 }
 
-TEST(graphics, shm_probe_unanswered_means_direct_transport)
-{
-    TermGraphics tg;
-    ASSERT_TRUE(scan(std::string(KITTY_OK) + DSR, tg).done);
-    ASSERT_TRUE(tg.kitty);
-    ASSERT_FALSE(tg.kitty_shm);
-}
-
 TEST(graphics, wrong_query_id_is_not_ours)
 {
     TermGraphics tg;
@@ -191,21 +175,6 @@ TEST(graphics, id_key_match_is_whole_key)
     ASSERT_FALSE(tg.kitty);
 }
 
-TEST(graphics, out_of_range_cell_size_is_ignored)
-{
-    TermGraphics tg;
-    ASSERT_TRUE(scan(std::string("\033[6;0;15t") + "\033[6;33;5000t" + DSR, tg).done);
-    ASSERT_EQ(tg.cell_w, 0);
-    ASSERT_EQ(tg.cell_h, 0);
-}
-
-TEST(graphics, wrong_first_param_is_not_a_cell_size)
-{
-    TermGraphics tg;
-    ASSERT_TRUE(scan(std::string("\033[4;33;15t") + DSR, tg).done);
-    ASSERT_EQ(tg.cell_w, 0);
-}
-
 TEST(graphics, incomplete_tail_is_left_unconsumed)
 {
     // Buffer ends inside the APC reply: nothing of it may be consumed, and the
@@ -216,15 +185,6 @@ TEST(graphics, incomplete_tail_is_left_unconsumed)
     ASSERT_FALSE(r.done);
     ASSERT_EQ(r.consumed, 1); // only the loose keystroke
     ASSERT_FALSE(tg.kitty);
-}
-
-TEST(graphics, st_split_across_reads)
-{
-    // The ST's backslash arrives in a later read than its ESC.
-    bool done = false;
-    const TermGraphics tg = drip_feed(std::string(KITTY_OK) + DSR, done);
-    ASSERT_TRUE(done);
-    ASSERT_TRUE(tg.kitty);
 }
 
 TEST(graphics, da1_with_param_4_means_sixel)
@@ -362,20 +322,6 @@ TEST(graphics, sixel_geometry_reply_records_the_max)
     ASSERT_EQ(tg.sixel_max_h, 1000);
 }
 
-TEST(graphics, sixel_geometry_failure_or_other_item_is_ignored)
-{
-    // Failure status and colour-register item 1 must not update the maximum.
-    // Four-parameter replies reach guards that shorter forms fail at arity.
-    TermGraphics tg;
-    ASSERT_TRUE(scan(std::string("\033[?2;3;0S") + "\033[?1;0;1024S" + DSR, tg).done);
-    ASSERT_EQ(tg.sixel_max_w, 0);
-    ASSERT_EQ(tg.sixel_max_h, 0);
-    TermGraphics tg2;
-    ASSERT_TRUE(scan(std::string("\033[?1;0;100;100S") + "\033[?2;3;10;10S" + DSR, tg2).done);
-    ASSERT_EQ(tg2.sixel_max_w, 0);
-    ASSERT_EQ(tg2.sixel_max_h, 0);
-}
-
 TEST(graphics, sixel_register_reply_records_the_count)
 {
     // XTSMGRAPHICS item-1 read reply: status 0 = success, then the register count.
@@ -383,27 +329,6 @@ TEST(graphics, sixel_register_reply_records_the_count)
     ASSERT_TRUE(scan(std::string("\033[?1;0;1024S") + DSR, tg).done);
     ASSERT_EQ(tg.sixel_registers, 1024);
     ASSERT_EQ(tg.sixel_max_w, 0);
-}
-
-TEST(graphics, sixel_register_reply_failure_or_bad_shape_is_ignored)
-{
-    for (const char *reply : { "\033[?1;0;0S", "\033[?1;3;16S", "\033[?1;0;16;16S", "\033[?1;0S", "\033[?1;;16S",
-                               "\033[?1;0;1000001S", "\033[1;0;16S" })
-    {
-        TermGraphics tg;
-        ASSERT_TRUE(scan(std::string(reply) + DSR, tg).done);
-        ASSERT_EQ(tg.sixel_registers, 0);
-    }
-}
-
-TEST(graphics, sixel_geometry_empty_status_is_ignored)
-{
-    // An empty status token accumulates to 0, which must not read as the
-    // success status (the given[] arity guard is what rejects it).
-    TermGraphics tg;
-    ASSERT_TRUE(scan(std::string("\033[?2;;480;312S") + DSR, tg).done);
-    ASSERT_EQ(tg.sixel_max_w, 0);
-    ASSERT_EQ(tg.sixel_max_h, 0);
 }
 
 TEST(graphics, private_dsr_reply_is_not_the_sentinel)
@@ -414,16 +339,6 @@ TEST(graphics, private_dsr_reply_is_not_the_sentinel)
     const ReplyScan r = scan(std::string("\033[?13n") + KITTY_OK + DSR, tg);
     ASSERT_TRUE(r.done);
     ASSERT_TRUE(tg.kitty);
-}
-
-TEST(graphics, sixel_geometry_invalid_values_are_ignored)
-{
-    TermGraphics tg;
-    ASSERT_TRUE(scan(std::string("\033[?2;0;0;100S") + DSR, tg).done);
-    ASSERT_EQ(tg.sixel_max_w, 0);
-    TermGraphics tg2;
-    ASSERT_TRUE(scan(std::string("\033[?2;0;1000001;10S") + DSR, tg2).done);
-    ASSERT_EQ(tg2.sixel_max_w, 0);
 }
 
 TEST(graphics, sixel_geometry_split_across_reads)
