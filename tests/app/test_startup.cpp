@@ -82,36 +82,40 @@ TEST(startup, load_scene_failures)
 }
 
 // A cancel once import has ended lands while the environment, which takes tens of milliseconds
-// on any pool, is still preparing; the load returns promptly with the cancelled error.
+// on any pool, is still preparing; the load returns promptly with the cancelled error. On a busy
+// machine this thread can sleep past the end of the load, so a load that finished is tried again.
 TEST(startup, load_scene_cancellation)
 {
     for (const size_t threads : { size_t{ 1 }, size_t{ 4 } })
     {
         platform::ThreadPool pool(threads);
-        platform::Progress progress;
-        importer::Diagnostics notes;
         std::optional<platform::Expected<prep::PreparedScene, std::string>> result;
-        std::atomic<bool> finished{ false };
-        std::thread worker(
-            [&]
+        for (int attempt = 0; attempt < 10 && (!result.has_value() || result->has_value()); ++attempt)
+        {
+            platform::Progress progress;
+            importer::Diagnostics notes;
+            std::atomic<bool> finished{ false };
+            std::thread worker(
+                [&]
+                {
+                    result.emplace(app::load_scene(viewer::Settings{}, FIXTURE, pool, progress, notes));
+                    finished.store(true);
+                }
+            );
+            const auto importing = [&progress]
             {
-                result.emplace(app::load_scene(viewer::Settings{}, FIXTURE, pool, progress, notes));
-                finished.store(true);
+                const std::string_view stage = progress.snapshot().stage;
+                return stage.empty() || stage == "reading" || stage == "decoding images";
+            };
+            // A load that fails before reporting a stage, such as a missing fixture, must fail the
+            // assertions below instead of spinning here.
+            while (importing() && !finished.load())
+            {
+                std::this_thread::yield();
             }
-        );
-        const auto importing = [&progress]
-        {
-            const std::string_view stage = progress.snapshot().stage;
-            return stage.empty() || stage == "reading" || stage == "decoding images";
-        };
-        // A load that fails before reporting a stage, such as a missing fixture, must fail the
-        // assertions below instead of spinning here.
-        while (importing() && !finished.load())
-        {
-            std::this_thread::yield();
+            progress.cancel();
+            worker.join();
         }
-        progress.cancel();
-        worker.join();
         ASSERT_TRUE(result.has_value());
         ASSERT_FALSE(result->has_value());
         ASSERT_TRUE(result->error() == std::string(FIXTURE) + ": cancelled");
