@@ -1073,30 +1073,27 @@ elseif(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
   list(APPEND RASTERMINAL_EXE_LINK_OPTS -Wl,--large-address-aware)
 endif()
 
-# The app module is the executable. The tests compile the sources other than main again.
-set(RASTERMINAL_APP_SOURCES
-  src/app/terminal/bindings.cpp
-  src/app/terminal/help.cpp
-  src/app/terminal/progress_line.cpp
-  src/app/terminal/gpu_messages.cpp
-  src/app/terminal/supersample.cpp
-  src/app/terminal/startup.cpp
-  src/app/terminal/launch.cpp
-  src/app/terminal/headless.cpp
-  src/app/terminal/bench.cpp
-  src/app/terminal/fps_counter.cpp
-  src/app/terminal/pacing.cpp
-  src/app/terminal/interactive.cpp)
+# The app module without main, which the viewer and the tests share.
+rasterminal_module(app
+  SOURCES
+    src/app/terminal/bindings.cpp
+    src/app/terminal/help.cpp
+    src/app/terminal/progress_line.cpp
+    src/app/terminal/gpu_messages.cpp
+    src/app/terminal/supersample.cpp
+    src/app/terminal/startup.cpp
+    src/app/terminal/launch.cpp
+    src/app/terminal/headless.cpp
+    src/app/terminal/bench.cpp
+    src/app/terminal/fps_counter.cpp
+    src/app/terminal/pacing.cpp
+    src/app/terminal/interactive.cpp
+  USES viewer input ui output render terminal frame prep import scene platform math)
 add_executable(rasterminal
   src/app/terminal/main.cpp
-  ${RASTERMINAL_APP_SOURCES}
   ${RASTERMINAL_WINDOWS_MANIFEST})
 target_link_libraries(rasterminal PRIVATE
-  rasterminal_viewer
-  rasterminal_input
-  rasterminal_ui
-  rasterminal_output
-  rasterminal_render
+  rasterminal_app
   rasterminal_warnings
   rasterminal_release_opts)
 target_link_options(rasterminal PRIVATE
@@ -1270,14 +1267,9 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/input/test_mapper.cpp
     tests/parity/image_diff.cpp
     tests/parity/test_image_diff.cpp
-    ${RASTERMINAL_APP_SOURCES}
     ${RASTERMINAL_WINDOWS_MANIFEST})
   target_link_libraries(rasterminal_tests PRIVATE
-    rasterminal_viewer
-    rasterminal_input
-    rasterminal_ui
-    rasterminal_output
-    rasterminal_render
+    rasterminal_app
     rasterminal_warnings
     rasterminal_test_opts)
   # tests/allocations.cpp replaces operator new and delete with malloc and free. Inlined by
