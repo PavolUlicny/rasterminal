@@ -30,6 +30,10 @@ namespace prep
 {
     namespace
     {
+        // The reflectance at normal incidence is 1 to the last bit from here on. GPUs flush the reciprocal of a
+        // much larger index to 0.
+        constexpr float MAX_IOR = 1e8f;
+
         // The reflectance at normal incidence of a dielectric of index `ior`.
         float f0_of(float ior)
         {
@@ -675,6 +679,7 @@ namespace prep
                 {
                     const std::pair<bool, const char *> dropped[] = {
                         { material.specular.has_value(), "specular" },
+                        { material.iridescence.has_value(), "iridescence" },
                         { material.transmission.has_value(), "transmission" },
                         { material.volume.has_value(), "volume" },
                         { material.sheen.has_value(), "sheen" },
@@ -760,7 +765,7 @@ namespace prep
                     m_notes.add(std::string(field) + " below 1, clamped", m_current);
                     return 1.0f;
                 }
-                return value;
+                return std::min(value, MAX_IOR);
             }
 
             // Returns the color texture, whose alpha is the opacity source.
@@ -998,12 +1003,12 @@ namespace prep
             void extensions(const scene::Material &material, Material &out, UvNumbers &sets)
             {
                 specular(material, out, sets);
+                iridescence(material, out, sets);
                 transmission(material, out, sets);
                 sheen(material, out, sets);
                 clearcoat(material, out, sets);
                 const std::pair<bool, const char *> ignored[] = {
                     { material.volume_scatter.has_value(), "volume scatter" },
-                    { material.iridescence.has_value(), "iridescence" },
                     { material.anisotropy.has_value(), "anisotropy" },
                     { material.diffuse_transmission.has_value(), "diffuse transmission" },
                     { material.subsurface.has_value(), "subsurface" },
@@ -1048,6 +1053,40 @@ namespace prep
                     SpecularParams{
                         color_texture, weight_texture, { f0 * color.x, f0 * color.y, f0 * color.z }, weight }
                 );
+            }
+
+            void iridescence(const scene::Material &material, Material &out, UvNumbers &sets)
+            {
+                if (!material.iridescence)
+                {
+                    return;
+                }
+                const scene::Iridescence &source = *material.iridescence;
+                const scene::Iridescence defaults;
+                IridescenceParams params;
+                params.factor = unit(source.factor, defaults.factor, "iridescence");
+                if (params.factor <= 0.0f)
+                {
+                    return;
+                }
+                params.ior = std::min(finite(source.ior, defaults.ior, "iridescence ior"), MAX_IOR);
+                if (params.ior < 1.0f)
+                {
+                    m_notes.add("iridescence ior below 1, clamped", m_current);
+                    params.ior = 1.0f;
+                }
+                params.thickness_min = non_negative(source.thickness_min, defaults.thickness_min, "film thickness");
+                params.thickness_max = non_negative(source.thickness_max, defaults.thickness_max, "film thickness");
+                const scene::TextureRef &thickness = source.thickness_texture;
+                if (params.thickness_max <= 0.0f && (params.thickness_min <= 0.0f || !decoded(thickness)))
+                {
+                    return;
+                }
+                params.thickness_texture =
+                    scene_slot(thickness, resolve_channel(thickness.channel, Channel::G), false, sets);
+                params.factor_texture =
+                    scene_slot(source.texture, resolve_channel(source.texture.channel, Channel::R), false, sets);
+                add_layer(out, Layer::Iridescence, params);
             }
 
             void transmission(const scene::Material &material, Material &out, UvNumbers &sets)

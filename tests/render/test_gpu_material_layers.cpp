@@ -80,6 +80,24 @@ TEST(gpu_material_layers, clearcoat_mirrors_about_its_normal)
     material_layer_cases::clearcoat_mirrors_about_its_normal(*backend);
 }
 
+TEST(gpu_material_layers, iridescence)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::iridescence(*backend);
+}
+
+TEST(gpu_material_layers, iridescence_over_transmission)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::iridescence_over_transmission(*backend);
+}
+
+TEST(gpu_material_layers, iridescence_textures)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::iridescence_textures(*backend);
+}
+
 TEST(gpu_material_layers, sheen)
 {
     const gpu_test::GpuBackend backend;

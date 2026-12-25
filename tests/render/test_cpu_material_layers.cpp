@@ -87,6 +87,21 @@ TEST(cpu_material_layers, clearcoat_mirrors_about_its_normal)
     run(material_layer_cases::clearcoat_mirrors_about_its_normal);
 }
 
+TEST(cpu_material_layers, iridescence)
+{
+    run(material_layer_cases::iridescence);
+}
+
+TEST(cpu_material_layers, iridescence_over_transmission)
+{
+    run(material_layer_cases::iridescence_over_transmission);
+}
+
+TEST(cpu_material_layers, iridescence_textures)
+{
+    run(material_layer_cases::iridescence_textures);
+}
+
 TEST(cpu_material_layers, sheen)
 {
     run(material_layer_cases::sheen);

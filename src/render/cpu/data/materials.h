@@ -62,6 +62,8 @@ namespace render::cpu
     {
         SpecularColor, // before the weight, whose alpha can then share its texel
         SpecularWeight,
+        Iridescence,
+        IridescenceThickness,
         Transmission,
         Thickness,
         SheenColor, // before the roughness, for the same reason
@@ -128,6 +130,8 @@ namespace render::cpu
         case LayerSlot::ClearcoatNormal:
             return SlotKind::NormalMap;
         case LayerSlot::SpecularWeight:
+        case LayerSlot::Iridescence:
+        case LayerSlot::IridescenceThickness:
         case LayerSlot::Transmission:
         case LayerSlot::Thickness:
         case LayerSlot::SheenRoughness:
@@ -147,6 +151,7 @@ namespace render::cpu
         EmissiveRoughness, // linear, strength applied; 1 - glossiness for specular-glossiness
         IorScales,         // ior, normal scale, occlusion strength, opacity
         Specular,          // F0 of specular-glossiness or the specular layer, and the layer's weight
+        Iridescence,       // factor, the film's ior, its least and largest thickness in nanometers
         Attenuation,       // the volume's color and distance in world units, 0 for infinity
         Volume,            // thickness in mesh units, transmission factor
         Sheen,             // linear color, roughness

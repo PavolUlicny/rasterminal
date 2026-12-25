@@ -111,6 +111,8 @@ namespace scalar
 #include "src/render/shaders/shared/transmission.slang" // IWYU pragma: export
 #include "src/render/shaders/shared/clearcoat.slang"    // IWYU pragma: export
 #include "src/render/shaders/shared/sheen.slang"        // IWYU pragma: export
+#include "src/render/shaders/shared/angles.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/iridescence.slang"  // IWYU pragma: export
 #include "src/render/shaders/shared/backdrop.slang"     // IWYU pragma: export
 #include "src/render/shaders/shared/equirect.slang"     // IWYU pragma: export
 } // namespace scalar
@@ -175,6 +177,8 @@ namespace wide
 #include "src/render/shaders/shared/transmission.slang" // IWYU pragma: export
 #include "src/render/shaders/shared/clearcoat.slang"    // IWYU pragma: export
 #include "src/render/shaders/shared/sheen.slang"        // IWYU pragma: export
+#include "src/render/shaders/shared/angles.slang"       // IWYU pragma: export
+#include "src/render/shaders/shared/iridescence.slang"  // IWYU pragma: export
 #include "src/render/shaders/shared/backdrop.slang"     // IWYU pragma: export
 #include "src/render/shaders/shared/equirect.slang"     // IWYU pragma: export
     // NOLINTEND(readability-duplicate-include)

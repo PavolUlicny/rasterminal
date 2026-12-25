@@ -25,6 +25,8 @@ typealias sreal = float;
 #include "shared/transmission.slang"
 #include "shared/clearcoat.slang"
 #include "shared/sheen.slang"
+#include "shared/angles.slang"
+#include "shared/iridescence.slang"
 #include "shared/sh.slang"
 #include "shared/lights.slang"
 #include "shared/material.slang"
@@ -165,6 +167,7 @@ struct Surface
     // every angle. Specular-glossiness materials have a texture for the first and no use for the second.
     float3 f0;
     float specular_weight;
+    float3 metal_f0; // the same of the metal, the base color without a film over it
     bool specular_glossiness;
     float occlusion; // the material's weight of indirect light
     float3 n;        // unit, on the eye's side
@@ -272,7 +275,7 @@ float3 reflected(Surface s, float3 l, float3 incoming)
         return brdf_direct_specular(s.albedo, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
     }
     return brdf_direct(
-               s.albedo, s.albedo, s.metallic, s.f0, s.specular_weight,
+               s.albedo, s.metal_f0, s.metallic, s.f0, s.specular_weight,
                specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h), n_dot_l, v_dot_h, s.diffuse_weight) *
            incoming;
 }
@@ -811,6 +814,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     const float f0 = f0_from_ior(s.ior);
     s.f0 = float3(f0, f0, f0);
     s.specular_weight = 1.0;
+    s.metal_f0 = s.albedo;
     s.specular_glossiness = SCENE_SPECULAR_GLOSSINESS && (m.flags.x & MATERIAL_SPECULAR_GLOSSINESS) != 0;
     if (s.specular_glossiness)
     {
@@ -980,7 +984,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         }
         else
         {
-            image = ibl_radiance(s.albedo, s.albedo, s.metallic, clamped, s.f0, s.specular_weight, n_dot_v, table.x,
+            image = ibl_radiance(s.albedo, s.metal_f0, s.metallic, clamped, s.f0, s.specular_weight, n_dot_v, table.x,
                                  table.y, prefiltered, irradiance, s.diffuse_weight);
         }
         sent.color += image * f.scales.x * occlusion;

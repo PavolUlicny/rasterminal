@@ -17,11 +17,16 @@
 
 namespace shading
 {
-    // Without the specular layer compiled in, the three channels of F0 are one value to the compiler too,
+    // Without the layers that change it compiled in, the three channels of F0 are one value to the compiler too,
     // and it computes one.
     template <uint32_t Compiled> Dielectric dielectric_of(const Surface &s, const SurfaceLayers &layers) noexcept
     {
-        return (Compiled & SPECULAR_LAYER) != 0 ? layers.dielectric : plain_dielectric(s);
+        return (Compiled & REFLECTANCE_LAYERS) != 0 ? layers.dielectric : plain_dielectric(s);
+    }
+
+    template <uint32_t Compiled> const real3 &metal_f0_of(const Surface &s, const SurfaceLayers &layers) noexcept
+    {
+        return (Compiled & REFLECTANCE_LAYERS) != 0 ? layers.metal_f0 : s.base_color;
     }
 
     inline real3 diffuse_albedo(const LayerInputs &in, const Surface &s) noexcept
@@ -66,7 +71,7 @@ namespace shading
                 in.batch.program->specular_glossiness
                     ? wide::brdf_direct_specular(s.base_color, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h)
                     : wide::brdf_direct(
-                          s.base_color, s.base_color, s.metallic, d.f0, d.weight,
+                          s.base_color, metal_f0_of<Compiled>(s, layers), s.metallic, d.f0, d.weight,
                           wide::specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h), n_dot_l, v_dot_h,
                           layers.diffuse_weight
                       );
@@ -129,15 +134,16 @@ namespace shading
             );
         }
         const f32v intensity(lights.environment_intensity);
-        const real3 light = in.batch.program->specular_glossiness
-                                ? wide::ibl_radiance_specular(
-                                      s.base_color, s.f0, roughness, n_dot_v, scale, bias, prefiltered * intensity,
-                                      irradiance * intensity
-                                  )
-                                : wide::ibl_radiance(
-                                      s.base_color, s.base_color, s.metallic, roughness, d.f0, d.weight, n_dot_v, scale,
-                                      bias, prefiltered * intensity, irradiance * intensity, layers.diffuse_weight
-                                  );
+        const real3 light =
+            in.batch.program->specular_glossiness
+                ? wide::ibl_radiance_specular(
+                      s.base_color, s.f0, roughness, n_dot_v, scale, bias, prefiltered * intensity,
+                      irradiance * intensity
+                  )
+                : wide::ibl_radiance(
+                      s.base_color, metal_f0_of<Compiled>(s, layers), s.metallic, roughness, d.f0, d.weight, n_dot_v,
+                      scale, bias, prefiltered * intensity, irradiance * intensity, layers.diffuse_weight
+                  );
         sent.color = sent.color + (light * s.occlusion);
         if ((Compiled & in.batch.program->layer_mask & SHEEN_LAYER) != 0)
         {

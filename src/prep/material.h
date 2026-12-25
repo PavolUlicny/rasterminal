@@ -84,6 +84,7 @@ namespace prep
     enum class Layer : uint8_t
     {
         Specular,
+        Iridescence,
         Transmission,
         Volume,
         Sheen,
@@ -110,6 +111,19 @@ namespace prep
         TextureSlot weight_texture;                        // channel A
         std::array<float, 3> f0 = { 0.04f, 0.04f, 0.04f }; // the ior's times the color, which may pass 1
         float weight = 1.0f;
+    };
+
+    // KHR_materials_iridescence: a thin film over the dielectric and the metal, present only with a factor and a
+    // thickness above 0.
+    struct IridescenceParams
+    {
+        TextureSlot factor_texture;    // channel R
+        TextureSlot thickness_texture; // channel G
+        float factor = 0.0f;
+        float ior = 1.3f; // at least 1
+        // In nanometers, where the thickness texture is 0 and where it is 1 or absent. Either may be the larger.
+        float thickness_min = 100.0f;
+        float thickness_max = 400.0f;
     };
 
     // KHR_materials_transmission: the fraction of light the surface lets through.
@@ -179,6 +193,7 @@ namespace prep
     // row here, and its hooks in src/render/shaders/layers/ and the CPU shading table.
     inline constexpr std::array LAYERS = {
         LayerInfo{ Layer::Specular, "specular", block_words<SpecularParams>(), Hooks{ .surface = true } },
+        LayerInfo{ Layer::Iridescence, "iridescence", block_words<IridescenceParams>(), Hooks{ .surface = true } },
         LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true } },
         LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },

@@ -1,5 +1,6 @@
 // The environment as the background shows it, along a ray: a cube's level 0 or an equirectangular
-// image, or black without either. Needs bindless.slang and shared/equirect.slang.
+// image, or black without either. Needs bindless.slang, shared/angles.slang and
+// shared/equirect.slang.
 
 // Match render::EnvironmentSource.
 static const uint SOURCE_EQUIRECT = 1;

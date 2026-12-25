@@ -331,6 +331,17 @@ namespace mixed_scene
                                .roughness = 0.7f },
             scene
         );
+        prep::Material oily = lit({ 0.6f, 0.5f, 0.4f }, 0.3f, 0.6f);
+        render_test::add_layer(
+            oily, prep::Layer::Iridescence,
+            prep::IridescenceParams{ .factor_texture = slot(rough),
+                                     .thickness_texture = slot(color, prep::Channel::A),
+                                     .factor = 0.9f,
+                                     .ior = 1.6f,
+                                     .thickness_min = 100.0f,
+                                     .thickness_max = 700.0f },
+            scene
+        );
         prep::Material plain = lit({ 0.6f, 0.6f, 0.6f }, 1.0f);
         plain.unlit = true;
         prep::Material textured_glass = blended({ 0.9f, 0.9f, 1.0f }, 0.8f, prep::BlendMode::Blend);
@@ -415,6 +426,7 @@ namespace mixed_scene
         put(ball, material(varnished), { 0.6f, 0.4f, 0.2f }, 0.2f, { 0.0f, 2.6f, -6.5f });
         put(ball, material(coated_glass), round, 0.2f, { 1.3f, 2.6f, -6.5f });
         put(ball, material(velvet), round, 0.2f, { 2.6f, 2.6f, -6.5f });
+        put(ball, material(oily), round, 0.2f, { -2.6f, 2.6f, -6.5f });
         scene.transmission.max_blur = 0.5f;
         scene.brdf_table = prep::brdf_table(&pool);
         // The same for every scene, so prepared once.

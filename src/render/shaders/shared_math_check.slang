@@ -31,6 +31,8 @@ typealias sreal = float;
 #include "shared/transmission.slang"
 #include "shared/clearcoat.slang"
 #include "shared/sheen.slang"
+#include "shared/angles.slang"
+#include "shared/iridescence.slang"
 #include "shared/backdrop.slang"
 #include "shared/equirect.slang"
 
@@ -348,6 +350,18 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 83:
         r.x = sheen_transmittance(arg3(i, 0), arg(i, 3));
+        break;
+    case 84:
+        r.x = sine_of_half_turns(arg(i, 0));
+        break;
+    case 85:
+        r.x = cosine_of_turns(arg(i, 0));
+        break;
+    case 86:
+        r = film_f0(film_of(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3)), arg(i, 4), arg3(i, 5));
+        break;
+    case 87:
+        r = film_dielectric_f0(film_of(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3)), arg(i, 4), arg3(i, 5), arg(i, 8));
         break;
     default:
         break;

@@ -1103,6 +1103,41 @@ namespace shared_math_cases
         { 0.2f, 0.9f, 0.8f, 0.5f },
         { 0.2f, 0.4f, 0.9f, 0.5f },
     } };
+    // The ends, and zero.
+    constexpr std::array<Input, 4> HALF_TURN_EDGES = { { { -0.5f }, { 0.0f }, { 1e-6f }, { 0.5f } } };
+    // Quarters of a turn, both signs, and a whole number far out.
+    constexpr std::array<Input, 7> TURN_EDGES = {
+        { { 0.0f }, { 0.25f }, { 0.5f }, { 0.75f }, { 1.0f }, { -0.25f }, { 1e6f } }
+    };
+    // The film's ior and thickness, roughness, N.V, the film's factor, the base's F0 and its specular weight.
+    // At more grazing views the F0 is a small difference divided by a small one.
+    constexpr std::array<Domain, 9> FILM_DOMAINS = { {
+        { 1.0, 3.0, false },
+        { 0.0, 1500.0, false },
+        { 0.0, 1.0, false },
+        { 0.1, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+    } };
+    // No thickness, a film of air, no film, one far too thick for color, a white metal and a base without
+    // reflection, reflectances around the film's own under it, and no specular weight. Last, a base of the
+    // film's own index, where rounding must not decide the sign of the interference.
+    constexpr std::array<Input, 11> FILM_EDGES = { {
+        { 1.3f, 0.0f, 0.0f, 1.0f, 1.0f, 0.04f, 0.04f, 0.04f, 1.0f },
+        { 1.0f, 400.0f, 0.5f, 0.5f, 1.0f, 0.04f, 0.5f, 0.9f, 1.0f },
+        { 1.3f, 400.0f, 0.5f, 0.5f, 0.0f, 0.04f, 0.5f, 0.9f, 0.5f },
+        { 1.5f, 1e6f, 0.2f, 0.7f, 1.0f, 0.04f, 0.5f, 0.9f, 1.0f },
+        { 1.3f, 300.0f, 0.1f, 0.8f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f },
+        { 1.5f, 300.0f, 0.0f, 0.6f, 1.0f, 0.039f, 0.0401f, 0.041f, 1.0f },
+        { 1.3f, 500.0f, 0.3f, 0.6f, 0.5f, 0.04f, 0.2f, 0.9f, 0.0f },
+        { 1.5f, 300.0f, 0.1f, 0.3f, 1.0f, 0.04f, 0.04f, 0.04f, 1.0f },
+        { 1.65f, 300.0f, 0.1f, 0.3f, 1.0f, 0.0601637593f, 0.0601637593f, 0.0601637593f, 1.0f },
+        { 1.7f, 300.0f, 0.1f, 0.3f, 1.0f, 0.0672153635f, 0.0672153635f, 0.0672153635f, 1.0f },
+        { 1.75f, 300.0f, 0.1f, 0.3f, 1.0f, 0.0743801653f, 0.0743801653f, 0.0743801653f, 1.0f },
+    } };
     // A black, a white and a colored coat, and one that reflects everything.
     constexpr std::array<Input, 4> COAT_TRANSMITTANCE_EDGES = { {
         { 0.0f, 0.0f, 0.0f, 1.0f, 0.04f },
@@ -1172,9 +1207,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
     // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
     // 3 ulp elsewhere).
-    inline const std::array<Case, 84> &cases()
+    inline const std::array<Case, 88> &cases()
     {
-        static const std::array<Case, 84> all = { {
+        static const std::array<Case, 88> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -1808,6 +1843,40 @@ namespace shared_math_cases
               SHEEN_TRANSMITTANCE_EDGES,
               1.5e-7,
               0.0 },
+            { SharedFn::SineOfHalfTurns,
+              "sine_of_half_turns",
+              1,
+              1,
+              { -0.5, 0.5, false },
+              {},
+              2.5e-7,
+              0.0,
+              HALF_TURN_EDGES,
+              2.5e-7,
+              0.0 },
+            { SharedFn::CosineOfTurns,
+              "cosine_of_turns",
+              1,
+              1,
+              { -8.0, 8.0, false },
+              {},
+              1e-6,
+              0.0,
+              TURN_EDGES,
+              1e-6,
+              0.0 },
+            { SharedFn::FilmF0, "film_f0", 8, 3, {}, FILM_DOMAINS, 6e-5, 0.0, FILM_EDGES, 6e-5, 0.0 },
+            { SharedFn::FilmDielectricF0,
+              "film_dielectric_f0",
+              9,
+              3,
+              {},
+              FILM_DOMAINS,
+              6e-5,
+              0.0,
+              FILM_EDGES,
+              6e-5,
+              0.0 },
         } };
         return all;
     }
@@ -2085,6 +2154,75 @@ namespace shared_math_cases
         inline double sheen_transmittance(const DColor &color, double albedo)
         {
             return 1.0 - (std::max({ color[0], color[1], color[2] }) * albedo);
+        }
+        // KHR_materials_iridescence, its listing with the phase shifts on RGB and the reflectance at normal
+        // incidence worked back from the reflectance at the lobe's mean angle. The first shift fades from one sign to
+        // the other around a base of the film's index.
+        inline double film_angle(double roughness, double n_dot_v)
+        {
+            return std::min(
+                n_dot_v + (roughness * roughness * (1.92 - (1.25 * roughness)) * (1.0 - (1.31 * n_dot_v))), 1.0
+            );
+        }
+        inline DColor film_sensitivity(double path)
+        {
+            const double phase = 2.0 * PI * path * 1e-9;
+            const auto lobe = [phase](double value, double position, double variance)
+            {
+                return value * std::sqrt(2.0 * PI * variance) * std::cos(position * phase) *
+                       std::exp(-phase * phase * variance) / 1.0685e-7;
+            };
+            return mul(
+                { { { 3.2404542, -1.5371385, -0.4985314 },
+                    { -0.9692660, 1.8760108, 0.0415560 },
+                    { 0.0556434, -0.2040259, 1.0572252 } } },
+                { lobe(5.4856e-13, 1.6810e6, 4.3278e9) + lobe(9.7470e-14, 2.2399e6, 4.5282e9),
+                  lobe(4.4201e-13, 1.7953e6, 9.3046e9), lobe(5.2481e-13, 2.2084e6, 6.6121e9) }
+            );
+        }
+        inline DColor
+        film_f0(double ior, double thickness, double roughness, double n_dot_v, double factor, const DColor &f0)
+        {
+            const double v_dot_h = film_angle(roughness, n_dot_v);
+            const double inside = std::sqrt(1.0 - ((1.0 - (v_dot_h * v_dot_h)) / (ior * ior)));
+            const double path = 2.0 * ior * thickness * inside;
+            const DColor once = film_sensitivity(path);
+            const DColor twice = film_sensitivity(2.0 * path);
+            const double weight = std::min(std::pow(1.0 - v_dot_h, 5.0), 0.9999);
+            const double r12 = fresnel_schlick(f0_from_ior(ior), v_dot_h);
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const double root = std::sqrt(std::min(f0[c], 0.9999));
+                const double base_ior = (1.0 + root) / (1.0 - root);
+                const double ratio = (base_ior - ior) / (base_ior + ior);
+                const double r23 = fresnel_schlick(ratio * ratio, inside);
+                const double r123 = std::min(r12 * r23, 0.9999);
+                const double rs = (1.0 - r12) * (1.0 - r12) * r23 / (1.0 - r123);
+                const double cm = (rs - (1.0 - r12)) * std::sqrt(r123);
+                const double shifted = -once[c] * std::clamp(ratio * 1e3, -1.0, 1.0);
+                const double film = r12 + rs + (2.0 * cm * shifted) + (2.0 * cm * std::sqrt(r123) * twice[c]);
+                out[c] = std::lerp(f0[c], clamp01((film - weight) / (1.0 - weight)), factor);
+            }
+            return out;
+        }
+        inline DColor film_dielectric_f0(
+            double ior,
+            double thickness,
+            double roughness,
+            double n_dot_v,
+            double factor,
+            const DColor &f0,
+            double weight
+        )
+        {
+            DColor out =
+                film_f0(ior, thickness, roughness, n_dot_v, factor, { f0[0] * weight, f0[1] * weight, f0[2] * weight });
+            for (double &c : out)
+            {
+                c /= std::max(std::lerp(weight, 1.0, factor), 1e-6);
+            }
+            return out;
         }
         // What the specular lobes of a dielectric leave of the environment's light, in the channel
         // where they leave the least.
@@ -2772,6 +2910,14 @@ namespace shared_math_cases
             return { reference::sheen_albedo(x[0], x[1]), 0.0, 0.0 };
         case SharedFn::SheenTransmittance:
             return { reference::sheen_transmittance({ x[0], x[1], x[2] }, x[3]), 0.0, 0.0 };
+        case SharedFn::SineOfHalfTurns:
+            return { std::sin(std::numbers::pi * x[0]), 0.0, 0.0 };
+        case SharedFn::CosineOfTurns:
+            return { std::cos(2.0 * std::numbers::pi * x[0]), 0.0, 0.0 };
+        case SharedFn::FilmF0:
+            return reference::film_f0(x[0], x[1], x[2], x[3], x[4], { x[5], x[6], x[7] });
+        case SharedFn::FilmDielectricF0:
+            return reference::film_dielectric_f0(x[0], x[1], x[2], x[3], x[4], { x[5], x[6], x[7] }, x[8]);
         case SharedFn::EquirectLevel:
             return { x[3] - (1.5 * std::log2(std::hypot(x[0], x[1], x[2]))), 0.0, 0.0 };
         case SharedFn::EncodeUnorm8Dithered:

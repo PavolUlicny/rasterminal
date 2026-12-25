@@ -79,6 +79,7 @@ namespace shading
     struct SurfaceLayers
     {
         Dielectric dielectric;
+        real3 metal_f0;      // what the metal reflects at normal incidence
         f32v diffuse_weight; // the share of the diffuse lobe the layers left
         f32v transmission;
         // The volume behind the surface: its thickness in mesh units, its attenuation distance (0
@@ -102,9 +103,10 @@ namespace shading
 
         // The values that leave the surface as it is.
         explicit SurfaceLayers(const Surface &s) noexcept
-            : dielectric(plain_dielectric(s)), diffuse_weight(1.0f), transmission(0.0f), thickness(0.0f),
-              attenuation_distance(0.0f), attenuation_color(1.0f), ray(0.0f), path(0.0f), sheen_color(0.0f),
-              sheen_albedo(0.0f), coat_normal(0.0f), coat_roughness(0.0f), coat_weight(0.0f), coat_transmittance(1.0f)
+            : dielectric(plain_dielectric(s)), metal_f0(s.base_color), diffuse_weight(1.0f), transmission(0.0f),
+              thickness(0.0f), attenuation_distance(0.0f), attenuation_color(1.0f), ray(0.0f), path(0.0f),
+              sheen_color(0.0f), sheen_albedo(0.0f), coat_normal(0.0f), coat_roughness(0.0f), coat_weight(0.0f),
+              coat_transmittance(1.0f)
         {
         }
     };
@@ -146,6 +148,27 @@ namespace shading
             const real4 values = e.row(ValueRow::Specular);
             layers.dielectric = { wide::min(e.tinted(rgb(values), LayerSlot::SpecularColor), 1.0f),
                                   e.scaled(values.w, LayerSlot::SpecularWeight) };
+        }
+    };
+
+    // A thin film, which changes what the dielectric and the metal reflect (shared/iridescence.slang).
+    struct IridescenceHooks
+    {
+        static constexpr prep::Layer LAYER = prep::Layer::Iridescence;
+        static constexpr prep::Hooks HOOKS{ .surface = true };
+
+        static void surface(const LayerInputs &in, const Surface &s, SurfaceLayers &layers) noexcept
+        {
+            const Evaluated &e = in.evaluated;
+            const real4 values = e.row(ValueRow::Iridescence);
+            const f32v factor = e.scaled(values.x, LayerSlot::Iridescence);
+            const f32v t = e.scaled(f32v(1.0f), LayerSlot::IridescenceThickness);
+            const wide::Film film =
+                wide::film_of(values.y, wide::lerp(values.z, values.w, t), s.roughness, n_dot_v_of(in, s.normal));
+            const Dielectric d = layers.dielectric;
+            layers.dielectric = { wide::film_dielectric_f0(film, factor, d.f0, d.weight),
+                                  wide::film_weight(factor, d.weight) };
+            layers.metal_f0 = wide::film_f0(film, factor, layers.metal_f0);
         }
     };
 
@@ -426,12 +449,20 @@ namespace shading
     };
 
     // One row per prep::Layer, in its order.
-    using LayerRows =
-        LayerTable<SpecularHooks, TransmissionHooks, VolumeHooks, SheenHooks, ClearcoatHooks, LightmapHooks>;
+    using LayerRows = LayerTable<
+        SpecularHooks,
+        IridescenceHooks,
+        TransmissionHooks,
+        VolumeHooks,
+        SheenHooks,
+        ClearcoatHooks,
+        LightmapHooks>;
     static_assert(LayerRows::matches_prep(), "the CPU layer table must list prep::LAYERS in order");
 
     inline constexpr uint32_t ALL_LAYERS = LayerRows::ALL;
-    inline constexpr uint32_t SPECULAR_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Specular);
+    // The layers that change what the dielectric and the metal reflect.
+    inline constexpr uint32_t REFLECTANCE_LAYERS =
+        (1U << static_cast<uint32_t>(prep::Layer::Specular)) | (1U << static_cast<uint32_t>(prep::Layer::Iridescence));
     inline constexpr uint32_t TRANSMISSION_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
     inline constexpr uint32_t SHEEN_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Sheen);
     // The layers only transmissive materials have.

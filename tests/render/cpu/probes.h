@@ -110,6 +110,10 @@ namespace render::cpu::checks
         SheenDirect,
         SheenAlbedo,
         SheenTransmittance,
+        SineOfHalfTurns,
+        CosineOfTurns,
+        FilmF0,
+        FilmDielectricF0,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

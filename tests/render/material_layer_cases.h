@@ -53,6 +53,14 @@ namespace material_layer_cases
         D3 n = { 0.0, 0.0, 1.0 };
     };
 
+    // The thin film of a material at a point, its textures applied.
+    struct Film
+    {
+        double factor = 0.0;
+        double ior = 1.3;
+        double thickness = 0.0; // nanometers
+    };
+
     // The sheen of a material at a point, its textures applied.
     struct Sheen
     {
@@ -73,6 +81,7 @@ namespace material_layer_cases
         double specular_weight = 1.0;
         double transmission = 0.0;
         D3 n = { 0.0, 0.0, 1.0 };
+        Film film; // over f0, specular_weight and the metal's base color
         Sheen sheen;
         Coat coat;
         D3 lightmap = { 1.0, 1.0, 1.0 };
@@ -119,9 +128,13 @@ namespace material_layer_cases
     }
 
     // Of a surface facing +Z.
-    inline Sent sent(const Shown &m, const Lights &lights, const D3 &v, const prep::PreparedImage &table)
+    inline Sent sent(Shown m, const Lights &lights, const D3 &v, const prep::PreparedImage &table)
     {
         const double n_dot_v = std::clamp(ref::dot(m.n, v), 1e-4, 1.0);
+        const auto [factor, film_ior, thickness] = m.film;
+        const D3 metal_f0 = ref::film_f0(film_ior, thickness, m.roughness, n_dot_v, factor, m.base_color);
+        m.f0 = ref::film_dielectric_f0(film_ior, thickness, m.roughness, n_dot_v, factor, m.f0, m.specular_weight);
+        m.specular_weight = std::lerp(m.specular_weight, 1.0, factor);
         const double roughness = std::max(m.roughness, 0.03);
         const std::array<double, 2> split = render_test::table_at(table, n_dot_v, roughness);
         const double coat_n_dot_v = std::clamp(ref::dot(m.coat.n, v), 1e-4, 1.0);
@@ -135,9 +148,10 @@ namespace material_layer_cases
             const D3 &l = light.toward;
             const D3 h = unit({ l[0] + v[0], l[1] + v[1], l[2] + v[2] });
             const D3 reflected =
-                ref::brdf_direct({ m.base_color[0], m.base_color[1], m.base_color[2], m.metallic, m.roughness, m.f0[0],
-                                   m.f0[1], m.f0[2], m.specular_weight, cosine(m.n, l), n_dot_v, cosine(m.n, h),
-                                   cosine(v, h), 1.0 - m.transmission });
+                ref::brdf_of_lobe({ m.base_color[0], m.base_color[1], m.base_color[2], metal_f0[0], metal_f0[1],
+                                    metal_f0[2], m.metallic, m.f0[0], m.f0[1], m.f0[2], m.specular_weight,
+                                    ref::specular_lobe(m.roughness, cosine(m.n, l), n_dot_v, cosine(m.n, h)),
+                                    cosine(m.n, l), cosine(v, h), 1.0 - m.transmission });
             const D3 through = ref::transmission_btdf({ m.base_color[0],
                                                         m.base_color[1],
                                                         m.base_color[2],
@@ -173,9 +187,28 @@ namespace material_layer_cases
                 coat.at(c) += coated * front * radiance;
             }
         }
-        const D3 image = ref::ibl_radiance({ m.base_color[0], m.base_color[1], m.base_color[2], m.metallic, roughness,
-                                             m.f0[0], m.f0[1], m.f0[2], m.specular_weight, n_dot_v, split[0], split[1],
-                                             e, e, e, ref::PI * e, ref::PI * e, ref::PI * e, 1.0 - m.transmission });
+        const D3 image = ref::ibl_of_metal_f0({ m.base_color[0],
+                                                m.base_color[1],
+                                                m.base_color[2],
+                                                metal_f0[0],
+                                                metal_f0[1],
+                                                metal_f0[2],
+                                                m.metallic,
+                                                roughness,
+                                                m.f0[0],
+                                                m.f0[1],
+                                                m.f0[2],
+                                                m.specular_weight,
+                                                n_dot_v,
+                                                split[0],
+                                                split[1],
+                                                e,
+                                                e,
+                                                e,
+                                                ref::PI * e,
+                                                ref::PI * e,
+                                                ref::PI * e,
+                                                1.0 - m.transmission });
         const double remainder =
             ref::dielectric_remainder(m.f0, m.specular_weight, roughness, n_dot_v, split[0], split[1]);
         const double albedo = ref::sheen_albedo(m.sheen.roughness, n_dot_v);
@@ -518,6 +551,30 @@ namespace material_layer_cases
         );
     }
 
+    // `m` under a film of `film`'s values, before its textures. Its thickness goes from `thinnest` to the
+    // film's where a texture says which.
+    inline prep::Material with_film(
+        prep::Material m,
+        const Film &film,
+        prep::PreparedScene &scene,
+        prep::TextureSlot factor = {},
+        prep::TextureSlot thickness = {},
+        double thinnest = 0.0
+    )
+    {
+        add_layer(
+            m, prep::Layer::Iridescence,
+            prep::IridescenceParams{ .factor_texture = factor,
+                                     .thickness_texture = thickness,
+                                     .factor = static_cast<float>(film.factor),
+                                     .ior = static_cast<float>(film.ior),
+                                     .thickness_min = static_cast<float>(thinnest),
+                                     .thickness_max = static_cast<float>(film.thickness) },
+            scene
+        );
+        return m;
+    }
+
     struct CoatMaps
     {
         prep::TextureSlot factor;
@@ -563,6 +620,93 @@ namespace material_layer_cases
             scene
         );
         return m;
+    }
+
+    // KHR_materials_iridescence on dielectric, metal and what lies between, under a part of a film, over the
+    // specular layer, whose weight counts for the base under the film, and under sheen and coat.
+    inline void iridescence(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        std::vector<Case> cases;
+        const auto add = [&](const std::string &name, Shown shown, const Film &film)
+        {
+            shown.film = film;
+            cases.push_back({ name, with_film(material_of(shown), film, scene), shown });
+        };
+        const Film whole = { .factor = 1.0, .thickness = 400.0 };
+        add("film on dielectric", {}, whole);
+        add("film on metal", { .metallic = 1.0 }, whole);
+        add("film on half metal", { .metallic = 0.5 }, { .factor = 1.0, .ior = 1.8, .thickness = 300.0 });
+        add("half film", { .metallic = 0.3 }, { .factor = 0.5, .ior = 2.0, .thickness = 250.0 });
+        add("film on a mirror", { .metallic = 1.0, .roughness = 0.0 }, whole);
+        add("film on the roughest", { .roughness = 1.0 }, { .factor = 1.0, .ior = 2.0, .thickness = 500.0 });
+        add("thick film", { .metallic = 1.0 }, { .factor = 1.0, .ior = 1.6, .thickness = 1e6 });
+        for (const double weight : { 0.0, 0.5 })
+        {
+            Shown shown;
+            shown.f0 = { 0.4, 0.2, 0.1 };
+            shown.specular_weight = weight;
+            shown.film = { .factor = 0.75, .ior = 1.5, .thickness = 350.0 };
+            const prep::Material below = with_specular(material_of(shown), shown.f0, weight, scene);
+            cases.push_back({ "film over the specular layer", with_film(below, shown.film, scene), shown });
+        }
+        Shown all;
+        all.metallic = 0.5;
+        all.film = whole;
+        all.sheen = { { 0.2, 0.7, 0.5 }, 0.5 };
+        all.coat = { .factor = 0.8, .roughness = 0.4 };
+        const prep::Material below = with_film(material_of(all), all.film, scene);
+        cases.push_back({ "film under sheen and coat",
+                          with_clearcoat(with_sheen(below, all.sheen, scene), all.coat, scene), all });
+        expect_cases(backend, std::move(scene), cases, front_lights());
+    }
+
+    // The film takes from the light that comes through from behind and from the background what it reflects.
+    inline void iridescence_over_transmission(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        Shown shown;
+        shown.roughness = 0.3;
+        shown.transmission = 0.8;
+        shown.film = { .factor = 1.0, .ior = 2.0, .thickness = 300.0 };
+        const prep::Material film = with_film(material_of(shown), shown.film, scene);
+        const prep::Material glass = render_test::transmissive(film, 0.8f, prep::AlphaClass::Opaque, scene);
+        Lights lights = front_lights();
+        lights.directional.push_back({ unit({ 0.2, 0.3, -1.0 }), { 0.3, 0.4, 0.5 } });
+        expect_cases(backend, std::move(scene), { { "film on glass", glass, shown } }, lights);
+    }
+
+    // The factor is red and the thickness green, from the least to the largest, whichever that is. Without
+    // textures the largest counts.
+    inline void iridescence_textures(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const auto packed = mixed_scene::slot(add_texel(scene, { 0.6, 0.4, 0.9, 1.0 }, false));
+        prep::TextureSlot green = packed;
+        green.channel = static_cast<uint32_t>(prep::Channel::G);
+        const Film largest = { .factor = 0.9, .ior = 1.5, .thickness = 600.0 };
+        Shown shown;
+        shown.metallic = 0.5;
+        const prep::Material both = with_film(material_of(shown), largest, scene, packed, green, 100.0);
+        const prep::Material falling = with_film(material_of(shown), largest, scene, {}, green, 900.0);
+        const prep::Material factor = with_film(material_of(shown), largest, scene, packed, {}, 100.0);
+        Shown textured = shown;
+        textured.film = { .factor = 0.9 * 0.6, .ior = 1.5, .thickness = 300.0 };
+        Shown thinner = shown;
+        thinner.film = { .factor = 0.9, .ior = 1.5, .thickness = 780.0 };
+        Shown weaker = shown;
+        weaker.film = { .factor = 0.9 * 0.6, .ior = 1.5, .thickness = 600.0 };
+        expect_cases(
+            backend, scene,
+            { { "film textures", both, textured },
+              { "thinner where the texture is 1", falling, thinner },
+              { "factor texture alone", factor, weaker } },
+            front_lights()
+        );
+        shown.film = largest;
+        frame::Look look;
+        look.textures = false;
+        expect_cases(backend, scene, { { "no textures", both, shown } }, front_lights(), {}, look);
     }
 
     // KHR_materials_clearcoat over every kind of light the surface sends: a whole and a half coat, a rough
@@ -1143,17 +1287,19 @@ namespace material_layer_cases
     }
 
     // Points and lines have no tangents: a coat's normal map does nothing on them, and the coat faces the
-    // eye as the element does. The sheen under it does too.
+    // eye as the element does. The film and the sheen under it do too.
     inline void layers_on_points_and_lines(render::Backend &backend)
     {
         prep::PreparedScene scene;
         const NormalMap map = normal_map(scene, { 0.4, 0.4, 0.8 });
         Shown shown;
+        shown.film = { .factor = 1.0, .ior = 1.8, .thickness = 300.0 };
         shown.sheen = { { 0.8, 0.6, 0.4 }, 0.6 };
         shown.coat = { .factor = 1.0, .roughness = 0.4, .f0 = 0.3 };
-        scene.materials = { with_clearcoat(
-            with_sheen(material_of(shown), shown.sheen, scene), shown.coat, scene, { .normal = map.slot }
-        ) };
+        const prep::Material film = with_film(material_of(shown), shown.film, scene);
+        scene.materials = {
+            with_clearcoat(with_sheen(film, shown.sheen, scene), shown.coat, scene, { .normal = map.slot })
+        };
         prep::PreparedPrimitive point;
         point.topology = scene::Topology::Points;
         point.positions = { { 0.0f, 0.0f, -2.0f } };

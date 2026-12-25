@@ -400,7 +400,7 @@ TEST(shared_math, sheen_albedo_is_the_lobes_integral)
     for (const View &view : views)
     {
         albedos.push_back({ view.roughness, view.n_dot_v });
-        const double v = double{ view.n_dot_v };
+        const auto v = static_cast<double>(view.n_dot_v);
         const double v_side = std::sqrt(1.0 - (v * v));
         for (size_t i = 0; i < steps; ++i)
         {
@@ -438,6 +438,140 @@ TEST(shared_math, sheen_albedo_is_the_lobes_integral)
                 "roughness " + std::to_string(views[n].roughness) + ", N.V " + std::to_string(views[n].n_dot_v) +
                 ": the lobe reflects " + std::to_string(sum) + ", the fit says " + std::to_string(albedo.channels[0][n])
             );
+        }
+    }
+}
+
+// The film's color is the exact reflectance of two surfaces, Airy's sum of all bounces, averaged over the
+// wavelengths each color matching curve weighs. The formula stops after the second bounce, which a metal
+// under the film shows most.
+TEST(shared_math, film_is_the_average_of_airys_sum)
+{
+    const auto schlick = [](double f0, double cosine) { return f0 + ((1.0 - f0) * std::pow(1.0 - cosine, 5.0)); };
+    // Each lobe of the curves: its share of X, Y or Z, and its mean and deviation in waves per micrometer.
+    struct Lobe
+    {
+        size_t axis;
+        double share;
+        double mean;
+        double variance;
+    };
+    const std::array<Lobe, 4> lobes = { { { 0, 0.846618, 1.6810, 2.0 * 4.3278e-3 },
+                                          { 0, 0.153868, 2.2399, 2.0 * 4.5282e-3 },
+                                          { 1, 1.000229, 1.7953, 2.0 * 9.3046e-3 },
+                                          { 2, 1.001136, 2.2084, 2.0 * 6.6121e-3 } } };
+    const std::array<std::array<double, 3>, 3> to_rgb = { { { 3.2404542, -1.5371385, -0.4985314 },
+                                                            { -0.9692660, 1.8760108, 0.0415560 },
+                                                            { 0.0556434, -0.2040259, 1.0572252 } } };
+    const std::array<float, 3> f0 = { 0.02f, 0.04f, 0.6f };
+    const std::array<double, 3> bounds = { 0.001, 0.001, 0.045 };
+    std::vector<Input> films;
+    // None within 0.3% of a base's index, where the formula fades the first bounce.
+    for (const float ior : { 1.2f, 1.35f, 1.8f })
+    {
+        for (const float thickness : { 120.0f, 250.0f, 400.0f, 700.0f, 1200.0f })
+        {
+            for (const float n_dot_v : { 0.3f, 0.6f, 1.0f })
+            {
+                films.push_back({ ior, thickness, 0.0f, n_dot_v, 1.0f, f0[0], f0[1], f0[2] });
+            }
+        }
+    }
+    const Kernels &k = *render::cpu::available_kernels().front();
+    const Outputs got = evaluate(entry_of(k, true), SharedFn::FilmF0, films);
+    for (size_t i = 0; i < films.size(); ++i)
+    {
+        const auto ior = static_cast<double>(films[i][0]);
+        const auto cosine = static_cast<double>(films[i][3]);
+        const double inside = std::sqrt(1.0 - ((1.0 - (cosine * cosine)) / (ior * ior)));
+        const double path = 2e-3 * ior * double{ films[i][1] } * inside;
+        const double upper = schlick(std::pow((ior - 1.0) / (ior + 1.0), 2.0), cosine);
+        for (size_t c = 0; c < 3; ++c)
+        {
+            const double root = std::sqrt(double{ f0.at(c) });
+            const double base = (1.0 + root) / (1.0 - root);
+            const double lower = schlick(std::pow((base - ior) / (base + ior), 2.0), inside);
+            // Fresnel's amplitudes: each side's is negative where the light meets the denser medium.
+            const double r1 = -std::sqrt(upper);
+            const double r2 = (base < ior ? 1.0 : -1.0) * std::sqrt(lower);
+            const auto airy = [&](double waves)
+            {
+                const double turn = 2.0 * r1 * r2 * std::cos(2.0 * std::numbers::pi * waves * path);
+                return (upper + lower + turn) / (1.0 + (upper * lower) + turn);
+            };
+            double sum = 0.0;
+            for (const Lobe &lobe : lobes)
+            {
+                constexpr int steps = 400;
+                double mean = 0.0;
+                double total = 0.0;
+                for (int s = -steps; s <= steps; ++s)
+                {
+                    const double x = 5.0 * s / steps;
+                    const double weight = std::exp(-0.5 * x * x);
+                    mean += weight * airy(lobe.mean + (x * std::sqrt(lobe.variance)));
+                    total += weight;
+                }
+                sum += to_rgb.at(c).at(lobe.axis) * lobe.share * mean / total;
+            }
+            // Equal energy is not white in sRGB, so the part that all wavelengths share is taken as it is.
+            const double even = (upper + lower - (2.0 * upper * lower)) / (1.0 - (upper * lower));
+            double white = 0.0;
+            for (const Lobe &lobe : lobes)
+            {
+                white += to_rgb.at(c).at(lobe.axis) * lobe.share;
+            }
+            const double reflected = even + sum - (white * even);
+            const double weight = std::pow(1.0 - cosine, 5.0);
+            const double want = std::clamp((reflected - weight) / (1.0 - weight), 0.0, 1.0);
+            if (std::abs(double{ got.channels.at(c)[i] } - want) > bounds.at(c))
+            {
+                ASSERT_FAIL(
+                    "ior " + std::to_string(ior) + ", " + std::to_string(films[i][1]) + " nm, N.V " +
+                    std::to_string(cosine) + ", F0 " + std::to_string(f0.at(c)) + ": got " +
+                    std::to_string(got.channels.at(c)[i]) + ", want " + std::to_string(want)
+                );
+            }
+        }
+    }
+}
+
+// Whatever a file names, the film's F0 stays in [0, 1].
+TEST(shared_math, film_stays_in_range)
+{
+    constexpr float most = std::numeric_limits<float>::max();
+    std::vector<Input> films;
+    for (const float ior : { 1.0f, 1.0001f, 1.3f, 5.0f, 1e6f, most })
+    {
+        for (const float thickness : { 0.0f, 1e-3f, 100.0f, 1e5f, 1e20f, most })
+        {
+            for (const float roughness : { 0.0f, 0.3f, 1.0f })
+            {
+                for (const float n_dot_v : { 1e-4f, 0.02f, 0.5f, 1.0f })
+                {
+                    for (const float weight : { 0.0f, 0.5f, 1.0f })
+                    {
+                        films.push_back({ ior, thickness, roughness, n_dot_v, 1.0f, 0.0f, 0.04f, 1.0f, weight });
+                    }
+                }
+            }
+        }
+    }
+    for (const Kernels *k : render::cpu::available_kernels())
+    {
+        for (const bool wide : { false, true })
+        {
+            for (const SharedFn fn : { SharedFn::FilmF0, SharedFn::FilmDielectricF0 })
+            {
+                const Outputs out = evaluate(entry_of(*k, wide), fn, films);
+                for (const std::vector<float> &channel : out.channels)
+                {
+                    for (const float v : channel)
+                    {
+                        ASSERT_TRUE(v >= 0.0f && v <= 1.0f);
+                    }
+                }
+            }
         }
     }
 }

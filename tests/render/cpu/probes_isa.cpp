@@ -531,6 +531,28 @@ namespace render::cpu::HWY_NAMESPACE
             case SharedFn::SheenTransmittance:
                 scalar_n<4>(a, [](X x) { return scalar::sheen_transmittance(vec3_at<real3>(x, 0), x[3]); });
                 break;
+            case SharedFn::SineOfHalfTurns:
+                scalar_n<1>(a, [](X x) { return scalar::sine_of_half_turns(x[0]); });
+                break;
+            case SharedFn::CosineOfTurns:
+                scalar_n<1>(a, [](X x) { return scalar::cosine_of_turns(x[0]); });
+                break;
+            case SharedFn::FilmF0:
+                scalar_n<8>(
+                    a, [](X x)
+                    { return scalar::film_f0(scalar::film_of(x[0], x[1], x[2], x[3]), x[4], vec3_at<real3>(x, 5)); }
+                );
+                break;
+            case SharedFn::FilmDielectricF0:
+                scalar_n<9>(
+                    a,
+                    [](X x) {
+                        return scalar::film_dielectric_f0(
+                            scalar::film_of(x[0], x[1], x[2], x[3]), x[4], vec3_at<real3>(x, 5), x[8]
+                        );
+                    }
+                );
+                break;
             }
         }
 
@@ -937,6 +959,28 @@ namespace render::cpu::HWY_NAMESPACE
                 break;
             case SharedFn::SheenTransmittance:
                 wide_n<4>(a, [](X x) SIMD_LAMBDA { return wide::sheen_transmittance(vec3_at<real3>(x, 0), x[3]); });
+                break;
+            case SharedFn::SineOfHalfTurns:
+                wide_n<1>(a, [](X x) SIMD_LAMBDA { return wide::sine_of_half_turns(x[0]); });
+                break;
+            case SharedFn::CosineOfTurns:
+                wide_n<1>(a, [](X x) SIMD_LAMBDA { return wide::cosine_of_turns(x[0]); });
+                break;
+            case SharedFn::FilmF0:
+                wide_n<8>(
+                    a, [](X x) SIMD_LAMBDA
+                    { return wide::film_f0(wide::film_of(x[0], x[1], x[2], x[3]), x[4], vec3_at<real3>(x, 5)); }
+                );
+                break;
+            case SharedFn::FilmDielectricF0:
+                wide_n<9>(
+                    a,
+                    [](X x) SIMD_LAMBDA {
+                        return wide::film_dielectric_f0(
+                            wide::film_of(x[0], x[1], x[2], x[3]), x[4], vec3_at<real3>(x, 5), x[8]
+                        );
+                    }
+                );
                 break;
             }
         }

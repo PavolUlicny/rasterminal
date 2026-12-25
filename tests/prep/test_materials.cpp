@@ -800,6 +800,7 @@ TEST(prep_materials, clearcoat)
     );
     full.normal_texture = ref(packed);
     full.specular = scene::Specular{ .factor = 0.5f };
+    full.iridescence = scene::Iridescence{ .factor = 1.0f };
     full.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
     full.volume = scene::Volume{ .thickness = 1.0f };
     full.sheen = scene::Sheen{ .color = { 1.0f, 1.0f, 1.0f } };
@@ -846,6 +847,75 @@ TEST(prep_materials, clearcoat)
         "material 'strong': clearcoat roughness outside [0, 1], clamped",
         "material 'strong': clearcoat ior below 1, clamped",
         "material 'strong': clearcoat color outside [0, 1], clamped",
+    };
+    expect_notes(result, expected);
+}
+
+// A film needs a factor and a thickness. Which of its two thicknesses counts depends on the texture.
+TEST(prep_materials, iridescence)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t packed = add_texture(s, add_image(s, alpha_image({ 255 })));
+    const uint32_t unread = add_texture(s, add_image(s, alpha_image({ 255 })));
+    const auto filmed = [](const char *name, const scene::Iridescence &film)
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.iridescence = film;
+        return m;
+    };
+    s.materials = {
+        filmed("off", { .texture = ref(unread, 1), .ior = 0.5f, .thickness_texture = ref(unread, 1) }),
+        filmed("thin", { .factor = 1.0f, .thickness_min = 100.0f, .thickness_max = 0.0f }),
+        filmed(
+            "thin_where_white",
+            { .factor = 1.0f, .thickness_min = 100.0f, .thickness_max = 0.0f, .thickness_texture = ref(packed) }
+        ),
+        filmed(
+            "thin_everywhere",
+            { .factor = 1.0f, .thickness_min = 0.0f, .thickness_max = 0.0f, .thickness_texture = ref(packed) }
+        ),
+        filmed("plain", { .factor = 0.5f, .ior = 1.8f, .thickness_max = 250.0f }),
+        filmed("textured", { .factor = 1.0f, .texture = ref(packed), .thickness_texture = ref(packed) }),
+        filmed("strong", { .factor = 2.0f, .ior = 0.5f, .thickness_min = -1.0f }),
+        filmed("unset", { .factor = 1.0f, .ior = nan, .thickness_max = nan }),
+        filmed("dense", { .factor = 1.0f, .ior = std::numeric_limits<float>::max() }),
+    };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto params = [&result](size_t i)
+    { return block_of<prep::IridescenceParams>(result, i, prep::Layer::Iridescence); };
+    for (const size_t i : { 1U, 2U, 4U })
+    {
+        ASSERT_EQ(result.materials[i].layer_mask, 0u);
+    }
+    ASSERT_EQ(result.textures.size(), size_t{ 1 });
+    ASSERT_TRUE(result.uv_reads[1].empty());
+    ASSERT_EQ(params(3).thickness_min, 100.0f);
+    ASSERT_EQ(params(3).thickness_max, 0.0f);
+    ASSERT_EQ(params(5).factor, 0.5f);
+    ASSERT_EQ(params(5).ior, 1.8f);
+    ASSERT_EQ(params(5).thickness_max, 250.0f);
+    ASSERT_FALSE(params(5).factor_texture.present());
+    ASSERT_FALSE(params(5).thickness_texture.present());
+    ASSERT_EQ(params(6).factor_texture.channel, static_cast<uint32_t>(prep::Channel::R));
+    ASSERT_EQ(params(6).thickness_texture.channel, static_cast<uint32_t>(prep::Channel::G));
+    ASSERT_TRUE(result.textures[params(6).thickness_texture.texture].linear);
+    ASSERT_EQ(params(7).factor, 1.0f);
+    ASSERT_EQ(params(7).ior, 1.0f);
+    ASSERT_EQ(params(7).thickness_min, 0.0f);
+    ASSERT_EQ(params(8).ior, 1.3f);
+    ASSERT_EQ(params(8).thickness_max, 400.0f);
+    // GPUs flush the reciprocal of a larger one to 0.
+    ASSERT_EQ(params(9).ior, 1e8f);
+    const std::vector<std::string> expected = {
+        "material 'strong': iridescence outside [0, 1], clamped",
+        "material 'strong': iridescence ior below 1, clamped",
+        "material 'strong': film thickness below 0, clamped",
+        "material 'unset': iridescence ior is not finite, default used",
+        "material 'unset': film thickness is not finite, default used",
     };
     expect_notes(result, expected);
 }
@@ -920,6 +990,7 @@ TEST(prep_materials, metallic_roughness_layers)
     sg.alpha_mode = scene::AlphaMode::Opaque;
     sg.volume = scene::Volume{ .thickness = 1.0f };
     sg.specular.emplace();
+    sg.iridescence.emplace();
     sg.sheen.emplace();
     sg.clearcoat.emplace();
     s.materials = { unlit, sg };
@@ -934,6 +1005,7 @@ TEST(prep_materials, metallic_roughness_layers)
     const std::vector<std::string> expected = {
         "materials 'unlit', 'sg': specular needs the metallic-roughness model, ignored",
         "material 'unlit': transmission needs the metallic-roughness model, ignored",
+        "material 'sg': iridescence needs the metallic-roughness model, ignored",
         "material 'sg': volume needs the metallic-roughness model, ignored",
         "material 'sg': sheen needs the metallic-roughness model, ignored",
         "material 'sg': clearcoat needs the metallic-roughness model, ignored",
@@ -1019,9 +1091,9 @@ TEST(prep_materials, unsupported_extension_notes)
 {
     scene::Scene s;
     s.source.format = "glTF";
-    scene::Material coated = named("coated");
-    coated.alpha_mode = scene::AlphaMode::Opaque;
-    coated.iridescence.emplace();
+    scene::Material stretched = named("stretched");
+    stretched.alpha_mode = scene::AlphaMode::Opaque;
+    stretched.anisotropy.emplace();
     scene::Material fancy;
     fancy.alpha_mode = scene::AlphaMode::Opaque;
     fancy.volume_scatter.emplace();
@@ -1031,13 +1103,12 @@ TEST(prep_materials, unsupported_extension_notes)
     fancy.dispersion = 0.1f;
     fancy.diffuse_roughness = 0.2f;
     fancy.thin_walled = true;
-    s.materials = { coated, fancy };
+    s.materials = { stretched, fancy };
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
     const std::vector<std::string> expected = {
-        "material 'coated': iridescence is not supported yet, ignored",
+        "materials 'stretched', #1: anisotropy is not supported yet, ignored",
         "material #1: volume scatter is not supported yet, ignored",
-        "material #1: anisotropy is not supported yet, ignored",
         "material #1: diffuse transmission is not supported yet, ignored",
         "material #1: subsurface is not supported yet, ignored",
         "material #1: dispersion is not supported yet, ignored",

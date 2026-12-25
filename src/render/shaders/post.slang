@@ -29,6 +29,7 @@ typealias sreal = float;
 #include "shared/brdf.slang"
 #include "shared/styles.slang"
 #include "shared/backdrop.slang"
+#include "shared/angles.slang"
 #include "shared/equirect.slang"
 #include "transparent_lists.slang"
 
