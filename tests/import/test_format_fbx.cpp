@@ -4053,8 +4053,6 @@ TEST(fbx_scene, static_scene_has_no_channels)
     ASSERT_TRUE(idle.animations[0].samplers.empty());
 }
 
-// Clusters whose bone is not connected are dropped by ufbx, which leaves a skin with no joints:
-// it must bind nothing rather than give the mesh joint sets the validator rejects.
 TEST(fbx_scene, vertex_cache_deformer_is_noted)
 {
     const std::string cache = R"FBX(	Deformer: 600, "Deformer::Cache", "VertexCacheDeformer" {
@@ -4132,6 +4130,8 @@ TEST(fbx_scene, skin_without_weights_does_not_hide_the_next_skin)
     }
 }
 
+// Clusters whose bone is not connected are dropped by ufbx, which leaves a skin with no joints:
+// it must bind nothing rather than give the mesh joint sets the validator rejects.
 TEST(fbx_scene, skin_without_bones_binds_nothing)
 {
     std::string connections = kDeformerConnections;

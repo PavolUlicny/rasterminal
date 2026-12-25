@@ -1531,7 +1531,6 @@ TEST(assimp_scene, off_colors_survive_mixed_lines_and_polygons)
     ASSERT_EQ(checked, size_t{ 5 });
 }
 
-// AC3D is authored Y-up; a +Y corner must stay on +Y, not turn onto -Z.
 // Assimp adds loc to the vertices of an object's polygons but copies its line surfaces as
 // authored, so the lines take loc too before the mesh origin cancels it for both.
 TEST(assimp_scene, ac3d_loc_moves_lines_with_polygons)
@@ -1582,6 +1581,7 @@ TEST(assimp_scene, ac3d_loc_moves_lines_with_polygons)
     ASSERT_TRUE(saw_lines);
 }
 
+// AC3D is authored Y-up; a +Y corner must stay on +Y, not turn onto -Z.
 TEST(assimp_scene, ac3d_y_up_stays_up)
 {
     const scene::Scene scene = import_scene_ok("rasterminal_assimp_ac3d_yup", kAc3dYUpTriangle, ".ac3d");
@@ -3339,9 +3339,6 @@ TEST(assimp_scene, collada_camera_optics_are_read_as_authored)
     ASSERT_NEAR(unusable.yfov, to_radians(50.0), 1e-6);
 }
 
-// NFF states one horizontal angle and, without a resolution line, no aspect to go with it.
-// Assimp reports only that angle, and the scene's one angle is vertical, so the horizontal
-// angle stands as the vertical one of a square view.
 // COLLADA puts no bound on an orthographic near plane; Assimp would turn the camera into a
 // perspective one with its default angle.
 TEST(assimp_scene, collada_orthographic_near_plane_may_be_zero)
@@ -3385,6 +3382,9 @@ TEST(assimp_scene, irrlicht_camera_angle_is_vertical)
     ASSERT_NEAR(out.cameras[1].aspect_ratio, 0.0, 0.0);
 }
 
+// NFF states one horizontal angle and, without a resolution line, no aspect to go with it.
+// Assimp reports only that angle, and the scene's one angle is vertical, so the horizontal
+// angle stands as the vertical one of a square view.
 TEST(assimp_scene, assimp_one_angle_without_an_aspect_reads_a_square_view)
 {
     const scene::Scene scene = import_scene_ok("rasterminal_assimp_nff_one_angle", kNffOneAngle, ".nff");

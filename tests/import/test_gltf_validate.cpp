@@ -41,8 +41,8 @@ namespace
     }
 
     // A GLB whose single buffer is `bin`, written with explicit little-endian fields. Both
-    // chunks are padded to 4 bytes as the GLB spec requires: cgltf_validate, which test 7
-    // runs, reads indices through aligned pointer casts.
+    // chunks are padded to 4 bytes as the GLB spec requires: cgltf_validate, which
+    // agrees_with_cgltf_on_little_endian_hosts runs, reads indices through aligned pointer casts.
     std::vector<uint8_t> make_glb(std::string json, std::vector<uint8_t> bin)
     {
         while (json.size() % 4 != 0)
@@ -534,7 +534,7 @@ namespace
     }
 
     // These leave the checked path on purpose; cgltf wraps or reads out of bounds on them,
-    // so test 7 must not compare the two validators here.
+    // so agrees_with_cgltf_on_little_endian_hosts must not compare the two validators here.
     std::vector<Case> overflow_cases()
     {
         // byteStride 2^31 * (count - 1) = 2^32 wraps to 0 in a 32-bit size_t, so cgltf's
