@@ -748,16 +748,16 @@ TEST(gpu_aa, fxaa_alpha)
     }
 }
 
-// On a rotated square at 1080p, FXAA brings the image nearer a 16-sample supersampled one.
+// On a rotated square, FXAA brings the image nearer a 16-sample supersampled one.
 TEST(gpu_aa, fxaa_quality)
 {
     const GpuBackend owned;
     render::Backend &gpu = *owned;
-    constexpr uint32_t W = 1920;
-    constexpr uint32_t H = 1080;
+    constexpr uint32_t W = 480;
+    constexpr uint32_t H = 270;
     QuadMesh q{ .width = W, .height = H };
     const double angle = 0.35;
-    const double half = 300.0;
+    const double half = 75.0;
     std::array<std::array<double, 2>, 4> corners{};
     for (size_t k = 0; k < 4; ++k)
     {
@@ -791,9 +791,8 @@ TEST(gpu_aa, fxaa_quality)
     ASSERT_TRUE(with < without);
 }
 
-// The backend states factor 4; a factor whose render exceeds the largest dimension, or the
-// target budget when that binds first, falls back with a note, and factor 4 renders at a small
-// size.
+// The backend states factor 4; a factor whose render exceeds the largest dimension or the target
+// budget falls back with a note, and factor 4 renders at a small size.
 TEST(gpu_aa, limits)
 {
     const GpuBackend owned;
@@ -807,18 +806,14 @@ TEST(gpu_aa, limits)
     ASSERT_TRUE(by_dimension->note.has_value());
     ASSERT_TRUE(by_dimension->note->find("pixels per axis") != std::string::npos);
 
-    // A square whose factor 4 render needs a third more than the budget holds at factor 3.5.
-    const auto side = static_cast<uint32_t>(
-        std::sqrt(static_cast<double>(limits.target_budget) / (12.25 * limits.target_bytes_per_pixel))
-    );
-    if (uint64_t{ side } * 4 <= limits.max_dimension)
-    {
-        const auto by_budget = app::choose_supersample(4, 0, side, side, limits);
-        ASSERT_TRUE(by_budget.has_value());
-        ASSERT_EQ(by_budget->factor, 3U);
-        ASSERT_TRUE(by_budget->note.has_value());
-        ASSERT_TRUE(by_budget->note->find("render targets") != std::string::npos);
-    }
+    // Room for factor 2 and no more.
+    render::Limits tight = limits;
+    tight.target_budget = uint64_t{ 400 } * 300 * limits.target_bytes_per_pixel;
+    const auto by_budget = app::choose_supersample(4, 0, 200, 150, tight);
+    ASSERT_TRUE(by_budget.has_value());
+    ASSERT_EQ(by_budget->factor, 2U);
+    ASSERT_TRUE(by_budget->note.has_value());
+    ASSERT_TRUE(by_budget->note->find("render targets") != std::string::npos);
 
     Scene scene;
     scene.add(slanted(32, 24), { 1.0, 1.0, 1.0 });
@@ -937,32 +932,42 @@ TEST(gpu_aa, strips_cover_blocks)
     constexpr uint32_t W = 64;
     constexpr uint32_t H = 48;
     const Scene scene = stack(W, H);
-    for (const uint32_t n : { 2U, 3U })
+    struct Case
     {
-        for (const bool on : { false, true })
+        frame::FrameDesc frame;
+        Pixels whole;
+    };
+    std::vector<Case> cases;
+    {
+        const GpuBackend owned;
+        upload(*owned, scene.prepared);
+        for (const uint32_t n : { 2U, 3U })
         {
-            frame::FrameDesc f = frame_of(W, H, n, { 0.5, 0.25, 0.75 });
-            f.look.fxaa = on;
-            Pixels whole;
+            for (const bool on : { false, true })
             {
-                const GpuBackend owned;
-                upload(*owned, scene.prepared);
-                whole = render_stack(*owned, scene, f);
+                frame::FrameDesc f = frame_of(W, H, n, { 0.5, 0.25, 0.75 });
+                f.look.fxaa = on;
+                cases.push_back({ f, render_stack(*owned, scene, f) });
             }
-            // 40000 nodes fit 30 of factor 3's 144 rows, and 15000 fit 6 after two halvings.
-            for (const uint64_t nodes : { uint64_t{ 40000 }, uint64_t{ 15000 } })
+        }
+    }
+    // 40000 nodes fit 30 of factor 3's 144 rows, and 15000 fit 6 after two halvings.
+    for (const uint64_t nodes : { uint64_t{ 40000 }, uint64_t{ 15000 } })
+    {
+        render::gpu::PoolReport report;
+        const GpuBackend owned({ .pool_limit = nodes * render::gpu::NODE_BYTES, .report = &report });
+        for (const Case &c : cases)
+        {
+            // An upload releases the pool, so each case's first frame overflows an empty one.
+            upload(*owned, scene.prepared);
+            const uint32_t n = c.frame.view.supersample;
+            for (int frame = 0; frame < 2; ++frame)
             {
-                render::gpu::PoolReport report;
-                const GpuBackend owned({ .pool_limit = nodes * render::gpu::NODE_BYTES, .report = &report });
-                upload(*owned, scene.prepared);
-                for (int frame = 0; frame < 2; ++frame)
-                {
-                    const Pixels image = render_stack(*owned, scene, f);
-                    ASSERT_TRUE(report.strips > 1);
-                    ASSERT_FALSE(report.truncated);
-                    ASSERT_EQ(report.needed, uint64_t{ W } * H * n * n * 6);
-                    ASSERT_TRUE(image == whole);
-                }
+                const Pixels image = render_stack(*owned, scene, c.frame);
+                ASSERT_TRUE(report.strips > 1);
+                ASSERT_FALSE(report.truncated);
+                ASSERT_EQ(report.needed, uint64_t{ W } * H * n * n * 6);
+                ASSERT_TRUE(image == c.whole);
             }
         }
     }
