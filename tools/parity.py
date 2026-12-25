@@ -468,6 +468,23 @@ def plan(args, backends, scenes, variants, pending, out):
     return renders, comparisons, probes
 
 
+def parse_shard(text):
+    m = re.fullmatch(r"(\d+)/(\d+)", text)
+    if not m or int(m[1]) >= int(m[2]):
+        raise UsageError(f"--shard: {text} is not INDEX/COUNT with INDEX from 0 to COUNT - 1")
+    return int(m[1]), int(m[2])
+
+
+def take_shard(shard, renders, comparisons, probes):
+    """One share of the plan. A scene's variant stays together, since its comparisons share renders."""
+    index, count = shard
+    groups = list(dict.fromkeys((c.scene, c.variant) for c in comparisons))
+    mine = set(groups[index::count])
+    comparisons = [c for c in comparisons if (c.scene, c.variant) in mine]
+    used = {id(r) for c in comparisons for r in (c.a, c.b)}
+    return [r for r in renders if id(r) in used], comparisons, [p for p in probes if id(p.base) in used]
+
+
 def plan_strips(args, probes, out):
     """The capped renders, their benches and comparisons for the probes whose frame has
     transparent nodes, and a note for each probe without any."""
@@ -599,6 +616,8 @@ def parse_args(argv):
                         "identical images")
     p.add_argument("--no-strips-check", action="store_false", dest="strips_check",
                    help="skip rendering the GPU base images again with the transparency pool capped")
+    p.add_argument("--shard", default="0/1", metavar="INDEX/COUNT",
+                   help="only this share of the comparisons, to split them across machines (default 0/1)")
     p.add_argument("-j", type=int, default=1, dest="jobs", help="renders run at once (default 1)")
     args = p.parse_args(argv)
     if args.force and not args.update_references:
@@ -615,6 +634,7 @@ def main(argv=None):
         return 2 if e.code else 0
     try:
         args.size = parse_size(args.size)
+        shard = parse_shard(args.shard)
         backends = parse_backends(args.backends)
         _, manifest = fetch_scenes.read_manifest()
         scenes, notes = resolve_scenes(select_scenes(args, manifest), args.cache)
@@ -637,6 +657,7 @@ def main(argv=None):
     (out / "diff").mkdir(parents=True, exist_ok=True)
     renders, comparisons, probes = plan(args, backends, scenes, variants, pending, out)
     comparisons += stale_pending(pending, args.references, {c.reference for c in comparisons})
+    renders, comparisons, probes = take_shard(shard, renders, comparisons, probes)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         list(pool.map(run_render, renders))
         list(pool.map(run_bench, [p.bench for p in probes]))
