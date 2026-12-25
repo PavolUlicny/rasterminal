@@ -2,18 +2,22 @@
 
 #if RASTERMINAL_COUNTS_ALLOCATIONS
 
+#include "src/platform/thread_pool.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <latch>
 #include <new>
 
 namespace
 {
     // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): the replaced operators take no state
     std::atomic<bool> counting{ false };
+    thread_local bool counted_thread = false;
     std::atomic<size_t> count{ 0 };
     std::atomic<size_t> bytes_live{ 0 };
     // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
@@ -31,7 +35,7 @@ namespace
 
     void *allocate(std::size_t size, std::align_val_t alignment) noexcept
     {
-        if (counting.load(std::memory_order_relaxed))
+        if (counted_thread && counting.load(std::memory_order_relaxed))
         {
             count.fetch_add(1, std::memory_order_relaxed);
         }
@@ -78,8 +82,19 @@ namespace
     }
 } // namespace
 
-void allocations::start() noexcept
+void allocations::start(platform::ThreadPool &pool)
 {
+    // A range waits for all the others, so every thread of the pool takes exactly one.
+    const size_t threads = pool.concurrency();
+    std::latch all(static_cast<std::ptrdiff_t>(threads));
+    pool.parallel_for(
+        threads, 1,
+        [&all](size_t /*first*/, size_t /*end*/, size_t /*slot*/)
+        {
+            counted_thread = true;
+            all.arrive_and_wait();
+        }
+    );
     count.store(0);
     counting.store(true);
 }

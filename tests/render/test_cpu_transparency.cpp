@@ -1022,7 +1022,7 @@ TEST(cpu_transparency, arena_reuse)
         const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
         upload(*cpu, scene);
         static_cast<void>(cpu->render(f));
-        allocations::start();
+        allocations::start(pool);
         static_cast<void>(cpu->render(f));
         return allocations::stop();
     };

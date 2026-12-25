@@ -4,6 +4,11 @@
 
 #include <cstddef>
 
+namespace platform
+{
+    class ThreadPool;
+}
+
 // Sanitizer runtimes define the global operator new and delete themselves, and Clang links them
 // statically, where the replacements would be second definitions.
 #if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
@@ -41,8 +46,9 @@ namespace allocations
 #endif
 
 #if RASTERMINAL_COUNTS_ALLOCATIONS
-    // The allocations of every thread between start and stop, which returns their number.
-    void start() noexcept;
+    // The allocations of the calling thread and the pool's between start and stop, which returns their
+    // number. Other threads do not count: Metal's driver allocates on its own long after a GPU test.
+    void start(platform::ThreadPool &pool);
     [[nodiscard]] size_t stop() noexcept;
 
     // The bytes allocated and not yet freed.
