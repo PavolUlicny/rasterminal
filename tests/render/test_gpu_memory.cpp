@@ -446,11 +446,19 @@ namespace
 {
     constexpr uint64_t PANORAMA_4K = uint64_t{ 4096 } * 2048 * 4;
 
-    // A 4096 by 2048 background whose levels each have their own gray, beside one texture `texture`
-    // texels a side.
-    prep::PreparedScene with_background(uint32_t texture)
+    // The layout of a square texture without its texels, which plan_memory does not read.
+    prep::PreparedImage without_texels(uint32_t side)
     {
-        prep::PreparedScene scene = textured(level_colored(texture, texture));
+        prep::PreparedImage image;
+        prep::lay_out_levels(image, side, side);
+        image.texels = {};
+        return image;
+    }
+
+    // A 4096 by 2048 background whose levels each have their own gray, beside the texture `image`.
+    prep::PreparedScene with_background(prep::PreparedImage image)
+    {
+        prep::PreparedScene scene = textured(std::move(image));
         prep::Environment env;
         env.background = prep::panorama_layout(4096, 2048);
         for (size_t k = 0; k < env.background.levels.size(); ++k)
@@ -472,7 +480,7 @@ namespace
 TEST(gpu_memory, plan_shares_between_backgrounds_and_textures)
 {
     constexpr uint32_t any_size = 16384;
-    const prep::PreparedScene small_texture = with_background(1024);
+    const prep::PreparedScene small_texture = with_background(without_texels(1024));
     const render::gpu::MemoryPlan whole = render::gpu::plan_memory(small_texture, any_size, GIBIBYTE);
     ASSERT_TRUE(whole.fits);
     ASSERT_EQ(whole.environments.first_levels.at(0), 0U);
@@ -488,7 +496,7 @@ TEST(gpu_memory, plan_shares_between_backgrounds_and_textures)
     ASSERT_EQ(tight.textures.dropped, 0U);
     ASSERT_EQ(whole.environments.background_bytes - tight.environments.background_bytes, PANORAMA_4K);
 
-    const prep::PreparedScene large_texture = with_background(8192);
+    const prep::PreparedScene large_texture = with_background(without_texels(8192));
     // Without the background the texture would fit whole, but the larger of the two gives way.
     const render::gpu::MemoryPlan textures_first = render::gpu::plan_memory(large_texture, any_size, 360 * MEBIBYTE);
     ASSERT_TRUE(textures_first.fits);
@@ -496,7 +504,7 @@ TEST(gpu_memory, plan_shares_between_backgrounds_and_textures)
     ASSERT_EQ(textures_first.textures.dropped, 1U);
 
     // Seven textures of 2048 a side: a level less of the background would not give them one back.
-    prep::PreparedScene many = with_background(2048);
+    prep::PreparedScene many = with_background(without_texels(2048));
     for (uint32_t i = 1; i < 7; ++i)
     {
         many.images.push_back(many.images[0]);
@@ -523,7 +531,7 @@ TEST(gpu_memory, plan_shares_between_backgrounds_and_textures)
 // A background that misses the budget loads from its next level, says so, and still renders.
 TEST(gpu_memory, background_halves_to_fit)
 {
-    const prep::PreparedScene scene = with_background(64);
+    const prep::PreparedScene scene = with_background(level_colored(64, 64));
     const uint64_t budget = whole_need(scene) - (2 * MEBIBYTE);
     const BudgetBackend gpu(budget);
     upload(*gpu, scene);
