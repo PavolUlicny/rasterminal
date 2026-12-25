@@ -17,27 +17,19 @@ namespace
         return parsed->expand(fields);
     }
 
-    void expect_text(const std::string &actual, const std::string &expected)
-    {
-        if (actual != expected)
-        {
-            ASSERT_FAIL("got '" + actual + "', expected '" + expected + "'");
-        }
-    }
-
     const viewer::TemplateFields FIELDS{ .model = "Fox", .n = 3, .frame = 42, .date = "20261214" };
 } // namespace
 
 TEST(filename_template, expands_every_field)
 {
-    expect_text(expand("{model}_{n}.png", FIELDS), "Fox_3.png");
-    expect_text(expand("out/{model}-{date}-{frame}.png", FIELDS), "out/Fox-20261214-42.png");
-    expect_text(expand("{frame:4}.png", FIELDS), "0042.png");
+    ASSERT_EQ(expand("{model}_{n}.png", FIELDS), "Fox_3.png");
+    ASSERT_EQ(expand("out/{model}-{date}-{frame}.png", FIELDS), "out/Fox-20261214-42.png");
+    ASSERT_EQ(expand("{frame:4}.png", FIELDS), "0042.png");
     // A width narrower than the number does not cut it.
-    expect_text(expand("{frame:1}.png", FIELDS), "42.png");
-    expect_text(expand("{{model}}_{{{n}}}.png", FIELDS), "{model}_{3}.png");
-    expect_text(expand("plain.png", FIELDS), "plain.png");
-    expect_text(expand("-", FIELDS), "-");
+    ASSERT_EQ(expand("{frame:1}.png", FIELDS), "42.png");
+    ASSERT_EQ(expand("{{model}}_{{{n}}}.png", FIELDS), "{model}_{3}.png");
+    ASSERT_EQ(expand("plain.png", FIELDS), "plain.png");
+    ASSERT_EQ(expand("-", FIELDS), "-");
 }
 
 TEST(filename_template, reports_what_it_uses)
@@ -109,7 +101,7 @@ TEST(filename_template, date_and_model)
     noon.tm_mday = 14;
     noon.tm_hour = 12;
     noon.tm_isdst = -1;
-    expect_text(viewer::template_date(std::mktime(&noon)), "20261214");
-    expect_text(viewer::model_name("models/Fox.glb"), "Fox");
-    expect_text(viewer::model_name("scene.tar.gz"), "scene.tar");
+    ASSERT_EQ(viewer::template_date(std::mktime(&noon)), "20261214");
+    ASSERT_EQ(viewer::model_name("models/Fox.glb"), "Fox");
+    ASSERT_EQ(viewer::model_name("scene.tar.gz"), "scene.tar");
 }

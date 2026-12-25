@@ -10,14 +10,6 @@
 
 namespace
 {
-    void expect_text(const std::string &actual, const std::string &expected)
-    {
-        if (actual != expected)
-        {
-            ASSERT_FAIL("got [" + actual + "], expected [" + expected + "]");
-        }
-    }
-
     std::vector<std::string> texts(const viewer::HudState &state)
     {
         std::vector<std::string> out;
@@ -41,7 +33,7 @@ namespace
         {
             wanted += '[' + text + ']';
         }
-        expect_text(joined, wanted);
+        ASSERT_EQ(joined, wanted);
     }
 
     // The field whose full text is `text`; fails when there is none.
@@ -66,7 +58,7 @@ namespace
         ui::Column column = ui::Column::Left
     )
     {
-        expect_text(field.short_text, short_text);
+        ASSERT_EQ(field.short_text, short_text);
         ASSERT_EQ(field.priority, priority);
         ASSERT_EQ(field.min_width, min_width);
         ASSERT_TRUE(field.role == role);

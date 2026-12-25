@@ -19,14 +19,6 @@ namespace
         return static_cast<uint32_t>(display_width(text));
     }
 
-    void expect_text(const std::string &actual, const std::string &expected)
-    {
-        if (actual != expected)
-        {
-            ASSERT_FAIL("got [" + actual + "], expected [" + expected + "]");
-        }
-    }
-
     std::string section_name(viewer::OptionSection section)
     {
         switch (section)
@@ -158,12 +150,12 @@ TEST(ui_help, options_table_at_80_by_24)
         }
         const std::vector<const ui::Span *> footer = row_spans(layout, PAGE);
         ASSERT_EQ(footer.size(), size_t{ 2 });
-        expect_text(footer[0]->text, "? or Esc closes, arrows and Page Up/Down scroll");
+        ASSERT_EQ(footer[0]->text, "? or Esc closes, arrows and Page Up/Down scroll");
         ASSERT_EQ(footer[0]->col, 0u);
         ASSERT_TRUE(footer[0]->role == ui::Role::Dim);
         const std::string range =
             std::to_string(start + 1) + '-' + std::to_string(start + PAGE) + " of " + std::to_string(total);
-        expect_text(footer[1]->text, range);
+        ASSERT_EQ(footer[1]->text, range);
         ASSERT_EQ(footer[1]->col + width_of(range), COLS);
     }
 
@@ -178,14 +170,14 @@ TEST(ui_help, options_table_at_80_by_24)
                 ASSERT_TRUE(lines[at++].empty());
             }
             ASSERT_EQ(lines[at].size(), size_t{ 1 });
-            expect_text(lines[at][0].text, entry.section);
+            ASSERT_EQ(lines[at][0].text, entry.section);
             ASSERT_TRUE(lines[at][0].role == ui::Role::Accent);
             ++at;
             section = &entry.section;
         }
         const std::vector<ui::Span> &keys_line = lines[at];
         ASSERT_TRUE(!keys_line.empty());
-        expect_text(keys_line[0].text, entry.keys);
+        ASSERT_EQ(keys_line[0].text, entry.keys);
         ASSERT_EQ(keys_line[0].col, 2u);
         ASSERT_TRUE(keys_line[0].role == ui::Role::Accent);
         std::vector<ui::Span> text_spans(keys_line.begin() + 1, keys_line.end());
@@ -206,7 +198,7 @@ TEST(ui_help, options_table_at_80_by_24)
             ASSERT_TRUE(width_of(span.text) <= COLS - TEXT_COL);
             text += (text.empty() ? "" : " ") + span.text;
         }
-        expect_text(text, collapse_spaces(entry.text));
+        ASSERT_EQ(text, collapse_spaces(entry.text));
     }
     ASSERT_EQ(at, lines.size());
 
@@ -218,7 +210,7 @@ TEST(ui_help, options_table_at_80_by_24)
     {
         ASSERT_EQ(last.spans[i].row, past.spans[i].row);
         ASSERT_EQ(last.spans[i].col, past.spans[i].col);
-        expect_text(last.spans[i].text, past.spans[i].text);
+        ASSERT_EQ(last.spans[i].text, past.spans[i].text);
     }
 }
 
@@ -228,11 +220,11 @@ TEST(ui_help, footer_names_the_scroll_keys_when_they_fit)
 {
     const std::vector<ui::HelpEntry> entries = option_entries();
     const ui::CellLayout tall = ui::layout_help(entries, 80, ui::help_line_count(entries, 80) + 1, 0);
-    expect_text(row_spans(tall, tall.rows - 1)[0]->text, "? or Esc closes");
+    ASSERT_EQ(row_spans(tall, tall.rows - 1)[0]->text, "? or Esc closes");
     const ui::CellLayout narrow = ui::layout_help(entries, 50, 10, 0);
     const std::vector<const ui::Span *> footer = row_spans(narrow, 9);
     ASSERT_EQ(footer.size(), size_t{ 2 });
-    expect_text(footer[0]->text, "? or Esc closes");
+    ASSERT_EQ(footer[0]->text, "? or Esc closes");
 }
 
 TEST(ui_help, degenerate_sizes)
@@ -243,7 +235,7 @@ TEST(ui_help, degenerate_sizes)
     const ui::CellLayout footer_only = ui::layout_help(entries, 80, 1, 0);
     check_layout(footer_only);
     ASSERT_EQ(footer_only.spans.size(), size_t{ 1 });
-    expect_text(footer_only.spans[0].text, "? or Esc closes");
+    ASSERT_EQ(footer_only.spans[0].text, "? or Esc closes");
 
     // Under 20 columns each entry is one line, keys first, both cut to the width.
     constexpr uint32_t COLS = 12;
@@ -251,7 +243,7 @@ TEST(ui_help, degenerate_sizes)
     const ui::CellLayout narrow = ui::layout_help(entries, COLS, 1, 0);
     check_layout(narrow);
     ASSERT_EQ(narrow.spans.size(), size_t{ 1 });
-    expect_text(narrow.spans[0].text, "? or Esc ...");
+    ASSERT_EQ(narrow.spans[0].text, "? or Esc ...");
 
     const ui::CellLayout page = ui::layout_help(entries, COLS, 4, 0);
     check_layout(page);
@@ -263,5 +255,5 @@ TEST(ui_help, degenerate_sizes)
         ASSERT_TRUE(spans[0]->role == ui::Role::Accent);
         ASSERT_TRUE(width_of(spans[0]->text) <= COLS);
     }
-    expect_text(row_spans(page, 0)[0]->text, "-o, --out...");
+    ASSERT_EQ(row_spans(page, 0)[0]->text, "-o, --out...");
 }

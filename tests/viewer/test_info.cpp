@@ -11,15 +11,6 @@
 
 namespace
 {
-    // ASSERT_EQ prints through std::to_string, which takes no strings.
-    void expect_text(const std::string &actual, const std::string &expected)
-    {
-        if (actual != expected)
-        {
-            ASSERT_FAIL("got:\n" + actual + "\nexpected:\n" + expected);
-        }
-    }
-
     using File = std::unique_ptr<std::FILE, int (*)(std::FILE *)>;
 
     File temporary()
@@ -98,7 +89,7 @@ TEST(viewer_info, a_failed_file_does_not_stop_the_next)
     ASSERT_EQ(viewer::print_info(files, settings, out.get(), err.get()), 1);
     const std::string errors = contents(err.get());
     ASSERT_TRUE(errors.starts_with("rasterminal: tests/fixtures/missing.gltf: "));
-    expect_text(contents(out.get()), "== tests/fixtures/ibl.gltf\n" + std::string(IBL_REPORT));
+    ASSERT_EQ(contents(out.get()), "== tests/fixtures/ibl.gltf\n" + std::string(IBL_REPORT));
 }
 
 TEST(viewer_info, reports_are_separated_by_a_blank_line)
@@ -108,8 +99,8 @@ TEST(viewer_info, reports_are_separated_by_a_blank_line)
     const std::vector<std::string> files = { "tests/fixtures/ibl.gltf", "tests/fixtures/ibl.gltf" };
     ASSERT_EQ(viewer::print_info(files, viewer::Settings{}, out.get(), err.get()), 0);
     const std::string report = "== tests/fixtures/ibl.gltf\n" + std::string(IBL_REPORT);
-    expect_text(contents(out.get()), report + "\n" + report);
-    expect_text(contents(err.get()), std::string());
+    ASSERT_EQ(contents(out.get()), report + "\n" + report);
+    ASSERT_EQ(contents(err.get()), std::string());
 }
 
 TEST(viewer_info, a_single_file_has_no_header)
@@ -118,7 +109,7 @@ TEST(viewer_info, a_single_file_has_no_header)
     const File err = temporary();
     const std::vector<std::string> files = { "tests/fixtures/ibl.gltf" };
     ASSERT_EQ(viewer::print_info(files, viewer::Settings{}, out.get(), err.get()), 0);
-    expect_text(contents(out.get()), std::string(IBL_REPORT));
+    ASSERT_EQ(contents(out.get()), std::string(IBL_REPORT));
 }
 
 // The kinds of item ibl.gltf lacks, each line's format pinned.
@@ -174,7 +165,7 @@ TEST(viewer_info, report_lines_for_each_kind)
         notes_text += "  note " + std::to_string(i) + "\n";
     }
     notes_text += "  ... and 50 more\n";
-    expect_text(report, R"(Source: FBX
+    ASSERT_EQ(report, R"(Source: FBX
 Scenes: 2
   #0 a: 1 root node
   #1 b: 0 root nodes (default)

@@ -19,14 +19,6 @@ namespace
     using input::MouseGesture;
     namespace keys = terminal::keys;
 
-    void expect_text(const std::string &actual, std::string_view want)
-    {
-        if (actual != want)
-        {
-            ASSERT_FAIL("\"" + actual + "\" != \"" + std::string(want) + "\"");
-        }
-    }
-
     Key parsed(std::string_view spec)
     {
         const auto result = input::parse_key_spec(spec);
@@ -169,11 +161,11 @@ TEST(input_bindings, defaults_match_controls)
     const input::Bindings bindings = viewer_bindings();
     for (const KeyRow &row : CONTROLS_KEYS)
     {
-        expect_text(bound_to(bindings, row.spec, row.layer), row.action);
+        ASSERT_EQ(bound_to(bindings, row.spec, row.layer), row.action);
     }
     for (const MouseRow &row : CONTROLS_MOUSE)
     {
-        expect_text(action_name(bindings, bindings.find(row.gesture)), row.action);
+        ASSERT_EQ(action_name(bindings, bindings.find(row.gesture)), row.action);
     }
 
     // Nothing beyond these rows is bound, and no key twice in one layer.
@@ -210,7 +202,7 @@ TEST(input_bindings, ids_are_dense_in_registration_order)
     ASSERT_FALSE(bindings.find("frame"));
     // Table entries for names nobody registered bind nothing.
     ASSERT_FALSE(bindings.find(parsed("f"), Layer::Orbit));
-    expect_text(bound_to(bindings, "q"), "quit");
+    ASSERT_EQ(bound_to(bindings, "q"), "quit");
 }
 
 TEST(input_bindings, parses_key_names_in_any_case)
@@ -357,16 +349,16 @@ TEST(input_bindings, describes_each_binding_one_way)
     } };
     for (const auto &[spec, text] : cases)
     {
-        expect_text(input::describe(parsed(spec)), text);
+        ASSERT_EQ(input::describe(parsed(spec)), text);
     }
-    expect_text(input::describe(Key{ 0x20AC }), "\xE2\x82\xAC");
-    expect_text(input::describe(Key{ 0x1F600 }), "\xF0\x9F\x98\x80");
-    expect_text(input::describe(MouseGesture::LeftDrag), "Left drag");
-    expect_text(input::describe(MouseGesture::MiddleDrag), "Middle drag");
-    expect_text(input::describe(MouseGesture::RightDrag), "Right drag");
-    expect_text(input::describe(MouseGesture::Wheel), "Scroll");
-    expect_text(input::describe(MouseGesture::HorizontalWheel), "Horizontal scroll");
-    expect_text(input::describe(MouseGesture::DoubleClick), "Double-click");
+    ASSERT_EQ(input::describe(Key{ 0x20AC }), "\xE2\x82\xAC");
+    ASSERT_EQ(input::describe(Key{ 0x1F600 }), "\xF0\x9F\x98\x80");
+    ASSERT_EQ(input::describe(MouseGesture::LeftDrag), "Left drag");
+    ASSERT_EQ(input::describe(MouseGesture::MiddleDrag), "Middle drag");
+    ASSERT_EQ(input::describe(MouseGesture::RightDrag), "Right drag");
+    ASSERT_EQ(input::describe(MouseGesture::Wheel), "Scroll");
+    ASSERT_EQ(input::describe(MouseGesture::HorizontalWheel), "Horizontal scroll");
+    ASSERT_EQ(input::describe(MouseGesture::DoubleClick), "Double-click");
 }
 
 TEST(input_bindings, config_replaces_the_defaults)
@@ -374,8 +366,8 @@ TEST(input_bindings, config_replaces_the_defaults)
     input::Bindings bindings = viewer_bindings();
     const std::vector<input::ConfigLine> lines = { line("frame", "x", 1) };
     ASSERT_FALSE(bindings.apply(lines));
-    expect_text(bound_to(bindings, "x"), "frame");
-    expect_text(bound_to(bindings, "f"), "");
+    ASSERT_EQ(bound_to(bindings, "x"), "frame");
+    ASSERT_EQ(bound_to(bindings, "f"), "");
     ASSERT_EQ(bindings.bindings(id_of(bindings, "frame")).size(), 1u);
 }
 
@@ -388,10 +380,10 @@ TEST(input_bindings, config_lines_add_up)
         line("frame", "ctrl+f", 3),
     };
     ASSERT_FALSE(bindings.apply(lines));
-    expect_text(bound_to(bindings, "x"), "frame");
-    expect_text(bound_to(bindings, "ctrl+f"), "frame");
-    expect_text(bound_to(bindings, "y"), "reset");
-    expect_text(bound_to(bindings, "r"), "");
+    ASSERT_EQ(bound_to(bindings, "x"), "frame");
+    ASSERT_EQ(bound_to(bindings, "ctrl+f"), "frame");
+    ASSERT_EQ(bound_to(bindings, "y"), "reset");
+    ASSERT_EQ(bound_to(bindings, "r"), "");
 }
 
 TEST(input_bindings, config_takes_a_key_from_a_default_of_its_layer)
@@ -403,15 +395,15 @@ TEST(input_bindings, config_takes_a_key_from_a_default_of_its_layer)
         line("frame", "q", 3),
     };
     ASSERT_FALSE(bindings.apply(lines));
-    expect_text(bound_to(bindings, "="), "help");
+    ASSERT_EQ(bound_to(bindings, "="), "help");
     // zoom-in keeps its other default.
-    expect_text(bound_to(bindings, "+"), "zoom-in");
+    ASSERT_EQ(bound_to(bindings, "+"), "zoom-in");
     ASSERT_EQ(bindings.bindings(id_of(bindings, "zoom-in")).size(), 1u);
-    expect_text(bound_to(bindings, "q"), "frame");
+    ASSERT_EQ(bound_to(bindings, "q"), "frame");
     ASSERT_TRUE(bindings.bindings(id_of(bindings, "quit")).empty());
     // A key taken in the orbit layer stays bound in the first-person layer.
-    expect_text(bound_to(bindings, "w"), "toggle-hud");
-    expect_text(bound_to(bindings, "w", Layer::FirstPerson), "move-forward");
+    ASSERT_EQ(bound_to(bindings, "w"), "toggle-hud");
+    ASSERT_EQ(bound_to(bindings, "w", Layer::FirstPerson), "move-forward");
 }
 
 TEST(input_bindings, config_none_unbinds)
@@ -420,7 +412,7 @@ TEST(input_bindings, config_none_unbinds)
     const std::vector<input::ConfigLine> lines = { line("quit", "none", 1) };
     ASSERT_FALSE(bindings.apply(lines));
     ASSERT_TRUE(bindings.bindings(id_of(bindings, "quit")).empty());
-    expect_text(bound_to(bindings, "q"), "");
+    ASSERT_EQ(bound_to(bindings, "q"), "");
 }
 
 TEST(input_bindings, config_rejects_two_lines_on_one_key)
@@ -434,10 +426,10 @@ TEST(input_bindings, config_rejects_two_lines_on_one_key)
     };
     const std::optional<std::string> error = bindings.apply(lines);
     ASSERT_TRUE(error.has_value());
-    expect_text(*error, "config:7: \"x\" is already bound at config:4");
+    ASSERT_EQ(*error, "config:7: \"x\" is already bound at config:4");
     // Nothing changed.
-    expect_text(bound_to(bindings, "f"), "frame");
-    expect_text(bound_to(bindings, "x"), "");
+    ASSERT_EQ(bound_to(bindings, "f"), "frame");
+    ASSERT_EQ(bound_to(bindings, "x"), "");
 
     // The same action twice on one key is also two lines on it.
     const std::vector<input::ConfigLine> twice = { line("frame", "x", 1), line("frame", "x", 2) };
@@ -446,8 +438,8 @@ TEST(input_bindings, config_rejects_two_lines_on_one_key)
     // Different layers may share a key.
     const std::vector<input::ConfigLine> layers = { line("move-up", "x", 1), line("frame", "x", 2) };
     ASSERT_FALSE(bindings.apply(layers));
-    expect_text(bound_to(bindings, "x"), "frame");
-    expect_text(bound_to(bindings, "x", Layer::FirstPerson), "move-up");
+    ASSERT_EQ(bound_to(bindings, "x"), "frame");
+    ASSERT_EQ(bound_to(bindings, "x", Layer::FirstPerson), "move-up");
 }
 
 TEST(input_bindings, config_errors_name_the_file_and_line)
@@ -458,13 +450,13 @@ TEST(input_bindings, config_errors_name_the_file_and_line)
         const std::optional<std::string> error = bindings.apply(std::span<const input::ConfigLine>(&config, 1));
         return error ? *error : std::string();
     };
-    expect_text(error_of(line("no-such-action", "x", 3)), "config:3: unknown action \"no-such-action\"");
-    expect_text(error_of(line("frame", "ab", 9)), "config:9: \"ab\": not a key name or a single character");
-    expect_text(
+    ASSERT_EQ(error_of(line("no-such-action", "x", 3)), "config:3: unknown action \"no-such-action\"");
+    ASSERT_EQ(error_of(line("frame", "ab", 9)), "config:9: \"ab\": not a key name or a single character");
+    ASSERT_EQ(
         error_of(line("frame", "ctrl+c", 2)),
         "config:2: \"ctrl+c\": ctrl+c and ctrl+z are reserved for quitting and suspending"
     );
-    expect_text(error_of(line("drag-orbit", "x", 1)), "config:1: drag-orbit is a mouse action and takes no key");
-    expect_text(error_of(line("set-pivot", "none", 1)), "config:1: set-pivot is a mouse action and takes no key");
-    expect_text(bound_to(bindings, "f"), "frame");
+    ASSERT_EQ(error_of(line("drag-orbit", "x", 1)), "config:1: drag-orbit is a mouse action and takes no key");
+    ASSERT_EQ(error_of(line("set-pivot", "none", 1)), "config:1: set-pivot is a mouse action and takes no key");
+    ASSERT_EQ(bound_to(bindings, "f"), "frame");
 }

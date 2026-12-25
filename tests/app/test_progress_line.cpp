@@ -30,13 +30,6 @@ namespace
         return out;
     }
 
-    void expect_text(const std::string &actual, const std::string &expected)
-    {
-        if (actual != expected)
-        {
-            ASSERT_FAIL("got '" + actual + "', expected '" + expected + "'");
-        }
-    }
 } // namespace
 
 // A redirected stderr gets no progress, so logs hold only the messages.
@@ -48,7 +41,7 @@ TEST(progress_line, nothing_without_a_terminal)
         line.update({ .stage = "geometry", .done = 1, .total = 2 }, Clock::now());
         line.clear();
     }
-    expect_text(contents(file.get()), "");
+    ASSERT_EQ(contents(file.get()), "");
 }
 
 TEST(progress_line, rewrites_at_most_ten_times_a_second_and_clears)
@@ -66,7 +59,7 @@ TEST(progress_line, rewrites_at_most_ten_times_a_second_and_clears)
     const std::string second = "rasterminal: reading";
     const std::string expected = "\r" + first + "\r" + second + std::string(first.size() - second.size(), ' ') + "\r" +
                                  std::string(second.size(), ' ') + "\r";
-    expect_text(contents(file.get()), expected);
+    ASSERT_EQ(contents(file.get()), expected);
 }
 
 TEST(progress_line, clear_without_a_draw_writes_nothing)
@@ -74,7 +67,7 @@ TEST(progress_line, clear_without_a_draw_writes_nothing)
     const File file = temporary();
     app::ProgressLine line(file.get(), true);
     line.clear();
-    expect_text(contents(file.get()), "");
+    ASSERT_EQ(contents(file.get()), "");
 }
 
 // Another thread's message goes where the line was, and the next update draws the line below it.
@@ -91,7 +84,7 @@ TEST(progress_line, print_takes_the_line_and_the_next_update_draws_it_again)
     }
     const std::string drawn = "rasterminal: reading";
     const std::string blank = "\r" + std::string(drawn.size(), ' ') + "\r";
-    expect_text(contents(file.get()), "before\n\r" + drawn + blank + "during\n\r" + drawn + blank);
+    ASSERT_EQ(contents(file.get()), "before\n\r" + drawn + blank + "during\n\r" + drawn + blank);
 }
 
 TEST(progress_line, print_without_a_terminal_is_just_the_text)
@@ -102,5 +95,5 @@ TEST(progress_line, print_without_a_terminal_is_just_the_text)
         line.update({ .stage = "reading", .done = 0, .total = 0 }, Clock::now());
         line.print("message");
     }
-    expect_text(contents(file.get()), "message\n");
+    ASSERT_EQ(contents(file.get()), "message\n");
 }

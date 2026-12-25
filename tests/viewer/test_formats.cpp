@@ -9,15 +9,6 @@
 
 namespace
 {
-    // ASSERT_EQ prints through std::to_string, which takes no strings.
-    void expect_text(const std::string &actual, const std::string &expected)
-    {
-        if (actual != expected)
-        {
-            ASSERT_FAIL("got:\n" + actual + "\nexpected:\n" + expected);
-        }
-    }
-
     std::vector<std::string> lines_of(const std::string &text)
     {
         std::vector<std::string> lines;
@@ -67,7 +58,7 @@ namespace
 TEST(viewer_formats, lists_gltf_and_assimp)
 {
     const std::vector<std::string> lines = lines_of(viewer::formats_text());
-    expect_text(lines.front(), std::string("Models:"));
+    ASSERT_EQ(lines.front(), std::string("Models:"));
     ASSERT_TRUE(row_words(lines, "glTF") == (std::vector<std::string>{ ".glb", ".gltf" }));
     const std::vector<std::string> assimp = row_words(lines, "Assimp");
     const std::set<std::string> assimp_set(assimp.begin(), assimp.end());

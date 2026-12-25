@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 // Portable fd helpers (used across several test files for stdio capture)
@@ -94,7 +95,11 @@ namespace testing
     // underlying integer (std::to_string cannot take them directly).
     template <typename T> inline std::string assert_str(const T &v)
     {
-        if constexpr (std::is_enum_v<T>)
+        if constexpr (std::is_convertible_v<const T &, std::string_view>)
+        {
+            return '"' + std::string(std::string_view(v)) + '"';
+        }
+        else if constexpr (std::is_enum_v<T>)
         {
             return std::to_string(static_cast<long long>(v));
         }
@@ -119,6 +124,7 @@ namespace testing
     [[noreturn, gnu::cold, gnu::noinline]] void
     fail_equal(const char *file, int line, const char *what, const A &a, const B &b)
     {
+        static_assert(!std::is_pointer_v<A> || !std::is_pointer_v<B>, "== compares two C strings by address");
         fail(file, line, std::string(what) + assert_str(a) + " != " + assert_str(b));
     }
 

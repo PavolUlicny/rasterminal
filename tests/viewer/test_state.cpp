@@ -81,14 +81,6 @@ namespace
         return message ? message->text : std::string("(none)");
     }
 
-    void expect_text(const std::string &actual, const std::string &expected)
-    {
-        if (actual != expected)
-        {
-            ASSERT_FAIL("got '" + actual + "', expected '" + expected + "'");
-        }
-    }
-
     constexpr double DEGREE = std::numbers::pi / 180.0;
 
     // A unit sphere at the origin seen from above and to the right, not framed.
@@ -198,10 +190,10 @@ TEST(viewer_state, starts_from_the_hud_options)
 TEST(viewer_state, the_help_hint_needs_input)
 {
     viewer::State state = launched();
-    expect_text(state.hud(std::nullopt).help_key, std::string("?"));
+    ASSERT_EQ(state.hud(std::nullopt).help_key, std::string("?"));
     state.set_hint_keys("F1", "p");
-    expect_text(state.hud(std::nullopt).help_key, std::string("F1"));
-    expect_text(state.hud(std::nullopt).play_key, std::string("p"));
+    ASSERT_EQ(state.hud(std::nullopt).help_key, std::string("F1"));
+    ASSERT_EQ(state.hud(std::nullopt).play_key, std::string("p"));
     viewer::Settings settings;
     settings.input = false;
     ASSERT_TRUE(launched(settings).hud(std::nullopt).help_key.empty());
@@ -267,10 +259,10 @@ TEST(viewer_state, variants_cycle_through_the_default)
     viewer::State state(
         viewer::Settings{}, frame::FrameInput{}, viewer::LaunchCamera{}, scene, viewer::KITTY_BACKGROUND
     );
-    expect_text(state.hud(std::nullopt).variant.value_or("(none)"), std::string("default"));
+    ASSERT_EQ(state.hud(std::nullopt).variant.value_or("(none)"), std::string("default"));
     ASSERT_TRUE(state.apply(viewer::Action::NextVariant, Clock::now()).render);
     ASSERT_EQ(state.frame_input().variant, 0U);
-    expect_text(state.hud(std::nullopt).variant.value_or("(none)"), std::string("red"));
+    ASSERT_EQ(state.hud(std::nullopt).variant.value_or("(none)"), std::string("red"));
     state.apply(viewer::Action::NextVariant, Clock::now());
     state.apply(viewer::Action::NextVariant, Clock::now());
     ASSERT_EQ(state.frame_input().variant, scene::NONE);
@@ -281,7 +273,7 @@ TEST(viewer_state, variants_cycle_through_the_default)
     const viewer::Changes changes = none.apply(viewer::Action::NextVariant, Clock::now());
     ASSERT_TRUE(changes.hud);
     ASSERT_FALSE(changes.render);
-    expect_text(message_text(none), std::string("This file has no material variants"));
+    ASSERT_EQ(message_text(none), std::string("This file has no material variants"));
     ASSERT_FALSE(none.hud(std::nullopt).variant.has_value());
 }
 
@@ -376,18 +368,18 @@ TEST(viewer_state, messages_expire_in_order)
     ASSERT_FALSE(state.message_deadline().has_value());
     state.queue_message({ "first", viewer::MessageKind::Warning }, start);
     state.queue_message({ "second", viewer::MessageKind::Info }, start);
-    expect_text(message_text(state), std::string("first"));
+    ASSERT_EQ(message_text(state), std::string("first"));
     ASSERT_TRUE(state.message_deadline() == start + viewer::MESSAGE_TIME);
 
     ASSERT_FALSE(state.expire_messages(start + viewer::MESSAGE_TIME - std::chrono::milliseconds(1)));
     const Clock::time_point second_shown = start + viewer::MESSAGE_TIME;
     ASSERT_TRUE(state.expire_messages(second_shown));
-    expect_text(message_text(state), std::string("second"));
+    ASSERT_EQ(message_text(state), std::string("second"));
     // The next message gets its full time from when it shows.
     ASSERT_TRUE(state.message_deadline() == second_shown + viewer::MESSAGE_TIME);
 
     ASSERT_TRUE(state.expire_messages(second_shown + viewer::MESSAGE_TIME));
-    expect_text(message_text(state), std::string("(none)"));
+    ASSERT_EQ(message_text(state), std::string("(none)"));
     ASSERT_FALSE(state.message_deadline().has_value());
     ASSERT_FALSE(state.expire_messages(second_shown + 2 * viewer::MESSAGE_TIME));
 }
@@ -401,10 +393,10 @@ TEST(viewer_state, an_action_message_replaces_the_queue)
     state.queue_message({ "second", viewer::MessageKind::Warning }, start);
     const Clock::time_point later = start + std::chrono::seconds(1);
     state.apply(viewer::Action::NextVariant, later);
-    expect_text(message_text(state), std::string("This file has no material variants"));
+    ASSERT_EQ(message_text(state), std::string("This file has no material variants"));
     ASSERT_TRUE(state.message_deadline() == later + viewer::MESSAGE_TIME);
     ASSERT_TRUE(state.expire_messages(later + viewer::MESSAGE_TIME));
-    expect_text(message_text(state), std::string("(none)"));
+    ASSERT_EQ(message_text(state), std::string("(none)"));
 }
 
 TEST(viewer_state, fills_the_frame_input)
@@ -447,7 +439,7 @@ TEST(viewer_state, shadows_ground_ao_and_headlight_keys_toggle_the_frame_input)
         state.frame_input().look.shadows || state.frame_input().look.ground || state.frame_input().look.ao ||
         state.frame_input().headlight
     );
-    expect_text(message_text(state), std::string("(none)"));
+    ASSERT_EQ(message_text(state), std::string("(none)"));
 }
 
 // M walks PBR, Solid, Unlit, Wireframe and I none, base color, normals, UV checker, each wrapping
@@ -483,7 +475,7 @@ TEST(viewer_state, look_keys_cycle_and_toggle_the_frame_input)
     ASSERT_TRUE(state.apply(viewer::Action::ToggleFlatShading, now).render);
     ASSERT_TRUE(state.apply(viewer::Action::ToggleTextures, now).render);
     ASSERT_TRUE(look().edges && look().flat_shading && !look().textures);
-    expect_text(message_text(state), std::string("(none)"));
+    ASSERT_EQ(message_text(state), std::string("(none)"));
 }
 
 // B walks gradient, color, environment and wraps, Shift+B walks back, and each mode takes its own
@@ -500,7 +492,7 @@ TEST(viewer_state, b_cycles_the_background)
     const auto expect_mode = [&](frame::Background mode, const char *name)
     {
         ASSERT_EQ(state.frame_input().look.background, mode);
-        expect_text(message_text(state), std::string("Background: ") + name);
+        ASSERT_EQ(message_text(state), std::string("Background: ") + name);
         const std::array<vec3, 2> colors = viewer::background_colors({}, mode, defaults);
         for (size_t i = 0; i < colors.size(); ++i)
         {
@@ -528,7 +520,7 @@ TEST(viewer_state, b_cycles_the_background)
     viewer::State transparent(chosen, input, viewer::LaunchCamera{}, {}, defaults);
     transparent.apply(viewer::Action::NextBackground, now);
     ASSERT_EQ(transparent.frame_input().look.background, frame::Background::Color);
-    expect_text(message_text(transparent), std::string("Background: color (output transparent)"));
+    ASSERT_EQ(message_text(transparent), std::string("Background: color (output transparent)"));
     for (const vec3 &got : transparent.frame_input().look.background_colors)
     {
         ASSERT_NEAR(got.x, 1.0 / 255.0, 1e-7);
@@ -1009,7 +1001,7 @@ TEST(viewer_state, camera_input_leaves_a_scene_camera_in_place)
     {
         viewer::State state = scene_camera_state(projection);
         ASSERT_EQ(state.frame_input().scene_camera, 0U);
-        expect_text(state.hud(std::nullopt).scene_camera.value_or("(none)"), std::string("Overview"));
+        ASSERT_EQ(state.hud(std::nullopt).scene_camera.value_or("(none)"), std::string("Overview"));
         ASSERT_TRUE(state.apply(viewer::Action::DragPan, Clock::now(), {}).render);
         ASSERT_EQ(state.frame_input().scene_camera, scene::NONE);
         ASSERT_FALSE(state.hud(std::nullopt).scene_camera.has_value());
@@ -1177,7 +1169,7 @@ TEST(viewer_state, animations_cycle)
     state.apply(viewer::Action::NextAnimation, Clock::now());
     ASSERT_EQ(state.frame_input().animation, 1U);
     ASSERT_NEAR(state.frame_input().time, 0.0, 0.0);
-    expect_text(animation_of(state).name, std::string("clip1"));
+    ASSERT_EQ(animation_of(state).name, std::string("clip1"));
     ASSERT_TRUE(state.continuous());
 
     state.apply(viewer::Action::NextAnimation, Clock::now());
@@ -1302,7 +1294,7 @@ TEST(viewer_state, all_animations_share_a_clock)
     );
     const std::optional<viewer::HudAnimation> hud = state.hud(std::nullopt).animation;
     ASSERT_TRUE(hud.has_value());
-    expect_text(hud->name, std::string("all"));
+    ASSERT_EQ(hud->name, std::string("all"));
     ASSERT_NEAR(hud->duration, 2.5, 0.0);
 }
 
@@ -1316,7 +1308,7 @@ TEST(viewer_state, animation_keys_without_animations)
         const viewer::Changes changes = state.apply(action, Clock::now());
         ASSERT_FALSE(changes.render);
         ASSERT_TRUE(changes.hud);
-        expect_text(message_text(state), std::string("This file has no animations"));
+        ASSERT_EQ(message_text(state), std::string("This file has no animations"));
     }
     ASSERT_FALSE(state.continuous());
 }
@@ -1375,7 +1367,7 @@ TEST(viewer_state, double_click_moves_the_pivot)
 
     pointer.surface.reset();
     ASSERT_FALSE(state.apply(viewer::Action::SetPivot, Clock::now(), pointer).render);
-    expect_text(message_text(state), std::string("No surface under the cursor"));
+    ASSERT_EQ(message_text(state), std::string("No surface under the cursor"));
 }
 
 // First-person mode turns around the eye, moves along the view, and zoom keys set the speed.
@@ -1485,10 +1477,10 @@ TEST(viewer_state, cameras_cycle_through_the_free_camera)
     );
     const dvec3 eye = camera_of(state).position;
     ASSERT_TRUE(state.apply(viewer::Action::NextCamera, Clock::now()).render);
-    expect_text(state.hud(std::nullopt).scene_camera.value_or("(none)"), std::string("first"));
+    ASSERT_EQ(state.hud(std::nullopt).scene_camera.value_or("(none)"), std::string("first"));
     state.apply(viewer::Action::NextCamera, Clock::now());
     ASSERT_EQ(state.frame_input().scene_camera, 1U);
-    expect_text(state.hud(std::nullopt).scene_camera.value_or("(none)"), std::string("#1"));
+    ASSERT_EQ(state.hud(std::nullopt).scene_camera.value_or("(none)"), std::string("#1"));
     state.apply(viewer::Action::NextCamera, Clock::now());
     ASSERT_EQ(state.frame_input().scene_camera, scene::NONE);
     assert_vec_near(camera_of(state).position, eye, 0.0);
@@ -1497,7 +1489,7 @@ TEST(viewer_state, cameras_cycle_through_the_free_camera)
 
     viewer::State none = launched();
     ASSERT_FALSE(none.apply(viewer::Action::NextCamera, Clock::now()).render);
-    expect_text(message_text(none), std::string("This file has no cameras"));
+    ASSERT_EQ(message_text(none), std::string("This file has no cameras"));
 }
 
 // U switches between +y and +z and asks the app to frame the scene again; the new launch camera
@@ -1509,7 +1501,7 @@ TEST(viewer_state, up_axis_cycles_and_reframes)
     ASSERT_TRUE(changes.reframe);
     ASSERT_TRUE(changes.render);
     ASSERT_TRUE(state.frame_input().up == scene::Axis::PosZ);
-    expect_text(message_text(state), std::string("Up axis: +z"));
+    ASSERT_EQ(message_text(state), std::string("Up axis: +z"));
     state.apply(viewer::Action::ToggleFirstPerson, Clock::now());
     viewer::LaunchCamera relaunched = framed_camera();
     relaunched.orbit.pivot = { 0.0, 3.0, 0.0 };
