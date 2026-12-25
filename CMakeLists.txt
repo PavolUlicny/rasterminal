@@ -1449,20 +1449,12 @@ if(RASTERMINAL_BUILD_TESTS)
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     # The interactive loop on a pseudo-terminal; POSIX only, since it drives a pty.
     if(NOT WIN32)
-      # On its own, because it measures milliseconds.
-      add_test(NAME interactive_latency
-               COMMAND Python3::Interpreter tests/app/test_interactive.py
-                       --rasterminal $<TARGET_FILE:rasterminal> --timed
+      add_test(NAME interactive
+               COMMAND Python3::Interpreter tests/app/test_interactive.py --rasterminal $<TARGET_FILE:rasterminal>
                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-      set_tests_properties(interactive_latency PROPERTIES RUN_SERIAL ON)
-      foreach(shard RANGE 3)
-        add_test(NAME interactive_${shard}
-                 COMMAND Python3::Interpreter tests/app/test_interactive.py
-                         --rasterminal $<TARGET_FILE:rasterminal> --shard=${shard}/4
-                 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-        # The longest tests, so ctest -j starts them first.
-        set_tests_properties(interactive_${shard} PROPERTIES COST 100)
-      endforeach()
+      # Many of its cases check how soon the viewer reacts or that it stays quiet, which other tests
+      # running at the same time would upset.
+      set_tests_properties(interactive PROPERTIES RUN_SERIAL ON)
     endif()
   endif()
   add_dependencies(rasterminal_tests rasterminal)

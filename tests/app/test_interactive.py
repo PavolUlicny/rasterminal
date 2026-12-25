@@ -1679,37 +1679,13 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_for(lambda out: out.endswith(LEAVE), mark)
 
 
-# Other tests running at the same time would delay what these measure.
-TIMED = {"test_key_latency"}
-
-
-class Loader(unittest.TestLoader):
-    """Loads the TIMED tests or every COUNTth of the others from the INDEXth on, so that ctest -j can
-    run those side by side. Loads every test without options."""
-
-    def __init__(self, timed, shard):
-        super().__init__()
-        self.timed, self.shard = timed, shard
-
-    def getTestCaseNames(self, case):
-        names = super().getTestCaseNames(case)
-        if self.timed:
-            return [n for n in names if n in TIMED]
-        if self.shard:
-            index, count = map(int, self.shard.split("/"))
-            return [n for n in names if n not in TIMED][index::count]
-        return names
-
-
 def main():
     global RASTERMINAL
     parser = argparse.ArgumentParser()
     parser.add_argument("--rasterminal", required=True)
-    parser.add_argument("--shard", metavar="INDEX/COUNT")
-    parser.add_argument("--timed", action="store_true")
     args, rest = parser.parse_known_args()
     RASTERMINAL = Path(args.rasterminal).resolve()
-    unittest.main(argv=[sys.argv[0], *rest], testLoader=Loader(args.timed, args.shard))
+    unittest.main(argv=[sys.argv[0], *rest])
 
 
 if __name__ == "__main__":

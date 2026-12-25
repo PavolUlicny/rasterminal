@@ -995,11 +995,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Every job of a sanitizer builds the same. These run every other test at the best CPU level.
-          - { label: asan-ubsan 1, san: asan-ubsan, part: 1 }
-          - { label: asan-ubsan 2, san: asan-ubsan, part: 2 }
-          - { label: tsan 1, san: tsan, part: 1 }
-          - { label: tsan 2, san: tsan, part: 2 }
+          # Every job of a sanitizer builds the same. These run the tests at the best CPU level, with the
+          # interactive ones apart, since they take long and run alone. -I takes every other test.
+          - { label: asan-ubsan 1, san: asan-ubsan, tests: "-E '^interactive$' -I 1,,2" }
+          - { label: asan-ubsan 2, san: asan-ubsan, tests: "-E '^interactive$' -I 2,,2" }
+          - { label: asan-ubsan interactive, san: asan-ubsan, tests: "-R '^interactive$'", bench: true }
+          - { label: tsan, san: tsan, tests: "-E '^interactive$'" }
+          - { label: tsan interactive, san: tsan, tests: "-R '^interactive$'", bench: true }
           # A vector kernel's loads and masked stores differ by level, so the other levels need their own
           # pass, and each level renders the parity scenes. Threads do not differ, so TSan needs none.
           - { label: asan-ubsan AVX2, san: asan-ubsan, level: AVX2 }
@@ -1059,7 +1061,7 @@ jobs:
 
       # Pinned to commits and checked, so an upstream change cannot turn the job red.
       - name: Download models
-        if: matrix.part == 2
+        if: matrix.bench
         run: |
           set -euo pipefail
           mkdir -p bench
@@ -1073,11 +1075,11 @@ jobs:
           EOF
 
       - name: Test
-        if: matrix.part
-        run: ctest -j4 -I ${{ matrix.part }},,2 --timeout 3600 --test-dir build -C Debug --output-on-failure
+        if: matrix.tests
+        run: ctest -j4 ${{ matrix.tests }} --timeout 3600 --test-dir build -C Debug --output-on-failure
 
       - name: Bench (full-pipeline sanitizer coverage)
-        if: matrix.part == 2
+        if: matrix.bench
         run: |
           ./build/rasterminal --backend cpu --bench 500 --bench-warmup 50 --bench-size 320x180 bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 500 --bench-warmup 50 --bench-size 320x180 bench/Stanford_Bunny.stl
