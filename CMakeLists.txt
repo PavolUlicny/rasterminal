@@ -730,13 +730,6 @@ list(APPEND RASTERMINAL_ISA_OPTS
   $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O1>
   $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/Ob2;/clang:-O1>)
 
-# ASan makes these functions so large that GCC spends most of their compile time in regional register
-# allocation, points-to analysis and variable tracking. Without them the checks and the tests' speed
-# stay the same, and a debugger shows fewer of these files' variables.
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_FLAGS MATCHES "-fsanitize=[^ ]*address")
-  list(APPEND RASTERMINAL_ISA_OPTS $<$<CONFIG:Debug>:-fira-region=one;-fno-tree-pta;-fno-var-tracking>)
-endif()
-
 # GCC 15 fuses the multiply-adds it vectorizes for RISC-V in spite of -ffp-contract=off, and negates a
 # masked float as an integer.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND RASTERMINAL_TARGET_RISCV)
