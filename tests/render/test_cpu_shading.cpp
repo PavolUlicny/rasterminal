@@ -2213,42 +2213,47 @@ TEST(cpu_shading, gpu_agreement)
     }
 }
 
-// Vertex normals too short to normalize give way to the triangle's, at the same length on both
-// backends.
+namespace
+{
+    // Vertex normals too short to normalize give way to the triangle's, at a length both backends share.
+    void expect_short_normals_give_way(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(quad(-2.0f, 1.0f)));
+        scene.materials.emplace_back();
+        const vec3 tilted = normalize(vec3{ 0.6f, 0.3f, 1.0f });
+        frame::FrameDesc f = frame_of(48, 48);
+        add_draw(f, 0, 0, identity());
+        f.lights.push_back(directional({ -0.7f, -0.3f, -0.5f }, 2.0f));
+        frame::FrameDesc flat = f;
+        flat.look.flat_shading = true;
+        const auto image = [&](float length, const frame::FrameDesc &frame)
+        {
+            scene.meshes[0].primitives[0].normals.assign(4, tilted * length);
+            upload(backend, scene);
+            return bytes_of(backend.render(frame));
+        };
+        const auto close = [](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
+        { return std::ranges::equal(a, b, [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }); };
+        const std::vector<uint8_t> unit = image(1.0f, f);
+        const std::vector<uint8_t> unit_flat = image(1.0f, flat);
+        ASSERT_FALSE(close(unit, unit_flat));
+        // Squared, 4e-36 and 2.5e-37.
+        ASSERT_TRUE(close(image(2e-18f, f), unit));
+        ASSERT_TRUE(close(image(5e-19f, f), unit_flat));
+    }
+} // namespace
+
 TEST(cpu_shading, short_vertex_normals)
 {
-    const gpu_test::GpuBackend gpu;
     platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-    prep::PreparedScene scene;
-    scene.meshes.push_back(mesh_of(quad(-2.0f, 1.0f)));
-    scene.materials.emplace_back();
-    const vec3 tilted = normalize(vec3{ 0.6f, 0.3f, 1.0f });
-    frame::FrameDesc f = frame_of(48, 48);
-    add_draw(f, 0, 0, identity());
-    f.lights.push_back(directional({ -0.7f, -0.3f, -0.5f }, 2.0f));
-    frame::FrameDesc flat = f;
-    flat.look.flat_shading = true;
-    const auto images = [&](float length)
-    {
-        scene.meshes[0].primitives[0].normals.assign(4, tilted * length);
-        upload(*cpu, scene);
-        upload(*gpu, scene);
-        return std::array{ bytes_of(cpu->render(f)), bytes_of(gpu->render(f)), bytes_of(cpu->render(flat)),
-                           bytes_of(gpu->render(flat)) };
-    };
-    const auto close = [](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
-    { return std::ranges::equal(a, b, [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }); };
-    // Squared, 4e-36 and 2.5e-37.
-    const auto unit = images(1.0f);
-    const auto smooth = images(2e-18f);
-    const auto vanished = images(5e-19f);
-    ASSERT_FALSE(close(unit[0], unit[2]));
-    for (const size_t backend : { size_t{ 0 }, size_t{ 1 } })
-    {
-        ASSERT_TRUE(close(smooth.at(backend), unit.at(backend)));
-        ASSERT_TRUE(close(vanished.at(backend), unit.at(backend + 2)));
-    }
+    expect_short_normals_give_way(*cpu_backend(pool));
+}
+
+TEST(cpu_shading, short_vertex_normals_on_gpu)
+{
+    const gpu_test::GpuBackend gpu;
+    expect_short_normals_give_way(*gpu);
 }
 
 namespace
@@ -2583,89 +2588,100 @@ TEST(cpu_shading, normal_map_mirrored_instance)
     ASSERT_TRUE(!parity::within(compare(2), parity::PARITY_LIMITS));
 }
 
-// The same quad through instances of extreme scales, with its mesh scaled the other way, draws the
-// same image on both backends: plain and normal-mapped, mirrored and with axes that differ, and its
-// AO reads the same normals.
-TEST(cpu_shading, normals_at_any_scale)
+namespace
 {
-    const gpu_test::GpuBackend gpu;
-    platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-    const vec3 tilted = normalize(vec3{ 0.6f, 0.3f, 1.0f });
-    const vec3 across = normalize(vec3{ 1.0f, 0.0f, -0.6f });
-    const auto times_each = [](const vec3 &a, const vec3 &b) { return vec3{ a.x * b.x, a.y * b.y, a.z * b.z }; };
-    // Its largest component to 1 first, so that no length on the way leaves a float's range.
-    const auto unit = [](const vec3 &v)
-    { return normalize(v * (1.0f / std::max({ std::abs(v.x), std::abs(v.y), std::abs(v.z) }))); };
-    const auto images = [&](const vec3 &scale)
+    // The same quad through instances of extreme scales, with its mesh scaled the other way, draws the
+    // same image: plain and normal-mapped, mirrored and with axes that differ, and its AO reads the same
+    // normals.
+    void expect_normals_at_any_scale(render::Backend &backend)
     {
-        const bool mirrored = (scale.x < 0.0f) != ((scale.y < 0.0f) != (scale.z < 0.0f));
-        prep::PreparedPrimitive quad = tangent_quad(-2.0f, 1.0f, mirrored ? -1.0f : 1.0f);
-        const vec3 inverse = { 1.0f / scale.x, 1.0f / scale.y, 1.0f / scale.z };
-        for (vec3 &p : quad.positions)
+        const vec3 tilted = normalize(vec3{ 0.6f, 0.3f, 1.0f });
+        const vec3 across = normalize(vec3{ 1.0f, 0.0f, -0.6f });
+        const auto times_each = [](const vec3 &a, const vec3 &b) { return vec3{ a.x * b.x, a.y * b.y, a.z * b.z }; };
+        // Its largest component to 1 first, so that no length on the way leaves a float's range.
+        const auto unit = [](const vec3 &v)
+        { return normalize(v * (1.0f / std::max({ std::abs(v.x), std::abs(v.y), std::abs(v.z) }))); };
+        const auto images = [&](const vec3 &scale)
         {
-            p = times_each(p, inverse);
-        }
-        std::ranges::fill(quad.normals, unit(times_each(tilted, scale)));
-        for (vec4 &t : quad.tangents)
-        {
-            t = vec4(unit(times_each(across, inverse)), t.w);
-        }
-        if (mirrored)
-        {
-            for (size_t i = 0; i < quad.indices.size(); i += 3)
+            const bool mirrored = (scale.x < 0.0f) != ((scale.y < 0.0f) != (scale.z < 0.0f));
+            prep::PreparedPrimitive quad = tangent_quad(-2.0f, 1.0f, mirrored ? -1.0f : 1.0f);
+            const vec3 inverse = { 1.0f / scale.x, 1.0f / scale.y, 1.0f / scale.z };
+            for (vec3 &p : quad.positions)
             {
-                std::swap(quad.indices[i + 1], quad.indices[i + 2]);
+                p = times_each(p, inverse);
             }
-        }
-        prep::PreparedScene scene;
-        scene.meshes.push_back(mesh_of(std::move(quad)));
-        scene.materials.push_back(material({ 0.8f, 0.5f, 0.3f }, 0.0f, 0.4f));
-        scene.materials.push_back(scene.materials[0]);
-        scene.materials[1].normal_texture.texture = add_texture(scene, constant_image({ 200, 90, 230, 255 }));
-        upload(*cpu, scene);
-        upload(*gpu, scene);
-        std::vector<std::vector<uint8_t>> out;
-        for (const uint32_t m : { 0U, 1U })
-        {
-            frame::FrameDesc f = frame_of(48, 48);
-            add_draw(
-                f, 0, m,
-                rows_of(
-                    { { { scale.x, 0.0f, 0.0f, 0.0f }, { 0.0f, scale.y, 0.0f, 0.0f }, { 0.0f, 0.0f, scale.z, 0.0f } } }
-                ),
-                mirrored
-            );
-            f.lights.push_back(directional({ -0.7f, -0.3f, -0.5f }, 2.0f));
-            f.lights.push_back(ambient(0.3f));
-            f.look.ao = true;
-            f.ao_radius = 0.5f;
-            out.push_back(bytes_of(cpu->render(f)));
-            out.push_back(bytes_of(gpu->render(f)));
-        }
-        return out;
-    };
-    const auto exponent = [](float v) { return "1e" + std::to_string(std::lround(std::log10(std::abs(v)))); };
-    const auto unscaled = images({ 1.0f, 1.0f, 1.0f });
-    ASSERT_FALSE(unscaled[0] == unscaled[2]);
-    for (const vec3 &scale : { vec3{ 1e-17f, 1e-17f, 1e-17f }, vec3{ 1e-8f, 1e-8f, 1e-8f }, vec3{ 1e10f, 1e10f, 1e10f },
-                               vec3{ 1e17f, 1e17f, 1e17f }, vec3{ -1e-17f, 1e-17f, 1e-17f },
-                               vec3{ -1e17f, 1e17f, 1e17f }, vec3{ 1.0f, 1.0f, 1e8f }, vec3{ 1e-3f, 1e-3f, 1e5f } })
-    {
-        const auto scaled = images(scale);
-        for (size_t i = 0; i < scaled.size(); ++i)
-        {
-            if (!std::ranges::equal(
-                    scaled[i], unscaled[i], [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }
-                ))
+            std::ranges::fill(quad.normals, unit(times_each(tilted, scale)));
+            for (vec4 &t : quad.tangents)
             {
-                ASSERT_FAIL(
-                    "image " + std::to_string(i) + " at scales of x " + exponent(scale.x) + " and z " +
-                    exponent(scale.z)
+                t = vec4(unit(times_each(across, inverse)), t.w);
+            }
+            if (mirrored)
+            {
+                for (size_t i = 0; i < quad.indices.size(); i += 3)
+                {
+                    std::swap(quad.indices[i + 1], quad.indices[i + 2]);
+                }
+            }
+            prep::PreparedScene scene;
+            scene.meshes.push_back(mesh_of(std::move(quad)));
+            scene.materials.push_back(material({ 0.8f, 0.5f, 0.3f }, 0.0f, 0.4f));
+            scene.materials.push_back(scene.materials[0]);
+            scene.materials[1].normal_texture.texture = add_texture(scene, constant_image({ 200, 90, 230, 255 }));
+            upload(backend, scene);
+            std::vector<std::vector<uint8_t>> out;
+            for (const uint32_t m : { 0U, 1U })
+            {
+                frame::FrameDesc f = frame_of(48, 48);
+                add_draw(
+                    f, 0, m,
+                    rows_of({ { { scale.x, 0.0f, 0.0f, 0.0f },
+                                { 0.0f, scale.y, 0.0f, 0.0f },
+                                { 0.0f, 0.0f, scale.z, 0.0f } } }),
+                    mirrored
                 );
+                f.lights.push_back(directional({ -0.7f, -0.3f, -0.5f }, 2.0f));
+                f.lights.push_back(ambient(0.3f));
+                f.look.ao = true;
+                f.ao_radius = 0.5f;
+                out.push_back(bytes_of(backend.render(f)));
+            }
+            return out;
+        };
+        const auto exponent = [](float v) { return "1e" + std::to_string(std::lround(std::log10(std::abs(v)))); };
+        const auto unscaled = images({ 1.0f, 1.0f, 1.0f });
+        ASSERT_FALSE(unscaled[0] == unscaled[1]);
+        for (const vec3 &scale :
+             { vec3{ 1e-17f, 1e-17f, 1e-17f }, vec3{ 1e-8f, 1e-8f, 1e-8f }, vec3{ 1e10f, 1e10f, 1e10f },
+               vec3{ 1e17f, 1e17f, 1e17f }, vec3{ -1e-17f, 1e-17f, 1e-17f }, vec3{ -1e17f, 1e17f, 1e17f },
+               vec3{ 1.0f, 1.0f, 1e8f }, vec3{ 1e-3f, 1e-3f, 1e5f } })
+        {
+            const auto scaled = images(scale);
+            for (size_t i = 0; i < scaled.size(); ++i)
+            {
+                if (!std::ranges::equal(
+                        scaled[i], unscaled[i], [](uint8_t p, uint8_t q) { return std::abs(int{ p } - int{ q }) <= 1; }
+                    ))
+                {
+                    ASSERT_FAIL(
+                        "image " + std::to_string(i) + " at scales of x " + exponent(scale.x) + " and z " +
+                        exponent(scale.z)
+                    );
+                }
             }
         }
     }
+} // namespace
+
+TEST(cpu_shading, normals_at_any_scale)
+{
+    platform::ThreadPool pool(4);
+    expect_normals_at_any_scale(*cpu_backend(pool));
+}
+
+TEST(cpu_shading, normals_at_any_scale_on_gpu)
+{
+    const gpu_test::GpuBackend gpu;
+    expect_normals_at_any_scale(*gpu);
 }
 
 // An occlusion texel of 64 / 255 at strengths 1 and 0.5 weights the ambient light and the image
@@ -4201,7 +4217,7 @@ TEST(cpu_shading, ao_gpu_agreement)
 }
 
 // Supersampling and FXAA against the GPU backend: a turned square and the material scene at factors
-// 1 to 3 with FXAA off and on, within the limits gpu_agreement explains for the material scene and
+// 1 to 4 with FXAA off and on, within the limits gpu_agreement explains for the material scene and
 // the parity limits for the square.
 TEST(cpu_shading, aa_gpu_agreement)
 {

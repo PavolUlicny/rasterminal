@@ -924,40 +924,49 @@ TEST(cpu_transparency, transparent_background)
     }
 }
 
-// Glass that covers less than 1/255 stores nothing, though its alpha rounds to 1, and the GPU backend
-// stores the same.
-TEST(cpu_transparency, faint_over_a_transparent_background)
+namespace
 {
-    const gpu_test::GpuBackend gpu;
-    platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-    prep::PreparedScene scene;
-    scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 8, 8, 56, 40, 3.0)));
-    frame::FrameDesc f = frame_of(WIDTH, HEIGHT);
-    f.look.transparent_background = true;
-    add_draw(f, 0, 0, frame::DrawClass::Blend);
-    for (const float opacity : { 0.0021f, 0.003f, 0.0038f, 0.0045f, 0.0065f })
+    // Glass that covers less than 1/255 stores nothing, though its alpha rounds to 1.
+    void expect_faint_glass(render::Backend &backend)
     {
-        scene.materials = { glass({ 0.0f, 0.0f, 0.0f }, opacity, BlendMode::Blend) };
-        upload(*cpu, scene);
-        upload(*gpu, scene);
-        const Pixel expected = { 0, 0, 0,
-                                 opacity < 1.0f / 255.0f
-                                     ? uint8_t{ 0 }
-                                     : static_cast<uint8_t>(std::floor((opacity * 255.0f) + 0.5f)) };
-        for (const uint32_t supersample : { 1U, 2U })
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(rect(WIDTH, HEIGHT, 8, 8, 56, 40, 3.0)));
+        frame::FrameDesc f = frame_of(WIDTH, HEIGHT);
+        f.look.transparent_background = true;
+        add_draw(f, 0, 0, frame::DrawClass::Blend);
+        for (const float opacity : { 0.0021f, 0.003f, 0.0038f, 0.0045f, 0.0065f })
         {
-            for (const bool fxaa : { false, true })
+            scene.materials = { glass({ 0.0f, 0.0f, 0.0f }, opacity, BlendMode::Blend) };
+            upload(backend, scene);
+            const Pixel expected = { 0, 0, 0,
+                                     opacity < 1.0f / 255.0f
+                                         ? uint8_t{ 0 }
+                                         : static_cast<uint8_t>(std::floor((opacity * 255.0f) + 0.5f)) };
+            for (const uint32_t supersample : { 1U, 2U })
             {
-                f.view.supersample = supersample;
-                f.view.render_width = WIDTH * supersample;
-                f.view.render_height = HEIGHT * supersample;
-                f.look.fxaa = fxaa;
-                ASSERT_TRUE(pixel(cpu->render(f), 32, 24) == expected);
-                ASSERT_TRUE(pixel(gpu->render(f), 32, 24) == expected);
+                for (const bool fxaa : { false, true })
+                {
+                    f.view.supersample = supersample;
+                    f.view.render_width = WIDTH * supersample;
+                    f.view.render_height = HEIGHT * supersample;
+                    f.look.fxaa = fxaa;
+                    ASSERT_TRUE(pixel(backend.render(f), 32, 24) == expected);
+                }
             }
         }
     }
+} // namespace
+
+TEST(cpu_transparency, faint_over_a_transparent_background)
+{
+    platform::ThreadPool pool(4);
+    expect_faint_glass(*cpu_backend(pool));
+}
+
+TEST(cpu_transparency, faint_over_a_transparent_background_on_gpu)
+{
+    const gpu_test::GpuBackend gpu;
+    expect_faint_glass(*gpu);
 }
 
 // Transparent fragments write no ids or depth: a pixel under glass reports the opaque surface
