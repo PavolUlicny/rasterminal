@@ -803,8 +803,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: ./.github/actions/ccache
+        with:
+          key: freebsd
+
       # The VM stays up for the later steps, which run in it through the freebsd shell. The build
-      # tree lives outside the workspace, which is copied into the VM before each step.
+      # tree lives outside the runner's work directory, which is copied into the VM before each step.
+      # That directory holds the ccache too.
       - name: Start VM and configure
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
@@ -814,17 +819,27 @@ jobs:
           # The image takes a gigabyte of the repository's ten for caches on every branch and downloads
           # in a minute.
           disable-cache: true
-          prepare: pkg install -y cmake ninja python3 git bash
+          prepare: pkg install -y cmake ninja python3 git bash ccache4
           # The copied workspace belongs to the runner's user, not the VM's root, and a parity test
           # runs tools/update_references.sh, which ends with git status. Steps start in the
           # workspace.
           run: |
             git config --global --add safe.directory "$PWD"
-            cmake -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_GPU=OFF
+            cmake -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_GPU=OFF \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
         shell: freebsd {0}
-        run: cmake --build /tmp/build -j"$(sysctl -n hw.ncpu)" --target rasterminal rasterminal_tests
+        run: |
+          export CCACHE_DIR="${{ env.CCACHE_DIR }}" CCACHE_MAXSIZE="${{ env.CCACHE_MAXSIZE }}"
+          cmake --build /tmp/build -j"$(sysctl -n hw.ncpu)" --target rasterminal rasterminal_tests
+
+      - name: Copy the ccache out of the VM
+        run: |
+          set -o pipefail
+          ssh freebsd "tar -C '$RUNNER_TEMP' -cf - ccache" | tar -C "$RUNNER_TEMP" -xf -
+
+      - uses: ./.github/actions/ccache-save
 
       - name: Test
         shell: freebsd {0}
