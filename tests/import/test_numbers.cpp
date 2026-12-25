@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -165,6 +166,11 @@ TEST(numbers, decimal_grammar)
 // between two floats, where rounding through a double could round twice.
 TEST(numbers, decimal_rounds_as_strtod)
 {
+#if defined(__MINGW32__) && !defined(_UCRT)
+    // MinGW replaces msvcrt's strtod with its own, while the importer's fallback calls msvcrt's, and
+    // msvcrt has no strtof.
+    SKIP("msvcrt and MinGW round decimals differently");
+#endif
     uint64_t state = 0x9E3779B97F4A7C15ULL;
     const auto next = [&state]()
     {
@@ -214,24 +220,23 @@ TEST(numbers, decimal_rounds_as_strtod)
     }
     for (const std::string &text : samples)
     {
-        double fast = 0.0;
-        double reference = 0.0;
-        const importer::Parsed parsed = importer::parse_decimal(text, fast);
-        ASSERT_TRUE(parsed == importer::parse_double(text, reference));
-        if (parsed == importer::Parsed::Number && !same_bits(fast, reference))
+        double value = 0.0;
+        const double reference = std::strtod(text.c_str(), nullptr);
+        const importer::Parsed parsed = importer::parse_decimal(text, value);
+        ASSERT_TRUE(parsed == (std::isinf(reference) ? importer::Parsed::TooLarge : importer::Parsed::Number));
+        if (parsed == importer::Parsed::Number && !same_bits(value, reference))
         {
             ASSERT_FAIL("double " + text);
         }
-#if !defined(__MINGW32__) || defined(_UCRT)
-        // MinGW's msvcrt has no strtof, so its reference rounds twice.
-        float fast_single = 0.0f;
-        float reference_single = 0.0f;
-        const importer::Parsed parsed_single = importer::parse_decimal(text, fast_single);
-        ASSERT_TRUE(parsed_single == importer::parse_float(text, reference_single));
-        if (parsed_single == importer::Parsed::Number && !same_bits(fast_single, reference_single))
+        float single = 0.0f;
+        const float reference_single = std::strtof(text.c_str(), nullptr);
+        const importer::Parsed parsed_single = importer::parse_decimal(text, single);
+        ASSERT_TRUE(
+            parsed_single == (std::isinf(reference_single) ? importer::Parsed::TooLarge : importer::Parsed::Number)
+        );
+        if (parsed_single == importer::Parsed::Number && !same_bits(single, reference_single))
         {
             ASSERT_FAIL("float " + text);
         }
-#endif
     }
 }
