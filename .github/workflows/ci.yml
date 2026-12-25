@@ -15,8 +15,10 @@ permissions:
   actions: read
 
 jobs:
-  # A fast-forward merge pushes a commit that its branch already tested, and a pull request from a branch
-  # of this repository has the push's run. Every other job runs only when neither is the case.
+  # A fast-forward merge pushes a commit that its branch already tested. A pull request from a branch of
+  # this repository has the push's run, which tests the same files unless the base has commits that the
+  # branch lacks. Every other job runs only when neither is the case. Runs of pull requests do not count
+  # as tests of a commit, because one that skipped its jobs still ends as a success.
   untested:
     name: untested commit
     runs-on: ubuntu-latest
@@ -27,16 +29,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_FROM: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
+          run=true
           if [ "$PR_FROM" = "$GITHUB_REPOSITORY" ]; then
-            echo "the push of this branch runs the jobs"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            exit
+            missing=$(gh api "repos/$GITHUB_REPOSITORY/compare/$PR_BASE...$PR_HEAD" --jq .behind_by) || missing=unknown
+            echo "commits of $PR_BASE that the branch lacks: $missing"
+            if [ "$missing" = 0 ]; then run=false; fi
+          else
+            passed=$(gh api --jq .total_count \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success") \
+              || passed=unknown
+            echo "pushes of this commit whose run passed: $passed"
+            if [[ "$passed" =~ ^[1-9][0-9]*$ ]]; then run=false; fi
           fi
-          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success" \
-            --jq .total_count) || passed=0
-          echo "runs that passed: $passed"
-          echo "run=$([ "$passed" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   build:
     needs: untested
