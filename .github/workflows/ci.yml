@@ -1057,11 +1057,7 @@ jobs:
   cppcheck:
     needs: untested
     if: needs.untested.outputs.run == 'true'
-    name: cppcheck ${{ matrix.checks }}
-    strategy:
-      fail-fast: false
-      matrix:
-        checks: [all, unused functions]
+    name: cppcheck
     runs-on: ubuntu-latest
     # Findings differ between cppcheck releases; this image pins the apt package to 2.13.
     container: ubuntu:24.04
@@ -1074,12 +1070,9 @@ jobs:
       # The build defines BCDEC_BC4BC5_PRECISE, which changes bcdec's declarations. -D alone
       # would check only that configuration; --force keeps every #ifdef combination. basisu undefines
       # min and max, which -U keeps from being tried as macros: they break the names in our code.
-      # With -j, cppcheck looks for errors across files only if it has a build directory.
       - name: Run cppcheck
-        if: matrix.checks == 'all'
         run: >
-          mkdir /tmp/cppcheck && cppcheck -j4 --cppcheck-build-dir=/tmp/cppcheck
-          --enable=all --disable=unusedFunction --std=c++20 --check-level=normal --error-exitcode=1
+          cppcheck --enable=all --std=c++20 --check-level=normal --error-exitcode=1
           --inline-suppr
           --suppress=missingIncludeSystem
           --suppressions-list=cppcheck-suppressions.txt
@@ -1099,19 +1092,6 @@ jobs:
           -I vendor/jsmn
           -I vendor/bcdec
           -I vendor/assimp/contrib/pugixml/src
-          $(find src -name '*.cpp')
-
-      # The check for unused functions looks only at calls in our code. With the vendored headers it would
-      # report their functions, and their #ifdef combinations take most of the time.
-      - name: Look for unused functions
-        if: matrix.checks == 'unused functions'
-        run: >
-          cppcheck --enable=unusedFunction --std=c++20 --check-level=normal --error-exitcode=1
-          --inline-suppr
-          --suppress=missingIncludeSystem
-          --suppressions-list=cppcheck-suppressions.txt
-          -U min -U max --force
-          -I .
           $(find src -name '*.cpp')
 
   sanitizers:
