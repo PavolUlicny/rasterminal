@@ -17,6 +17,7 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "src/platform/path.h"
+#include "tests/import/gltf_fixture.h"
 
 #include <algorithm>
 #include <cmath>
@@ -38,6 +39,12 @@
 
 namespace
 {
+    using gltf_test::make_padded_glb;
+    using gltf_test::put_f32_le;
+    using gltf_test::put_u16_le;
+    using gltf_test::put_u8;
+    using gltf_test::text_bytes;
+
     const importer::FormatHandler GLTF_TABLE[] = {
         { "glTF", { ".gltf", ".glb" }, importer::load_gltf },
     };
@@ -46,65 +53,12 @@ namespace
     // multiply, which can land one ulp away from the constant the test divides.
     constexpr float normalized_tolerance = 1e-6f;
 
-    void put_u32_le(std::vector<uint8_t> &out, uint32_t v)
-    {
-        out.push_back(static_cast<uint8_t>(v & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 16U) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 24U) & 0xFFu));
-    }
-
-    void put_u16_le(std::vector<uint8_t> &out, uint16_t v)
-    {
-        out.push_back(static_cast<uint8_t>(v & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFu));
-    }
-
-    void put_u8(std::vector<uint8_t> &out, uint8_t v)
-    {
-        out.push_back(v);
-    }
-
-    // Floats go through an integer, never memcpy'd as host bytes, so the fixture holds on
-    // big-endian hosts too.
-    void put_f32_le(std::vector<uint8_t> &out, float v)
-    {
-        uint32_t bits = 0;
-        std::memcpy(&bits, &v, sizeof(bits));
-        put_u32_le(out, bits);
-    }
-
     void put_floats(std::vector<uint8_t> &out, const std::vector<float> &values)
     {
         for (const float value : values)
         {
             put_f32_le(out, value);
         }
-    }
-
-    std::vector<uint8_t> text_bytes(const std::string &text)
-    {
-        return { text.begin(), text.end() };
-    }
-
-    // A GLB whose JSON and BIN chunks are padded to the 4-byte boundary the spec requires.
-    std::vector<uint8_t> make_glb(const std::string &json, const std::vector<uint8_t> &bin)
-    {
-        const size_t json_size = (json.size() + 3) & ~size_t{ 3 };
-        const size_t bin_size = (bin.size() + 3) & ~size_t{ 3 };
-        std::vector<uint8_t> out;
-        put_u32_le(out, 0x46546C67u);
-        put_u32_le(out, 2u);
-        put_u32_le(out, static_cast<uint32_t>(12u + 8u + json_size + 8u + bin_size));
-        put_u32_le(out, static_cast<uint32_t>(json_size));
-        put_u32_le(out, 0x4E4F534Au);
-        out.insert(out.end(), json.begin(), json.end());
-        out.insert(out.end(), json_size - json.size(), static_cast<uint8_t>(' '));
-        put_u32_le(out, static_cast<uint32_t>(bin_size));
-        put_u32_le(out, 0x004E4942u);
-        out.insert(out.end(), bin.begin(), bin.end());
-        out.insert(out.end(), bin_size - bin.size(), uint8_t{ 0 });
-        return out;
     }
 
     class GltfFile
@@ -183,7 +137,7 @@ namespace
 
     importer::ImportResult import_glb(const std::string &name, const std::string &json, const std::vector<uint8_t> &bin)
     {
-        const GltfFile file(name + ".glb", make_glb(json, bin));
+        const GltfFile file(name + ".glb", make_padded_glb(json, bin));
         return import_path(file.path());
     }
 
@@ -1692,7 +1646,7 @@ TEST(gltf_scene, images_from_every_source)
                              R"(}],)"
                              R"("buffers":[{"byteLength":)" +
                              std::to_string(buffer_png.size()) + "}]}";
-    const GltfFile file("images_from_every_source.glb", make_glb(json, buffer_png));
+    const GltfFile file("images_from_every_source.glb", make_padded_glb(json, buffer_png));
 
     importer::ImportContext ctx;
     ctx.path = file.path();

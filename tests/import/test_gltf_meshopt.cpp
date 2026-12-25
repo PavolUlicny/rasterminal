@@ -1,19 +1,15 @@
 #include "tests/test.h"
 #include "src/import/byte_reader.h"
 #include "src/import/formats/gltf_accessors.h"
-#include "src/import/formats/gltf_document.h"
 #include "src/import/formats/gltf_meshopt.h"
-#include "src/platform/path.h"
+#include "tests/import/gltf_fixture.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <numbers>
-#include <optional>
 #include <string>
-#include <system_error>
 #include <vector>
 
 #include "cgltf.h"
@@ -21,103 +17,10 @@
 
 namespace
 {
-    void put_u32_le(std::vector<uint8_t> &out, uint32_t v)
-    {
-        out.push_back(static_cast<uint8_t>(v & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 16U) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 24U) & 0xFFu));
-    }
-
-    // Floats go through an integer, never memcpy'd as host bytes, so the fixture holds on
-    // big-endian hosts too.
-    void put_f32_le(std::vector<uint8_t> &out, float v)
-    {
-        uint32_t bits = 0;
-        std::memcpy(&bits, &v, sizeof(bits));
-        put_u32_le(out, bits);
-    }
-
-    std::vector<uint8_t> text_bytes(const std::string &text)
-    {
-        return { text.begin(), text.end() };
-    }
-
-    // A GLB whose single buffer is `bin`, written with explicit little-endian fields.
-    std::vector<uint8_t> make_glb(const std::string &json, const std::vector<uint8_t> &bin)
-    {
-        std::vector<uint8_t> out;
-        put_u32_le(out, 0x46546C67u);
-        put_u32_le(out, 2u);
-        put_u32_le(out, 12u + 8u + static_cast<uint32_t>(json.size()) + 8u + static_cast<uint32_t>(bin.size()));
-        put_u32_le(out, static_cast<uint32_t>(json.size()));
-        put_u32_le(out, 0x4E4F534Au);
-        out.insert(out.end(), json.begin(), json.end());
-        put_u32_le(out, static_cast<uint32_t>(bin.size()));
-        put_u32_le(out, 0x004E4942u);
-        out.insert(out.end(), bin.begin(), bin.end());
-        return out;
-    }
-
-    // Writes a glTF fixture file (GLB or JSON) to a temp path and loads it through Document,
-    // so the buffer views come from a real parse.
-    class GltfFixture
-    {
-      public:
-        GltfFixture(const std::string &file_name, const std::vector<uint8_t> &file)
-            : path_(platform::path_utf8(
-                  std::filesystem::temp_directory_path() / ("rasterminal_gltf_meshopt_" + file_name)
-              ))
-        {
-            std::FILE *out = std::fopen(path_.c_str(), "wb");
-            ASSERT_TRUE(out != nullptr);
-            const size_t written = std::fwrite(file.data(), 1, file.size(), out);
-            const int closed = std::fclose(out);
-            if (written != file.size() || closed != 0)
-            {
-                std::remove(path_.c_str());
-                ASSERT_FAIL("short write while building a glTF fixture");
-            }
-            ctx_.path = path_;
-            ctx_.resources = importer::Resources(path_);
-            loaded_ = document_.load(ctx_);
-            if (loaded_)
-            {
-                budget_.emplace(*document_.data(), importer::gltf::zero_fill_limit(0));
-            }
-        }
-        ~GltfFixture()
-        {
-            std::error_code ec;
-            std::filesystem::remove(path_, ec);
-        }
-        GltfFixture(const GltfFixture &) = delete;
-        GltfFixture &operator=(const GltfFixture &) = delete;
-        GltfFixture(GltfFixture &&) = delete;
-        GltfFixture &operator=(GltfFixture &&) = delete;
-
-        [[nodiscard]] bool loaded() const noexcept { return loaded_; }
-        [[nodiscard]] cgltf_data &data() const noexcept { return *document_.data(); }
-        [[nodiscard]] cgltf_accessor &accessor(size_t index) const noexcept
-        {
-            return document_.data()->accessors[index];
-        }
-        [[nodiscard]] importer::gltf::ZeroFillBudget &budget() const
-        {
-            if (!budget_)
-            {
-                ASSERT_FAIL("the document did not load");
-            }
-            return *budget_;
-        }
-
-      private:
-        std::string path_;
-        importer::ImportContext ctx_;
-        importer::gltf::Document document_;
-        bool loaded_ = false;
-        mutable std::optional<importer::gltf::ZeroFillBudget> budget_;
-    };
+    using gltf_test::GltfFixture;
+    using gltf_test::make_glb;
+    using gltf_test::put_f32_le;
+    using gltf_test::text_bytes;
 
     // The index and filter encoders take host-typed input, so the fixtures are encoded on the
     // host the test runs on: the filter encoders write host-order integers, and this helper

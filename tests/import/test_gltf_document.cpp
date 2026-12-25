@@ -1,6 +1,7 @@
 #include "tests/test.h"
 #include "src/import/formats/gltf_document.h"
 #include "src/platform/path.h"
+#include "tests/import/gltf_fixture.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -15,21 +16,11 @@
 
 namespace
 {
+    using gltf_test::put_u32_le;
+    using gltf_test::text_bytes;
+
     constexpr uint32_t chunk_json = 0x4E4F534Au; // "JSON"
     constexpr uint32_t chunk_bin = 0x004E4942u;  // "BIN" followed by a zero byte
-
-    void put_u32_le(std::vector<uint8_t> &out, uint32_t v)
-    {
-        out.push_back(static_cast<uint8_t>(v & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 16U) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 24U) & 0xFFu));
-    }
-
-    std::vector<uint8_t> text_bytes(const std::string &text)
-    {
-        return { text.begin(), text.end() };
-    }
 
     // One GLB chunk. `declared` overrides the chunk length written to the header (0 keeps
     // data.size()), which is how a chunk can overrun the container length.

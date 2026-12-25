@@ -1,115 +1,23 @@
 #include "tests/test.h"
 #include "src/import/formats/gltf_validate.h"
-#include "src/import/formats/gltf_document.h"
 #include "src/import/byte_reader.h"
-#include "src/platform/path.h"
+#include "tests/import/gltf_fixture.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
 #include <string>
-#include <system_error>
 #include <vector>
 
 #include "cgltf.h"
 
 namespace
 {
-    void put_u32_le(std::vector<uint8_t> &out, uint32_t v)
-    {
-        out.push_back(static_cast<uint8_t>(v & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 16U) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 24U) & 0xFFu));
-    }
-
-    void put_u16_le(std::vector<uint8_t> &out, uint16_t v)
-    {
-        out.push_back(static_cast<uint8_t>(v & 0xFFu));
-        out.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFu));
-    }
-
-    void put_u8(std::vector<uint8_t> &out, uint8_t v)
-    {
-        out.push_back(v);
-    }
-
-    void put_junk(std::vector<uint8_t> &out, size_t count)
-    {
-        out.insert(out.end(), count, 0xEEu);
-    }
-
-    // A GLB whose single buffer is `bin`, written with explicit little-endian fields. Both
-    // chunks are padded to 4 bytes as the GLB spec requires: cgltf_validate, which
-    // agrees_with_cgltf_on_little_endian_hosts runs, reads indices through aligned pointer casts.
-    std::vector<uint8_t> make_glb(std::string json, std::vector<uint8_t> bin)
-    {
-        while (json.size() % 4 != 0)
-        {
-            json.push_back(' ');
-        }
-        while (bin.size() % 4 != 0)
-        {
-            bin.push_back(0);
-        }
-        std::vector<uint8_t> out;
-        put_u32_le(out, 0x46546C67u);
-        put_u32_le(out, 2u);
-        put_u32_le(out, 12u + 8u + static_cast<uint32_t>(json.size()) + 8u + static_cast<uint32_t>(bin.size()));
-        put_u32_le(out, static_cast<uint32_t>(json.size()));
-        put_u32_le(out, 0x4E4F534Au);
-        out.insert(out.end(), json.begin(), json.end());
-        put_u32_le(out, static_cast<uint32_t>(bin.size()));
-        put_u32_le(out, 0x004E4942u);
-        out.insert(out.end(), bin.begin(), bin.end());
-        return out;
-    }
-
-    // Writes a GLB fixture to a temp file and loads it through Document, so the documents
-    // come from a real parse with real bounds.
-    class GltfFixture
-    {
-      public:
-        GltfFixture(const std::string &name, const std::string &json, const std::vector<uint8_t> &bin)
-            : path_(platform::path_utf8(
-                  std::filesystem::temp_directory_path() / ("rasterminal_gltf_validate_" + name + ".glb")
-              ))
-        {
-            const std::vector<uint8_t> file = make_glb(json, bin);
-            std::FILE *out = std::fopen(path_.c_str(), "wb");
-            ASSERT_TRUE(out != nullptr);
-            const size_t written = std::fwrite(file.data(), 1, file.size(), out);
-            const int closed = std::fclose(out);
-            if (written != file.size() || closed != 0)
-            {
-                std::remove(path_.c_str());
-                ASSERT_FAIL("short write while building a GLB fixture");
-            }
-            ctx_.path = path_;
-            ctx_.resources = importer::Resources(path_);
-            loaded_ = document_.load(ctx_);
-        }
-        ~GltfFixture()
-        {
-            std::error_code ec;
-            std::filesystem::remove(path_, ec);
-        }
-        GltfFixture(const GltfFixture &) = delete;
-        GltfFixture &operator=(const GltfFixture &) = delete;
-        GltfFixture(GltfFixture &&) = delete;
-        GltfFixture &operator=(GltfFixture &&) = delete;
-
-        [[nodiscard]] bool loaded() const noexcept { return loaded_; }
-        [[nodiscard]] const importer::ImportContext &context() const noexcept { return ctx_; }
-        [[nodiscard]] cgltf_data &data() const noexcept { return *document_.data(); }
-
-      private:
-        std::string path_;
-        importer::ImportContext ctx_;
-        importer::gltf::Document document_;
-        bool loaded_ = false;
-    };
+    using gltf_test::GltfFixture;
+    using gltf_test::make_padded_glb;
+    using gltf_test::put_junk;
+    using gltf_test::put_u16_le;
+    using gltf_test::put_u32_le;
+    using gltf_test::put_u8;
 
     // One validation case: a GLB to load, and what validate must answer for it.
     struct Case
@@ -122,12 +30,19 @@ namespace
         void (*mutate)(cgltf_data &data) = nullptr;
     };
 
+    // Padded, since cgltf_validate, which agrees_with_cgltf_on_little_endian_hosts runs, reads indices
+    // through aligned pointer casts.
+    GltfFixture fixture_of(const Case &test_case)
+    {
+        return { std::string(test_case.name) + ".glb", make_padded_glb(test_case.json, test_case.bin) };
+    }
+
     // Loads a case, applies its mutation, and compares validate's answer with the case's
     // expectation: empty for a valid document, otherwise the exact message, which pins
     // which check fired.
     void check_case(const Case &test_case)
     {
-        const GltfFixture fixture(test_case.name, test_case.json, test_case.bin);
+        const GltfFixture fixture = fixture_of(test_case);
         if (!fixture.loaded())
         {
             ASSERT_FAIL(std::string("fixture '") + test_case.name + "' did not load: " + fixture.context().error);
@@ -644,7 +559,7 @@ TEST(gltf_validate, agrees_with_cgltf_on_little_endian_hosts)
     }
     for (const Case &test_case : all_cases())
     {
-        const GltfFixture fixture(test_case.name, test_case.json, test_case.bin);
+        const GltfFixture fixture = fixture_of(test_case);
         ASSERT_TRUE(fixture.loaded());
         if (test_case.mutate != nullptr)
         {
