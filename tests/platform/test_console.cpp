@@ -91,7 +91,6 @@ namespace
     // CTest may replace standard handles with pipes, so open the console devices.
     struct ScopedWindowsConsole
     {
-        platform_test::ConsoleLock lock;
         HANDLE saved_input = GetStdHandle(STD_INPUT_HANDLE);
         HANDLE saved_output = GetStdHandle(STD_OUTPUT_HANDLE);
         HANDLE saved_error = GetStdHandle(STD_ERROR_HANDLE);
@@ -106,8 +105,7 @@ namespace
         bool restore_state = true;
         bool valid = false;
 
-        // A helper process passes false: its console is its own, or the test that started it has the lock.
-        explicit ScopedWindowsConsole(bool take_lock = true) : lock(take_lock)
+        explicit ScopedWindowsConsole(bool replace_standard_input = true)
         {
             open_handles();
             // AllocConsole cannot replace a partially accessible attached console.
@@ -123,7 +121,8 @@ namespace
             if (valid)
             {
                 saved_output_cp = GetConsoleOutputCP();
-                valid = saved_output_cp != 0 && SetStdHandle(STD_INPUT_HANDLE, input) != 0 &&
+                valid = saved_output_cp != 0 &&
+                        (!replace_standard_input || SetStdHandle(STD_INPUT_HANDLE, input) != 0) &&
                         SetStdHandle(STD_OUTPUT_HANDLE, output) != 0;
             }
         }
@@ -529,7 +528,7 @@ namespace
 
     int run_console_control_host()
     {
-        ScopedWindowsConsole console(false);
+        ScopedWindowsConsole console;
         if (!console.valid || SetConsoleCtrlHandler(nullptr, TRUE) == 0)
         {
             return 1;
@@ -592,7 +591,7 @@ namespace
             return 22;
         }
         ScopedWindowsHandle teardown_ready(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(raw_teardown_handle)));
-        ScopedWindowsConsole console(false);
+        ScopedWindowsConsole console;
         if (!console.valid)
         {
             return 12;
@@ -686,7 +685,7 @@ namespace
             return 41;
         }
         ScopedWindowsHandle ready(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(raw_handle)));
-        ScopedWindowsConsole console(false);
+        ScopedWindowsConsole console;
         if (!console.valid)
         {
             return 42;
@@ -706,7 +705,7 @@ namespace
 
     int run_console_cancel_read_child()
     {
-        ScopedWindowsConsole console(false);
+        ScopedWindowsConsole console;
         if (!console.valid || FlushConsoleInputBuffer(console.input) == 0)
         {
             return 30;

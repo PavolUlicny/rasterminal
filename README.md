@@ -114,7 +114,7 @@ On Windows, install Visual Studio with the components "C++ Clang Compiler for Wi
 ```powershell
 cmake -B build -T ClangCL
 cmake --build build --config Release -j 8 --target rasterminal rasterminal_tests
-ctest --test-dir build -C Release -j 8 --output-on-failure
+ctest --test-dir build -C Release --output-on-failure
 ```
 
 With Ninja, use Developer PowerShell or a prompt set up by `vcvars`, and pass `-G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl` instead of `-T ClangCL`.

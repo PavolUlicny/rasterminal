@@ -2,8 +2,6 @@
 
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <exception>
 #include <string>
 #include <vector>
@@ -44,22 +42,7 @@ namespace testing
 
     int run_tests(int argc, char *argv[])
     {
-        std::vector<std::string> prefixes(argv + 1, argv + argc);
-        size_t shard = 0;
-        size_t shards = 1;
-        if (!prefixes.empty() && prefixes[0].starts_with("--shard="))
-        {
-            const std::string &option = prefixes[0];
-            char *end = nullptr;
-            shard = std::strtoul(option.c_str() + std::strlen("--shard="), &end, 10);
-            shards = *end == '/' ? std::strtoul(end + 1, &end, 10) : 0;
-            if (*end != '\0' || shard >= shards)
-            {
-                std::printf("%s names no shard\n", option.c_str());
-                return 1;
-            }
-            prefixes.erase(prefixes.begin());
-        }
+        const std::vector<std::string> prefixes(argv + 1, argv + argc);
         if (prefixes.size() == 1 && prefixes[0] == "--list")
         {
             for (const auto &t : registry())
@@ -84,10 +67,9 @@ namespace testing
             return any;
         };
         int passed = 0, failed = 0, skipped = 0;
-        size_t index = 0;
         for (const auto &t : registry())
         {
-            if (!selected(t) || index++ % shards != shard)
+            if (!selected(t))
             {
                 continue;
             }

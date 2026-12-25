@@ -134,8 +134,6 @@ namespace testing
 
     // Runs the cases whose suite.name starts with one of the arguments, or every case without
     // arguments. --list prints the names instead. An argument that selects nothing is an error.
-    // --shard=I/N in front runs only each Nth of them, from the Ith on, counted from 0. The cases of a
-    // suite cost about the same, so neighbors go to different shards.
     int run_tests(int argc, char *argv[]);
 } // namespace testing
 

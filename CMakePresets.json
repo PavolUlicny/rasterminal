@@ -71,13 +71,12 @@
     { "name": "windows", "configurePreset": "windows", "configuration": "Release", "targets": ["rasterminal", "rasterminal_tests"] }
   ],
   "testPresets": [
-    { "name": "base", "hidden": true, "output": { "outputOnFailure": true }, "execution": { "jobs": 8 } },
-    { "name": "release", "inherits": "base", "configurePreset": "release", "configuration": "Release" },
-    { "name": "portable", "inherits": "base", "configurePreset": "portable", "configuration": "Release" },
-    { "name": "dist", "inherits": "base", "configurePreset": "dist", "configuration": "Release" },
-    { "name": "debug", "inherits": "base", "configurePreset": "debug", "configuration": "Debug" },
-    { "name": "reldbg", "inherits": "base", "configurePreset": "reldbg", "configuration": "RelWithDebInfo" },
-    { "name": "clang", "inherits": "base", "configurePreset": "clang", "configuration": "Release" },
-    { "name": "windows", "inherits": "base", "configurePreset": "windows", "configuration": "Release" }
+    { "name": "release", "configurePreset": "release", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "portable", "configurePreset": "portable", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "dist", "configurePreset": "dist", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "debug", "configurePreset": "debug", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "reldbg", "configurePreset": "reldbg", "configuration": "RelWithDebInfo", "output": { "outputOnFailure": true } },
+    { "name": "clang", "configurePreset": "clang", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "windows", "configurePreset": "windows", "configuration": "Release", "output": { "outputOnFailure": true } }
   ]
 }
