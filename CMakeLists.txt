@@ -872,16 +872,6 @@ rasterminal_module(prep
     src/prep/prepare.cpp
   USES scene platform math
   LIBS rasterminal_meshoptimizer)
-# Preparing environments takes more than half of the test suite's time in unoptimized builds. GCC 15's
-# libstdc++ checks container accesses by default only in those, so these files ask for the checks.
-# At -O1 GCC also reports null dereferences inside std::string that it can rule out in release builds,
-# which keep the warning.
-set_property(SOURCE
-  src/prep/cube_map.cpp src/prep/panorama.cpp src/prep/spherical_harmonics.cpp src/prep/environment.cpp
-  src/prep/brdf_table.cpp
-  APPEND PROPERTY COMPILE_OPTIONS
-    $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O1;-Wno-null-dereference;-D_GLIBCXX_ASSERTIONS>
-    $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/Ob2;/clang:-O1>)
 # The default environment, read by src/import/environment.cpp.
 rasterminal_embed(rasterminal_import NAME assets NAMESPACE assets
   ITEMS "default_environment_hdr|${PROJECT_SOURCE_DIR}/assets/studio_kontrast_04_1k.hdr|u8")
