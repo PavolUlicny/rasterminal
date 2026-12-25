@@ -1094,13 +1094,7 @@ jobs:
         if: matrix.level && matrix.level != 'AVX2'
         env:
           RASTERMINAL_CPU_ISA: ${{ matrix.level }}
-        run: |
-          pids=()
-          for shard in 0 1 2 3; do
-            export TMPDIR=$RUNNER_TEMP/$shard && mkdir "$TMPDIR"
-            ./build/rasterminal_tests --shard=$shard/4 cpu_ & pids+=($!)
-          done
-          for pid in "${pids[@]}"; do wait "$pid"; done
+        run: ctest -j4 --timeout 3600 --test-dir build -C Debug -R '^rasterminal_tests_' --output-on-failure
 
       - name: Render at this CPU level
         if: matrix.level
