@@ -18,13 +18,6 @@ static_assert(!std::is_copy_constructible_v<terminal::Session> && !std::is_move_
 static_assert(std::is_aggregate_v<frame::FrameInput> && std::is_aggregate_v<viewer::OptionInfo>);
 static_assert(std::is_aggregate_v<ui::Field>);
 
-TEST(interfaces, instance_transform_is_three_rows_of_four_floats)
-{
-    // Uploaded as is into a structured buffer of 48-byte records.
-    ASSERT_EQ(sizeof(frame::InstanceTransform), size_t{ 48 });
-    ASSERT_TRUE(std::is_trivially_copyable_v<frame::InstanceTransform>);
-}
-
 // A variant switch can change a masked caster's coverage; lights, the environment and --up reach
 // a shadow map only through its matrices.
 TEST(interfaces, shadow_casters_change_with_geometry_transforms_and_materials)

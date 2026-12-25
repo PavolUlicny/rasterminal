@@ -551,15 +551,6 @@ TEST(cpu_ao, tilted_plane)
     }
 }
 
-TEST(cpu_ao, corner)
-{
-    const prep::PreparedScene scene = scene_of({ mesh_of(framed_corner(1.4f)) });
-    frame::FrameDesc f = frame_of(128, 96, 0.4f);
-    f.ao_radius = CREASE_RADIUS;
-    add_draw(f, 0, 0);
-    expect_crease(ao_codes(scene, f));
-}
-
 TEST(cpu_ao, orthographic)
 {
     const prep::PreparedScene scene = scene_of({ mesh_of(framed_corner(1.4f)) });
@@ -1004,15 +995,15 @@ TEST(cpu_ao, threads_and_levels)
     }
 }
 
-// Every candidate count runs, and more slices and steps find the same crease.
+// Every candidate count runs, the defaults among them, and more slices and steps find the same crease.
 TEST(cpu_ao, candidate_counts)
 {
     const prep::PreparedScene scene = scene_of({ mesh_of(framed_corner(1.4f)) });
     frame::FrameDesc f = frame_of(128, 96, 0.4f);
     f.ao_radius = CREASE_RADIUS;
     add_draw(f, 0, 0);
-    for (const auto &[slices, steps] :
-         { std::pair{ 2U, 2U }, std::pair{ 2U, 4U }, std::pair{ 3U, 3U }, std::pair{ 4U, 4U } })
+    for (const auto &[slices, steps] : { std::pair{ 2U, 2U }, std::pair{ render::AO_SLICES, render::AO_STEPS },
+                                         std::pair{ 3U, 3U }, std::pair{ 4U, 4U } })
     {
         expect_crease(ao_codes(scene, f, render::CpuIsa::Best, slices, steps));
     }

@@ -20,6 +20,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -51,6 +52,7 @@ namespace render::gpu
         };
 
         static_assert(sizeof(frame::InstanceTransform) == 48);
+        static_assert(std::is_trivially_copyable_v<frame::InstanceTransform>);
         static_assert(sizeof(ClipRecord) == 64);
         static_assert(sizeof(DrawCommand) == 16);
         static_assert(sizeof(IndexedCommand) == 20);

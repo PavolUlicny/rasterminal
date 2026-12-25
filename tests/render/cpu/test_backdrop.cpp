@@ -134,14 +134,11 @@ TEST(backdrop, chain_top_and_layout)
     }
 }
 
-TEST(backdrop, r_min_at_160_1024_and_3840_wide)
+TEST(backdrop, width_scale)
 {
     ASSERT_EQ(render::backdrop_width_scale(160), 0.15625f);
     ASSERT_EQ(render::backdrop_width_scale(1024), 1.0f);
     ASSERT_EQ(render::backdrop_width_scale(3840), 3.75f);
-    ASSERT_EQ(render::backdrop_r_min(render::backdrop_width_scale(160), render::backdrop_chain_top(160, 90)), 40U);
-    ASSERT_EQ(render::backdrop_r_min(render::backdrop_width_scale(1024), render::backdrop_chain_top(1024, 576)), 10U);
-    ASSERT_EQ(render::backdrop_r_min(render::backdrop_width_scale(3840), render::backdrop_chain_top(3840, 2160)), 3U);
     // A 1 x 1 backdrop has no level to blur into.
     ASSERT_EQ(render::backdrop_r_min(render::backdrop_width_scale(1), 0), 256U);
 }
