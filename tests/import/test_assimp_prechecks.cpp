@@ -165,7 +165,7 @@ TEST(assimp_prechecks, nff_oversized_tessellation_fails_the_prescreen)
     TmpFile file(tmp_path("rast_precheck_tess.nff"), "tess 13\ns 0 0 0 1\n");
     expect_reason(".nff", file.path, "tessellation level in '" + file.path + "' exceeds the supported maximum of 8");
 
-    TmpFile sane(tmp_path("rast_precheck_tess_sane.nff"), "tess 3\ns 0 0 0 1\n");
+    TmpFile sane(tmp_path("rast_precheck_tess_sane.nff"), "tess 8\ns 0 0 0 1\n");
     expect_accepted(".nff", sane.path);
 }
 
@@ -200,24 +200,37 @@ TEST(assimp_prechecks, nff_importer_chunk_boundary_does_not_hide_tessellation)
 
 TEST(assimp_prechecks, unreal_out_of_range_triangle_index_fails_the_prescreen)
 {
-    std::string d;
-    auto append_u16 = [&d](unsigned v)
+    constexpr unsigned VERTICES = 4;
+    // Two triangles, the second with `index` in one corner.
+    const auto with_index = [](unsigned corner, unsigned index)
     {
-        d.push_back(static_cast<char>(v & 0xFF));
-        d.push_back(static_cast<char>((v >> 8u) & 0xFF));
+        std::string d;
+        const auto append_u16 = [&d](unsigned v)
+        {
+            d.push_back(static_cast<char>(v & 0xFF));
+            d.push_back(static_cast<char>((v >> 8u) & 0xFF));
+        };
+        append_u16(2); // numTris
+        append_u16(VERTICES);
+        d.append(44, '\0');
+        for (unsigned tri = 0; tri < 2; tri++)
+        {
+            for (unsigned c = 0; c < 3; c++)
+            {
+                append_u16(tri == 1 && c == corner ? index : c);
+            }
+            d.append(10, '\0'); // type, color, texcoords, texnum, flags
+        }
+        return d;
     };
-    append_u16(2); // numTris
-    append_u16(4); // numVert
-    d.append(44, '\0');
-    for (unsigned tri = 0; tri < 2; tri++)
+    for (unsigned corner = 0; corner < 3; corner++)
     {
-        append_u16(tri == 1 ? 9 : 0); // second triangle: index 9 past numVert
-        append_u16(1);
-        append_u16(2);
-        d.append(10, '\0'); // type, color, texcoords, texnum, flags
+        TmpFile file(tmp_path("rast_precheck_u_d.3d"), with_index(corner, VERTICES));
+        expect_reason(".3d", file.path, "triangle vertex index in '" + file.path + "' exceeds the vertex count");
+
+        TmpFile sane(tmp_path("rast_precheck_u_sane_d.3d"), with_index(corner, VERTICES - 1));
+        expect_accepted(".3d", sane.path);
     }
-    TmpFile file(tmp_path("rast_precheck_u_d.3d"), d);
-    expect_reason(".3d", file.path, "triangle vertex index in '" + file.path + "' exceeds the vertex count");
 }
 
 TEST(assimp_prechecks, off_oversized_declared_counts_fail_the_prescreen)
@@ -368,18 +381,38 @@ TEST(assimp_prechecks, amf_oversized_declared_texture_fails_the_prescreen)
         "declared texture size in '" + escaped_dimensions.path + "' exceeds the file size"
     );
 
+    // Both sizes fit 32 bits, so only the comparison with the file size rejects them.
+    TmpFile large_plane(
+        tmp_path("rast_precheck_bigtex_plane.amf"),
+        R"(<amf><texture id="t" type="grayscale" width="1000" height="1000">AA==</texture></amf>)"
+    );
+    expect_reason(
+        ".amf", large_plane.path, "declared texture size in '" + large_plane.path + "' exceeds the file size"
+    );
+    TmpFile large_depth(
+        tmp_path("rast_precheck_bigtex_depth.amf"),
+        R"(<amf><texture id="t" type="grayscale" width="1" height="1" depth="1000000">AA==</texture></amf>)"
+    );
+    expect_reason(
+        ".amf", large_depth.path, "declared texture size in '" + large_depth.path + "' exceeds the file size"
+    );
+
     TmpFile sane(tmp_path("rast_precheck_bigtex_sane.amf"), kAmfTexturedTriangle);
     expect_accepted(".amf", sane.path);
 }
 
 TEST(assimp_prechecks, md5mesh_oversized_declared_counts_fail_the_prescreen)
 {
-    TmpFile file(
-        tmp_path("rast_precheck_big.md5mesh"),
-        "MD5Version 10\nnumJoints 1\nnumMeshes 1\njoints {\n\"o\" -1 ( 0 0 0 ) ( 0 0 0 )\n}\n"
-        "mesh {\nnumverts 2000000000\nnumtris 1\ntri 0 0 1 2\n}\n"
-    );
-    expect_reason(".md5mesh", file.path, "declared element counts in '" + file.path + "' exceed the file size");
+    for (const std::string keyword : { "numverts", "numtris", "numweights" })
+    {
+        TmpFile file(
+            tmp_path("rast_precheck_big.md5mesh"),
+            "MD5Version 10\nnumJoints 1\nnumMeshes 1\njoints {\n\"o\" -1 ( 0 0 0 ) ( 0 0 0 )\n}\n"
+            "mesh {\n" +
+                keyword + " 2000000000\n}\n"
+        );
+        expect_reason(".md5mesh", file.path, "declared element counts in '" + file.path + "' exceed the file size");
+    }
 
     TmpFile sane(tmp_path("rast_precheck_big_sane.md5mesh"), kMd5MeshTriangle);
     expect_accepted(".md5mesh", sane.path);
@@ -389,6 +422,9 @@ TEST(assimp_prechecks, ac_oversized_subdivision_fails_the_prescreen)
 {
     TmpFile file(tmp_path("rast_precheck_subdiv.ac"), "AC3Db\nsubdiv 13\nOBJECT world\nkids 0\n");
     expect_reason(".ac", file.path, "subdivision level in '" + file.path + "' exceeds the supported maximum of 6");
+
+    TmpFile largest(tmp_path("rast_precheck_subdiv_largest.ac"), "AC3Db\nsubdiv 6\nOBJECT world\nkids 0\n");
+    expect_accepted(".ac", largest.path);
 }
 
 TEST(assimp_prechecks, missing_off_file_is_accepted)
