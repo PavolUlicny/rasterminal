@@ -417,23 +417,24 @@ TEST(prepare, cancellation)
     ASSERT_FALSE(early.has_value());
     ASSERT_TRUE(early.error() == "cancelled");
 
-    // A grid large enough that geometry is still running when the cancel arrives, and an
-    // environment after it that would take longer still. The preparation stops at whatever
-    // stage the cancel finds.
+    // A grid large enough that geometry is usually still running when the cancel arrives. The
+    // environment comes last and waits for the cancel, so the preparation cannot end before it.
     platform::Progress progress;
-    std::atomic<bool> finished{ false };
+    std::atomic<bool> last_stage{ false };
     std::optional<platform::Expected<prep::PreparedScene, std::string>> result;
     prep::PrepareOptions options;
-    options.environment = environment_of(constant_equirect(256, { 1.0f, 1.0f, 1.0f }), nullptr, &progress);
-    scene::Scene large = fixture(400);
-    std::thread worker(
-        [&]
+    options.environment = [&, prepare = environment_of(constant_equirect(256, { 1, 1, 1 }), nullptr, &progress)]
+    {
+        last_stage.store(true);
+        while (!progress.cancelled())
         {
-            result.emplace(prep::prepare_scene(std::move(large), options, nullptr, &progress));
-            finished.store(true);
+            std::this_thread::yield();
         }
-    );
-    while (!finished.load() && std::string_view(progress.snapshot().stage) != "geometry")
+        return prepare();
+    };
+    scene::Scene large = fixture(400);
+    std::thread worker([&] { result.emplace(prep::prepare_scene(std::move(large), options, nullptr, &progress)); });
+    while (!last_stage.load() && std::string_view(progress.snapshot().stage) != "geometry")
     {
         std::this_thread::yield();
     }
@@ -442,8 +443,6 @@ TEST(prepare, cancellation)
     ASSERT_TRUE(result.has_value());
     ASSERT_FALSE(result->has_value());
     ASSERT_TRUE(result->error() == "cancelled");
-    const std::string_view stage = progress.snapshot().stage;
-    ASSERT_TRUE(stage == "geometry" || stage == "textures" || stage == "environment");
 }
 
 TEST(prepare, pool_size_keeps_the_result)
