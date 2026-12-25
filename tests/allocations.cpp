@@ -3,8 +3,10 @@
 #if RASTERMINAL_COUNTS_ALLOCATIONS
 
 #include "src/platform/thread_pool.h"
+#include "tests/test.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +14,7 @@
 #include <cstring>
 #include <latch>
 #include <new>
+#include <thread>
 
 namespace
 {
@@ -22,10 +25,11 @@ namespace
     std::atomic<size_t> bytes_live{ 0 };
     // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
-    // What lies before each block: its size, and the start of the memory malloc returned.
+    // What lies before each block: the bytes a free takes off bytes_live, 0 if the thread that
+    // allocated it did not count, and the start of the memory malloc returned.
     struct Header
     {
-        size_t size;
+        size_t counted;
         void *start;
     };
 
@@ -53,9 +57,10 @@ namespace
         const size_t past = reinterpret_cast<uintptr_t>(start) + sizeof(Header);
         unsigned char *block =
             static_cast<unsigned char *>(start) + sizeof(Header) + ((align - (past % align)) % align);
-        const Header header{ size, start };
+        const size_t counted = counted_thread ? size : 0;
+        const Header header{ counted, start };
         std::memcpy(block - sizeof(Header), &header, sizeof(Header));
-        bytes_live.fetch_add(size, std::memory_order_relaxed);
+        bytes_live.fetch_add(counted, std::memory_order_relaxed);
         return block;
     }
 
@@ -77,24 +82,39 @@ namespace
         }
         Header header{};
         std::memcpy(&header, static_cast<unsigned char *>(p) - sizeof(Header), sizeof(Header));
-        bytes_live.fetch_sub(header.size, std::memory_order_relaxed);
+        bytes_live.fetch_sub(header.counted, std::memory_order_relaxed);
         std::free(header.start); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
+    }
+
+    // Runs `body(i)` once on every thread of the pool: a range waits for all the others, so each
+    // thread takes exactly one.
+    template <class Body> void on_every_thread(platform::ThreadPool &pool, const Body &body)
+    {
+        const size_t threads = pool.concurrency();
+        std::latch all(static_cast<std::ptrdiff_t>(threads));
+        pool.parallel_for(
+            threads, 1,
+            [&all, &body](size_t first, size_t /*end*/, size_t /*slot*/)
+            {
+                body(first);
+                all.arrive_and_wait();
+            }
+        );
     }
 } // namespace
 
-void allocations::start(platform::ThreadPool &pool)
+allocations::CountedThreads::CountedThreads(platform::ThreadPool &pool)
 {
-    // A range waits for all the others, so every thread of the pool takes exactly one.
-    const size_t threads = pool.concurrency();
-    std::latch all(static_cast<std::ptrdiff_t>(threads));
-    pool.parallel_for(
-        threads, 1,
-        [&all](size_t /*first*/, size_t /*end*/, size_t /*slot*/)
-        {
-            counted_thread = true;
-            all.arrive_and_wait();
-        }
-    );
+    on_every_thread(pool, [](size_t /*thread*/) { counted_thread = true; });
+}
+
+allocations::CountedThreads::~CountedThreads()
+{
+    counted_thread = false;
+}
+
+void allocations::start() noexcept
+{
     count.store(0);
     counting.store(true);
 }
@@ -209,6 +229,47 @@ void operator delete[](void *p, std::size_t /*size*/, std::align_val_t /*alignme
 void operator delete[](void *p, std::align_val_t /*alignment*/, const std::nothrow_t & /*tag*/) noexcept
 {
     release(p);
+}
+
+// A free takes off what the block added, whichever thread it runs on.
+TEST(allocations, live_bytes_follows_the_counted_threads)
+{
+    constexpr size_t threads = 4;
+    platform::ThreadPool pool(threads);
+    const size_t before = allocations::live_bytes();
+    void *late = nullptr;
+    {
+        const allocations::CountedThreads counted(pool);
+        const size_t start = allocations::live_bytes();
+        std::array<void *, threads> blocks{};
+        on_every_thread(pool, [&blocks](size_t thread) { blocks.at(thread) = ::operator new(1000); });
+        ASSERT_EQ(allocations::live_bytes(), start + (threads * 1000));
+        void *own = ::operator new(500);
+        ASSERT_EQ(allocations::live_bytes(), start + (threads * 1000) + 500);
+
+        void *foreign = nullptr;
+        std::thread(
+            [own, &foreign]
+            {
+                ::operator delete(own);
+                foreign = ::operator new(700);
+            }
+        ).join();
+        ASSERT_EQ(allocations::live_bytes(), start + (threads * 1000));
+        ::operator delete(foreign);
+        ASSERT_EQ(allocations::live_bytes(), start + (threads * 1000));
+        for (void *block : blocks)
+        {
+            ::operator delete(block);
+        }
+        ASSERT_EQ(allocations::live_bytes(), start);
+        late = ::operator new(300);
+    }
+    void *uncounted = ::operator new(200);
+    ASSERT_EQ(allocations::live_bytes(), before + 300);
+    ::operator delete(uncounted);
+    ::operator delete(late);
+    ASSERT_EQ(allocations::live_bytes(), before);
 }
 
 #endif

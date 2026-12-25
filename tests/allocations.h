@@ -46,12 +46,25 @@ namespace allocations
 #endif
 
 #if RASTERMINAL_COUNTS_ALLOCATIONS
-    // The allocations of the calling thread and the pool's between start and stop, which returns their
-    // number. Other threads do not count: Metal's driver allocates on its own long after a GPU test.
-    void start(platform::ThreadPool &pool);
+    // While it exists, what the calling thread allocates counts, and what the pool's threads allocate
+    // counts from then on. Other threads do not count: Metal's driver allocates on its own long after a
+    // GPU test, and may free there what the test allocated, so the calling thread stops counting too.
+    class CountedThreads
+    {
+      public:
+        explicit CountedThreads(platform::ThreadPool &pool);
+        ~CountedThreads();
+        CountedThreads(const CountedThreads &) = delete;
+        CountedThreads &operator=(const CountedThreads &) = delete;
+        CountedThreads(CountedThreads &&) = delete;
+        CountedThreads &operator=(CountedThreads &&) = delete;
+    };
+
+    // The counted threads' allocations between start and stop, which returns their number.
+    void start() noexcept;
     [[nodiscard]] size_t stop() noexcept;
 
-    // The bytes allocated and not yet freed.
+    // The bytes counted threads allocated that no thread has freed yet.
     [[nodiscard]] size_t live_bytes() noexcept;
 #endif
 } // namespace allocations

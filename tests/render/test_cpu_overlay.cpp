@@ -760,6 +760,7 @@ TEST(cpu_overlay, overlay_lifetime)
     const prep::PreparedScene scene = edged_scene();
     constexpr size_t threads = 16;
     platform::ThreadPool pool(threads);
+    const allocations::CountedThreads counted(pool);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
     const frame::FrameDesc on = edged_frame(1.0f);

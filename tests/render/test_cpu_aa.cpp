@@ -1311,6 +1311,7 @@ TEST(cpu_aa, plane_freed)
     constexpr uint32_t size = 600;
     const prep::PreparedScene scene = square_scene();
     platform::ThreadPool pool(4);
+    const allocations::CountedThreads counted(pool);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
     frame::FrameDesc f = square_frame(size, size, 1);

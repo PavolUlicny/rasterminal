@@ -773,6 +773,7 @@ TEST(cpu_ao, empty)
     const std::unique_ptr<render::Backend> fresh = cpu_backend(pool);
     upload(*fresh, scene);
 #if RASTERMINAL_COUNTS_ALLOCATIONS
+    const allocations::CountedThreads counted(pool);
     const size_t before = allocations::live_bytes();
 #endif
     static_cast<void>(fresh->render(nothing));
@@ -910,6 +911,9 @@ TEST(cpu_ao, memory)
     frame::FrameDesc off = on;
     off.look.ao = false;
     platform::ThreadPool pool(4);
+#if RASTERMINAL_COUNTS_ALLOCATIONS
+    const allocations::CountedThreads counted(pool);
+#endif
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
     static_cast<void>(cpu->render(on));

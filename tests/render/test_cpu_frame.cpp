@@ -220,6 +220,7 @@ TEST(cpu_frame, repeat_allocates_nothing)
     for (const size_t threads : { size_t{ 1 }, size_t{ 4 } })
     {
         platform::ThreadPool pool(threads);
+        const allocations::CountedThreads counted(pool);
         const mixed_scene::Scene scene = mixed_scene::build(pool);
         for (const NamedLook &n : looks())
         {
@@ -228,7 +229,7 @@ TEST(cpu_frame, repeat_allocates_nothing)
             const frame::FrameDesc f = mixed_scene::frame_of(scene, n.look, WIDTH, HEIGHT, n.supersample);
             static_cast<void>(cpu->render(f));
             static_cast<void>(cpu->render(f));
-            allocations::start(pool);
+            allocations::start();
             static_cast<void>(cpu->render(f));
             const size_t count = allocations::stop();
             if (count != 0)

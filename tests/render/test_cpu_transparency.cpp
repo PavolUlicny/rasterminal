@@ -1405,6 +1405,7 @@ TEST(cpu_transparency, transmission_planes)
     f.look.style = frame::Style::Unlit;
     add_draw(f, 0, 0, frame::DrawClass::Blend);
     platform::ThreadPool pool(1);
+    const allocations::CountedThreads counted(pool);
     // The first backend of the process also allocates the list of levels when RASTERMINAL_CPU_ISA is
     // set, which would count below.
     static_cast<void>(cpu_backend(pool));
@@ -1456,6 +1457,7 @@ TEST(cpu_transparency, refraction_cost)
     using refraction_cases::dielectric;
     using refraction_cases::WHITE;
     platform::ThreadPool pool(1);
+    const allocations::CountedThreads counted(pool);
     prep::PreparedScene thin;
     thin.meshes = { refraction_cases::square(-2.0) };
     thin.materials.push_back(refraction_cases::transmissive(dielectric(WHITE), 1.0, prep::AlphaClass::Opaque, thin));
