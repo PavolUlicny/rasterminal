@@ -10,6 +10,7 @@
 #include "src/prep/panorama.h"
 #include "src/prep/prepare.h"
 #include "src/prep/prepared_scene.h"
+#include "src/prep/spherical_harmonics.h"
 #include "src/prep/texture_mips.h"
 #include "src/scene/image.h"
 #include "src/scene/material.h"
@@ -345,6 +346,9 @@ TEST(prepare, environment_choices)
     ASSERT_EQ(studio.background.levels[0].height, 512u);
     ASSERT_EQ(studio.specular.levels.size(), size_t{ prep::SPECULAR_LEVELS });
     ASSERT_TRUE(studio.irradiance[0].x > 0.0f);
+    const vec3 above = prep::irradiance_at(studio.irradiance, { 0.0f, 1.0f, 0.0f });
+    ASSERT_TRUE(above.x > 0.0f && above.y > 0.0f && above.z > 0.0f);
+    ASSERT_TRUE(studio.light_color.x >= 0.0f && studio.light_color.y >= 0.0f && studio.light_color.z >= 0.0f);
 
     prep::PrepareOptions file;
     const vec3 radiance = { 0.5f, 0.25f, 2.0f };

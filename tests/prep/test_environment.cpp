@@ -1021,18 +1021,13 @@ TEST(brdf, computed_once)
     ASSERT_TRUE(first.get() == prep::brdf_table(&pool).get());
 }
 
-TEST(default_environment, decodes_and_prepares)
+TEST(default_environment, decodes)
 {
     const scene::Image image = importer::default_environment();
     ASSERT_TRUE(image.format == scene::PixelFormat::RGBA32F);
     ASSERT_EQ(image.levels.size(), size_t{ 1 });
     ASSERT_EQ(image.levels[0].width, 1024u);
     ASSERT_EQ(image.levels[0].height, 512u);
-    platform::ThreadPool pool(8);
-    const prep::Environment env = prepare_ok(image, &pool);
-    ASSERT_EQ(env.background.levels[0].width, 1024u);
-    ASSERT_TRUE(luminance(prep::irradiance_at(env.irradiance, { 0.0f, 1.0f, 0.0f })) > 0.0f);
-    ASSERT_TRUE(env.light_color.x >= 0.0f && env.light_color.y >= 0.0f && env.light_color.z >= 0.0f);
 }
 
 // The prefilter is deterministic, so these bounds are the measured errors of levels 1 to 5 with
