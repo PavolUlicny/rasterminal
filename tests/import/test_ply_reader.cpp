@@ -193,6 +193,10 @@ TEST(ply_reader, header_errors)
         "ply\nformat ascii 1.0\nelement face 0\nproperty list float int vertex_indices\nend_header\n",
         "ply_bad_list_count_type.ply"
     );
+    expect_failure(
+        "ply\nformat ascii 1.0\nelement vertex 0\nproperty quadruple x\nend_header\n", "ply_bad_property_type.ply",
+        "unknown property type"
+    );
     expect_failure("ply\nformat ascii 1.0\nelement vertex 0\n", "ply_bad_missing_end_header.ply");
     expect_failure(
         "ply\nformat ascii 1.0\ncomment " + std::string(70000, 'a') + "\nelement vertex 0\nend_header\n",
@@ -456,13 +460,7 @@ TEST(ply_reader, binary_lists)
                                       "property list char int vertex_indices\nend_header\n";
     BinaryWriter signed_writer(false);
     signed_writer.s8(-1);
-    {
-        const TmpFile file(tmp_path("ply_binary_list_negative.ply"), signed_header + signed_writer.bytes());
-        ply::File parsed;
-        std::string error;
-        ASSERT_FALSE(ply::read_file(file.path, parsed, error));
-        ASSERT_FALSE(error.empty());
-    }
+    expect_failure(signed_header + signed_writer.bytes(), "ply_binary_list_negative.ply", "negative list count");
 }
 
 TEST(ply_reader, binary_list_count_is_bounded_by_the_bytes_left)
@@ -636,16 +634,15 @@ TEST(ply_reader, ascii_body_may_end_without_a_newline)
 
 TEST(ply_reader, ascii_tokens_straddle_buffer_boundaries)
 {
-    constexpr size_t kRows = 120000;
+    // Six-digit numbers fill all but one byte in seven, so the ends of the read buffer fall inside
+    // tokens.
+    constexpr size_t kRows = 40000;
     const std::string header = "ply\nformat ascii 1.0\nelement vertex " + std::to_string(kRows) +
                                "\nproperty float x\nproperty float y\nproperty float z\nend_header\n";
     std::string body;
     for (size_t r = 0; r < kRows; r++)
     {
-        body += std::to_string(r % 10);
-        body += ' ';
-        body += std::to_string((r / 10) % 10);
-        body += " 5\n";
+        body += std::to_string(100000 + r) + ' ' + std::to_string(200000 + r) + ' ' + std::to_string(300000 + r) + '\n';
     }
     ASSERT_TRUE(body.size() > size_t{ 600 } * 1024);
 
@@ -654,8 +651,8 @@ TEST(ply_reader, ascii_tokens_straddle_buffer_boundaries)
     ASSERT_EQ(parsed.columns[0].size(), 3U);
     for (size_t r = 0; r < kRows; r++)
     {
-        ASSERT_EQ(parsed.columns[0][0].value(r), static_cast<double>(r % 10));
-        ASSERT_EQ(parsed.columns[0][1].value(r), static_cast<double>((r / 10) % 10));
-        ASSERT_EQ(parsed.columns[0][2].value(r), 5.0);
+        ASSERT_EQ(parsed.columns[0][0].value(r), static_cast<double>(100000 + r));
+        ASSERT_EQ(parsed.columns[0][1].value(r), static_cast<double>(200000 + r));
+        ASSERT_EQ(parsed.columns[0][2].value(r), static_cast<double>(300000 + r));
     }
 }

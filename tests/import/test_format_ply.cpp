@@ -446,14 +446,15 @@ TEST(ply_scene, double_positions_use_an_origin)
     const double expected[3][3] = { { 10000000.0, 10000000.0, 10000000.0 },
                                     { 10000001.0, 10000000.0, 10000000.0 },
                                     { 10000000.0, 10000001.0, 10000000.0 } };
+    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 3 });
     for (size_t i = 0; i < primitive.vertices.positions.size(); i++)
     {
         const double x = origin.x + static_cast<double>(primitive.vertices.positions[i].x);
         const double y = origin.y + static_cast<double>(primitive.vertices.positions[i].y);
         const double z = origin.z + static_cast<double>(primitive.vertices.positions[i].z);
-        ASSERT_NEAR(x, expected[i][0], 1e-6 * expected[i][0]);
-        ASSERT_NEAR(y, expected[i][1], 1e-6 * expected[i][1]);
-        ASSERT_NEAR(z, expected[i][2], 1e-6 * expected[i][2]);
+        ASSERT_NEAR(x, expected[i][0], 1e-6);
+        ASSERT_NEAR(y, expected[i][1], 1e-6);
+        ASSERT_NEAR(z, expected[i][2], 1e-6);
     }
 }
 
@@ -1404,8 +1405,7 @@ TEST(ply_scene, header_errors_are_rejected)
     // format may default to ASCII.
     for (const std::string &text :
          { "ply\nformat bogus_nonsense 1.0\n" + elements, "ply\nformat binary_< 1.0\n" + elements, "ply\n" + elements,
-           std::string("ply\nformat\nelement vertex 0\nend_header\n"),
-           std::string("ply\nformat ascii 1.0\nelement vertex 1\nproperty quadruple x\nend_header\n0\n") })
+           std::string("ply\nformat\nelement vertex 0\nend_header\n") })
     {
         const TmpFile file(tmp_path("ply_scene_header_error.ply"), text);
         assert_import_rejects(file.path);
@@ -1611,15 +1611,24 @@ TEST(ply_scene, per_corner_uvs_on_polygons)
     ASSERT_EQ(quad_primitive.vertices.positions.size(), size_t{ 4 });
     ASSERT_EQ(quad_primitive.indices.size(), size_t{ 6 });
     ASSERT_TRUE(quad_primitive.polygon_sizes == (std::vector<uint32_t>{ 4 }));
+    ASSERT_NEAR(primitive_area(quad_primitive), 1.0, 1e-6);
 
+    // The quad's u is its position's x plus 2, so it shares no vertex with the triangle and its
+    // vertex numbers are not the file's.
     const TmpFile mixed(
         tmp_path("ply_scene_corner_uv_mixed.ply"),
-        head + "element face 2\n" + face_properties + "3 0 1 2  6 0 0 1 0 1 1\n4 0 1 2 3  8 0 0 1 0 1 1 0 1\n"
+        head + "element face 2\n" + face_properties + "3 0 1 2  6 0 0 1 0 1 1\n4 0 1 2 3  8 2 0 3 0 3 1 2 1\n"
     );
     const importer::ImportResult mixed_result = import_scene_or_fail(mixed.path);
     const scene::Primitive &mixed_primitive = only_primitive(mixed_result.scene);
     ASSERT_EQ(mixed_primitive.indices.size(), size_t{ 9 });
     ASSERT_TRUE(mixed_primitive.polygon_sizes == (std::vector<uint32_t>{ 3, 4 }));
+    ASSERT_NEAR(primitive_area(mixed_primitive), 1.5, 1e-6);
+    for (size_t i = 0; i < 9; i++)
+    {
+        const float x = mixed_primitive.vertices.positions[mixed_primitive.indices[i]].x;
+        ASSERT_NEAR(corner_uv(mixed_primitive, i).x, i < 3 ? x : x + 2.0f, 1e-6f);
+    }
 
     // Corners that agree on position and UV share one vertex.
     const TmpFile shared(
