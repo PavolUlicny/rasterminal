@@ -48,7 +48,7 @@ runs:
         {
           echo "CCACHE_DIR=$dir"
           echo "CCACHE_SAVE_KEY=ccache-${{ inputs.key }}-$GITHUB_SHA"
-          echo "CCACHE_MAXSIZE=250M"
+          echo "CCACHE_MAXSIZE=600M"
           echo "CCACHE_COMPRESSLEVEL=6"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
           echo "CMAKE_C_COMPILER_LAUNCHER=ccache"

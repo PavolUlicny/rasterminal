@@ -729,10 +729,11 @@ jobs:
         shell: bash
 
     steps:
+      # GNU tar and zstd are for actions/cache, which passes options that BusyBox does not have.
       - name: Install packages
         shell: sh
         run: >
-          apk add --no-cache bash build-base cmake ninja python3 git curl linux-headers
+          apk add --no-cache bash build-base cmake ninja python3 git curl tar zstd linux-headers
           gcompat libstdc++ mesa-vulkan-swrast vulkan-loader vulkan-tools vulkan-validation-layers
 
       - uses: actions/checkout@v6
