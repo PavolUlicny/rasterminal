@@ -214,23 +214,6 @@ function(rasterminal_strict_fp)
     ${RASTERMINAL_STRICT_FP} $<$<AND:$<BOOL:${S_NO_LTO}>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-fno-lto>)
 endfunction()
 
-# Optimizes sources in Debug builds too, for loops that take most of the test suite's time without it.
-# GCC 15's libstdc++ checks container accesses by default only in unoptimized code, so these files
-# ask for the checks. At -O1 GCC reports null dereferences inside std::string that it can rule out in
-# release builds, which keep the warning.
-function(rasterminal_debug_optimize)
-  foreach(source IN LISTS ARGN)
-    if(NOT EXISTS ${PROJECT_SOURCE_DIR}/${source})
-      message(FATAL_ERROR "rasterminal_debug_optimize: ${source} does not exist")
-    endif()
-  endforeach()
-  set_property(SOURCE ${ARGN} APPEND PROPERTY COMPILE_OPTIONS
-    $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O1;-Wno-null-dereference>
-    $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/Ob2;/clang:-O1>)
-  set_property(SOURCE ${ARGN} APPEND PROPERTY COMPILE_DEFINITIONS
-    $<$<CONFIG:Debug>:_GLIBCXX_ASSERTIONS>)
-endfunction()
-
 # Keeps a vendored target out of LTO. The per-configuration properties are cleared too,
 # because CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG> on the command line sets them and they
 # override the generic one.
@@ -365,7 +348,6 @@ add_library(rasterminal_c STATIC
   vendor/bcdec/bcdec_impl.c
   ${WEBP_DEC_SRCS})
 rasterminal_disable_ipo(rasterminal_c)
-rasterminal_debug_optimize(vendor/miniz/miniz.c)
 set_target_properties(rasterminal_c PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 # libwebp resolves internal includes from its own root.
@@ -417,7 +399,6 @@ set_property(SOURCE vendor/bcdec/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS
 # polygons whose outlines touch themselves. The decimal parser's fast path is exact only as one
 # IEEE multiplication or division, which reciprocal math would replace.
 rasterminal_strict_fp(src/import/triangulate.cpp src/import/numbers.cpp)
-rasterminal_debug_optimize(src/import/triangulate.cpp)
 # Environment preparation gives the same bytes for any pool size. Fast math lets each inlined
 # copy of a range body reassociate its sample sums differently (GCC 15 does), so the serial and
 # pooled paths disagree. The BRDF table shares inline GGX sampling with the environment, and the
@@ -896,9 +877,14 @@ rasterminal_module(prep
     src/prep/prepare.cpp
   USES scene platform math
   LIBS rasterminal_meshoptimizer)
-rasterminal_debug_optimize(
+# Preparing environments takes more than half of the test suite's time in unoptimized builds. GCC 15's
+# libstdc++ checks container accesses by default only in those, so these files ask for the checks.
+set_property(SOURCE
   src/prep/cube_map.cpp src/prep/panorama.cpp src/prep/spherical_harmonics.cpp src/prep/environment.cpp
-  src/prep/brdf_table.cpp)
+  src/prep/brdf_table.cpp
+  APPEND PROPERTY COMPILE_OPTIONS
+    $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_GNU_STYLE}>>:-O1;-D_GLIBCXX_ASSERTIONS>
+    $<$<AND:$<CONFIG:Debug>,$<BOOL:${RASTERMINAL_MSVC_STYLE}>>:/Ob2;/clang:-O1>)
 # The default environment, read by src/import/environment.cpp.
 rasterminal_embed(rasterminal_import NAME assets NAMESPACE assets
   ITEMS "default_environment_hdr|${PROJECT_SOURCE_DIR}/assets/studio_kontrast_04_1k.hdr|u8")
@@ -1066,7 +1052,6 @@ rasterminal_module(output
     src/output/sixel/sixel_presenter.cpp
   USES terminal platform math
   LIBS rasterminal_vendor rasterminal_c)
-rasterminal_debug_optimize(src/output/sixel/sixel_palette.cpp)
 rasterminal_module(ui
   SOURCES
     src/ui/help.cpp
@@ -1316,10 +1301,6 @@ if(RASTERMINAL_BUILD_TESTS)
     set_property(SOURCE tests/render/cpu/test_levels.cpp APPEND PROPERTY COMPILE_DEFINITIONS
       $<$<OR:$<BOOL:${RASTERMINAL_NATIVE_OPT}>,$<CONFIG:Debug>>:RASTERMINAL_TEST_DEVELOPER_BUILD>)
   endif()
-  # allocations.cpp replaces operator new, which the GPU drivers and the validation layer call too.
-  rasterminal_debug_optimize(
-    tests/allocations.cpp tests/import/test_triangulate.cpp tests/parity/image_diff.cpp
-    tests/render/cpu/reference_front_end.cpp tests/render/cpu/test_texture.cpp)
   # Their references and comparisons need IEEE results, NaN and signed zeros included.
   rasterminal_strict_fp(
     tests/render/cpu/test_simd.cpp tests/render/cpu/test_shared_math.cpp tests/render/cpu/test_backdrop.cpp
