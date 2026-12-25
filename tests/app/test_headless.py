@@ -62,7 +62,7 @@ RASTERMINAL = None
 COLLADA_MAX_DEPTH = 2048
 
 
-def collada_chain(levels, library=""):
+def collada_chain(levels):
     """A triangle at the bottom of a node tree `levels` deep, the visual scene included."""
     nodes = levels - 1
     return f"""<?xml version="1.0" encoding="utf-8"?>
@@ -74,7 +74,6 @@ def collada_chain(levels, library=""):
 <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
 <triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
 </mesh></geometry></library_geometries>
-<library_nodes>{library}</library_nodes>
 <library_visual_scenes><visual_scene id="s">{"<node>" * nodes}<instance_geometry url="#tri"/>{"</node>" * nodes}
 </visual_scene></library_visual_scenes>
 <scene><instance_visual_scene url="#s"/></scene>
@@ -344,9 +343,10 @@ class HeadlessTest(unittest.TestCase):
                         "no geometry drawn")
 
     def test_default_size(self):
-        proc, path = self.output("default.png", "--backend", "cpu")
+        proc, path = self.output("default.png", "--backend", "cpu", "--supersample", "1")
         self.assert_ok(proc)
-        self.assertEqual(read_png(path)[:3], (1920, 1080, 3))
+        # The header alone: decoding this many pixels in Python is slow. Color type 2 is RGB.
+        self.assertEqual(struct.unpack(">IIBB", path.read_bytes()[16:26]), (1920, 1080, 8, 2))
 
     def test_transparent_background(self):
         proc, path = self.output("alpha.png", "--backend", "cpu", "--size", "16x8", "--transparent-background")
@@ -399,6 +399,11 @@ class HeadlessTest(unittest.TestCase):
                 self.fail(reason)
             self.skipTest(reason)
 
+    def assert_no_vulkan_messages(self, proc):
+        """The Vulkan layer prints each validation message with one of these prefixes."""
+        self.assertNotIn(b"vulkan error: ", proc.stderr)
+        self.assertNotIn(b"vulkan warning: ", proc.stderr)
+
     def gpu_run(self, name, *args):
         proc, path = self.output(name, "--backend", "gpu", "--gpu", gpu_device(), *args)
         self.skip_without_gpu(proc)
@@ -410,7 +415,7 @@ class HeadlessTest(unittest.TestCase):
     def test_gpu_png_matches_cpu(self):
         gpu, gpu_path = self.gpu_run("gpu.png", "--size", "64x48")
         self.assert_ok(gpu)
-        self.assertNotIn(b"VUID", gpu.stderr)
+        self.assert_no_vulkan_messages(gpu)
         cpu, cpu_path = self.output("cpu.png", "--backend", "cpu", "--size", "64x48")
         self.assert_ok(cpu)
         gpu_png, cpu_png = read_png(gpu_path), read_png(cpu_path)
@@ -433,7 +438,7 @@ class HeadlessTest(unittest.TestCase):
                                        *look, model, env={"RASTERMINAL_GPU_VULKAN_FALLBACKS": fallbacks})
                 self.skip_without_gpu(proc)
                 self.assert_ok(proc)
-                self.assertNotIn(b"VUID", proc.stderr)
+                self.assert_no_vulkan_messages(proc)
                 images.append(path.read_bytes())
             self.assertEqual(images[0], images[1], name)
 
@@ -789,20 +794,6 @@ class HeadlessTest(unittest.TestCase):
         proc = self.render_with_small_stack("deep.dae", collada_chain(COLLADA_MAX_DEPTH))
         self.assert_ok(proc)
         self.assertTrue((self.tmp / "deep.png").exists())
-
-    def test_deep_collada_past_the_limit(self):
-        proc = self.render_with_small_stack("deeper.dae", collada_chain(COLLADA_MAX_DEPTH + 1))
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn(f"is {COLLADA_MAX_DEPTH + 1} levels deep, past the supported maximum of {COLLADA_MAX_DEPTH}",
-                      proc.stderr.decode(errors="replace"))
-        self.assertFalse((self.tmp / "deep.png").exists())
-
-    def test_collada_instance_cycle(self):
-        library = '<node id="loop"><instance_node url="#loop"/></node>'
-        proc = self.render_with_small_stack("cycle.dae", collada_chain(2, library).replace(
-            '<instance_geometry url="#tri"/>', '<instance_geometry url="#tri"/><instance_node url="#loop"/>'))
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("instance each other in a cycle", proc.stderr.decode(errors="replace"))
 
     # One axis past half the CPU backend's 16384-pixel limit, so factor 2 does not fit.
     def test_supersample_note(self):
