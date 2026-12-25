@@ -4,8 +4,8 @@
 #include "tests/import/gltf_fixture.h"
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cgltf.h"

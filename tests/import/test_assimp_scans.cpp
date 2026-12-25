@@ -10,17 +10,14 @@
 
 #include <array>
 #include <cstddef>
-#include <cstdio>
 #include <map>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace
 {
     using assimp_models::kOgexZupTriangle;
-
 } // namespace
 
 TEST(assimp_scan, ogex_finds_up_axis_after_a_long_comment)
