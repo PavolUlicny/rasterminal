@@ -233,9 +233,9 @@ namespace material_layer_cases
                 coat.at(c) += coated * front * radiance;
             }
         }
-        const D3 image = ref::ibl_of_metal_f0({ m.base_color[0],
-                                                m.base_color[1],
-                                                m.base_color[2],
+        const D3 image = ref::ibl_of_metal_f0({ m.base_color[0] * e,
+                                                m.base_color[1] * e,
+                                                m.base_color[2] * e,
                                                 metal_f0[0],
                                                 metal_f0[1],
                                                 metal_f0[2],

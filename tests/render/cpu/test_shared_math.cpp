@@ -800,8 +800,9 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
         const float f0 = i % 2 == 0 ? 0.25f : 0.0f;
         const Input &d = ibl_in[i];
         const Color base = { d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0) };
-        ibl.push_back({ base[0], base[1], base[2], base[0], base[1], base[2], 0.0f,  d[6],  f0,    f0,    f0,
-                        1.0f,    d[7],    d[8],    d[9],    d[10],   d[11],   d[12], d[13], d[14], d[15], 1.0f });
+        const auto light = [&](size_t c) { return base[c] * (d[13 + c] * (1.0f / std::numbers::pi_v<float>)); };
+        ibl.push_back({ light(0), light(1), light(2), base[0], base[1], base[2], 0.0f,  d[6],  f0,    f0,    f0,
+                        1.0f,     d[7],     d[8],     d[9],    d[10],   d[11],   d[12], d[13], d[14], d[15], 1.0f });
         ibl_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13],
                                  d[14], d[15] });
     }

@@ -237,6 +237,8 @@ namespace shading
             );
         }
         const f32v intensity(lights.environment_intensity);
+        const real3 diffuse =
+            s.base_color * ((irradiance * intensity) * (1.0f / wide::PI)); // NOLINT(modernize-use-std-numbers)
         const real3 light =
             in.batch.program->specular_glossiness
                 ? wide::ibl_radiance_specular(
@@ -244,8 +246,8 @@ namespace shading
                       irradiance * intensity
                   )
                 : wide::ibl_radiance(
-                      s.base_color, metal_f0_of<Compiled>(s, layers), s.metallic, roughness, d.f0, d.weight, n_dot_v,
-                      scale, bias, prefiltered * intensity, irradiance * intensity, diffuse_weight_of<Compiled>(layers)
+                      diffuse, metal_f0_of<Compiled>(s, layers), s.metallic, roughness, d.f0, d.weight, n_dot_v, scale,
+                      bias, prefiltered * intensity, irradiance * intensity, diffuse_weight_of<Compiled>(layers)
                   );
         sent.color = sent.color + (light * s.occlusion);
         if constexpr ((Compiled & SHEEN_LAYER) != 0)

@@ -182,11 +182,11 @@ struct Surface
     float diffuse_weight;
     float transmission;
     // The volume behind the surface: its thickness in mesh units, its attenuation distance (0 for
-    // infinity) and color, and the world length of the refracted ray through it.
+    // infinity) and color, and the share of light it lets through along the refracted ray.
     float thickness;
     float attenuation_distance;
     float3 attenuation_color;
-    float path;
+    float3 attenuation;
     // The sheen: its linear color, its lobe toward the eye and the share of white light from everywhere that
     // a white one reflects there.
     float3 sheen_color;
@@ -914,7 +914,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     s.thickness = 0.0;
     s.attenuation_distance = 0.0;
     s.attenuation_color = float3(1.0, 1.0, 1.0);
-    s.path = 0.0;
+    s.attenuation = float3(1.0, 1.0, 1.0);
     s.sheen_color = float3(0.0, 0.0, 0.0);
     s.sheen_lobe = {};
     s.sheen_albedo = 0.0;
@@ -932,9 +932,10 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         const float3 d = refraction_direction(s.n, s.v, s.ior);
         // The power of two in the cofactors divides out.
         const float determinant = dot(instance.rows[0].xyz, cofactors.rows[0]);
-        s.path = world_thickness(
+        const float path = world_thickness(
             s.thickness, cofactors.rows[0], cofactors.rows[1], cofactors.rows[2], determinant, d);
-        ray = d * s.path;
+        ray = d * path;
+        s.attenuation = volume_attenuation(s.attenuation_color, s.attenuation_distance, path);
     }
 
     Sent sent;
@@ -1044,8 +1045,9 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         }
         else
         {
-            image = ibl_radiance(s.albedo, s.metal_f0, s.metallic, roughness, s.f0, s.specular_weight, n_dot_v, table.x,
-                                 table.y, prefiltered, irradiance, s.diffuse_weight);
+            image = ibl_radiance(s.albedo * (irradiance * (1.0 / PI)), s.metal_f0, s.metallic, roughness, s.f0,
+                                 s.specular_weight, n_dot_v, table.x, table.y, prefiltered, irradiance,
+                                 s.diffuse_weight);
         }
         sent.color += image * f.scales.x * occlusion;
         if (sheen)
@@ -1064,7 +1066,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         const float2 table = bindless_texture(f.slots.y)
                                  .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, roughness), 0.0)
                                  .xy;
-        const float3 tint = s.albedo * volume_attenuation(s.attenuation_color, s.attenuation_distance, s.path);
+        const float3 tint = s.albedo * s.attenuation;
         const float remainder = dielectric_remainder(roughness, s.f0, s.specular_weight, n_dot_v, table.x, table.y);
         sent.background = saturate(tint * ((1.0 - s.metallic) * s.transmission * remainder * occlusion));
         out.offset = refraction_offset(f, p, ray);

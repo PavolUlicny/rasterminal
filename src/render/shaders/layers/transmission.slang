@@ -18,7 +18,7 @@ void transmission_surface_hook(float t, inout Surface s)
 
 void transmission_lobe_hook(Surface s, LayerLight light, inout Sent sent)
 {
-    const float3 tint = s.albedo * volume_attenuation(s.attenuation_color, s.attenuation_distance, s.path);
+    const float3 tint = s.albedo * s.attenuation;
     sent.color += transmission_btdf(tint, s.transmission, s.metallic, s.roughness, s.ior, s.f0, s.specular_weight,
                                     s.n, s.v, light.shifted) *
                   light.either;

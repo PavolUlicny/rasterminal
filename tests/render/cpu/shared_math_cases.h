@@ -230,11 +230,11 @@ namespace shared_math_cases
         { 0.9f, 0.6f, 0.3f, 0.1f, 0.7f, 1.0f, 0.5f, 0.2f, 0.1f, 0.04f, 0.5f, 0.3f, 0.7f, 0.1f, 1.0f },
         { 0.9f, 0.6f, 0.3f, 0.9f, 0.6f, 0.3f, 0.0f, 0.2f, 0.1f, 0.04f, 0.0f, 0.3f, 0.7f, 0.1f, 1.0f },
     } };
-    // base color, the metal's F0, metallic, roughness, F0, specular weight, N.V, BRDF table scale and bias, prefiltered
-    // radiance, irradiance, the diffuse lobe's weight. prep's table has scale in [0.019, 1], bias in [0, 0.98] and
-    // their sum Ess in [0.31, 1]. The box keeps Ess in [0.3, 1], where every term is positive: above 1, Ems and the
-    // diffuse weight turn negative and cancel the rest, which no table entry does. The edges add the table's corners.
-    // Radiance reaches the half-float maximum, irradiance pi times it.
+    // Diffuse light as a share of irradiance / pi, the metal's F0, metallic, roughness, F0, specular weight, N.V, BRDF
+    // table scale and bias, prefiltered radiance, irradiance, the diffuse lobe's weight. prep's table has scale in
+    // [0.019, 1], bias in [0, 0.98] and their sum Ess in [0.31, 1]. The box keeps Ess in [0.3, 1], where every term is
+    // positive: above 1, Ems and the diffuse weight turn negative and cancel the rest, which no table entry does. The
+    // edges add the table's corners. Radiance reaches the half-float maximum, irradiance pi times it.
     constexpr std::array<Domain, 22> IBL_DOMAINS = { {
         { 0.0, 1.0, false },      { 0.0, 1.0, false },     { 0.0, 1.0, false },      { 0.0, 1.0, false },
         { 0.0, 1.0, false },      { 0.0, 1.0, false },     { 0.0, 1.0, false },      { 0.03, 1.0, false },
@@ -255,8 +255,8 @@ namespace shared_math_cases
           1.0f, 0.5f, 0.6f, 0.2f, 1.0f, 1.0f, 1.0f, PI_F, PI_F,  PI_F,  1.0f },
         { 1.0f, 1.0f,  1.0f,    1.0f,   1.0f, 1.0f, 1.0f, 1.0f, 0.04f, 0.04f, 0.04f,
           1.0f, 1e-4f, 0.0194f, 0.294f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f,  7.0f,  1.0f },
-        { 0.5f, 0.2f, 0.1f, 0.5f, 0.2f,     0.1f,     0.5f,     0.03f,     0.25f,     0.25f,     0.25f,
-          1.0f, 1.0f, 1.0f, 0.0f, 65504.0f, 65504.0f, 65504.0f, 205786.0f, 205786.0f, 205786.0f, 1.0f },
+        { 32752.0f, 13100.8f, 6550.4f, 0.5f, 0.2f,     0.1f,     0.5f,     0.03f,     0.25f,     0.25f,     0.25f,
+          1.0f,     1.0f,     1.0f,    0.0f, 65504.0f, 65504.0f, 65504.0f, 205786.0f, 205786.0f, 205786.0f, 1.0f },
         { 0.5f, 0.2f, 0.1f, 0.5f, 0.2f, 0.1f, 0.5f, 0.7f, 0.0f, 0.0f, 0.0f,
           1.0f, 0.3f, 0.5f, 0.5f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 1.0f },
         { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.2f, 0.04f, 0.04f, 0.04f,
@@ -2018,6 +2018,15 @@ namespace shared_math_cases
             {
                 v[ch] = sample(c.domains.empty() ? c.domain : c.domains[ch], rng);
             }
+            if (c.fn == SharedFn::IblRadiance)
+            {
+                // The diffuse light is a color's share of the irradiance. Drawn on its own it could be thousands of
+                // times the rest, and then the rounding of its weight, a difference near 0, would be all there is.
+                for (size_t ch = 0; ch < 3; ++ch)
+                {
+                    v[ch] *= v[18 + ch] / PI_F;
+                }
+            }
             all.push_back(v);
         }
         return all;
@@ -2482,17 +2491,20 @@ namespace shared_math_cases
                 const double e = x[18 + c] / PI;
                 const double single_d = fss_ess(x[8 + c], roughness, n_dot_v, scale, bias, weight);
                 const double multiple_d = fms_ems(x[8 + c], single_d, scale, bias, weight);
-                const double dielectric = (prefiltered * single_d) + (e * multiple_d) + (x[c] * e * x[21] * remainder);
+                const double dielectric = (prefiltered * single_d) + (e * multiple_d) + (x[c] * x[21] * remainder);
                 const double single_m = fss_ess(x[3 + c], roughness, n_dot_v, scale, bias);
                 const double metal = (single_m * prefiltered) + (fms_ems(x[3 + c], single_m, scale, bias) * e);
                 out[c] = dielectric + ((metal - dielectric) * metallic);
             }
             return out;
         }
-        // Of a surface whose metal reflects its base color: ibl_radiance's parameters without the metal's F0.
+        // Of a Lambertian surface whose metal reflects its base color: ibl_radiance's parameters with the base
+        // color in place of the diffuse light and the metal's F0.
         inline DColor ibl_radiance(const std::array<double, SHARED_INPUTS> &x)
         {
-            std::array<double, SHARED_INPUTS> all{ x[0], x[1], x[2], x[0], x[1], x[2] };
+            std::array<double, SHARED_INPUTS> all{
+                x[0] * x[15] / PI, x[1] * x[16] / PI, x[2] * x[17] / PI, x[0], x[1], x[2]
+            };
             std::copy_n(x.begin() + 3, 16, all.begin() + 6);
             return ibl_of_metal_f0(all);
         }

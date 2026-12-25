@@ -35,9 +35,9 @@ inline real3 brdf_direct_specular(
     return ((c_diff * ((1.0f - f) * (1.0f / PI))) + (f * s)) * n_dot_l; // NOLINT(modernize-use-std-numbers)
 }
 
-// ibl_radiance's dielectric lobes with c_diff in place of the base color, lit by what each channel of
-// F0 leaves rather than the strongest. With a gray F0 and c_diff equal to the base color it is
-// ibl_radiance at metallic 0 and weight 1. Arguments as ibl_radiance takes them.
+// ibl_radiance's dielectric lobes over a Lambertian surface of color c_diff, lit by what each channel
+// of F0 leaves rather than the strongest. With a gray F0 it is ibl_radiance at metallic 0 and weight
+// 1. Arguments as ibl_radiance takes them.
 inline real3 ibl_radiance_specular(
     real3 diffuse, real3 f0, real roughness, real n_dot_v, real lut_scale, real lut_bias, real3 prefiltered,
     real3 irradiance)

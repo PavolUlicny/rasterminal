@@ -46,10 +46,11 @@ inline real3 fms_ems(real3 f0, real weight, real3 single, real lut_scale, real l
 // evaluated apart and mixed by metallic, as the Sample Viewer does. `metal_f0` and the dielectric's
 // `f0` and `specular_weight` are brdf_direct's, and its diffuse lobe takes the smallest channel's
 // remainder.
-// `diffuse_weight` scales the dielectric's diffuse lobe alone: 1 - transmission on transmissive
-// surfaces, else 1.
+// `diffuse` is what the dielectric's diffuse lobe sends of the environment before the specular lobes
+// take their part, base_color E / pi on a Lambertian surface, and `diffuse_weight` scales it: 1 -
+// transmission on transmissive surfaces, else 1.
 inline real3 ibl_radiance(
-    real3 base_color, real3 metal_f0, real metallic, real roughness, real3 f0, real specular_weight, real n_dot_v,
+    real3 diffuse, real3 metal_f0, real metallic, real roughness, real3 f0, real specular_weight, real n_dot_v,
     real lut_scale, real lut_bias, real3 prefiltered, real3 irradiance, real diffuse_weight)
 {
     const real3 cosine_weighted = irradiance * (1.0f / PI); // NOLINT(modernize-use-std-numbers)
@@ -58,7 +59,7 @@ inline real3 ibl_radiance(
     const real3 rest = 1.0f - single_d - multiple_d;
     const real remainder = min(rest.x, min(rest.y, rest.z));
     const real3 dielectric = (prefiltered * single_d) + (cosine_weighted * multiple_d) +
-                             (base_color * cosine_weighted * (diffuse_weight * remainder));
+                             (diffuse * (diffuse_weight * remainder));
     const real3 single_m = fss_ess(metal_f0, 1.0f, roughness, n_dot_v, lut_scale, lut_bias);
     const real3 multiple_m = fms_ems(metal_f0, 1.0f, single_m, lut_scale, lut_bias);
     const real3 metal = (single_m * prefiltered) + (multiple_m * cosine_weighted);
