@@ -689,15 +689,17 @@ elseif(NOT RASTERMINAL_PORTABLE)
   endif()
 endif()
 
-# Highway's run-time half. Everything that includes a Highway header links it, so all of them agree
-# on the levels. For C++ alone: MinGW's resource compiler passes definitions through a shell, which
-# stops at the mask's `|`.
+# Highway's headers. Everything that includes one links this, so all of them agree on the levels. For
+# C++ alone: MinGW's resource compiler passes definitions through a shell, which stops at the mask's `|`.
+add_library(rasterminal_hwy_headers INTERFACE)
+target_include_directories(rasterminal_hwy_headers SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/highway)
+target_compile_definitions(rasterminal_hwy_headers INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:${RASTERMINAL_HWY_DEFS}>")
+target_compile_options(rasterminal_hwy_headers INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:${RASTERMINAL_HWY_OPTS}>")
+# Highway's run-time half, which the render module links. The tests get it from there: naming it for
+# them too puts it on their link line twice, which Apple's linker warns about.
 add_library(rasterminal_hwy STATIC
   vendor/highway/hwy/abort.cc vendor/highway/hwy/per_target.cc vendor/highway/hwy/targets.cc)
-target_include_directories(rasterminal_hwy SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vendor/highway)
-target_compile_definitions(rasterminal_hwy PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${RASTERMINAL_HWY_DEFS}>")
-target_compile_options(rasterminal_hwy PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:${RASTERMINAL_HWY_OPTS}>")
-target_link_libraries(rasterminal_hwy PRIVATE rasterminal_release_opts)
+target_link_libraries(rasterminal_hwy PUBLIC rasterminal_hwy_headers PRIVATE rasterminal_release_opts)
 
 # Alpine's GCC fortifies by default through fortify-headers, whose checked libc wrappers are
 # always_inline functions. Through them a memcpy of a SIMD vector keeps GCC from holding the vector
@@ -752,10 +754,10 @@ function(rasterminal_cpu_isa target)
   add_library(${lib} OBJECT ${I_SOURCES})
   target_include_directories(${lib} PRIVATE ${PROJECT_SOURCE_DIR})
   target_compile_options(${lib} PRIVATE ${RASTERMINAL_ISA_OPTS})
-  target_link_libraries(${lib} PRIVATE rasterminal_warnings rasterminal_hwy)
+  target_link_libraries(${lib} PRIVATE rasterminal_warnings rasterminal_hwy_headers)
   rasterminal_disable_ipo(${lib})
   target_sources(${target} PRIVATE $<TARGET_OBJECTS:${lib}>)
-  target_link_libraries(${target} PRIVATE rasterminal_hwy)
+  target_link_libraries(${target} PRIVATE rasterminal_hwy_headers)
 endfunction()
 
 # meshoptimizer serves import (glTF meshopt decoding) and prep (vertex cache order), so it is one
@@ -979,6 +981,7 @@ rasterminal_cpu_isa(rasterminal_render SOURCES
   src/render/cpu/shade/views_isa.cpp
   src/render/cpu/transparency/refraction_isa.cpp
   src/render/cpu/transparency/resolve_isa.cpp)
+target_link_libraries(rasterminal_render PRIVATE rasterminal_hwy)
 # The front end's clip matrices and the ground's corners feed the snapped vertices, which must not
 # depend on the build's math flags. Outside LTO, since GCC's would inline the files' functions into
 # fast-math callers and contract them there.
