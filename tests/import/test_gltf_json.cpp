@@ -264,8 +264,8 @@ TEST(gltf_json, string_escapes_decode_to_utf8)
 {
     using importer::gltf::decode_json_string;
     ASSERT_TRUE(decode_json_string(R"(a\"b\\c\/d\n)") == "a\"b\\c/d\n");
-    ASSERT_TRUE(decode_json_string(R"(café)") == "caf\xc3\xa9");
-    ASSERT_TRUE(decode_json_string(R"(shape-😀.bin)") == "shape-\xf0\x9f\x98\x80.bin");
+    ASSERT_TRUE(decode_json_string(R"(caf\u00e9)") == "caf\xc3\xa9");
+    ASSERT_TRUE(decode_json_string(R"(shape-\ud83d\ude00.bin)") == "shape-\xf0\x9f\x98\x80.bin");
     ASSERT_TRUE(decode_json_string(R"(\ud83d)") == "\xef\xbf\xbd");
     ASSERT_TRUE(decode_json_string(R"(\ude00x)") == "\xef\xbf\xbdx");
     ASSERT_TRUE(decode_json_string(R"(\u12)") == R"(\u12)");

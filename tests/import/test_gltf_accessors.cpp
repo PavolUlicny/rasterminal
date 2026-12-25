@@ -391,6 +391,7 @@ TEST(gltf_accessors, sparse_errors)
     put_u8(bin, 2u); // repeats it, so the index list is not strictly increasing
     put_u8(bin, 1u); // filler, so the shortest fixture's values view has two bytes
     put_f32_le(bin, 1.5f);
+    put_f32_le(bin, 2.5f);
 
     const std::string index_past_count =
         R"({"accessors":[{"componentType":5126,"count":2,"type":"SCALAR",)"
@@ -403,19 +404,19 @@ TEST(gltf_accessors, sparse_errors)
     std::vector<float> values;
     std::string error;
     ASSERT_FALSE(importer::gltf::read_floats(past_count.accessor(0), values, past_count.budget(), error));
-    ASSERT_TRUE(!error.empty());
+    ASSERT_TRUE(error.find("sparse index is out of range") != std::string::npos);
 
     const std::string not_increasing =
         R"({"accessors":[{"componentType":5126,"count":4,"type":"SCALAR",)"
         R"("sparse":{"count":2,"indices":{"bufferView":0,"componentType":5121},)"
         R"("values":{"bufferView":1}}}],)"
-        R"("bufferViews":[{"buffer":0,"byteLength":2},{"buffer":0,"byteOffset":2,"byteLength":4}],)"
-        R"("buffers":[{"byteLength":6}]})";
+        R"("bufferViews":[{"buffer":0,"byteLength":2},{"buffer":0,"byteOffset":2,"byteLength":8}],)"
+        R"("buffers":[{"byteLength":10}]})";
     const GltfFixture decreasing("sparse_not_increasing", not_increasing, bin);
     ASSERT_TRUE(decreasing.loaded());
     error.clear();
     ASSERT_FALSE(importer::gltf::read_floats(decreasing.accessor(0), values, decreasing.budget(), error));
-    ASSERT_TRUE(!error.empty());
+    ASSERT_TRUE(error.find("sparse indices are not strictly increasing") != std::string::npos);
 
     // One FLOAT value needs 4 bytes; the values view holds 2.
     const std::string values_past_view =
@@ -428,7 +429,7 @@ TEST(gltf_accessors, sparse_errors)
     ASSERT_TRUE(short_view.loaded());
     error.clear();
     ASSERT_FALSE(importer::gltf::read_floats(short_view.accessor(0), values, short_view.budget(), error));
-    ASSERT_TRUE(!error.empty());
+    ASSERT_TRUE(error.find("sparse values do not fit in their buffer view") != std::string::npos);
 }
 
 TEST(gltf_accessors, bounds_errors)
@@ -459,10 +460,10 @@ TEST(gltf_accessors, bounds_errors)
     ASSERT_FALSE(importer::gltf::read_floats(past_buffer.accessor(0), values, past_buffer.budget(), error));
     ASSERT_TRUE(!error.empty());
 
-    // stride * (count - 1) = 7 * 2^30 overflows a 32-bit size_t; on a 64-bit host the same
-    // range check fails against the 16-byte view.
+    // stride * (count - 1) = 2^32 wraps to 0 in a 32-bit size_t, which would fit; on a 64-bit host
+    // the same range check fails against the 16-byte view.
     const std::string stride_overflow =
-        R"({"accessors":[{"bufferView":0,"componentType":5126,"count":8,"type":"SCALAR"}],)"
+        R"({"accessors":[{"bufferView":0,"componentType":5126,"count":5,"type":"SCALAR"}],)"
         R"("bufferViews":[{"buffer":0,"byteLength":16,"byteStride":1073741824}],)"
         R"("buffers":[{"byteLength":16}]})";
     const GltfFixture overflow("stride_overflow", stride_overflow, std::vector<uint8_t>(16, 0xEEu));

@@ -5099,7 +5099,7 @@ TEST(gltf_scene, strip_keeps_vertex_attributes)
     attributes[1].data = floats({ 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f });
     attributes[2].attribute = "TEXCOORD_0";
     attributes[2].type = "VEC2";
-    attributes[2].data = floats({ 0.25f, 0.75f, 0.25f, 0.75f, 0.25f, 0.75f, 0.25f, 0.75f });
+    attributes[2].data = floats({ 0.0f, 0.9f, 0.25f, 0.8f, 0.5f, 0.7f, 0.75f, 0.6f });
     attributes[3].attribute = "COLOR_0";
     attributes[3].type = "VEC4";
     attributes[3].data =
@@ -5122,8 +5122,9 @@ TEST(gltf_scene, strip_keeps_vertex_attributes)
     for (size_t i = 0; i < 4; ++i)
     {
         ASSERT_EQ(primitive.vertices.normals[i].z, 1.0f);
-        ASSERT_NEAR(primitive.vertices.uvs[0].values[i].x, 0.25f, 1e-6f);
-        ASSERT_NEAR(primitive.vertices.uvs[0].values[i].y, 0.25f, 1e-6f);
+        ASSERT_EQ(primitive.vertices.positions[i].x, static_cast<float>(i));
+        ASSERT_NEAR(primitive.vertices.uvs[0].values[i].x, 0.25f * static_cast<float>(i), 1e-6f);
+        ASSERT_NEAR(primitive.vertices.uvs[0].values[i].y, 0.1f * static_cast<float>(i + 1), 1e-6f);
         ASSERT_NEAR(primitive.vertices.colors[0].values[i].x, 0.2f, 1e-6f);
         ASSERT_NEAR(primitive.vertices.colors[0].values[i].y, 0.4f, 1e-6f);
         ASSERT_NEAR(primitive.vertices.colors[0].values[i].z, 0.6f, 1e-6f);
