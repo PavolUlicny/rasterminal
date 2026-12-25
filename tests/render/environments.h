@@ -134,4 +134,24 @@ namespace render_test
         out.intensity = radiance;
         return out;
     }
+
+    // Sky light with a sun around the direction (0.3, 1, -0.4). Tests share it, as they do
+    // uniform_environment.
+    inline const prep::Environment &sun_environment()
+    {
+        static const prep::Environment environment = []
+        {
+            const double norm = std::sqrt((0.3 * 0.3) + 1.0 + (0.4 * 0.4));
+            const Direction toward = { 0.3 / norm, 1.0 / norm, -0.4 / norm };
+            const auto sky = [&](const Direction &d)
+            {
+                const double cosine = (d[0] * toward[0]) + (d[1] * toward[1]) + (d[2] * toward[2]);
+                const double radiance = cosine > 0.97 ? 60.0 : 0.3 + (0.1 * d[1]);
+                return Radiance{ radiance, radiance * 0.95, radiance * 0.9 };
+            };
+            platform::ThreadPool pool(4);
+            return environment_of(sky, pool);
+        }();
+        return environment;
+    }
 } // namespace render_test
