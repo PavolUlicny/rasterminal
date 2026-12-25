@@ -265,7 +265,9 @@ TEST(help, man_page_matches_the_tables)
     const std::string block = app::man_reference();
     if (page.compare(start, last - start, block) != 0)
     {
-        const std::filesystem::path fresh = std::filesystem::temp_directory_path() / "rasterminal.1";
+        // The run removes its own temporary directory at the end, so the page goes beside it.
+        const std::filesystem::path fresh =
+            std::filesystem::canonical(std::filesystem::temp_directory_path() / "..") / "rasterminal.1";
         std::ofstream out(fresh, std::ios::binary);
         out << page.substr(0, start) << block << page.substr(last);
         out.close();
