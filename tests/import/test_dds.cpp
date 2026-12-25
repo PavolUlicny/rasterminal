@@ -268,7 +268,7 @@ namespace
         return bits;
     }
 
-    void expect_dds_failure(const uint8_t *data, size_t size)
+    void expect_dds_failure(const uint8_t *data, size_t size, const std::string &expected)
     {
         const std::vector<uint8_t> sentinel = { 1, 2, 3, 4, 5, 6, 7, 8 };
         scene::Image image;
@@ -277,7 +277,10 @@ namespace
 
         std::string error;
         ASSERT_FALSE(importer::decode_dds(data, size, image, error));
-        ASSERT_FALSE(error.empty());
+        if (error != expected)
+        {
+            ASSERT_FAIL("error \"" + error + "\", expected \"" + expected + "\"");
+        }
         ASSERT_EQ(image.format, scene::PixelFormat::RGBA16);
         ASSERT_EQ(image.levels.size(), size_t{ 1 });
         ASSERT_EQ(image.levels[0].width, 1u);
@@ -285,9 +288,9 @@ namespace
         ASSERT_TRUE(image.levels[0].pixels == sentinel);
     }
 
-    void expect_dds_failure(const std::vector<uint8_t> &file)
+    void expect_dds_failure(const std::vector<uint8_t> &file, const std::string &expected)
     {
-        expect_dds_failure(file.data(), file.size());
+        expect_dds_failure(file.data(), file.size(), expected);
     }
 
     uint64_t xorshift64(uint64_t &state)
@@ -450,12 +453,12 @@ TEST(dds, mips_without_the_count_flag)
 }
 
 // On 32-bit hosts a 16384 x 8192 BC6H level decodes to 2 GiB of floats, past the largest
-// vector; the 128 MiB file must fail cleanly. 64-bit hosts can hold it and skip the check.
+// vector; the 128 MiB file must fail cleanly. 64-bit hosts can hold it.
 TEST(dds, level_past_the_vector_limit_fails_cleanly)
 {
     if (sizeof(size_t) > 4)
     {
-        return;
+        SKIP("a 64-bit host can hold the level");
     }
     DdsFile file = dx10_file(95, 16384, 8192, std::vector<uint8_t>(size_t{ 16384 } * 8192, uint8_t{ 0 }));
     const std::vector<uint8_t> bytes = make_dds(file);
@@ -771,14 +774,21 @@ TEST(dds, premultiplied_alpha_is_divided_out)
     ASSERT_EQ(px8(srgb_image.levels[0], 1, 0, 1), 1);
     ASSERT_EQ(px8(srgb_image.levels[0], 1, 0, 2), 254);
 
-    // BC2 with explicit alpha 0x8 (136) everywhere and color 565 0x4208, about (66, 65, 66).
-    DdsFile dxt2;
-    dxt2.pf_flags = 0x4;
-    dxt2.fourcc_value = fourcc('D', 'X', 'T', '2');
-    dxt2.payload = { 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x08, 0x42, 0x08, 0x42, 0, 0, 0, 0 };
-    const scene::Image bc2 = decode_dds_image(make_dds(dxt2));
-    ASSERT_EQ(px8(bc2.levels[0], 0, 0, 3), 136);
-    ASSERT_TRUE(px8(bc2.levels[0], 0, 0, 0) > 100);
+    // Alpha 136 everywhere, explicit in BC2 and interpolated in BC3, and color 565 0x4208, whose
+    // red code 8 expands to 66: 66 * 255 / 136 rounds to 124.
+    const std::vector<uint8_t> explicit_alpha = { 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88 };
+    const std::vector<uint8_t> interpolated_alpha = { 0x88, 0x88, 0, 0, 0, 0, 0, 0 };
+    for (const bool dxt4 : { false, true })
+    {
+        DdsFile blocks;
+        blocks.pf_flags = 0x4;
+        blocks.fourcc_value = fourcc('D', 'X', 'T', dxt4 ? '4' : '2');
+        blocks.payload = dxt4 ? interpolated_alpha : explicit_alpha;
+        blocks.payload.insert(blocks.payload.end(), { 0x08, 0x42, 0x08, 0x42, 0, 0, 0, 0 });
+        const scene::Image image = decode_dds_image(make_dds(blocks));
+        ASSERT_EQ(px8(image.levels[0], 0, 0, 3), 136);
+        ASSERT_EQ(px8(image.levels[0], 0, 0, 0), 124);
+    }
 }
 
 // 24-bit rows padded to four bytes on every level, as D3DX wrote them and DDSD_PITCH (0x8)
@@ -1061,80 +1071,80 @@ TEST(dds, rejections_leave_the_image_unchanged)
     {
         std::vector<uint8_t> file = make_dds(base);
         file[0] = 'X';
-        expect_dds_failure(file);
+        expect_dds_failure(file, "not a DDS file");
     }
     {
         DdsFile file = base;
         file.header_size = 123;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "bad DDS header size");
     }
     {
         DdsFile file = base;
         file.pf_size = 31;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "bad DDS header size");
     }
     {
         DdsFile file = base;
         file.width = 0;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS size 0x4 is not supported");
     }
     {
         DdsFile file = base;
         file.width = 16385;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS size 16385x4 is not supported");
     }
     {
         DdsFile file = base;
         file.payload.resize(7);
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS data truncated");
     }
     {
         DdsFile file = base;
         file.caps2 = 0x200;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS cube maps are not supported");
     }
     {
         DdsFile file = base;
         file.flags = 0x1U | 0x2U | 0x4U | 0x1000U | 0x800000U;
         file.depth = 2;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS volume textures are not supported");
     }
     {
         DdsFile file = dx10_file(71, 4, 4, std::vector<uint8_t>(8, uint8_t{ 0 }));
         file.array_size = 2;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS texture arrays are not supported");
     }
     {
         DdsFile file = dx10_file(71, 4, 4, std::vector<uint8_t>(8, uint8_t{ 0 }));
         file.dimension = 4;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "only 2D DDS textures are supported");
     }
     {
         DdsFile file = dx10_file(71, 4, 4, std::vector<uint8_t>(8, uint8_t{ 0 }));
         file.misc = 0x4;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS cube maps are not supported");
     }
     {
         DdsFile file = dx10_file(61, 4, 4, std::vector<uint8_t>(8, uint8_t{ 0 }));
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS format 61 is not supported");
     }
     {
         DdsFile file = base;
         file.fourcc_value = fourcc('A', 'B', 'C', 'D');
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS format ABCD is not supported");
     }
     {
         DdsFile file = base;
         file.width = 8;
         file.height = 8;
         file.mip_count = 5;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS declares 5 mip levels for 8x8");
     }
     {
         DdsFile file = base;
         file.pf_flags = 0x80000;
         file.fourcc_value = 0;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS bump formats are not supported");
     }
     {
         DdsFile file = base;
@@ -1144,9 +1154,9 @@ TEST(dds, rejections_leave_the_image_unchanged)
         file.r_mask = 0xF00;
         file.g_mask = 0x0F0;
         file.b_mask = 0x00F;
-        expect_dds_failure(make_dds(file));
+        expect_dds_failure(make_dds(file), "DDS format with 12 bits per texel is not supported");
     }
-    expect_dds_failure(nullptr, 0);
+    expect_dds_failure(nullptr, 0, "not a DDS file");
 }
 
 TEST(dds, no_alignment_or_size_assumptions)
@@ -1177,10 +1187,22 @@ TEST(dds, decode_image_routes_dds)
 // Only the DXGI *_SRGB formats declare a transfer function; UNORM carries color and data alike.
 TEST(dds, srgb_formats_declare_their_color_space)
 {
-    const std::vector<uint8_t> texel = { 10, 20, 30, 40 };
-    for (const uint32_t dxgi : { 28u, 29u })
+    // One block of the largest format; the decoder ignores what a smaller texel leaves over.
+    const std::vector<uint8_t> payload(16, uint8_t{ 0x40 });
+    const std::pair<uint32_t, uint32_t> formats[] = {
+        { 28, 29 }, // R8G8B8A8
+        { 71, 72 }, // BC1
+        { 74, 75 }, // BC2
+        { 77, 78 }, // BC3
+        { 87, 91 }, // B8G8R8A8
+        { 88, 93 }, // B8G8R8X8
+        { 98, 99 }, // BC7
+    };
+    for (const auto &[unorm, srgb] : formats)
     {
-        const scene::Image image = decode_dds_image(make_dds(dx10_file(dxgi, 1, 1, texel)));
-        ASSERT_TRUE(image.declared_space == (dxgi == 29u ? scene::ColorSpace::SRGB : scene::ColorSpace::Unknown));
+        const scene::Image plain = decode_dds_image(make_dds(dx10_file(unorm, 1, 1, payload)));
+        ASSERT_TRUE(plain.declared_space == scene::ColorSpace::Unknown);
+        const scene::Image encoded = decode_dds_image(make_dds(dx10_file(srgb, 1, 1, payload)));
+        ASSERT_TRUE(encoded.declared_space == scene::ColorSpace::SRGB);
     }
 }
