@@ -233,6 +233,20 @@ jobs:
           key: ${{ matrix.os }}-${{ matrix.label }}-${{ matrix.build_type }}-${{ matrix.portable }}
           native: ${{ matrix.portable == 'OFF' }}
 
+      # Makefiles finish one target's objects before the next target starts, so a slow file or an LTO
+      # link at a target's end leaves the other cores idle. The documented workflows job keeps them.
+      - name: Install Ninja
+        if: runner.os != 'Windows'
+        run: |
+          if ! command -v ninja; then
+            if [ "$RUNNER_OS" = macOS ]; then
+              brew install ninja
+            else
+              sudo apt-get update
+              sudo apt-get install -y ninja-build
+            fi
+          fi
+
       # GPU tests run on lavapipe under the validation layer, with synchronization checks, and fail
       # on any message it sends. RASTERMINAL_REQUIRE_GPU turns their no-device skip into a failure.
       - name: Install lavapipe
@@ -294,7 +308,8 @@ jobs:
           ${{ matrix.cc  && format('-DCMAKE_C_COMPILER={0}',   matrix.cc)  || '' }} ${{ matrix.cxx
           && format('-DCMAKE_CXX_COMPILER={0}', matrix.cxx) || '' }} ${{ matrix.msvc_runtime
           && format('-DCMAKE_MSVC_RUNTIME_LIBRARY={0}', matrix.msvc_runtime) || '' }} ${{ matrix.toolset
-          && format('-T {0}', matrix.toolset) || '' }} ${{ matrix.cxx == 'clang-cl' && '-G Ninja' || '' }}
+          && format('-T {0}', matrix.toolset) || '' }} ${{ (runner.os != 'Windows'
+          || matrix.cxx == 'clang-cl') && '-G Ninja' || '' }}
 
       # The test target is EXCLUDE_FROM_ALL. Limit parallelism for smaller macOS runners.
       - name: Build
@@ -477,6 +492,7 @@ jobs:
           update: false
           install: >-
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-make
 
       - name: Put the toolchain on PATH
         shell: bash
@@ -492,8 +508,11 @@ jobs:
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON
           -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_EXE_LINKER_FLAGS=-static
 
+      # GCC runs the parts of an LTO link at the same time only if it finds make, here by this name.
       - name: Build
         shell: bash
+        env:
+          MAKE: mingw32-make
         run: cmake --build build -j4 --target rasterminal rasterminal_tests
 
       - uses: ./.github/actions/ccache-save
@@ -679,7 +698,7 @@ jobs:
 
       - name: Install 32-bit toolchain
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gcc-multilib g++-multilib
+        run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-multilib g++-multilib
 
       - uses: ./.github/actions/ccache
         if: runner.os == 'Linux'
@@ -694,7 +713,7 @@ jobs:
           CFLAGS: -m32
           LDFLAGS: -m32
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON \
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
           cmake --build build -j"$(nproc)" --target rasterminal rasterminal_tests
 
@@ -1114,6 +1133,9 @@ jobs:
         with:
           key: ${{ matrix.san }}
 
+      - name: Install Ninja
+        run: command -v ninja || { sudo apt-get update && sudo apt-get install -y ninja-build; }
+
       # The Vulkan host code runs under ASan and UBSan on lavapipe, as in the build jobs. The
       # suppressions cover the validation layer's state for the instance the process keeps until
       # exit. TSan stays on the CPU backend: lavapipe's own threads would need suppressions too.
@@ -1144,7 +1166,7 @@ jobs:
         run: |
           export CFLAGS="$SANITIZERS -fno-omit-frame-pointer"
           export CXXFLAGS=$CFLAGS LDFLAGS=$CFLAGS
-          cmake -B build -DCMAKE_BUILD_TYPE=Debug -DRASTERMINAL_PORTABLE=ON
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRASTERMINAL_PORTABLE=ON
 
       - name: Build
         run: cmake --build build --config Debug -j"$(nproc)" --target rasterminal rasterminal_tests rasterminal_compare
