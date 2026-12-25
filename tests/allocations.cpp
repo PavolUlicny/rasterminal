@@ -8,12 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <latch>
 #include <new>
+#include <stdexcept>
 #include <thread>
 
 namespace
@@ -87,17 +88,26 @@ namespace
     }
 
     // Runs `body(i)` once on every thread of the pool: a range waits for all the others, so each
-    // thread takes exactly one.
+    // thread takes exactly one. Throws if the pool gives one thread two, which would wait forever.
     template <class Body> void on_every_thread(platform::ThreadPool &pool, const Body &body)
     {
         const size_t threads = pool.concurrency();
-        std::latch all(static_cast<std::ptrdiff_t>(threads));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        std::atomic<size_t> arrived{ 0 };
         pool.parallel_for(
             threads, 1,
-            [&all, &body](size_t first, size_t /*end*/, size_t /*slot*/)
+            [&](size_t first, size_t /*end*/, size_t /*slot*/)
             {
                 body(first);
-                all.arrive_and_wait();
+                arrived.fetch_add(1);
+                while (arrived.load() < threads)
+                {
+                    if (std::chrono::steady_clock::now() > deadline)
+                    {
+                        throw std::runtime_error("some thread of the pool took no range");
+                    }
+                    std::this_thread::yield();
+                }
             }
         );
     }
