@@ -116,10 +116,10 @@ namespace frame
     // position is its camera-relative position plus FrameDesc::eye_from_anchor. Clip space is the
     // main view's (projection.h): texel row 0 at NDC y = +1 and reverse-Z depth, nearer the light
     // is larger. Orthographic maps cover the scene bounds' corners with a texel to spare on every
-    // side; perspective and cube maps reach the farthest corner, with the near plane at far / 4096.
-    // Cube faces follow Vulkan's cube map face selection, so sampling the cube in the direction
-    // from the light to a receiver reads the texel that face's matrix projects it to; that layout
-    // mirrors every face, so a face's matrix swaps front and back faces.
+    // side; perspective and cube maps reach the farthest corner, with the near plane at far / 4096,
+    // and show a few texels beyond the cone and beyond each face for the filter at the edge.
+    // Cube faces follow Vulkan's cube map face selection and orientation. That layout mirrors every
+    // face, so a face's matrix swaps front and back faces.
     // Receivers beyond the far plane clamp to it and compare as behind every caster. Receivers
     // outside a map's xy range are lit.
     struct ShadowMap

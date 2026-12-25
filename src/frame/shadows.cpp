@@ -44,6 +44,13 @@ namespace frame
         // Perspective and cube maps put the near plane at far / NEAR_RATIO.
         constexpr double NEAR_RATIO = 4096.0;
 
+        // Texels a map shows beyond the light's cone or beyond a cube face, so that lookups at the
+        // edge read depths there and not the cleared border. The filter reaches two texels. The
+        // normal offset of 1.5 texels moves a receiver at the rim of a 60 degree cone by up to
+        // 1.5 / cos(60 degrees) = 3 more, while past a cube face's edge it takes the next face.
+        constexpr uint32_t PERSPECTIVE_BORDER = 5;
+        constexpr uint32_t CUBE_BORDER = 2;
+
         double luminance(const vec3 &c) noexcept
         {
             return (0.2126 * static_cast<double>(c.x)) + (0.7152 * static_cast<double>(c.y)) +
@@ -106,6 +113,13 @@ namespace frame
                     -z_far / (z_near - z_far),
                     1.0 };
             return m;
+        }
+
+        // The field of view that puts the edge of `yfov` `border` texels inside a `size` texel map.
+        double with_border(double yfov, uint32_t size, uint32_t border) noexcept
+        {
+            const double inner = static_cast<double>(size - (2 * border)) / static_cast<double>(size);
+            return 2.0 * std::atan(std::tan(yfov * 0.5) / inner);
         }
 
         std::array<dvec3, 8> corners(const prep::WorldBounds &bounds) noexcept
@@ -184,7 +198,8 @@ namespace frame
         {
             const double z_far = far_plane(light.position, bounds);
             // A zero cone lights nothing, but its matrix must stay finite.
-            const double yfov = 2.0 * std::max(light.outer_cone, 1e-3);
+            const double yfov =
+                with_border(2.0 * std::max(light.outer_cone, 1e-3), PERSPECTIVE_MAP_SIZE, PERSPECTIVE_BORDER);
             ShadowMap map;
             map.kind = ShadowMapKind::Perspective;
             map.size = PERSPECTIVE_MAP_SIZE;
@@ -197,7 +212,8 @@ namespace frame
         ShadowMap cube_map(const ShadowLight &light, const prep::WorldBounds &bounds)
         {
             const double z_far = far_plane(light.position, bounds);
-            const dmat4 projection = perspective(std::numbers::pi / 2.0, z_far / NEAR_RATIO, z_far);
+            const double yfov = with_border(std::numbers::pi / 2.0, CUBE_FACE_SIZE, CUBE_BORDER);
+            const dmat4 projection = perspective(yfov, z_far / NEAR_RATIO, z_far);
             ShadowMap map;
             map.kind = ShadowMapKind::Cube;
             map.size = CUBE_FACE_SIZE;

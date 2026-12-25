@@ -339,10 +339,10 @@ TEST(shadows, spots_up_to_60_degrees_get_a_perspective_map)
     ASSERT_TRUE(narrow.kind == frame::ShadowMapKind::Perspective);
     ASSERT_EQ(narrow.size, frame::PERSPECTIVE_MAP_SIZE);
     assert_finite(narrow);
-    // The cone's edge lands on the map's edge; the axis at its center.
+    // The cone's edge lands five texels inside the map's edge; the axis at its center.
     const double edge = 2.0 * std::tan(sixty);
     const vec4 rim = project(narrow.view_projection[0], { edge, 1.0, 0.0 });
-    ASSERT_NEAR(std::max(std::abs(rim.x), std::abs(rim.y)), 1.0f, 1e-5f);
+    ASSERT_NEAR(std::max(std::abs(rim.x), std::abs(rim.y)), 1014.0f / 1024.0f, 1e-5f);
     const vec4 axis = project(narrow.view_projection[0], { 0.0, 0.0, 0.0 });
     ASSERT_NEAR(axis.x, 0.0f, 1e-6f);
     ASSERT_NEAR(axis.y, 0.0f, 1e-6f);
@@ -359,9 +359,9 @@ TEST(shadows, spots_up_to_60_degrees_get_a_perspective_map)
     ASSERT_EQ(cube.size, frame::CUBE_FACE_SIZE);
 }
 
-// The CPU backend picks a face and texel with Vulkan's selection rule; the GPU samples the cube
-// with it. The face's matrix must send a receiver to that same face and texel, and no other face
-// may hold it. The light sits inside the bounds.
+// Both backends pick a face with Vulkan's selection rule. The face's matrix must send a receiver to
+// where that rule's face coordinates lie between the two-texel borders, and every other face may
+// hold it only in its border. The light sits inside the bounds.
 TEST(shadows, cube_faces_agree_with_vulkan_face_selection)
 {
     const prep::WorldBounds bounds = box({ -1.0, -2.0, -1.5 }, { 3.0, 2.0, 1.5 });
@@ -369,7 +369,7 @@ TEST(shadows, cube_faces_agree_with_vulkan_face_selection)
     const frame::ShadowMap map = frame::fit_shadow_map(light, bounds);
     ASSERT_TRUE(map.kind == frame::ShadowMapKind::Cube);
     assert_finite(map);
-    const auto size = static_cast<double>(map.size);
+    const double inner = 508.0 / 512.0;
 
     // splitmix64, so every platform draws the same directions.
     uint64_t state = 7;
@@ -420,24 +420,12 @@ TEST(shadows, cube_faces_agree_with_vulkan_face_selection)
             tc = -r.y;
             ma = az;
         }
-        const double s = 0.5 * ((sc / ma) + 1.0);
-        const double t = 0.5 * ((tc / ma) + 1.0);
-        // Texel boundaries, where float rounding may pick either side, are skipped.
-        const double fs = (s * size) - std::floor(s * size);
-        const double ft = (t * size) - std::floor(t * size);
-        if (fs < 1e-3 || fs > 1.0 - 1e-3 || ft < 1e-3 || ft > 1.0 - 1e-3)
-        {
-            continue;
-        }
-
         const dvec3 receiver = light.position + (normalize(r) * reach());
         const vec4 p = project(map.view_projection[face], receiver);
         ASSERT_TRUE(p.w > 0.0f);
         ASSERT_TRUE(p.z > 0.0f && p.z < 1.0f);
-        const double ms = 0.5 * (static_cast<double>(p.x) + 1.0);
-        const double mt = 0.5 * (1.0 - static_cast<double>(p.y));
-        ASSERT_EQ(std::floor(ms * size), std::floor(s * size));
-        ASSERT_EQ(std::floor(mt * size), std::floor(t * size));
+        ASSERT_NEAR(static_cast<double>(p.x), inner * sc / ma, 1e-5);
+        ASSERT_NEAR(static_cast<double>(p.y), -inner * tc / ma, 1e-5);
         for (size_t other = 0; other < 6; ++other)
         {
             if (other == face)
@@ -445,7 +433,7 @@ TEST(shadows, cube_faces_agree_with_vulkan_face_selection)
                 continue;
             }
             const vec4 q = project(map.view_projection[other], receiver);
-            ASSERT_FALSE(q.w > 0.0f && std::abs(q.x) < 0.999f && std::abs(q.y) < 0.999f);
+            ASSERT_FALSE(q.w > 0.0f && std::abs(q.x) < 0.991f && std::abs(q.y) < 0.991f);
         }
         ++checked;
     }

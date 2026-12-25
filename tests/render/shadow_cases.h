@@ -750,6 +750,85 @@ namespace shadow_cases
         ASSERT_TRUE(spot_counts.lit > 2000);
     }
 
+    // Fails unless every pixel of `f` whose ray meets the floor square at y = 0 of half extent `half`,
+    // or every pixel for no `half`, looks as if light 0 did not exist. `f` has light 0's map.
+    inline void expect_dark(render::Backend &backend, const frame::FrameDesc &f, const Shot &shot, double half)
+    {
+        frame::FrameDesc unlit = f;
+        unlit.lights[0].radiance = {};
+        const std::vector<uint8_t> dark = bytes_of(backend.render(unlit));
+        frame::FrameDesc open = f;
+        open.lights[0].shadow_map = scene::NONE;
+        const std::vector<uint8_t> plain = bytes_of(backend.render(open));
+        const std::vector<uint8_t> shadowed = bytes_of(backend.render(f));
+        size_t reached = 0;
+        for (uint32_t y = 0; y < shot.height; ++y)
+        {
+            for (uint32_t x = 0; x < shot.width; ++x)
+            {
+                const dvec3 d = shot.ray(x, y);
+                const dvec3 p = shot.eye + (d * (-shot.eye.y / d.y));
+                if (half > 0.0 && (d.y >= 0.0 || std::max(std::abs(p.x), std::abs(p.z)) > half))
+                {
+                    continue;
+                }
+                const Pixel want = pixel_of(dark, shot.width, x, y);
+                reached += difference(pixel_of(plain, shot.width, x, y), want) > 0 ? 1U : 0U;
+                ASSERT_EQ(difference(pixel_of(shadowed, shot.width, x, y), want), 0);
+            }
+        }
+        ASSERT_TRUE(reached > 2000);
+    }
+
+    // Lights whose every ray meets a blocker right in front of them light nothing, also where a map
+    // ends: at the edges of a cube's faces, and at the rim of a spot's cone. The cones end hard,
+    // since a soft rim is too dim to show a leak, and shine straight down and tilted.
+    inline void full_shadow_has_no_lit_lines(render::Backend &backend)
+    {
+        const Room room({ {} });
+        upload(backend, room.scene);
+        for (const double outer : { 0.0, 80.0 })
+        {
+            for (const dvec3 &target : { dvec3{ 4.0, -0.5, -2.0 }, dvec3{ -4.0, 2.0, 2.0 }, dvec3{ 1.0, -2.0, -2.0 } })
+            {
+                const Shot shot{ -target * 0.45, target, 320, 240 };
+                frame::FrameDesc f = room.frame(shot);
+                f.lights = { outer > 0.0 ? spot(f, {}, target, static_cast<float>(outer * PI / 180.0), 20.0f)
+                                         : point(f, {}, 20.0f) };
+                f.look.shadows = true;
+                add_map(f, 0, room.bounds);
+                expect_dark(backend, f, shot, 0.0);
+            }
+        }
+
+        // The cone touches the map's edge where the rim is farthest along an axis of the map, here
+        // toward -Z. The normal offset carries receivers over the edge there, farther on a wide
+        // cone and on a floor turned away from the light.
+        constexpr double half = 16.0;
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(floor_quad(static_cast<float>(half))));
+        scene.materials = { diffuse(0.8f) };
+        const prep::WorldBounds bounds = bounds_of({ -half, 0.0, -half }, { half, 2.9, half });
+        upload(backend, scene);
+        for (const double outer : { 20.0, 45.0, 60.0 })
+        {
+            for (const double tilt : { 0.0, 15.0 })
+            {
+                const dvec3 rim{ 0.0, 0.0, -3.0 * std::tan((outer + tilt) * PI / 180.0) };
+                const Shot shot{ rim + dvec3{ 0.0, 1.5, 1.0 }, rim, 320, 240 };
+                frame::FrameDesc f = frame_of(shot, bounds);
+                add_draw(f, 0, 0, {});
+                add_draw(f, 0, 0, { 0.0, 2.9, 0.0 });
+                const dvec3 travel{ 0.0, -std::cos(tilt * PI / 180.0), -std::sin(tilt * PI / 180.0) };
+                f.lights = { spot(f, { 0.0, 3.0, 0.0 }, travel, static_cast<float>(outer * PI / 180.0), 100.0f) };
+                f.lights[0].inner_cone = f.lights[0].outer_cone * 0.999f;
+                f.look.shadows = true;
+                add_map(f, 0, bounds);
+                expect_dark(backend, f, shot, half);
+            }
+        }
+    }
+
     // A masked square with a round hole over a floor under a light straight down: the square casts a
     // shadow and its hole a lit disc.
     inline void masked_caster(render::Backend &backend)

@@ -64,6 +64,12 @@ TEST(cpu_shadows, spot_and_point)
     shadow_cases::spot_and_point(*cpu_backend(pool));
 }
 
+TEST(cpu_shadows, full_shadow_has_no_lit_lines)
+{
+    platform::ThreadPool pool(4);
+    shadow_cases::full_shadow_has_no_lit_lines(*cpu_backend(pool));
+}
+
 // A receiver whose 4x4 footprint holds 16 distinct depths across the corner of four of a map's
 // tiles: its visibility is the filter of the 16 comparisons in texel order. Footprint texels past
 // the map's edge compare lit.

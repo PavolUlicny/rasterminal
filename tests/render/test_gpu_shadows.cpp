@@ -94,6 +94,12 @@ TEST(gpu_shadows, spot_and_point)
     shadow_cases::spot_and_point(*gpu);
 }
 
+TEST(gpu_shadows, full_shadow_has_no_lit_lines)
+{
+    const gpu_test::GpuBackend gpu;
+    shadow_cases::full_shadow_has_no_lit_lines(*gpu);
+}
+
 // A receiver whose 4x4 footprint holds 16 distinct depths: its visibility is the filter of the 16
 // comparisons in texel order, which a mix-up of the gathers' texel order breaks. Footprint texels
 // past the map's edge compare lit.
