@@ -127,13 +127,6 @@ namespace scene
         vec3 attenuation_color = { 1.0f, 1.0f, 1.0f };
     };
 
-    struct VolumeScatter
-    {
-        vec3 multiscatter_color = { 0.0f, 0.0f, 0.0f };
-        TextureRef multiscatter_color_texture; // RGB, sRGB
-        float scatter_anisotropy = 0.0f;
-    };
-
     struct Specular
     {
         float factor = 1.0f;
@@ -269,7 +262,6 @@ namespace scene
         std::optional<Sheen> sheen;
         std::optional<Transmission> transmission;
         std::optional<Volume> volume;
-        std::optional<VolumeScatter> volume_scatter;
         std::optional<Specular> specular;
         std::optional<Iridescence> iridescence;
         std::optional<Anisotropy> anisotropy;

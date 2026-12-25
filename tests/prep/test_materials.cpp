@@ -1175,10 +1175,9 @@ TEST(prep_materials, unsupported_extension_notes)
     s.source.format = "glTF";
     scene::Material smoky = named("smoky");
     smoky.alpha_mode = scene::AlphaMode::Opaque;
-    smoky.volume_scatter.emplace();
+    smoky.subsurface.emplace();
     scene::Material fancy;
     fancy.alpha_mode = scene::AlphaMode::Opaque;
-    fancy.volume_scatter.emplace();
     fancy.diffuse_transmission.emplace();
     fancy.subsurface.emplace();
     fancy.dispersion = 0.1f;
@@ -1188,9 +1187,8 @@ TEST(prep_materials, unsupported_extension_notes)
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
     const std::vector<std::string> expected = {
-        "materials 'smoky', #1: volume scatter is not supported yet, ignored",
+        "materials 'smoky', #1: subsurface is not supported yet, ignored",
         "material #1: diffuse transmission is not supported yet, ignored",
-        "material #1: subsurface is not supported yet, ignored",
         "material #1: dispersion is not supported yet, ignored",
         "material #1: diffuse roughness is not supported yet, ignored",
         "material #1: thin walled is not supported yet, ignored",

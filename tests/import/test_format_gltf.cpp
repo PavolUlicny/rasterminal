@@ -3071,78 +3071,23 @@ TEST(gltf_scene, node_visibility)
     ASSERT_TRUE(bad.error == "node 0: KHR_node_visibility visible is not a boolean");
 }
 
-TEST(gltf_scene, volume_scatter)
+TEST(gltf_scene, unread_material_extensions_are_noted)
 {
-    const std::string json = R"({"asset":{"version":"2.0"},)"
-                             R"("textures":[{"name":"t0"},{"name":"t1"},{"name":"t2"}],)"
-                             R"("materials":[)"
-                             R"({"name":"new","extensions":{"KHR_materials_volume_scatter":{)"
-                             R"("multiscatterColorFactor":[0.1,0.2,0.3],)"
-                             R"("multiscatterColorTexture":{"index":0,"texCoord":1,)"
-                             R"("extensions":{"KHR_texture_transform":{)"
-                             R"("offset":[0.25,0.5],"rotation":0.5,"scale":[2,3]}}},)"
-                             R"("scatterAnisotropy":0.4}}},)"
-                             R"({"name":"old","extensions":{"KHR_materials_volume_scatter":{)"
-                             R"("multiscatterColor":[0.4,0.5,0.6],)"
-                             R"("multiscatterColorTexture":{"index":1,"texCoord":1,)"
-                             R"("extensions":{"KHR_texture_transform":{"texCoord":2}}}}}},)"
-                             R"({"name":"both","extensions":{"KHR_materials_volume_scatter":{)"
-                             R"("multiscatterColorFactor":[0.1,0.1,0.1],"multiscatterColor":[0.9,0.9,0.9]}}},)"
-                             R"({"name":"defaults","extensions":{"KHR_materials_volume_scatter":{}}},)"
-                             R"({"name":"none"}]})";
-    const scene::Scene scene = import_json_ok("volume_scatter", json);
-
-    ASSERT_EQ(scene.materials.size(), size_t{ 5 });
-    const scene::Material &with_new_names = scene.materials[0];
-    ASSERT_TRUE(with_new_names.volume_scatter.has_value());
-    ASSERT_NEAR(with_new_names.volume_scatter->multiscatter_color.x, 0.1f, 1e-6f);
-    ASSERT_NEAR(with_new_names.volume_scatter->multiscatter_color.y, 0.2f, 1e-6f);
-    ASSERT_NEAR(with_new_names.volume_scatter->multiscatter_color.z, 0.3f, 1e-6f);
-    ASSERT_NEAR(with_new_names.volume_scatter->scatter_anisotropy, 0.4f, 1e-6f);
-    const scene::TextureRef &colour_texture = with_new_names.volume_scatter->multiscatter_color_texture;
-    ASSERT_EQ(colour_texture.texture, uint32_t{ 0 });
-    ASSERT_EQ(colour_texture.uv_set, uint32_t{ 1 });
-    ASSERT_TRUE(colour_texture.transform.has_value());
-    ASSERT_NEAR(colour_texture.transform->offset.x, 0.25f, 1e-6f);
-    ASSERT_NEAR(colour_texture.transform->offset.y, 0.5f, 1e-6f);
-    ASSERT_NEAR(colour_texture.transform->rotation, 0.5f, 1e-6f);
-    ASSERT_NEAR(colour_texture.transform->scale.x, 2.0f, 1e-6f);
-    ASSERT_NEAR(colour_texture.transform->scale.y, 3.0f, 1e-6f);
-    ASSERT_TRUE(with_new_names.extras.extensions.empty());
-
-    const scene::Material &with_old_name = scene.materials[1];
-    ASSERT_TRUE(with_old_name.volume_scatter.has_value());
-    ASSERT_NEAR(with_old_name.volume_scatter->multiscatter_color.x, 0.4f, 1e-6f);
-    ASSERT_NEAR(with_old_name.volume_scatter->multiscatter_color.y, 0.5f, 1e-6f);
-    ASSERT_NEAR(with_old_name.volume_scatter->multiscatter_color.z, 0.6f, 1e-6f);
-    ASSERT_NEAR(with_old_name.volume_scatter->scatter_anisotropy, 0.0f, 1e-6f);
-    ASSERT_EQ(with_old_name.volume_scatter->multiscatter_color_texture.texture, uint32_t{ 1 });
-    ASSERT_EQ(with_old_name.volume_scatter->multiscatter_color_texture.uv_set, uint32_t{ 2 });
-    ASSERT_TRUE(with_old_name.volume_scatter->multiscatter_color_texture.transform.has_value());
-
-    // The new name wins when a file carries both drafts.
-    const scene::Material &with_both_names = scene.materials[2];
-    ASSERT_TRUE(with_both_names.volume_scatter.has_value());
-    ASSERT_NEAR(with_both_names.volume_scatter->multiscatter_color.x, 0.1f, 1e-6f);
-
-    const scene::Material &with_defaults = scene.materials[3];
-    ASSERT_TRUE(with_defaults.volume_scatter.has_value());
-    ASSERT_NEAR(with_defaults.volume_scatter->multiscatter_color.x, 0.0f, 1e-6f);
-    ASSERT_NEAR(with_defaults.volume_scatter->multiscatter_color.y, 0.0f, 1e-6f);
-    ASSERT_NEAR(with_defaults.volume_scatter->multiscatter_color.z, 0.0f, 1e-6f);
-    ASSERT_NEAR(with_defaults.volume_scatter->scatter_anisotropy, 0.0f, 1e-6f);
-    ASSERT_EQ(with_defaults.volume_scatter->multiscatter_color_texture.texture, scene::NONE);
-    ASSERT_FALSE(with_defaults.volume_scatter->multiscatter_color_texture.transform.has_value());
-
-    ASSERT_FALSE(scene.materials[4].volume_scatter.has_value());
-
-    const importer::ImportResult bad = import_json(
-        "volume_scatter_malformed",
-        R"({"asset":{"version":"2.0"},"materials":[{"extensions":{"KHR_materials_volume_scatter":)"
-        R"({"multiscatterColorFactor":[1,2]}}}]})"
+    const importer::ImportResult result = import_json(
+        "unread_material_extensions", R"({"asset":{"version":"2.0"},"materials":[)"
+                                      R"({"extensions":{"KHR_materials_volume_scatter":{"scatterAnisotropy":0.4},)"
+                                      R"("KHR_materials_scatter":{},"KHR_materials_volume":{"thicknessFactor":1}}},)"
+                                      R"({"extensions":{"KHR_materials_scatter":{},"EXT_unknown_thing":{},)"
+                                      R"("MSFT_lod":{"ids":[0]}}},)"
+                                      R"({"extensions":{"KHR_materials_dispersion":{"dispersion":1}}}]})"
     );
-    ASSERT_FALSE(bad.ok);
-    ASSERT_TRUE(bad.error == "material 0: KHR_materials_volume_scatter multiscatterColorFactor is not 3 numbers");
+    ASSERT_TRUE(result.ok);
+    const std::vector<std::string> expected = {
+        "KHR_materials_scatter is not supported, ignored on 2 materials",
+        "KHR_materials_volume_scatter is not supported, ignored on 1 material",
+    };
+    ASSERT_TRUE(result.diagnostics.messages() == expected);
+    ASSERT_EQ(result.scene.materials[0].extras.extensions.size(), size_t{ 2 });
 }
 
 TEST(gltf_scene, dds_texture_source)
@@ -4156,6 +4101,13 @@ TEST(gltf_scene, required_extensions)
         import_json("required_unknown", R"({"asset":{"version":"2.0"},"extensionsRequired":["EXT_unknown_thing"]})");
     ASSERT_FALSE(unknown.ok);
     ASSERT_TRUE(unknown.error == "extension EXT_unknown_thing is required but not supported");
+    for (const std::string name : { "KHR_materials_volume_scatter", "KHR_materials_diffuse_roughness" })
+    {
+        const importer::ImportResult draft =
+            import_json("required_draft", R"({"asset":{"version":"2.0"},"extensionsRequired":[")" + name + R"("]})");
+        ASSERT_FALSE(draft.ok);
+        ASSERT_TRUE(draft.error == "extension " + name + " is required but not supported");
+    }
 
     const scene::Scene used = import_json_ok(
         "required_unknown_used", R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_unknown_thing"],)"

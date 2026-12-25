@@ -501,6 +501,7 @@ namespace importer::gltf
                 return false;
             }
         }
+        note_unread_material_extensions(data, ctx);
         return true;
     }
 } // namespace importer::gltf

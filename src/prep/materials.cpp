@@ -1034,7 +1034,6 @@ namespace prep
                 sheen(material, out, sets);
                 clearcoat(material, out, sets);
                 const std::pair<bool, const char *> ignored[] = {
-                    { material.volume_scatter.has_value(), "volume scatter" },
                     { material.diffuse_transmission.has_value(), "diffuse transmission" },
                     { material.subsurface.has_value(), "subsurface" },
                     { material.dispersion != 0.0f, "dispersion" },

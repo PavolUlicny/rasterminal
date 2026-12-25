@@ -27,6 +27,10 @@ namespace importer::gltf
     // support. Runs before the rest of the import.
     [[nodiscard]] bool check_required_extensions(const cgltf_data &data, ImportContext &ctx);
 
+    // One note for every KHR_materials_* extension that some material has and the import does not
+    // read. cgltf parses those it reads and lists the others.
+    void note_unread_material_extensions(const cgltf_data &data, ImportContext &ctx);
+
     [[nodiscard]] bool extension_required(const cgltf_data &data, std::string_view name);
 
     // For a use of `extension` the import cannot carry: true with `message` as a note, or
@@ -90,8 +94,7 @@ namespace importer::gltf
         const cgltf_data &data, size_t index, const cgltf_node &source, scene::Node &out, ImportContext &ctx
     );
 
-    // KHR_materials_volume_scatter, then the passthrough. False with ctx.fail on a malformed
-    // value.
+    // The passthrough. False with ctx.fail when the file requires MSFT_lod and the material has it.
     [[nodiscard]] bool read_material_extensions(
         const cgltf_data &data, size_t index, const cgltf_material &source, scene::Material &out, ImportContext &ctx
     );

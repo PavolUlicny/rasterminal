@@ -16,6 +16,8 @@
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -51,7 +53,6 @@ namespace importer::gltf
             "KHR_materials_unlit",
             "KHR_materials_variants",
             "KHR_materials_volume",
-            "KHR_materials_volume_scatter",
             "KHR_mesh_quantization",
             "KHR_meshopt_compression",
             "KHR_node_visibility",
@@ -116,110 +117,6 @@ namespace importer::gltf
                 ctx.fail(path + ": " + json_text(extension.name) + " is not valid JSON: " + error);
                 return false;
             }
-            return true;
-        }
-
-        bool read_vec2(const JsonValue &json, int token, vec2 &out)
-        {
-            double x = 0.0;
-            double y = 0.0;
-            if (json.size(token) != 2 || !json.number(json.element(token, 0), x) ||
-                !json.number(json.element(token, 1), y))
-            {
-                return false;
-            }
-            out = { static_cast<float>(x), static_cast<float>(y) };
-            return true;
-        }
-
-        bool read_vec3(const JsonValue &json, int token, vec3 &out)
-        {
-            double x = 0.0;
-            double y = 0.0;
-            double z = 0.0;
-            if (json.size(token) != 3 || !json.number(json.element(token, 0), x) ||
-                !json.number(json.element(token, 1), y) || !json.number(json.element(token, 2), z))
-            {
-                return false;
-            }
-            out = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
-            return true;
-        }
-
-        // One glTF textureInfo, with KHR_texture_transform, under the same rules as the core
-        // cgltf texture views. `path` names the texture-info field in failure messages.
-        bool read_texture_info(
-            const JsonValue &json,
-            int token,
-            const cgltf_data &data,
-            const std::string &path,
-            scene::TextureRef &out,
-            ImportContext &ctx
-        )
-        {
-            int64_t texture = -1;
-            if (!json.integer(json.member(token, "index"), texture))
-            {
-                ctx.fail(path + " index is missing or not an integer");
-                return false;
-            }
-            if (texture < 0 || static_cast<uint64_t>(texture) >= data.textures_count)
-            {
-                ctx.fail(path + " index is out of range");
-                return false;
-            }
-            out.texture = static_cast<uint32_t>(texture);
-
-            int64_t texcoord = 0;
-            const int view_texcoord = json.member(token, "texCoord");
-            if (view_texcoord >= 0 && !json.integer(view_texcoord, texcoord))
-            {
-                ctx.fail(path + " texCoord is not an integer");
-                return false;
-            }
-
-            const int extensions = json.member(token, "extensions");
-            const int transform = json.member(extensions, "KHR_texture_transform");
-            if (transform >= 0)
-            {
-                scene::UvTransform uv;
-                const int offset = json.member(transform, "offset");
-                if (offset >= 0 && !read_vec2(json, offset, uv.offset))
-                {
-                    ctx.fail(path + " KHR_texture_transform offset is not 2 numbers");
-                    return false;
-                }
-                const int rotation = json.member(transform, "rotation");
-                if (rotation >= 0)
-                {
-                    double value = 0.0;
-                    if (!json.number(rotation, value))
-                    {
-                        ctx.fail(path + " KHR_texture_transform rotation is not a number");
-                        return false;
-                    }
-                    uv.rotation = static_cast<float>(value);
-                }
-                const int scale = json.member(transform, "scale");
-                if (scale >= 0 && !read_vec2(json, scale, uv.scale))
-                {
-                    ctx.fail(path + " KHR_texture_transform scale is not 2 numbers");
-                    return false;
-                }
-                const int transform_texcoord = json.member(transform, "texCoord");
-                if (transform_texcoord >= 0 && !json.integer(transform_texcoord, texcoord))
-                {
-                    ctx.fail(path + " KHR_texture_transform texCoord is not an integer");
-                    return false;
-                }
-                out.transform = uv;
-            }
-            if (texcoord < 0)
-            {
-                ctx.fail(path + " texCoord is negative");
-                return false;
-            }
-            out.uv_set = static_cast<uint32_t>(texcoord);
             return true;
         }
 
@@ -643,6 +540,36 @@ namespace importer::gltf
         return true;
     }
 
+    void note_unread_material_extensions(const cgltf_data &data, ImportContext &ctx)
+    {
+        // By name, so that the notes come in the same order whatever the materials' order is.
+        std::map<std::string, size_t> materials;
+        for (size_t i = 0; i < data.materials_count; ++i)
+        {
+            const cgltf_material &material = data.materials[i];
+            std::set<std::string> names;
+            for (size_t e = 0; e < material.extensions_count; ++e)
+            {
+                std::string name = json_text(material.extensions[e].name);
+                if (name.starts_with("KHR_materials_"))
+                {
+                    names.insert(std::move(name));
+                }
+            }
+            for (const std::string &name : names)
+            {
+                ++materials[name];
+            }
+        }
+        for (const auto &[name, count] : materials)
+        {
+            ctx.diagnostics.note(
+                name + " is not supported, ignored on " + std::to_string(count) +
+                (count == 1 ? " material" : " materials")
+            );
+        }
+    }
+
     bool extension_required(const cgltf_data &data, std::string_view name)
     {
         return std::any_of(
@@ -961,62 +888,7 @@ namespace importer::gltf
             ctx.fail(indexed_path("material", index) + ": material MSFT_lod is required but not supported");
             return false;
         }
-        const std::string path = indexed_path("material", index);
-        const std::string extension_path = path + ": KHR_materials_volume_scatter";
-        const int scatter = find_extension(source.extensions, source.extensions_count, "KHR_materials_volume_scatter");
-        if (scatter >= 0)
-        {
-            JsonValue json;
-            if (!parse_body(source.extensions[static_cast<size_t>(scatter)], path, json, ctx))
-            {
-                return false;
-            }
-            scene::VolumeScatter volume_scatter;
-
-            int colour = json.member(0, "multiscatterColorFactor");
-            const char *colour_name = "multiscatterColorFactor";
-            if (colour < 0)
-            {
-                colour = json.member(0, "multiscatterColor");
-                colour_name = "multiscatterColor";
-            }
-            if (colour >= 0)
-            {
-                vec3 value;
-                if (!read_vec3(json, colour, value))
-                {
-                    ctx.fail(extension_path + " " + colour_name + " is not 3 numbers");
-                    return false;
-                }
-                volume_scatter.multiscatter_color = value;
-            }
-
-            const int anisotropy = json.member(0, "scatterAnisotropy");
-            if (anisotropy >= 0)
-            {
-                double value = 0.0;
-                if (!json.number(anisotropy, value))
-                {
-                    ctx.fail(extension_path + " scatterAnisotropy is not a number");
-                    return false;
-                }
-                volume_scatter.scatter_anisotropy = static_cast<float>(value);
-            }
-
-            const int texture = json.member(0, "multiscatterColorTexture");
-            if (texture >= 0 && !read_texture_info(
-                                    json, texture, data, extension_path + " multiscatterColorTexture",
-                                    volume_scatter.multiscatter_color_texture, ctx
-                                ))
-            {
-                return false;
-            }
-            out.volume_scatter = volume_scatter;
-        }
-        read_passthrough(
-            data, source.extras, source.extensions, source.extensions_count, out.extras,
-            { "KHR_materials_volume_scatter" }
-        );
+        read_passthrough(data, source.extras, source.extensions, source.extensions_count, out.extras);
         return true;
     }
 
