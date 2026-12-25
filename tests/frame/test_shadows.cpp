@@ -339,10 +339,11 @@ TEST(shadows, spots_up_to_60_degrees_get_a_perspective_map)
     ASSERT_TRUE(narrow.kind == frame::ShadowMapKind::Perspective);
     ASSERT_EQ(narrow.size, frame::PERSPECTIVE_MAP_SIZE);
     assert_finite(narrow);
-    // The cone's edge lands five texels inside the map's edge; the axis at its center.
+    // The cone's edge lands five texels inside the map's edge, to a tenth of a texel; the axis at
+    // its center.
     const double edge = 2.0 * std::tan(sixty);
     const vec4 rim = project(narrow.view_projection[0], { edge, 1.0, 0.0 });
-    ASSERT_NEAR(std::max(std::abs(rim.x), std::abs(rim.y)), 1014.0f / 1024.0f, 1e-5f);
+    ASSERT_NEAR(std::max(std::abs(rim.x), std::abs(rim.y)), 1014.0f / 1024.0f, 2e-4f);
     const vec4 axis = project(narrow.view_projection[0], { 0.0, 0.0, 0.0 });
     ASSERT_NEAR(axis.x, 0.0f, 1e-6f);
     ASSERT_NEAR(axis.y, 0.0f, 1e-6f);
@@ -361,7 +362,7 @@ TEST(shadows, spots_up_to_60_degrees_get_a_perspective_map)
 
 // Both backends pick a face with Vulkan's selection rule. The face's matrix must send a receiver to
 // where that rule's face coordinates lie between the two-texel borders, and every other face may
-// hold it only in its border. The light sits inside the bounds.
+// hold it only in its border. The light sits inside the bounds. 2e-4 is a twentieth of a texel.
 TEST(shadows, cube_faces_agree_with_vulkan_face_selection)
 {
     const prep::WorldBounds bounds = box({ -1.0, -2.0, -1.5 }, { 3.0, 2.0, 1.5 });
@@ -424,7 +425,7 @@ TEST(shadows, cube_faces_agree_with_vulkan_face_selection)
         const vec4 p = project(map.view_projection[face], receiver);
         ASSERT_TRUE(p.w > 0.0f);
         ASSERT_TRUE(p.z > 0.0f && p.z < 1.0f);
-        ASSERT_NEAR(static_cast<double>(p.x), inner * sc / ma, 1e-5);
+        ASSERT_NEAR(static_cast<double>(p.x), inner * sc / ma, 2e-4);
         ASSERT_NEAR(static_cast<double>(p.y), -inner * tc / ma, 1e-5);
         for (size_t other = 0; other < 6; ++other)
         {

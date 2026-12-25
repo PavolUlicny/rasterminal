@@ -79,7 +79,10 @@ namespace frame
             return m;
         }
 
-        // projection.h's perspective_reverse_z with a far plane, in double.
+        // projection.h's perspective_reverse_z with a far plane, in double, and x scaled up by a hair
+        // against y: in an exactly square map, a triangle edge that runs along the diagonal and on past the
+        // light leaves AMD GPUs' clip volume at its very corner, and they drop the triangle, so a
+        // light in the middle of a box would leak through its edges.
         dmat4 perspective(double yfov, double znear, double zfar) noexcept
         {
             const double f = 1.0 / std::tan(yfov * 0.5);
@@ -88,6 +91,7 @@ namespace frame
             m.m = {
                 f, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, znear / range, -1.0, 0.0, 0.0, (znear * zfar) / range, 0.0
             };
+            m.m[0] *= 1.0001;
             return m;
         }
 
