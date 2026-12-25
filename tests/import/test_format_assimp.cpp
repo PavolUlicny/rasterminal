@@ -4443,6 +4443,7 @@ TEST(assimp_scene, sphere_projection_seam_and_poles)
     const scene::Primitive &primitive = scene.meshes[0].primitives[0];
     ASSERT_EQ(primitive.vertices.uvs.size(), size_t{ 1 });
     const auto &uvs = primitive.vertices.uvs[0].values;
+    size_t poles = 0;
     for (size_t t = 0; t + 2 < primitive.indices.size(); t += 3)
     {
         float low = 2.0F;
@@ -4451,10 +4452,16 @@ TEST(assimp_scene, sphere_projection_seam_and_poles)
         {
             const uint32_t v = primitive.indices[t + c];
             const auto &p = primitive.vertices.positions[v];
+            const float latitude = std::atan2(p.y, std::hypot(p.x, p.z));
+            ASSERT_NEAR(uvs[v].y, 0.5F + (latitude / std::numbers::pi_v<float>), 1e-4F);
             low = std::min(low, uvs[v].x);
             high = std::max(high, uvs[v].x);
             if (std::hypot(p.x, p.z) < 1e-4F)
             {
+                const float next = uvs[primitive.indices[t + ((c + 1) % 3)]].x;
+                const float last = uvs[primitive.indices[t + ((c + 2) % 3)]].x;
+                ASSERT_NEAR(uvs[v].x, (next + last) / 2.0F, 1e-4F);
+                poles++;
                 continue;
             }
             // On the seam one libm's longitude sits just below a whole turn and another's at 0,
@@ -4466,6 +4473,7 @@ TEST(assimp_scene, sphere_projection_seam_and_poles)
         }
         ASSERT_TRUE(high - low <= 0.5F);
     }
+    ASSERT_TRUE(poles > 0);
 }
 
 // A flat face has no extent along one plane axis, where Assimp divides by zero. The face is
