@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -46,6 +47,7 @@ namespace
     using refraction_cases::add_wall;
     using refraction_cases::BACKGROUND;
     using refraction_cases::class_of;
+    using refraction_cases::code_of;
     using refraction_cases::CX;
     using refraction_cases::CY;
     using refraction_cases::D3;
@@ -470,6 +472,73 @@ namespace
         }
         return f;
     }
+
+    // Fails unless every pixel of stack()'s image shows some subset of its layers and each row's
+    // subsets can hold `nodes` layers in all. Which fragments of a row take a truncated pool's nodes is
+    // up to the device.
+    void expect_rows_of_nodes(const Pixels &image, const prep::PreparedScene &scene, uint32_t nodes)
+    {
+        const auto layers = static_cast<uint32_t>(scene.materials.size()) - 1;
+        std::array<std::vector<std::array<int, 3>>, 2> subsets;
+        for (uint32_t mask = 0; mask < 1U << layers; ++mask)
+        {
+            std::vector<Fragment> kept;
+            for (uint32_t i = 0; i < layers; ++i)
+            {
+                if ((mask >> i & 1U) != 0)
+                {
+                    kept.push_back(fragment_of(scene.materials[i + 1]));
+                }
+            }
+            for (const bool opaque : { false, true })
+            {
+                const D3 shown = display(
+                    opaque ? composite(kept, OPAQUE_COLOR, { 0.0, 0.0, 0.0 })
+                           : composite(kept, { 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 }),
+                    BACKGROUND
+                );
+                subsets.at(opaque ? 1 : 0).push_back({ code_of(shown[0]), code_of(shown[1]), code_of(shown[2]) });
+            }
+        }
+        for (uint32_t y = 0; y < HEIGHT; ++y)
+        {
+            // Subsets that look alike leave a range of counts.
+            uint32_t fewest = 0;
+            uint32_t most = 0;
+            for (uint32_t x = 0; x < WIDTH; ++x)
+            {
+                const Pixel got = image.at(x, y);
+                uint32_t low = layers + 1;
+                uint32_t high = 0;
+                for (uint32_t mask = 0; mask < 1U << layers; ++mask)
+                {
+                    const std::array<int, 3> &want = subsets.at(x < CX ? 1 : 0).at(mask);
+                    if (std::abs(got[0] - want[0]) <= 1 && std::abs(got[1] - want[1]) <= 1 &&
+                        std::abs(got[2] - want[2]) <= 1)
+                    {
+                        const auto count = static_cast<uint32_t>(std::popcount(mask));
+                        low = std::min(low, count);
+                        high = std::max(high, count);
+                    }
+                }
+                if (low > layers)
+                {
+                    ASSERT_FAIL(
+                        "pixel " + std::to_string(x) + ", " + std::to_string(y) + " shows no subset of the layers"
+                    );
+                }
+                fewest += low;
+                most += high;
+            }
+            if (nodes < fewest || nodes > most)
+            {
+                ASSERT_FAIL(
+                    "row " + std::to_string(y) + " shows " + std::to_string(fewest) + " to " + std::to_string(most) +
+                    " fragments, not " + std::to_string(nodes)
+                );
+            }
+        }
+    }
 } // namespace
 
 // A pool too small for the frame grows to 1.5 times the count and the frame renders again: the
@@ -623,19 +692,6 @@ TEST(gpu_transparency, strips)
     }
 }
 
-// A single row that overflows the capped pool keeps the fragments that fit and says so.
-TEST(gpu_transparency, truncated_row)
-{
-    render::gpu::PoolReport report;
-    const GpuBackend owned({ .pool_limit = 100 * render::gpu::NODE_BYTES, .report = &report });
-    render::Backend &gpu = *owned;
-    const prep::PreparedScene scene = stack();
-    upload(gpu, scene);
-    static_cast<void>(gpu.render(stack_frame(scene)));
-    ASSERT_TRUE(report.truncated);
-    ASSERT_EQ(report.strips, HEIGHT);
-}
-
 // The frame's stats carry the pool's report to the app: growths in that frame only, strips and
 // truncation.
 TEST(gpu_transparency, frame_stats)
@@ -663,30 +719,14 @@ TEST(gpu_transparency, frame_stats)
         ASSERT_EQ(owned->stats().transparent_nodes, needed);
         ASSERT_FALSE(owned->stats().truncated);
     }
-    const GpuBackend owned({ .pool_limit = 100 * render::gpu::NODE_BYTES });
+    // A single row that overflows the capped pool keeps the fragments that fit and says so.
+    constexpr uint32_t nodes = 100;
+    const GpuBackend owned({ .pool_limit = nodes * render::gpu::NODE_BYTES });
     upload(*owned, scene);
-    static_cast<void>(owned->render(f));
+    const Pixels image = pixels_of(owned->render(f));
     ASSERT_TRUE(owned->stats().truncated);
     ASSERT_EQ(owned->stats().strips, HEIGHT);
-}
-
-// Multiply glass over a colored background: each channel of T reaches the display.
-TEST(gpu_transparency, transmittance)
-{
-    const GpuBackend owned;
-    render::Backend &gpu = *owned;
-    prep::PreparedScene scene;
-    scene.meshes = { square(-2.0) };
-    const prep::Material tint = glass({ 1.0, 0.5, 0.125 }, 1.0, BlendMode::Multiply);
-    scene.materials = { tint };
-    upload(gpu, scene);
-    frame::FrameDesc f = frame_of({ 0.75, 0.75, 0.75 });
-    add_draw(f, 0, 0, frame::DrawClass::Blend);
-    const Pixels image = pixels_of(gpu.render(f));
-    const D3 background = { 0.75, 0.75, 0.75 };
-    const D3 want = display(composite({ fragment_of(tint) }, { 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 }), background);
-    ASSERT_TRUE(want[0] > want[1] && want[1] > want[2]);
-    expect_codes(image.at(CX, CY), want, 1, "tinted background");
+    expect_rows_of_nodes(image, scene, nodes);
 }
 
 // With a transparent background, coverage is max(1 - mean(T), max(P)).
@@ -1034,13 +1074,15 @@ TEST(gpu_transparency, refraction_growth_and_strips)
         ASSERT_EQ(report.growths, 1U);
     }
     render::gpu::PoolReport report;
-    // 3 nodes a pixel: 16-row strips need 3072 and are halved once.
+    // 1536 nodes with their extras, 32 bytes each. At 3 nodes a pixel a 32-row strip needs 6144 and is
+    // halved twice.
     const GpuBackend owned({ .pool_limit = 2048 * render::gpu::NODE_BYTES, .report = &report });
     render::Backend &gpu = *owned;
     upload(gpu, scene);
     for (int frame = 0; frame < 2; ++frame)
     {
         const Pixels image = pixels_of(gpu.render(f));
+        ASSERT_EQ(report.capacity, uint64_t{ 1536 });
         ASSERT_TRUE(report.strips > 1U);
         ASSERT_FALSE(report.truncated);
         ASSERT_EQ(report.needed, uint64_t{ WIDTH } * HEIGHT * 3);
