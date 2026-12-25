@@ -166,6 +166,8 @@ namespace testing
             ASSERT_FAIL("ASSERT_FALSE(" #expr ") failed");                                                             \
     } while (0)
 
+// The copies are deliberate: a reference taken from a temporary could dangle.
+// NOLINTBEGIN(performance-unnecessary-copy-initialization)
 #define ASSERT_EQ(a, b)                                                                                                \
     do                                                                                                                 \
     {                                                                                                                  \
@@ -174,6 +176,7 @@ namespace testing
         if (!(_va == _vb))                                                                                             \
             testing::fail_equal(__FILE__, __LINE__, "ASSERT_EQ(" #a ", " #b ") failed: ", _va, _vb);                   \
     } while (0)
+// NOLINTEND(performance-unnecessary-copy-initialization)
 
 #define ASSERT_NEAR(a, b, eps)                                                                                         \
     do                                                                                                                 \

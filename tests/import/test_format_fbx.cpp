@@ -2075,7 +2075,7 @@ TEST(fbx_scene, corners_with_unique_uvs_dedup_through_a_hash)
     ASSERT_EQ(primitive.vertices.uvs.size(), static_cast<size_t>(1));
     ASSERT_EQ(primitive.vertices.uvs[0].values.size(), static_cast<size_t>(kTriangles * 3));
     ASSERT_EQ(primitive.indices.size(), static_cast<size_t>(kTriangles * 3 * 2));
-    const auto second = primitive.indices.begin() + static_cast<std::ptrdiff_t>(kTriangles * 3);
+    const auto second = primitive.indices.begin() + std::ptrdiff_t{ kTriangles } * 3;
     ASSERT_TRUE(std::equal(primitive.indices.begin(), second, second, primitive.indices.end()));
 }
 
