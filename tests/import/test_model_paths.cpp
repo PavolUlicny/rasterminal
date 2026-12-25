@@ -9,7 +9,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -290,14 +289,7 @@ Frame Root {
     {
         if (!long_paths_supported())
         {
-            // The harness has no skip state, so say once why these cases pass without loading.
-            static bool reported = false;
-            if (!reported)
-            {
-                std::fprintf(stderr, "long_paths: LongPathsEnabled is off, so long-path cases are skipped\n");
-                reported = true;
-            }
-            return;
+            SKIP("LongPathsEnabled is off");
         }
         ModelDir d(long_dir(), kAsciiNames);
         ASSERT_TRUE(platform::path_utf8(d.dir).size() > 260);

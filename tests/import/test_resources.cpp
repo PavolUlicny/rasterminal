@@ -438,7 +438,7 @@ TEST(resources, resolve_prefers_the_authored_spelling_per_component)
     dir.write("tex/Wood.PNG", "right");
     if (dir.entry_count() < 2)
     {
-        return;
+        SKIP("the file system folds case");
     }
 
     importer::Resources resources(dir.path("m.obj"));
@@ -453,7 +453,7 @@ TEST(resources, resolve_collision_is_deterministic)
     dir.write("A.png", "x");
     if (dir.entry_count() < 2)
     {
-        return;
+        SKIP("the file system folds case");
     }
 
     importer::Resources resources(dir.path("m.obj"));
@@ -473,7 +473,7 @@ TEST(resources, resolve_fallback_takes_the_entry_kind_it_needs)
     dir.write("case_probe", "x");
     if (dir.exists("CASE_PROBE"))
     {
-        return;
+        SKIP("the file system folds case");
     }
     dir.write("Tex", "file");
     dir.write("tex/wood.png", "x");

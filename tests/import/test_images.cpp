@@ -183,7 +183,7 @@ TEST(images, spellings_through_a_symlink_follow_the_file_system)
     );
     if (ec)
     {
-        return;
+        SKIP("no permission to create a symlink");
     }
 
     scene::Scene scene;

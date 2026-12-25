@@ -38,8 +38,8 @@ TEST(numbers, double_ranges_and_tokens)
     ASSERT_TRUE(importer::parse_double("1,5", value) == importer::Parsed::NotANumber);
 }
 
-// A comma-decimal locale must not change how file text parses. Hosts without such a locale
-// installed skip the check. The tests run on one thread, so setlocale races nothing.
+// A comma-decimal locale must not change how file text parses. The tests run on one thread, so
+// setlocale races nothing.
 TEST(numbers, ignore_the_process_locale)
 {
     const char *current = std::setlocale(LC_NUMERIC, nullptr); // NOLINT(concurrency-mt-unsafe)
@@ -62,7 +62,7 @@ TEST(numbers, ignore_the_process_locale)
     std::setlocale(LC_NUMERIC, saved.c_str()); // NOLINT(concurrency-mt-unsafe)
     if (!switched)
     {
-        return;
+        SKIP("no locale with a decimal comma is installed");
     }
     ASSERT_TRUE(parsed == importer::Parsed::Number);
     ASSERT_TRUE(value == 1.5);

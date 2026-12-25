@@ -197,7 +197,7 @@ TEST(image_decode, pnm_output_past_a_vector_fails)
 {
     if (std::vector<uint8_t>().max_size() >= (size_t{ 1 } << 31U))
     {
-        return;
+        SKIP("a vector holds 2 GiB here");
     }
     std::string pgm = "P5 32768 16384 255\n";
     pgm.resize(pgm.size() + (size_t{ 1 } << 29U), '\x01');

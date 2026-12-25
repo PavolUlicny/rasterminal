@@ -640,9 +640,7 @@ TEST(gltf_validate, agrees_with_cgltf_on_little_endian_hosts)
 {
     if (importer::HOST_ORDER != importer::ByteOrder::Little)
     {
-        // cgltf_validate reads index values in host order, so it only agrees with this
-        // port where host order is little-endian.
-        return;
+        SKIP("cgltf_validate reads indices in host order");
     }
     for (const Case &test_case : all_cases())
     {
