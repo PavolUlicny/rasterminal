@@ -848,13 +848,22 @@ TEST(gpu_masked, coverage)
     ASSERT_FALSE(gpu->id_at(2, 2).has_value());
 }
 
-// Eight texels per pixel, so the samples read level 3: the coverage-preserving mips keep the
-// disc's area, and the edge stays within a pixel's footprint.
+// Eight texels per pixel, so the samples read level 3, the only level that shows the disc.
 TEST(gpu_masked, minified)
 {
     const gpu_test::GpuBackend gpu;
     platform::ThreadPool pool(4);
-    upload(*gpu, disc_scene(256, pool));
+    prep::PreparedScene scene = disc_scene(256, pool);
+    prep::PreparedImage &disc = scene.images[0];
+    for (size_t k = 0; k < disc.levels.size(); ++k)
+    {
+        const prep::MipLevel &level = disc.levels[k];
+        for (size_t t = 0; k != 3 && t < size_t{ level.width } * level.height; ++t)
+        {
+            disc.texels[level.offset + (t * 4) + 3] = 0;
+        }
+    }
+    upload(*gpu, scene);
     const Pixels empty = pixels_of(gpu->render(pixel_frame()));
     frame::FrameDesc f = pixel_frame();
     add_draw(f, masked_draw(square_at(32.0f, 32.0f, 16.0f), 0));
