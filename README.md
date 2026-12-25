@@ -234,7 +234,7 @@ On Linux and macOS the viewer draws on the controlling terminal, so stdin and st
 | --- | --- | --- |
 | glTF 2.0, GLB | native, on cgltf | PBR materials, textures, vertex colors, cameras, lights, animation, skins, morph targets, material variants, points and lines |
 | FBX | native, on ufbx | Binary and ASCII; node hierarchy, Phong and PBR materials, embedded textures, cameras, lights, animation, skins and blend shapes |
-| OBJ, MTL | native | Polygons of any size, smoothing groups, Phong and PBR materials with diffuse, normal or bump, emissive, roughness, metallic and clearcoat maps |
+| OBJ, MTL | native | Polygons of any size, smoothing groups, Phong and PBR materials with diffuse, normal or bump, emissive, roughness, metallic, sheen and clearcoat maps |
 | PLY | native | ASCII and binary of either byte order, polygons and triangle strips, vertex and face colors, MeshLab `TextureFile` textures, points |
 | STL | native | ASCII and binary, VisCAM/SolidView and Materialise Magics facet colors |
 | Collada, 3DS, Blender, X3D, 3MF, IFC, LightWave and 30 more | Assimp | Geometry, transforms, common materials and textures, cameras, lights, animation and lightmaps |
@@ -243,10 +243,10 @@ The glTF loader reads these extensions:
 
 - Geometry: `KHR_draco_mesh_compression`, `EXT_meshopt_compression`, `KHR_meshopt_compression`, `KHR_mesh_quantization`, `EXT_mesh_gpu_instancing`, `MSFT_lod` (the most detailed level draws), `KHR_node_visibility`.
 - Textures: `KHR_texture_basisu`, `EXT_texture_webp`, `MSFT_texture_dds`, `KHR_texture_transform`.
-- Materials: `KHR_materials_unlit`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_variants`, `KHR_materials_specular`, `KHR_materials_clearcoat`, `KHR_materials_transmission` and `KHR_materials_volume`.
+- Materials: `KHR_materials_unlit`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_variants`, `KHR_materials_specular`, `KHR_materials_clearcoat`, `KHR_materials_sheen`, `KHR_materials_iridescence`, `KHR_materials_anisotropy`, `KHR_materials_transmission` and `KHR_materials_volume`.
 - Lights and animation: `KHR_lights_punctual`, `EXT_lights_image_based`, `KHR_animation_pointer` (node transforms and morph weights).
 
-Files that require `KHR_materials_anisotropy`, `_diffuse_transmission`, `_dispersion`, `_iridescence`, `_sheen` or `_volume_scatter` load, and rasterminal notes that it ignores those layers. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
+Files that require `KHR_materials_diffuse_transmission`, `_dispersion` or `_volume_scatter` load, and rasterminal notes that it ignores those layers. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
 
 Textures load by their content in every format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Softimage PIC, Radiance HDR, OpenEXR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS (no cube maps or arrays). Environment images for `--environment` can be any of them; `--formats` lists them.
 
@@ -286,7 +286,7 @@ Every library is vendored under [`vendor/`](vendor/). The [vendor README](vendor
 | [libwebp](https://chromium.googlesource.com/webm/libwebp) | v1.6.0 | BSD-3-Clause + PATENTS | WebP texture decoding |
 | [draco](https://github.com/google/draco) | 1.5.9 | Apache-2.0 | Draco mesh decompression for `KHR_draco_mesh_compression` |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) | v1.1 | MIT | meshopt decompression and vertex cache optimization |
-| [MikkTSpace](https://projects.blender.org/blender/blender/src/branch/main/intern/mikktspace), Blender's C++ port | Blender v5.3.0 | Apache-2.0 | Tangents for normal maps |
+| [MikkTSpace](https://projects.blender.org/blender/blender/src/branch/main/intern/mikktspace), Blender's C++ port | Blender v5.3.0 | Apache-2.0 | Tangents for normal maps and anisotropy |
 | [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | Deflate for kitty graphics and PNG output; ZIP reading for 3MF and IFCZIP |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | vulkan-sdk-1.4.363.0 | Apache-2.0 OR MIT | Vulkan API declarations |
 | [Highway](https://github.com/google/highway) | 1.4.0 | Apache-2.0 OR BSD-3-Clause | SIMD vectors and run-time CPU dispatch for the CPU renderer |
