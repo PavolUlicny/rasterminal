@@ -77,6 +77,7 @@ class ParityRunnerTest(unittest.TestCase):
         config_path.write_text(json.dumps({"log": str(log), **config}))
         env = dict(os.environ, FAKE_RASTERMINAL_CONFIG=str(config_path))
         env.pop("RASTERMINAL_CPU_ISA", None)
+        env.pop("RASTERMINAL_GPU_POOL_LIMIT", None)
         proc = subprocess.run(
             [sys.executable, str(REPO / "tools/parity.py"), "--rasterminal", str(self.fake), "--compare", str(COMPARE),
              "--out", str(self.out), "--cache", str(self.cache), "--references", str(self.references),

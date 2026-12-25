@@ -479,7 +479,7 @@ def plan_strips(args, probes, out):
             failed = Render(out / "renders" / f"{name}.bench", [], error=p.bench.error)
             comparisons.append(Comparison(p.scene, "", pair, failed))
             continue
-        nodes = p.bench.report.get("transparent_nodes", 0)
+        nodes = p.bench.report["transparent_nodes"]
         if nodes == 0:
             notes.append(f"{p.key} on {p.backend.tag}: no transparent fragments, strips not checked")
             continue
