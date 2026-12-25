@@ -52,10 +52,7 @@ namespace
     {
         put_le_u32(p, float_bits(value));
     }
-} // namespace
 
-TEST(byte_reader, byteswap_reverses_bytes)
-{
     static_assert(importer::byteswap(uint16_t{ 0x0102 }) == uint16_t{ 0x0201 });
     static_assert(importer::byteswap(uint16_t{ 0x0201 }) == uint16_t{ 0x0102 });
     static_assert(importer::byteswap(uint32_t{ 0x01020304 }) == uint32_t{ 0x04030201 });
@@ -65,15 +62,31 @@ TEST(byte_reader, byteswap_reverses_bytes)
     static_assert(importer::byteswap(uint16_t{ 0x00FF }) == uint16_t{ 0xFF00 });
     static_assert(importer::byteswap(uint32_t{ 0xFF000000 }) == uint32_t{ 0x000000FF });
 
-    ASSERT_EQ(importer::byteswap(uint16_t{ 0x0102 }), uint16_t{ 0x0201 });
-    ASSERT_EQ(importer::byteswap(importer::byteswap(uint16_t{ 0x0102 })), uint16_t{ 0x0102 });
-    ASSERT_EQ(importer::byteswap(uint32_t{ 0x01020304 }), uint32_t{ 0x04030201 });
-    ASSERT_EQ(importer::byteswap(importer::byteswap(uint32_t{ 0x01020304 })), uint32_t{ 0x01020304 });
-    ASSERT_EQ(importer::byteswap(uint64_t{ 0x0102030405060708 }), uint64_t{ 0x0807060504030201 });
-    ASSERT_EQ(importer::byteswap(importer::byteswap(uint64_t{ 0x0102030405060708 })), uint64_t{ 0x0102030405060708 });
-    ASSERT_EQ(importer::byteswap(uint16_t{ 0x00FF }), uint16_t{ 0xFF00 });
-    ASSERT_EQ(importer::byteswap(uint32_t{ 0xFF000000 }), uint32_t{ 0x000000FF });
-}
+    static_assert(importer::is_loadable_v<uint8_t>);
+    static_assert(importer::is_loadable_v<int8_t>);
+    static_assert(importer::is_loadable_v<uint16_t>);
+    static_assert(importer::is_loadable_v<int16_t>);
+    static_assert(importer::is_loadable_v<uint32_t>);
+    static_assert(importer::is_loadable_v<int32_t>);
+    static_assert(importer::is_loadable_v<uint64_t>);
+    static_assert(importer::is_loadable_v<int64_t>);
+    static_assert(importer::is_loadable_v<float>);
+    static_assert(importer::is_loadable_v<double>);
+
+    static_assert(!importer::is_loadable_v<char>);
+    static_assert(!importer::is_loadable_v<bool>);
+    static_assert(!importer::is_loadable_v<long long> || std::is_same_v<long long, int64_t>);
+    static_assert(!importer::is_loadable_v<size_t> || std::is_same_v<size_t, uint32_t> || std::is_same_v<size_t, uint64_t>);
+    // The test names long double to prove it is rejected; no project code uses it.
+    // NOLINTNEXTLINE(google-runtime-float)
+    static_assert(!importer::is_loadable_v<long double>);
+
+    enum class Sample : uint8_t
+    {
+        Value,
+    };
+    static_assert(!importer::is_loadable_v<Sample>);
+} // namespace
 
 TEST(byte_reader, unsigned_loads_in_both_orders)
 {
@@ -151,36 +164,6 @@ TEST(byte_reader, loads_ignore_alignment)
         ASSERT_EQ(importer::load_le<uint64_t>(bytes + offset), le_u64(bytes + offset));
         ASSERT_EQ(double_bits(importer::load_le<double>(bytes + offset)), le_u64(bytes + offset));
     }
-}
-
-TEST(byte_reader, is_loadable_accepts_exactly_the_ten_types)
-{
-    static_assert(importer::is_loadable_v<uint8_t>);
-    static_assert(importer::is_loadable_v<int8_t>);
-    static_assert(importer::is_loadable_v<uint16_t>);
-    static_assert(importer::is_loadable_v<int16_t>);
-    static_assert(importer::is_loadable_v<uint32_t>);
-    static_assert(importer::is_loadable_v<int32_t>);
-    static_assert(importer::is_loadable_v<uint64_t>);
-    static_assert(importer::is_loadable_v<int64_t>);
-    static_assert(importer::is_loadable_v<float>);
-    static_assert(importer::is_loadable_v<double>);
-
-    static_assert(!importer::is_loadable_v<char>);
-    static_assert(!importer::is_loadable_v<bool>);
-    static_assert(!importer::is_loadable_v<long long> || std::is_same_v<long long, int64_t>);
-    static_assert(!importer::is_loadable_v<size_t> || std::is_same_v<size_t, uint32_t> || std::is_same_v<size_t, uint64_t>);
-    // The test names long double to prove it is rejected; no project code uses it.
-    // NOLINTNEXTLINE(google-runtime-float)
-    static_assert(!importer::is_loadable_v<long double>);
-
-    enum class Sample : uint8_t
-    {
-        Value,
-    };
-    static_assert(!importer::is_loadable_v<Sample>);
-
-    ASSERT_TRUE(true);
 }
 
 TEST(byte_reader, checked_add_detects_overflow)
