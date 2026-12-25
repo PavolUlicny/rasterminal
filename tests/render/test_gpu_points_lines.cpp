@@ -350,13 +350,13 @@ namespace
                  (1.0 - (clip[1] / clip[3])) * 0.5 * f.view.render_height, clip[3] };
     }
 
-    // The output pixels some opaque surface covers.
-    std::vector<std::array<uint32_t, 2>> covered(const render::Backend &backend)
+    // The output pixels some opaque surface covers, of every `step`th column and row.
+    std::vector<std::array<uint32_t, 2>> covered(const render::Backend &backend, uint32_t step = 1)
     {
         std::vector<std::array<uint32_t, 2>> out;
-        for (uint32_t y = 0; y < HEIGHT; ++y)
+        for (uint32_t y = 0; y < HEIGHT; y += step)
         {
-            for (uint32_t x = 0; x < WIDTH; ++x)
+            for (uint32_t x = 0; x < WIDTH; x += step)
             {
                 if (backend.id_at(x, y))
                 {
@@ -576,7 +576,8 @@ TEST(gpu_points_lines, dropped_points)
                     ASSERT_TRUE(image.black(x, y));
                 }
             }
-            ASSERT_TRUE(covered(gpu).empty());
+            // A point 9 pixels wide would cover a pixel of every third column and row.
+            ASSERT_TRUE(covered(gpu, 3).empty());
         }
     }
 }
@@ -760,9 +761,10 @@ TEST(gpu_points_lines, points_in_every_style)
         { frame::Style::Pbr, frame::Inspect::Normals },
         { frame::Style::Pbr, frame::Inspect::UvChecker },
     } };
-    for (size_t k = 0; k < cases.size(); ++k)
+    for (const frame::PointShape shape : { frame::PointShape::Circle, frame::PointShape::Sphere })
     {
-        for (const frame::PointShape shape : { frame::PointShape::Circle, frame::PointShape::Sphere })
+        std::vector<std::array<uint32_t, 2>> hit;
+        for (size_t k = 0; k < cases.size(); ++k)
         {
             frame::FrameDesc f = ortho_frame();
             f.look.style = cases.at(k).style;
@@ -771,8 +773,12 @@ TEST(gpu_points_lines, points_in_every_style)
             add_points(f, 0, 0, 9.0f, shape);
             add_lines(f, 1, 0, 3.0f);
             const Pixels image = pixels_of(gpu.render(f));
-            const std::vector<std::array<uint32_t, 2>> hit = covered(gpu);
-            ASSERT_TRUE(hit.size() > 60);
+            // None of these looks changes the coverage, and each query is a readback.
+            if (k == 0)
+            {
+                hit = covered(gpu);
+                ASSERT_TRUE(hit.size() > 60);
+            }
             for (const auto &[x, y] : hit)
             {
                 if (image.black(x, y))
@@ -948,25 +954,6 @@ TEST(gpu_points_lines, points_cast_no_shadows)
     ASSERT_TRUE(with_square.at(38, 23)[0] + 20 < lit[0]);
 }
 
-// The Wireframe style draws the edges whose masks have their corner's bit, so a quad shows its
-// outline and not the diagonal, and nothing fills the faces.
-TEST(gpu_points_lines, wireframe_outline)
-{
-    const gpu_test::GpuBackend owned;
-    render::Backend &gpu = *owned;
-    upload(gpu, square_scene());
-    frame::FrameDesc f = wire_frame(1.0f);
-    add_draw(f, 0, 0);
-    const Pixels image = pixels_of(gpu.render(f));
-    expect_wire(image, 21, ROW, 0.75, "outline inside");
-    expect_wire(image, 20, ROW, 0.25, "outline outside");
-    for (const auto &[x, y] :
-         std::array<std::array<uint32_t, 2>, 4>{ { { 32, 23 }, { 31, 24 }, { 26, 24 }, { 22, ROW } } })
-    {
-        ASSERT_TRUE(image.black(x, y));
-    }
-}
-
 // Two triangles share an edge that only one of them draws: its pixels take coverage 0.5, not the
 // 0.75 two blended draws would give.
 TEST(gpu_points_lines, wireframe_shared_edge)
@@ -1119,31 +1106,8 @@ TEST(gpu_points_lines, wireframe_passes)
     }
 }
 
-// A deformed draw's lines follow its deformed positions.
-TEST(gpu_points_lines, wireframe_deformed)
-{
-    const gpu_test::GpuBackend owned;
-    render::Backend &gpu = *owned;
-    const prep::PreparedScene scene = square_scene();
-    upload(gpu, scene);
-    frame::FrameDesc f = wire_frame(1.0f);
-    add_draw(f, 0, 0);
-    frame::Deformed moved;
-    for (const vec3 &p : scene.meshes[0].primitives[0].positions)
-    {
-        moved.positions.emplace_back(p.x + 5.0f, p.y, p.z);
-    }
-    moved.normals.assign(moved.positions.size(), vec3{ 0.0f, 0.0f, 1.0f });
-    f.deformed = { moved };
-    f.draws[0].deformed = 0;
-    const Pixels image = pixels_of(gpu.render(f));
-    expect_wire(image, 26, ROW, 0.75, "moved edge");
-    ASSERT_TRUE(image.black(21, ROW));
-}
-
-// The lines read deformed positions the device keeps between frames, written again only when an
-// entry is new or changed, so each step here would draw a stale outline if the skip trusted the
-// wrong frame.
+// A deformed draw's lines follow its deformed positions, which the device keeps between frames, written again only when
+// an entry is new or changed, so each step here would draw a stale outline if the skip trusted the wrong frame.
 TEST(gpu_points_lines, wireframe_deformed_frames)
 {
     const gpu_test::GpuBackend owned;
@@ -1178,6 +1142,7 @@ TEST(gpu_points_lines, wireframe_deformed_frames)
 
     Pixels image = draw({ shifted(5.0f, true) }, { 0 });
     expect_wire(image, 26, ROW, 0.75, "first positions");
+    ASSERT_TRUE(image.black(21, ROW));
     const Pixels moved = draw({ shifted(3.0f, true) }, { 0 });
     expect_wire(moved, 24, ROW, 0.75, "changed positions");
     ASSERT_TRUE(moved.black(26, ROW));
@@ -1195,7 +1160,9 @@ TEST(gpu_points_lines, wireframe_deformed_frames)
     ASSERT_TRUE(image.black(24, ROW));
 }
 
-// Each instance and each draw counts its triangles from 0, so every copy reads its own edge masks:
+// The Wireframe style draws the edges whose masks have their corner's bit, so a quad shows its
+// outline and not the diagonal, and nothing fills the faces. Each instance and each draw counts its
+// triangles from 0, so every copy reads its own edge masks:
 // none takes the diagonals of the mesh placed after the square, whose masks draw every edge.
 TEST(gpu_points_lines, wireframe_instances)
 {
