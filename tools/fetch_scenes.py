@@ -92,7 +92,7 @@ def resolve(scene, cache):
 def main():
     default_cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     p = argparse.ArgumentParser()
-    p.add_argument("--set", help="only scenes in this set (parity, variants, perf, ci)")
+    p.add_argument("--set", help="only scenes in this set (parity, variants, perf, ci, tests)")
     p.add_argument("--cache", type=Path, default=default_cache / "rasterminal/glTF-Sample-Assets")
     p.add_argument("--strict", action="store_true", help="fail when a bench or local scene is missing")
     args = p.parse_args()
