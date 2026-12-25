@@ -29,7 +29,10 @@ runs:
         if command -v cygpath >/dev/null; then dir=$(cygpath -m "$dir"); fi
         {
           echo "CCACHE_DIR=$dir"
-          echo "CCACHE_MAXSIZE=300M"
+          # An ASan build takes 270 MB at this compression. A limit below what a build needs would drop
+          # each entry before its next use.
+          echo "CCACHE_MAXSIZE=400M"
+          echo "CCACHE_COMPRESSLEVEL=6"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
           echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
