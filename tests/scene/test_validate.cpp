@@ -651,11 +651,11 @@ TEST(validate, decoded_images_must_match_their_size)
     s.images[0].levels[0].pixels.resize(64);
     ASSERT_TRUE(scene::validate(s).empty());
 
-    // The dimensions overflow every product of 32-bit and 64-bit factors, so a check that
-    // multiplies before dividing would wrap to a passing size.
+    // width * height * 4 is 2^64, which wraps to 0, the size of the empty pixels.
     s = valid_scene();
-    s.images[0].levels[0].width = UINT32_MAX;
-    s.images[0].levels[0].height = UINT32_MAX;
+    s.images[0].levels[0].width = 0x80000000u;
+    s.images[0].levels[0].height = 0x80000000u;
+    s.images[0].levels[0].pixels.clear();
     expect_error(s, "images[0].levels[0]");
 
     s = valid_scene();
