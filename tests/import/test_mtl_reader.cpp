@@ -140,6 +140,8 @@ TEST(mtl_reader, map_arguments_leave_the_file)
     ASSERT_EQ(only_map("map_Kd -o 0.5 2.png").offsets, size_t{ 1 });
     ASSERT_TRUE(only_map("map_Kd -s 1 2 3 4").file == "4");
     ASSERT_EQ(only_map("map_Kd -s 1 2 3 4").scales, size_t{ 3 });
+    // One number scales u alone.
+    ASSERT_NEAR(only_map("map_Kd -s 2 x.png").scale[1], 1.0, 1e-12);
     ASSERT_TRUE(only_map("map_Kd -clamp on -x.png").file == "-x.png");
     const obj::MapStatement unknown = only_map("map_Kd -foo a b -o 1 x.png");
     ASSERT_TRUE(unknown.unknown == std::vector<std::string>({ "foo" }));

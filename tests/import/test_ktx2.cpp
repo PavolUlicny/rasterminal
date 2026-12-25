@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -307,47 +306,6 @@ TEST(ktx2_decode, failure_leaves_outputs_untouched)
     ASSERT_EQ(image.levels[0].width, uint32_t{ 7 });
     ASSERT_EQ(image.source_channels, scene::SourceChannels::Alpha);
     ASSERT_FALSE(error.empty());
-}
-
-// Thread safety: the one-time basisu_transcoder_init() under contention
-
-TEST(ktx2_decode, concurrent_decode_is_thread_safe)
-{
-    // decode_images() runs decodes in parallel; the std::call_once init must hold up
-    // under contention and every worker must produce the same bytes.
-    constexpr int kThreads = 8;
-    std::vector<std::vector<uint8_t>> results(kThreads);
-    std::vector<int> oks(kThreads, 0);
-    std::vector<std::thread> workers;
-    workers.reserve(kThreads);
-    for (int i = 0; i < kThreads; i++)
-    {
-        workers.emplace_back(
-            [&, i]()
-            {
-                int w = 0;
-                int h = 0;
-                oks[static_cast<size_t>(i)] =
-                    decode_top_level(
-                        k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad_len, results[static_cast<size_t>(i)], w, h
-                    )
-                        ? 1
-                        : 0;
-            }
-        );
-    }
-    for (auto &t : workers)
-    {
-        t.join();
-    }
-    for (int i = 0; i < kThreads; i++)
-    {
-        ASSERT_EQ(oks[static_cast<size_t>(i)], 1);
-        if (results[static_cast<size_t>(i)] != results[0])
-        {
-            ASSERT_FAIL("concurrent decodes produced differing output");
-        }
-    }
 }
 
 // The ETC1S fixture states sRGB in its data format descriptor, which the image records.

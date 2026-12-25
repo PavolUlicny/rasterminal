@@ -891,33 +891,6 @@ TEST(obj_scene, every_material_library_loads)
     }
 }
 
-// A map option takes only the arguments it has, so the file name after it stays the file.
-TEST(obj_scene, map_options_take_their_own_arguments)
-{
-    TmpFile mtl(
-        tmp_path("obj_scene_mapargs.mtl"), "newmtl M\n"
-                                           "map_Kd -o 0.25 kd.png\n"
-                                           "map_Ks -cc on ks.png\n"
-                                           "map_Ka -s 2 -blendu off my ka.png\n"
-    );
-    TmpFile obj(
-        tmp_path("obj_scene_mapargs.obj"), "mtllib obj_scene_mapargs.mtl\n"
-                                           "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n"
-    );
-    const scene::Scene scene = import_scene_or_fail(obj.path);
-    const scene::Material &material = only_material(scene);
-    ASSERT_TRUE(material.phong.has_value());
-    const scene::Phong &phong = *material.phong;
-    ASSERT_TRUE(image_uri(scene, phong.diffuse_texture) == "kd.png");
-    ASSERT_TRUE(phong.diffuse_texture.transform.has_value());
-    ASSERT_NEAR(phong.diffuse_texture.transform->offset.x, 0.25f, 1e-6f);
-    ASSERT_TRUE(image_uri(scene, phong.specular_texture) == "ks.png");
-    ASSERT_TRUE(image_uri(scene, phong.ambient_texture) == "my ka.png");
-    ASSERT_TRUE(phong.ambient_texture.transform.has_value());
-    ASSERT_NEAR(phong.ambient_texture.transform->scale.x, 2.0f, 1e-6f);
-    ASSERT_NEAR(phong.ambient_texture.transform->scale.y, 1.0f, 1e-6f);
-}
-
 // Maps of a library in another directory resolve from that directory.
 TEST(obj_scene, nested_library_maps_resolve_from_its_directory)
 {

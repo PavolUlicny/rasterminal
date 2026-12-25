@@ -892,6 +892,8 @@ TEST(gltf_scene, attribute_sets)
     const scene::VertexData &vertices = primitive.vertices;
 
     ASSERT_EQ(vertices.positions.size(), size_t{ 4 });
+    // No index names vertex 3; it is kept.
+    ASSERT_EQ(vertices.positions[3].x, 10.0f);
     ASSERT_EQ(vertices.normals.size(), size_t{ 4 });
     ASSERT_EQ(vertices.tangents.size(), size_t{ 4 });
     ASSERT_EQ(vertices.tangents[1].w, -1.0f);
@@ -4260,23 +4262,6 @@ TEST(gltf_scene, emissive_values_outside_the_schema_range)
     ASSERT_TRUE(std::isinf(scene.materials[2].emissive.y));
     ASSERT_TRUE(std::isinf(scene.materials[2].emissive.z));
     ASSERT_TRUE(std::isinf(scene.materials[3].emissive_strength));
-}
-
-TEST(gltf_scene, unused_vertices_are_kept)
-{
-    std::vector<AttributeData> attributes(1);
-    attributes[0].attribute = "POSITION";
-    attributes[0].type = "VEC3";
-    attributes[0].data = floats({ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 5.0f, 5.0f, 5.0f });
-    const importer::ImportResult result = import_attributes("unused_vertices", 4, attributes, { 0, 1, 2 });
-    if (!result.ok)
-    {
-        ASSERT_FAIL("import failed: " + result.error);
-    }
-    const scene::Primitive &primitive = result.scene.meshes[0].primitives[0];
-    ASSERT_EQ(primitive.vertices.positions.size(), size_t{ 4 });
-    ASSERT_EQ(primitive.vertices.positions[3].x, 5.0f);
-    ASSERT_EQ(primitive.indices.size(), size_t{ 3 });
 }
 
 // The message names what is wrong with the file, not the parser's result code.

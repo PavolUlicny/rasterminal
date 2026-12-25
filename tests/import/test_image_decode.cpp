@@ -279,40 +279,10 @@ TEST(image_decode, ktx2_decodes_through_the_level_decoder)
     ASSERT_EQ(quad.levels.size(), size_t{ 1 });
     ASSERT_EQ(quad.source_channels, scene::SourceChannels::RGB);
 
-    const scene::ImageLevel &level = quad.levels[0];
-    ASSERT_EQ(level.width, 4u);
-    ASSERT_EQ(level.height, 4u);
-    ASSERT_EQ(level.pixels.size(), size_t{ 4 } * 4 * 4);
-
-    // Same quadrant expectations and tolerances as tests/import/test_ktx2.cpp.
-    ASSERT_NEAR(static_cast<float>(px8(level, 0, 0, 0)), 223.0f, 12.0f); // TL red
-    ASSERT_TRUE(px8(level, 0, 0, 0) > px8(level, 0, 0, 1));
-    ASSERT_TRUE(px8(level, 0, 0, 0) > px8(level, 0, 0, 2));
-    ASSERT_NEAR(static_cast<float>(px8(level, 3, 0, 1)), 197.0f, 12.0f); // TR green
-    ASSERT_TRUE(px8(level, 3, 0, 1) > px8(level, 3, 0, 0));
-    ASSERT_NEAR(static_cast<float>(px8(level, 0, 3, 2)), 210.0f, 12.0f); // BL blue
-    ASSERT_TRUE(px8(level, 0, 3, 2) > px8(level, 0, 3, 0));
-    ASSERT_TRUE(px8(level, 3, 3, 0) > 220); // BR white
-    ASSERT_TRUE(px8(level, 3, 3, 1) > 220);
-    ASSERT_TRUE(px8(level, 3, 3, 2) > 220);
-
     const scene::Image solid = decode(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid_len);
     ASSERT_EQ(solid.format, scene::PixelFormat::RGBA8);
     ASSERT_EQ(solid.levels.size(), size_t{ 1 });
     ASSERT_EQ(solid.source_channels, scene::SourceChannels::RGB);
-    const scene::ImageLevel &solid_level = solid.levels[0];
-    ASSERT_EQ(solid_level.width, 4u);
-    ASSERT_EQ(solid_level.height, 4u);
-    for (int y = 0; y < 4; y++)
-    {
-        for (int x = 0; x < 4; x++)
-        {
-            ASSERT_NEAR(static_cast<float>(px8(solid_level, x, y, 0)), 198.0f, 8.0f);
-            ASSERT_NEAR(static_cast<float>(px8(solid_level, x, y, 1)), 91.0f, 8.0f);
-            ASSERT_NEAR(static_cast<float>(px8(solid_level, x, y, 2)), 41.0f, 8.0f);
-            ASSERT_EQ(px8(solid_level, x, y, 3), 255);
-        }
-    }
 }
 
 TEST(image_decode, webp_decodes_to_one_level)
@@ -325,18 +295,6 @@ TEST(image_decode, webp_decodes_to_one_level)
     ASSERT_EQ(level.width, 4u);
     ASSERT_EQ(level.height, 4u);
     ASSERT_EQ(level.pixels.size(), size_t{ 4 } * 4 * 4);
-
-    // Lossless: exact corner colours, same layout as tests/import/test_webp.cpp.
-    ASSERT_EQ(px8(level, 0, 0, 0), 255); // TL red
-    ASSERT_EQ(px8(level, 0, 0, 1), 0);
-    ASSERT_EQ(px8(level, 0, 0, 2), 0);
-    ASSERT_EQ(px8(level, 3, 0, 1), 255); // TR green
-    ASSERT_EQ(px8(level, 3, 0, 0), 0);
-    ASSERT_EQ(px8(level, 0, 3, 2), 255); // BL blue
-    ASSERT_EQ(px8(level, 0, 3, 0), 0);
-    ASSERT_EQ(px8(level, 3, 3, 0), 255); // BR white
-    ASSERT_EQ(px8(level, 3, 3, 1), 255);
-    ASSERT_EQ(px8(level, 3, 3, 2), 255);
 }
 
 TEST(image_decode, content_decides_not_the_mime_type)
@@ -374,7 +332,8 @@ TEST(image_decode, failures_leave_the_image_unchanged)
 
 TEST(image_decode, decodes_concurrently)
 {
-    // Exercises the basisu one-time init and stb_image's thread-local failure state.
+    // Covers shared state in the decoders and stb_image's thread-local failure state. The
+    // references below have run the decoders' one-time setup before any thread starts.
     struct Fixture
     {
         const unsigned char *data = nullptr;

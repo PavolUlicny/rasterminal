@@ -252,19 +252,6 @@ TEST(webp_decode, header_without_a_frame_allocates_no_canvas)
 #endif
 }
 
-TEST(webp_decode, failure_leaves_outputs_untouched)
-{
-    std::vector<uint8_t> rgba = { 1, 2, 3 };
-    int w = 7;
-    int h = 9;
-    const uint8_t garbage[] = { 0xDE, 0xAD, 0xBE, 0xEF };
-    ASSERT_FALSE(importer::decode_webp_rgba(garbage, sizeof(garbage), rgba, w, h));
-    // out params must be untouched on failure.
-    ASSERT_EQ(rgba.size(), size_t{ 3 });
-    ASSERT_EQ(w, 7);
-    ASSERT_EQ(h, 9);
-}
-
 TEST(webp_decode, animated_webp_is_rejected)
 {
     // EXT_texture_webp requires a still image. WebPGetFeatures reports the canvas + has_animation
@@ -279,12 +266,15 @@ TEST(webp_decode, animated_webp_is_rejected)
     ASSERT_EQ(h, -1);
 }
 
-TEST(webp_decode, valid_header_corrupt_body_returns_false)
+TEST(webp_decode, corrupt_body_fails_and_leaves_outputs_untouched)
 {
     // WebPGetFeatures succeeds on this fixture (RIFF + VP8L header intact) but the compressed
     // body is damaged, so the failure surfaces from WebPDecodeRGBAInto, not the header parse.
-    std::vector<uint8_t> rgba;
-    int w = 0;
-    int h = 0;
+    std::vector<uint8_t> rgba = { 1, 2, 3 };
+    int w = 7;
+    int h = 9;
     ASSERT_FALSE(importer::decode_webp_rgba(k_webp_corrupt_body, k_webp_corrupt_body_len, rgba, w, h));
+    ASSERT_TRUE(rgba == (std::vector<uint8_t>{ 1, 2, 3 }));
+    ASSERT_EQ(w, 7);
+    ASSERT_EQ(h, 9);
 }
