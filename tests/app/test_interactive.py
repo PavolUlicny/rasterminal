@@ -823,10 +823,10 @@ class InteractiveTest(unittest.TestCase):
             viewer.send(b"h")
             viewer.wait_frame(image_frame, mark)
             latencies.append(viewer.arrived(mark) - sent)
-        # A busy machine delays a frame now and then; an interval would delay most of them. The limit
-        # leaves room for sanitizer builds. test_idle_wakeups fails for intervals below 0.2 s.
-        slow = [t for t in latencies if t >= 0.1]
-        self.assertLessEqual(len(slow), 2, f"seconds from each key to the first byte: {latencies}")
+        # The machine can delay one frame; an interval delays more. test_idle_wakeups fails for
+        # intervals below 0.2 s.
+        slow = [t for t in latencies if t >= 0.05]
+        self.assertLessEqual(len(slow), 1, f"seconds from each key to the first byte: {latencies}")
         self.quit(viewer)
 
     def test_resize(self):
@@ -1679,26 +1679,37 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_for(lambda out: out.endswith(LEAVE), mark)
 
 
-class ShardLoader(unittest.TestLoader):
-    """Loads every COUNTth test from the INDEXth on, so ctest -j can run the cases side by side."""
+# Other tests running at the same time would delay what these measure.
+TIMED = {"test_key_latency"}
 
-    def __init__(self, index, count):
+
+class Loader(unittest.TestLoader):
+    """Loads the TIMED tests or every COUNTth of the others from the INDEXth on, so that ctest -j can
+    run those side by side. Loads every test without options."""
+
+    def __init__(self, timed, shard):
         super().__init__()
-        self.index, self.count = index, count
+        self.timed, self.shard = timed, shard
 
     def getTestCaseNames(self, case):
-        return super().getTestCaseNames(case)[self.index :: self.count]
+        names = super().getTestCaseNames(case)
+        if self.timed:
+            return [n for n in names if n in TIMED]
+        if self.shard:
+            index, count = map(int, self.shard.split("/"))
+            return [n for n in names if n not in TIMED][index::count]
+        return names
 
 
 def main():
     global RASTERMINAL
     parser = argparse.ArgumentParser()
     parser.add_argument("--rasterminal", required=True)
-    parser.add_argument("--shard", default="0/1", metavar="INDEX/COUNT")
+    parser.add_argument("--shard", metavar="INDEX/COUNT")
+    parser.add_argument("--timed", action="store_true")
     args, rest = parser.parse_known_args()
     RASTERMINAL = Path(args.rasterminal).resolve()
-    index, count = map(int, args.shard.split("/"))
-    unittest.main(argv=[sys.argv[0], *rest], testLoader=ShardLoader(index, count))
+    unittest.main(argv=[sys.argv[0], *rest], testLoader=Loader(args.timed, args.shard))
 
 
 if __name__ == "__main__":

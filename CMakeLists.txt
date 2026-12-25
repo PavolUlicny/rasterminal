@@ -1461,6 +1461,12 @@ if(RASTERMINAL_BUILD_TESTS)
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     # The interactive loop on a pseudo-terminal; POSIX only, since it drives a pty.
     if(NOT WIN32)
+      # On its own, because it measures milliseconds.
+      add_test(NAME interactive_latency
+               COMMAND Python3::Interpreter tests/app/test_interactive.py
+                       --rasterminal $<TARGET_FILE:rasterminal> --timed
+               WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+      set_tests_properties(interactive_latency PROPERTIES RUN_SERIAL ON)
       foreach(shard RANGE 3)
         add_test(NAME interactive_${shard}
                  COMMAND Python3::Interpreter tests/app/test_interactive.py
