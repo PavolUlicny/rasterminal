@@ -441,11 +441,13 @@ def transmission():
 
 
 def layers():
-    """Specular and clearcoat cases in a 3 by 3 grid in front of a checkered wall, under two lights.
+    """Material layers in a 3 by 3 grid and a row of 4 in front of a checkered wall, under two lights.
 
     Rows from the top: a coat over a bumpy base, a bumpy coat over a smooth base, a coated blend quad;
     a rough coat over glass, a textured coat over a colored reflectance, colored specular on glass; a
-    coated metal, a dielectric without specular and a coated emitter. The camera has no far plane.
+    coated metal, a dielectric without specular and a coated emitter; a bumpy brushed metal, a filmed
+    glass, coated velvet, and sheen, film and anisotropy at once. No mesh has tangents. The camera has
+    no far plane.
     """
     g = Gltf()
     checker = [[(230, 230, 230, 255) if (x // 4 + y // 4) % 2 else (40, 40, 40, 255) for x in range(32)]
@@ -459,11 +461,25 @@ def layers():
     ramps = {"index": g.png_texture(png_rgba(8, 8, [[(255 - 36 * x, 36 * y, 0, 36 * x) for x in range(8)]
                                                     for y in range(8)]))}
 
+    # RG turns the direction by a quarter from one half to the other, and B is an anisotropy's strength.
+    turns = {"index": g.png_texture(png_rgba(8, 8, [[(255, 128, 255, 255) if x < 4 else (128, 255, 170, 255)
+                                                     for x in range(8)] for y in range(8)]))}
+
     def coat(factor=1.0, roughness=0.0, **rest):
         return {"KHR_materials_clearcoat": {"clearcoatFactor": factor, "clearcoatRoughnessFactor": roughness, **rest}}
 
     def specular(weight=1.0, color=(1.0, 1.0, 1.0), **rest):
         return {"KHR_materials_specular": {"specularFactor": weight, "specularColorFactor": list(color), **rest}}
+
+    def sheen(color, roughness):
+        return {"KHR_materials_sheen": {"sheenColorFactor": list(color), "sheenRoughnessFactor": roughness}}
+
+    def film(thickness, ior=1.3):
+        return {"KHR_materials_iridescence": {"iridescenceFactor": 1.0, "iridescenceIor": ior,
+                                              "iridescenceThicknessMaximum": thickness}}
+
+    def brushed(strength, rotation=0.0, **rest):
+        return {"KHR_materials_anisotropy": {"anisotropyStrength": strength, "anisotropyRotation": rotation, **rest}}
 
     glass = {"KHR_materials_transmission": {"transmissionFactor": 1.0}}
     wall = g.material("wall", roughness=0.8, doubleSided=False)
@@ -489,17 +505,31 @@ def layers():
         g.material("coated_emitter", (0.1, 0.1, 0.1, 1.0), roughness=0.9, extensions=coat(roughness=0.2),
                    emissiveFactor=[0.1, 0.3, 0.4]),
     ]
-    g.mesh("wall", [g.flat(quad(0.0, 0.0, -2.0, 8.0, 8.0), wall)])
-    for i, m in enumerate(quads + balls):
-        cx, cy = (i % 3 - 1) * 2.0, (1 - i // 3) * 2.0
+    row_quads = [
+        g.material("brushed", (0.9, 0.7, 0.5, 1.0), metallic=1.0, roughness=0.4, normalTexture={**normal, "scale": 0.3},
+                   extensions=brushed(1.0, 0.4, anisotropyTexture=turns)),
+        g.material("filmed_glass", roughness=0.1, doubleSided=True, extensions={**glass, **film(420.0, 1.8)}),
+    ]
+    row_balls = [
+        g.material("coated_velvet", (0.2, 0.02, 0.05, 1.0), roughness=0.9,
+                   extensions={**sheen((1.0, 0.6, 0.7), 0.4), **coat(roughness=0.1)}),
+        g.material("all_three", (0.6, 0.5, 0.4, 1.0), metallic=0.8, roughness=0.35,
+                   extensions={**sheen((0.1, 0.2, 0.4), 0.5), **film(350.0), **brushed(0.8, 0.8)}),
+    ]
+    g.mesh("wall", [g.flat(quad(0.0, 0.0, -2.0, 11.0, 11.0), wall)])
+    places = [((i % 3 - 1) * 2.0, 3.0 - i // 3 * 2.0) for i in range(9)] + [(i * 1.7 - 2.55, -3.0) for i in range(4)]
+    for m, (cx, cy) in zip(quads + balls + row_quads + row_balls, places):
         name = g.doc["materials"][m]["name"]
-        if m in balls:
-            pos, nrm, idx = uv_sphere(0.7, 12, 24)
+        if m in balls + row_balls:
+            rings, segments = 12, 24
+            pos, nrm, idx = uv_sphere(0.7, rings, segments)
             pos = [c + (cx, cy, 0.0)[k % 3] for k, c in enumerate(pos)]
-            g.mesh(name, [g.primitive(pos, nrm, idx, m)])
+            uvs = [c for r in range(rings + 1) for s in range(segments + 1) for c in (s / segments, r / rings)]
+            g.mesh(name, [g.primitive(pos, nrm, idx, m, uvs)])
         else:
             g.mesh(name, [g.flat(quad(cx, cy, 0.0, 1.4, 1.4), m)])
-    g.doc["extensionsUsed"] = ["KHR_lights_punctual", "KHR_materials_clearcoat", "KHR_materials_ior",
+    g.doc["extensionsUsed"] = ["KHR_lights_punctual", "KHR_materials_anisotropy", "KHR_materials_clearcoat",
+                               "KHR_materials_ior", "KHR_materials_iridescence", "KHR_materials_sheen",
                                "KHR_materials_specular", "KHR_materials_transmission"]
     g.doc["extensions"] = {"KHR_lights_punctual": {"lights": [
         {"name": "front", "type": "point", "color": [1.0, 0.95, 0.9], "intensity": 40.0},
@@ -508,7 +538,7 @@ def layers():
     g.node({"name": "back", "translation": [-1.0, 0.5, -1.0], "extensions": {"KHR_lights_punctual": {"light": 1}}})
     g.doc["cameras"] = [{"type": "perspective",
                          "perspective": {"yfov": 0.9, "znear": 0.1, "aspectRatio": 1.0}}]
-    g.node({"name": "camera", "translation": [0.0, 0.0, 6.0], "camera": 0})
+    g.node({"name": "camera", "translation": [0.0, 0.0, 8.5], "camera": 0})
     return g.encode()
 
 
