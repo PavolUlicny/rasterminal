@@ -1,3 +1,4 @@
+#include "tests/scoped_env.h"
 #include "tests/test.h"
 #include "tests/platform/test_util.h"
 #include "tests/platform/test_termios_util.h"
@@ -1818,57 +1819,6 @@ TEST(platform, classify_plain_terms_are_256)
     }
 }
 
-namespace
-{
-    // The test binary is single-threaded, so environment mutation is safe.
-    void set_env(const char *name, const char *value)
-    {
-#ifdef _WIN32
-        _putenv_s(name, value);
-#else
-        setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
-#endif
-    }
-
-    void unset_env(const char *name)
-    {
-#ifdef _WIN32
-        _putenv_s(name, "");
-#else
-        unsetenv(name); // NOLINT(concurrency-mt-unsafe)
-#endif
-    }
-
-    // Restore environment changes even after a fatal assertion.
-    struct ScopedEnv
-    {
-        const char *name;
-        std::string saved;
-        bool was_set;
-        explicit ScopedEnv(const char *n) : name(n)
-        {
-            const char *v = getenv(name); // NOLINT(concurrency-mt-unsafe)
-            was_set = v != nullptr;
-            saved = was_set ? v : "";
-        }
-        ~ScopedEnv()
-        {
-            if (was_set)
-            {
-                set_env(name, saved.c_str());
-            }
-            else
-            {
-                unset_env(name);
-            }
-        }
-        ScopedEnv(const ScopedEnv &) = delete;
-        ScopedEnv &operator=(const ScopedEnv &) = delete;
-        ScopedEnv(ScopedEnv &&) = delete;
-        ScopedEnv &operator=(ScopedEnv &&) = delete;
-    };
-} // namespace
-
 TEST(platform, detect_term_color_reads_env)
 {
     ScopedEnv colorterm_guard("COLORTERM");
@@ -1878,8 +1828,8 @@ TEST(platform, detect_term_color_reads_env)
 
     set_env("COLORTERM", "truecolor");
     set_env("TERM", "xterm");
-    unset_env("TMUX");
-    unset_env("STY");
+    set_env("TMUX", nullptr);
+    set_env("STY", nullptr);
     ASSERT_EQ(platform::detect_term_color(), TC);
 
     // screen caps color depth; tmux preserves inherited truecolor support.
@@ -1887,28 +1837,28 @@ TEST(platform, detect_term_color_reads_env)
     ASSERT_EQ(platform::detect_term_color(), P256);
     set_env("TMUX", "/tmp/fake-tmux,1,0");
     ASSERT_EQ(platform::detect_term_color(), TC);
-    unset_env("TMUX");
+    set_env("TMUX", nullptr);
     set_env("TERM", "xterm");
     set_env("STY", "1234.pts-0.host");
     ASSERT_EQ(platform::detect_term_color(), P256);
-    unset_env("STY");
+    set_env("STY", nullptr);
 #ifndef _WIN32
     // POSIX preserves empty variables; _putenv_s deletes them on Windows.
     set_env("TERM", "screen");
     set_env("TMUX", "");
     ASSERT_EQ(platform::detect_term_color(), P256);
-    unset_env("TMUX");
+    set_env("TMUX", nullptr);
     set_env("TERM", "xterm");
     set_env("STY", "");
     ASSERT_EQ(platform::detect_term_color(), TC);
-    unset_env("STY");
+    set_env("STY", nullptr);
 #endif
 
-    unset_env("COLORTERM");
+    set_env("COLORTERM", nullptr);
     set_env("TERM", "dumb");
     ASSERT_EQ(platform::detect_term_color(), DUMB);
 
-    unset_env("TERM");
+    set_env("TERM", nullptr);
     // Unset values use each platform's default.
 #ifdef _WIN32
     ASSERT_EQ(platform::detect_term_color(), TC);
@@ -1924,16 +1874,16 @@ TEST(platform, multiplexer_from_environment)
     ScopedEnv term_guard("TERM");
     ScopedEnv tmux_guard("TMUX");
     ScopedEnv sty_guard("STY");
-    unset_env("TMUX");
-    unset_env("STY");
+    set_env("TMUX", nullptr);
+    set_env("STY", nullptr);
     set_env("TERM", "xterm-kitty");
     ASSERT_TRUE(platform::multiplexer_from_environment() == Multiplexer::No);
     set_env("TMUX", "/tmp/fake-tmux,1,0");
     ASSERT_TRUE(platform::multiplexer_from_environment() == Multiplexer::Maybe);
-    unset_env("TMUX");
+    set_env("TMUX", nullptr);
     set_env("STY", "1234.pts-0.host");
     ASSERT_TRUE(platform::multiplexer_from_environment() == Multiplexer::Maybe);
-    unset_env("STY");
+    set_env("STY", nullptr);
     for (const char *term : { "screen", "screen.xterm-256color", "tmux-256color", "tmux-direct" })
     {
         set_env("TERM", term);
