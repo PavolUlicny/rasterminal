@@ -189,7 +189,7 @@ jobs:
               portable: ON,
             }
           # Ninja, because Visual Studio's generator ignores ccache. The static CRT and Win32 jobs cover that
-          # generator.
+          # generator, though not on arm64.
           - {
               os: windows-latest,
               label: clang-cl,
@@ -746,6 +746,11 @@ jobs:
           cmake --build build --config Release -j --target rasterminal rasterminal_tests
           ctest -j4 --timeout 3600 --test-dir build -C Release --output-on-failure
 
+      # The only Debug build with this generator, which passes its own flags to clang-cl.
+      - name: Build Debug (Win32)
+        if: matrix.kind == 'win32'
+        run: cmake --build build --config Debug -j --target rasterminal
+
   # musl gives threads a 128 KiB stack by default, where glibc gives 8 MiB. The glibc slangc runs
   # through gcompat.
   musl:
@@ -1148,9 +1153,9 @@ jobs:
       # The Vulkan host code runs under ASan and UBSan on lavapipe, as in the build jobs. The
       # suppressions cover the validation layer's state for the instance the process keeps until
       # exit. TSan stays on the CPU backend: lavapipe's own threads would need suppressions too.
-      # The benches below name the CPU backend, which they cover.
+      # The benches below name the CPU backend, which they cover. The job for AVX2 runs no tests.
       - name: Install lavapipe
-        if: matrix.san == 'asan-ubsan' && matrix.part
+        if: matrix.san == 'asan-ubsan' && matrix.level != 'AVX2'
         run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers vulkan-tools
