@@ -1072,49 +1072,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: asan-ubsan
-            cc: gcc
-            cxx: g++
-            san_flags:
-              -fsanitize=address,undefined -fno-sanitize-recover=undefined
-              -fno-omit-frame-pointer
-            asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
-            ubsan_options: halt_on_error=1:print_stacktrace=1
-          # The asan-ubsan job runs the tests at the best level only. A vector kernel's loads and masked
-          # stores differ by level, so the others need their own pass, and each level renders the parity
-          # scenes. Threads do not differ, so TSan needs none.
-          - label: asan-ubsan AVX2
-            cc: gcc
-            cxx: g++
-            san_flags:
-              -fsanitize=address,undefined -fno-sanitize-recover=undefined
-              -fno-omit-frame-pointer
-            asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
-            ubsan_options: halt_on_error=1:print_stacktrace=1
-            level: AVX2
-          - label: asan-ubsan SSE4
-            cc: gcc
-            cxx: g++
-            san_flags:
-              -fsanitize=address,undefined -fno-sanitize-recover=undefined
-              -fno-omit-frame-pointer
-            asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
-            ubsan_options: halt_on_error=1:print_stacktrace=1
-            level: SSE4
-          - label: asan-ubsan SSE2
-            cc: gcc
-            cxx: g++
-            san_flags:
-              -fsanitize=address,undefined -fno-sanitize-recover=undefined
-              -fno-omit-frame-pointer
-            asan_options: detect_leaks=1:halt_on_error=1:abort_on_error=1
-            ubsan_options: halt_on_error=1:print_stacktrace=1
-            level: SSE2
-          - label: tsan
-            cc: clang
-            cxx: clang++
-            san_flags: -fsanitize=thread -fno-omit-frame-pointer
-            tsan_options: halt_on_error=1:second_deadlock_stack=1
+          # Every job of a sanitizer builds the same. These run every other test at the best CPU level.
+          - { label: asan-ubsan 1, san: asan-ubsan, part: 1 }
+          - { label: asan-ubsan 2, san: asan-ubsan, part: 2 }
+          - { label: tsan 1, san: tsan, part: 1 }
+          - { label: tsan 2, san: tsan, part: 2 }
+          # A vector kernel's loads and masked stores differ by level, so the other levels need their own
+          # pass, and each level renders the parity scenes. Threads do not differ, so TSan needs none.
+          - { label: asan-ubsan AVX2, san: asan-ubsan, level: AVX2 }
+          - { label: asan-ubsan SSE4, san: asan-ubsan, level: SSE4 }
+          - { label: asan-ubsan SSE2, san: asan-ubsan, level: SSE2 }
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
     steps:
       - uses: actions/checkout@v6
@@ -1123,15 +1094,14 @@ jobs:
 
       - uses: ./.github/actions/ccache
         with:
-          # Every ASan job compiles the same.
-          key: ${{ matrix.tsan_options && 'tsan' || 'asan-ubsan' }}
+          key: ${{ matrix.san }}
 
       # The Vulkan host code runs under ASan and UBSan on lavapipe, as in the build jobs. The
       # suppressions cover the validation layer's state for the instance the process keeps until
       # exit. TSan stays on the CPU backend: lavapipe's own threads would need suppressions too.
       # The benches below name the CPU backend, which they cover.
       - name: Install lavapipe
-        if: matrix.label == 'asan-ubsan'
+        if: matrix.san == 'asan-ubsan' && matrix.part
         run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers vulkan-tools
@@ -1148,12 +1118,15 @@ jobs:
 
       - name: Configure
         env:
-          CC: ${{ matrix.cc }}
-          CXX: ${{ matrix.cxx }}
-          CFLAGS: ${{ matrix.san_flags }}
-          CXXFLAGS: ${{ matrix.san_flags }}
-          LDFLAGS: ${{ matrix.san_flags }}
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DRASTERMINAL_PORTABLE=ON
+          CC: ${{ matrix.san == 'tsan' && 'clang' || 'gcc' }}
+          CXX: ${{ matrix.san == 'tsan' && 'clang++' || 'g++' }}
+          SANITIZERS: >-
+            ${{ matrix.san == 'tsan' && '-fsanitize=thread'
+            || '-fsanitize=address,undefined -fno-sanitize-recover=undefined' }}
+        run: |
+          export CFLAGS="$SANITIZERS -fno-omit-frame-pointer"
+          export CXXFLAGS=$CFLAGS LDFLAGS=$CFLAGS
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug -DRASTERMINAL_PORTABLE=ON
 
       - name: Build
         run: cmake --build build --config Debug -j"$(nproc)" --target rasterminal rasterminal_tests rasterminal_compare
@@ -1162,7 +1135,7 @@ jobs:
 
       # Pinned to commits and checked, so an upstream change cannot turn the job red.
       - name: Download models
-        if: '!matrix.level'
+        if: matrix.part == 2
         run: |
           set -euo pipefail
           mkdir -p bench
@@ -1176,19 +1149,11 @@ jobs:
           EOF
 
       - name: Test
-        if: '!matrix.level'
-        env:
-          ASAN_OPTIONS: ${{ matrix.asan_options }}
-          UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
-          TSAN_OPTIONS: ${{ matrix.tsan_options }}
-        run: ctest -j4 --timeout 3600 --test-dir build -C Debug --output-on-failure
+        if: matrix.part
+        run: ctest -j4 -I ${{ matrix.part }},,2 --timeout 3600 --test-dir build -C Debug --output-on-failure
 
       - name: Bench (full-pipeline sanitizer coverage)
-        if: '!matrix.level'
-        env:
-          ASAN_OPTIONS: ${{ matrix.asan_options }}
-          UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
-          TSAN_OPTIONS: ${{ matrix.tsan_options }}
+        if: matrix.part == 2
         run: |
           ./build/rasterminal --backend cpu --bench 500 --bench-warmup 50 --bench-size 320x180 bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 500 --bench-warmup 50 --bench-size 320x180 bench/Stanford_Bunny.stl
@@ -1200,13 +1165,11 @@ jobs:
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics sixel bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 240x124 --bench-graphics blocks bench/Duck.glb
 
-      # The asan-ubsan job runs the tests at AVX2, the best level of the runners.
+      # The jobs without a level run the tests at AVX2, the best level of the runners.
       - name: Test at this CPU level
         if: matrix.level && matrix.level != 'AVX2'
         env:
           RASTERMINAL_CPU_ISA: ${{ matrix.level }}
-          ASAN_OPTIONS: ${{ matrix.asan_options }}
-          UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
         run: |
           pids=()
           for shard in 0 1 2 3; do
@@ -1219,8 +1182,6 @@ jobs:
         if: matrix.level
         env:
           RASTERMINAL_CPU_ISA: ${{ matrix.level }}
-          ASAN_OPTIONS: ${{ matrix.asan_options }}
-          UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
         run: |
           python3 tools/fetch_scenes.py --set ci > /dev/null
           python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
