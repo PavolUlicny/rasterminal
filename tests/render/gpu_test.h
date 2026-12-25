@@ -11,6 +11,7 @@
 // GpuBackend is defined inline: builds without the GPU backend compile the backend tests but not
 // gpu_test.cpp.
 
+#include "src/platform/expected.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/layer.h"
 #include "tests/test.h"
@@ -103,12 +104,17 @@ namespace gpu_test
     class GpuBackend
     {
       public:
-        GpuBackend() : m_messages(std::make_shared<Messages>())
+        // Makes a backend from the options that name the tests' device and collect its messages.
+        using Create = std::function<
+            platform::Expected<std::unique_ptr<render::Backend>, render::FallbackReason>(const render::GpuOptions &)>;
+
+        GpuBackend() : GpuBackend(render::create_gpu_backend) {}
+        explicit GpuBackend(const Create &create) : m_messages(std::make_shared<Messages>())
         {
             render::GpuOptions options;
             options.device = device_selector();
             options.on_message = collect_into(m_messages);
-            auto made = render::create_gpu_backend(options);
+            auto made = create(options);
             if (!made)
             {
                 no_gpu("no GPU backend: " + made.error().message);

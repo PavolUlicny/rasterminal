@@ -20,8 +20,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <exception>
-#include <memory>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -39,44 +37,16 @@ namespace
     constexpr double RADIUS_MULTIPLIER = 1.457;
 
     // gpu_test::GpuBackend with AO options, which only GPU builds have.
-    class AoBackend
+    class AoBackend : public gpu_test::GpuBackend
     {
       public:
         explicit AoBackend(render::gpu::AoReport *report, render::gpu::AoCounts counts = {})
-            : m_messages(std::make_shared<gpu_test::Messages>())
+            : gpu_test::GpuBackend(
+                  [&](const render::GpuOptions &options)
+                  { return render::gpu::create_gpu_backend(options, {}, { .counts = counts, .report = report }); }
+              )
         {
-            render::GpuOptions options;
-            options.device = gpu_test::device_selector();
-            options.on_message = gpu_test::collect_into(m_messages);
-            auto made = render::gpu::create_gpu_backend(options, {}, { .counts = counts, .report = report });
-            if (!made)
-            {
-                gpu_test::no_gpu("no GPU backend: " + made.error().message);
-            }
-            m_backend = std::move(*made);
         }
-
-        ~AoBackend() noexcept(false)
-        {
-            m_backend.reset();
-            if (std::uncaught_exceptions() == m_uncaught)
-            {
-                gpu_test::expect_none(*m_messages);
-            }
-        }
-
-        AoBackend(const AoBackend &) = delete;
-        AoBackend &operator=(const AoBackend &) = delete;
-        AoBackend(AoBackend &&) = delete;
-        AoBackend &operator=(AoBackend &&) = delete;
-
-        render::Backend &operator*() const { return *m_backend; }
-        render::Backend *operator->() const { return m_backend.get(); }
-
-      private:
-        std::shared_ptr<gpu_test::Messages> m_messages;
-        std::unique_ptr<render::Backend> m_backend;
-        int m_uncaught = std::uncaught_exceptions();
     };
 
     void upload(render::Backend &backend, const prep::PreparedScene &scene)

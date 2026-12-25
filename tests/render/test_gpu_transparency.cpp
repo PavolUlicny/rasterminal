@@ -28,9 +28,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
-#include <functional>
-#include <memory>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -77,44 +74,14 @@ namespace
     using refraction_cases::ZNEAR;
 
     // gpu_test::GpuBackend with transparency options, which only GPU builds have.
-    class GpuBackend
+    class GpuBackend : public gpu_test::GpuBackend
     {
       public:
         explicit GpuBackend(const render::gpu::TransparencyOptions &transparency = {})
-            : m_messages(std::make_shared<gpu_test::Messages>())
+            : gpu_test::GpuBackend([&](const render::GpuOptions &options)
+                                   { return render::gpu::create_gpu_backend(options, transparency); })
         {
-            render::GpuOptions options;
-            options.device = gpu_test::device_selector();
-            options.on_message = gpu_test::collect_into(m_messages);
-            auto made = render::gpu::create_gpu_backend(options, transparency);
-            if (!made)
-            {
-                gpu_test::no_gpu("no GPU backend: " + made.error().message);
-            }
-            m_backend = std::move(*made);
         }
-
-        ~GpuBackend() noexcept(false)
-        {
-            m_backend.reset();
-            if (std::uncaught_exceptions() == m_uncaught)
-            {
-                gpu_test::expect_none(*m_messages);
-            }
-        }
-
-        GpuBackend(const GpuBackend &) = delete;
-        GpuBackend &operator=(const GpuBackend &) = delete;
-        GpuBackend(GpuBackend &&) = delete;
-        GpuBackend &operator=(GpuBackend &&) = delete;
-
-        render::Backend &operator*() const { return *m_backend; }
-        render::Backend *operator->() const { return m_backend.get(); }
-
-      private:
-        std::shared_ptr<gpu_test::Messages> m_messages;
-        std::unique_ptr<render::Backend> m_backend;
-        int m_uncaught = std::uncaught_exceptions();
     };
 
     // A fragment as the composite's front-to-back recurrences read it.
