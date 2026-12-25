@@ -1317,6 +1317,8 @@ if(RASTERMINAL_BUILD_TESTS)
       tests/render/test_gpu_styles.cpp
       tests/render/test_gpu_transparency.cpp
       tests/render/test_gpu_visibility.cpp)
+    # It reads the driver through gpu_test.cpp.
+    set_property(SOURCE tests/render/test_texture_sampling.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASTERMINAL_GPU)
     rasterminal_strict_fp(
       tests/render/test_gpu_aa.cpp tests/render/test_gpu_ao.cpp tests/render/test_gpu_material_layers.cpp
       tests/render/test_gpu_overlay.cpp tests/render/test_gpu_points_lines.cpp tests/render/test_gpu_shading.cpp

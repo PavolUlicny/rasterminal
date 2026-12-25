@@ -709,6 +709,7 @@ namespace
         const Floor &plane = ANISO_FLOOR;
         std::vector<Pixels> images =
             render_all(backend, plane, floor_scene(plane, stripe_image(dark, light), aniso_samplers()));
+#ifdef RASTERMINAL_GPU
         if (images[0].rgba == images[1].rgba && backend.info().device.starts_with("llvmpipe"))
         {
             const std::string driver = gpu_test::Gpu
@@ -719,6 +720,7 @@ namespace
                 SKIP(driver + " ignores maxAnisotropy");
             }
         }
+#endif
         return images;
     }
 
