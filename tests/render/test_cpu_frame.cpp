@@ -305,20 +305,18 @@ TEST(cpu_levels, images_match)
     platform::ThreadPool pool(4);
     const mixed_scene::Scene scene = mixed_scene::build(pool);
     std::vector<NamedLook> all = looks();
-    for (const frame::Style style :
-         { frame::Style::Pbr, frame::Style::Unlit, frame::Style::Solid, frame::Style::Wireframe })
+    // What looks() lacks: two styles with nothing else on, and the UV view. A view hides the style under
+    // it (every_view_in_every_style), and Wireframe ignores the view.
+    for (const frame::Style style : { frame::Style::Unlit, frame::Style::Solid })
     {
-        for (const frame::Inspect view :
-             { frame::Inspect::None, frame::Inspect::BaseColor, frame::Inspect::Normals, frame::Inspect::UvChecker })
-        {
-            NamedLook n{ "style " + std::to_string(static_cast<int>(style)) + ", view " +
-                             std::to_string(static_cast<int>(view)),
-                         {},
-                         1 };
-            n.look.style = style;
-            n.look.inspect = view;
-            all.push_back(std::move(n));
-        }
+        NamedLook n{ "plain style " + std::to_string(static_cast<int>(style)), {}, 1 };
+        n.look.style = style;
+        all.push_back(std::move(n));
+    }
+    {
+        NamedLook n{ "uv checker", {}, 1 };
+        n.look.inspect = frame::Inspect::UvChecker;
+        all.push_back(std::move(n));
     }
     {
         NamedLook n{ "environment background, dithered", {}, 1 };

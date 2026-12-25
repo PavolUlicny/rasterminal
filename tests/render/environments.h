@@ -17,7 +17,6 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <map>
 #include <numbers>
 #include <string>
 #include <utility>
@@ -125,20 +124,14 @@ namespace render_test
                  a[2] + ((b[2] - a[2]) * fraction) };
     }
 
-    // An environment of the same radiance in every direction, prepared once per radiance: preparing one
-    // takes longer than most tests that light a scene with it.
-    inline const prep::Environment &uniform_environment(float radiance, platform::ThreadPool &pool)
+    // An environment of the same radiance in every direction: one of radiance 1, scaled by its intensity.
+    // Preparing one takes longer than most tests that light a scene with it, so all of them share it.
+    inline prep::Environment uniform_environment(float radiance, platform::ThreadPool &pool)
     {
-        static std::map<float, prep::Environment> prepared;
-        auto found = prepared.find(radiance);
-        if (found == prepared.end())
-        {
-            const auto r = static_cast<double>(radiance);
-            found =
-                prepared
-                    .emplace(radiance, environment_of([r](const Direction &) { return Radiance{ r, r, r }; }, pool, 64))
-                    .first;
-        }
-        return found->second;
+        static const prep::Environment white =
+            environment_of([](const Direction &) { return Radiance{ 1.0, 1.0, 1.0 }; }, pool, 64);
+        prep::Environment out = white;
+        out.intensity = radiance;
+        return out;
     }
 } // namespace render_test

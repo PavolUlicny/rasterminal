@@ -159,26 +159,31 @@ namespace
 
 TEST(shared_math, every_function_is_within_its_bound_of_the_double_reference)
 {
-    for (const Kernels *k : render::cpu::available_kernels())
+    for (const shared_math_cases::Case &c : shared_math_cases::cases())
     {
-        for (const shared_math_cases::Case &c : shared_math_cases::cases())
+        const std::vector<Input> in = shared_math_cases::inputs(c);
+        std::vector<shared_math_cases::DColor> want;
+        want.reserve(in.size());
+        for (const Input &v : in)
         {
-            const std::vector<Input> in = shared_math_cases::inputs(c);
+            want.push_back(shared_math_cases::evaluate_reference(c.fn, v));
+        }
+        for (const Kernels *k : render::cpu::available_kernels())
+        {
             for (const bool wide : { false, true })
             {
                 const Outputs out = evaluate(entry_of(*k, wide), c.fn, in);
                 for (size_t i = 0; i < in.size(); ++i)
                 {
-                    const shared_math_cases::DColor want = shared_math_cases::evaluate_reference(c.fn, in[i]);
                     for (size_t ch = 0; ch < static_cast<size_t>(c.outputs); ++ch)
                     {
                         const float got = out.channels[ch][i];
-                        if (!shared_math_cases::within(c, got, want[ch]))
+                        if (!shared_math_cases::within(c, got, want[i][ch]))
                         {
                             ASSERT_FAIL(
                                 std::string(render::cpu::level_name(*k)) + (wide ? " wide " : " scalar ") +
                                 std::string(c.name) + ": " +
-                                shared_math_cases::describe(in[i], c.inputs, ch, got, want[ch])
+                                shared_math_cases::describe(in[i], c.inputs, ch, got, want[i][ch])
                             );
                         }
                     }
@@ -192,12 +197,12 @@ TEST(shared_math, wide_lanes_equal_the_scalar_evaluation_bit_for_bit)
 {
     // The bounds above allow error; this allows none within a level (shared_math.h). The odd
     // count leaves a partial group, which the wide entry evaluates through a masked store.
-    for (const Kernels *k : render::cpu::available_kernels())
+    for (const shared_math_cases::Case &c : shared_math_cases::cases())
     {
-        for (const shared_math_cases::Case &c : shared_math_cases::cases())
+        std::vector<Input> in = shared_math_cases::inputs(c);
+        in.pop_back();
+        for (const Kernels *k : render::cpu::available_kernels())
         {
-            std::vector<Input> in = shared_math_cases::inputs(c);
-            in.pop_back();
             const Outputs scalar = evaluate(entry_of(*k, false), c.fn, in);
             const Outputs wide = evaluate(entry_of(*k, true), c.fn, in);
             for (size_t ch = 0; ch < static_cast<size_t>(c.outputs); ++ch)

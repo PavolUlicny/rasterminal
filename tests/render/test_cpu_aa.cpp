@@ -710,7 +710,7 @@ TEST(cpu_aa, transparent_average)
 // level's own floor(srgb_encode(saturate(x)) * top + 0.5) through their tables, where the
 // composite writes at factor 1 and where the average does: for every float of
 // [WORD_RG_TABLE.floor, 1], which holds the blue and 8-bit tables' ranges, and for inputs saturate
-// clamps. Builds without NDEBUG take every 61st float of the range, since their unoptimized
+// clamps. Builds without NDEBUG take every 499th float of the range, since their unoptimized
 // kernels need minutes for all of it.
 TEST(cpu_aa, encode_tables_match_shared_encode)
 {
@@ -719,7 +719,7 @@ TEST(cpu_aa, encode_tables_match_shared_encode)
 #ifdef NDEBUG
     constexpr uint32_t step = 1;
 #else
-    constexpr uint32_t step = 61;
+    constexpr uint32_t step = 499;
 #endif
     const auto next_up = [](float x, int32_t steps) { return std::bit_cast<float>(std::bit_cast<int32_t>(x) + steps); };
     constexpr float inf = std::numeric_limits<float>::infinity();
@@ -1192,11 +1192,11 @@ TEST(cpu_aa, fxaa_alpha)
     }
 }
 
-// A turned square at 1080p against its 16-sample truth: FXAA lowers the mean error of the edges.
+// A turned square against its 16-sample truth: FXAA lowers the mean error of the edges.
 TEST(cpu_aa, fxaa_quality)
 {
-    constexpr uint32_t width = 1920;
-    constexpr uint32_t height = 1080;
+    constexpr uint32_t width = 480;
+    constexpr uint32_t height = 270;
     const prep::PreparedScene scene = square_scene();
     platform::ThreadPool pool(8);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);

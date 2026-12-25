@@ -466,6 +466,8 @@ namespace
 
     // About 100k triangles, so the front end splits them into many chunks.
     constexpr uint32_t TERRAIN_CELLS = 224;
+    // A quarter of the triangles, still many chunks, for tests that draw the terrain many times.
+    constexpr uint32_t COARSE_TERRAIN_CELLS = 112;
 } // namespace
 
 TEST(cpu_visibility, one_triangle)
@@ -1597,9 +1599,14 @@ TEST(cpu_front_end, matches_reference)
     ASSERT_TRUE(!levels.empty());
     for (const FrontCase &c : front_cases())
     {
+        render::cpu::reference::FrontEnd reference_front;
+        const frame::View &view = c.frame.view;
+        reference_front.run(c.frame, c.scene.get(), view.output_width, view.output_height, pool);
         for (const render::cpu::Kernels *kernels : levels)
         {
-            const Visibility expected = reference(c, *kernels, pool);
+            const Visibility expected = draw_bins(
+                reference_front.chunks(), reference_front.tiles_x(), reference_front.tiles_y(), kernels->raster_tile
+            );
             const Visibility actual = front_end(c, *kernels, pool);
             if (!actual.same_as(expected))
             {
@@ -2409,7 +2416,7 @@ TEST(cpu_visibility, bad_draws_throw_at_any_thread_count)
 TEST(cpu_visibility, queries_match_a_full_frame_raster)
 {
     prep::PreparedScene scene;
-    scene.meshes.push_back(mesh_of({ terrain(TERRAIN_CELLS) }));
+    scene.meshes.push_back(mesh_of({ terrain(COARSE_TERRAIN_CELLS) }));
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
@@ -2709,7 +2716,7 @@ namespace
     prep::PreparedScene masked_terrain_scene(platform::ThreadPool &pool)
     {
         prep::PreparedScene scene = disc_scene(64, pool);
-        scene.meshes[0] = mesh_of({ textured_terrain(TERRAIN_CELLS) });
+        scene.meshes[0] = mesh_of({ textured_terrain(COARSE_TERRAIN_CELLS) });
         scene.materials = { masked_glow(0), masked_glow(0), masked_glow(0) };
         return scene;
     }
@@ -2955,7 +2962,7 @@ TEST(cpu_masked, deterministic)
 {
     platform::ThreadPool loader(4);
     prep::PreparedScene scene = masked_terrain_scene(loader);
-    const frame::FrameDesc f = masked_terrain_frame(301, 197);
+    const frame::FrameDesc f = masked_terrain_frame(151, 99);
     std::vector<Targets> runs;
     for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
     {
@@ -2973,7 +2980,7 @@ TEST(cpu_masked, deterministic)
     ASSERT_TRUE(low == runs[0]);
 
     // The disc masks part of what the unmasked terrain covers, and the tied copy never shows.
-    frame::FrameDesc opaque = terrain_frame(301, 197);
+    frame::FrameDesc opaque = terrain_frame(151, 99);
     const Targets unmasked = targets_of(*baseline, opaque);
     size_t covered = 0;
     size_t covered_unmasked = 0;

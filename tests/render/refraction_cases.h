@@ -714,23 +714,28 @@ namespace refraction_cases
         const double split = ((2.0 * split_x / WIDTH) - 1.0) * eye.half_x;
         platform::ThreadPool pool(4);
         const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
-        const auto render_under = [&](const std::function<D3(const D3 &)> &sky)
+        const auto render_under = [&](const prep::Environment &sky)
         {
             prep::PreparedScene scene;
             scene.meshes.push_back(square(-2.0));
             scene.materials.push_back(with_volume(dielectric(WHITE), thickness, scene));
             scene.brdf_table = table;
-            // Wide enough that the background blends across the split over a fraction of a pixel.
-            scene.environments.push_back(render_test::environment_of(sky, pool, 512));
+            scene.environments.push_back(sky);
             upload(backend, scene);
             frame::FrameDesc f = frame_of();
             f.look.background = frame::Background::Environment;
             add_all(f, scene);
             return pixels_of(backend.render(f));
         };
-        const Pixels own = render_under([&](const D3 &) { return dark; });
-        const Pixels image =
-            render_under([&](const D3 &d) { return d[2] < 0.0 && d[0] > -d[2] * split ? bright : dark; });
+        // Prepared once for both backends, and wide enough that the background blends across the split
+        // over a fraction of a pixel.
+        static const prep::Environment dark_sky =
+            render_test::environment_of([&](const D3 &) { return dark; }, pool, 512);
+        static const prep::Environment split_sky = render_test::environment_of(
+            [&](const D3 &d) { return d[2] < 0.0 && d[0] > -d[2] * split ? bright : dark; }, pool, 512
+        );
+        const Pixels own = render_under(dark_sky);
+        const Pixels image = render_under(split_sky);
         const auto weight = [&](double n_dot_v)
         {
             const double r = remainder_at(*table, n_dot_v);
@@ -756,15 +761,17 @@ namespace refraction_cases
         scene.meshes.push_back(square(-2.0));
         scene.materials.push_back(with_volume(dielectric(WHITE), thickness, scene));
         scene.brdf_table = prep::brdf_table(&pool);
-        // A period of 8 texels, so the levels around the one shown differ in contrast.
-        scene.environments.push_back(render_test::environment_of(
+        // Prepared once for both backends, with a period of 8 texels, so the levels around the one shown
+        // differ in contrast.
+        static const prep::Environment waves = render_test::environment_of(
             [](const D3 &d)
             {
                 const double wave = std::sin(130.0 * d[0]) * std::sin(130.0 * d[1]);
                 return d[2] < 0.0 ? D3{ 0.5 + (0.4 * wave), 0.5 - (0.4 * wave), 0.5 } : D3{};
             },
             pool, width
-        ));
+        );
+        scene.environments.push_back(waves);
         upload(backend, scene);
         frame::FrameDesc f = frame_of();
         f.look.background = frame::Background::Environment;

@@ -814,16 +814,18 @@ namespace material_layer_cases
         scene.materials = { leaning, flat };
         const Plane plane;
         scene.meshes = { plane.mesh() };
-        platform::ThreadPool pool(1);
+        platform::ThreadPool pool(4);
         scene.brdf_table = prep::brdf_table(&pool);
-        scene.environments = { render_test::environment_of(
+        // Prepared once for both backends.
+        static const prep::Environment environment = render_test::environment_of(
             [](const render_test::Direction &d)
             {
                 const double sky = d[1] > 0.6 ? radiance : 0.0;
                 return render_test::Radiance{ sky, sky, sky };
             },
             pool
-        ) };
+        );
+        scene.environments = { environment };
         refraction_cases::upload(backend, scene);
         const refraction_cases::Eye eye = refraction_cases::perspective_eye(1);
         for (uint32_t i = 0; i < 2; ++i)
@@ -907,16 +909,18 @@ namespace material_layer_cases
         scene.materials = materials;
         const Plane plane;
         scene.meshes = { plane.mesh() };
-        platform::ThreadPool pool(1);
+        platform::ThreadPool pool(4);
         scene.brdf_table = prep::brdf_table(&pool);
-        scene.environments = { render_test::environment_of(
+        // Prepared once for both backends.
+        static const prep::Environment environment = render_test::environment_of(
             [](const render_test::Direction &d)
             {
                 const double stripe = std::sin(40.0 * d[0]) > 0.0 ? 1.0 : 0.0;
                 return render_test::Radiance{ stripe, stripe, stripe };
             },
             pool
-        ) };
+        );
+        scene.environments = { environment };
         refraction_cases::upload(backend, scene);
         std::vector<Pixels> images;
         for (uint32_t i = 0; i < materials.size(); ++i)

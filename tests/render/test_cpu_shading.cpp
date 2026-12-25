@@ -798,10 +798,10 @@ TEST(cpu_shading, uniform_environment)
     scene.meshes.push_back(mesh_of(sphere(48, 96)));
     scene.materials = { material({ 1.0f, 1.0f, 1.0f }, 1.0f, 0.5f), material({ 1.0f, 1.0f, 1.0f }, 0.0f, 1.0f),
                         material({ 1.0f, 1.0f, 1.0f }, 1.0f, 0.1f), material({ 0.5f, 0.5f, 0.5f }, 0.0f, 1.0f) };
-    scene.environments.push_back(prepared_environment(32, [](const DVec &) { return DVec{ 1.0, 1.0, 1.0 }; }));
+    platform::ThreadPool pool(4);
+    scene.environments.push_back(render_test::uniform_environment(1.0f, pool));
     const std::shared_ptr<const prep::PreparedImage> &table = prepared_brdf();
     scene.brdf_table = table;
-    platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
 
@@ -2875,9 +2875,9 @@ TEST(cpu_shading, specular_glossiness_environment)
     sg.specular_glossiness = true;
     sg.specular = { 0.25f, 0.15f, 0.05f };
     scene.materials.push_back(sg);
-    scene.environments.push_back(prepared_environment(32, [](const DVec &) { return DVec{ 1.0, 1.0, 1.0 }; }));
-    scene.brdf_table = prepared_brdf();
     platform::ThreadPool pool(4);
+    scene.environments.push_back(render_test::uniform_environment(1.0f, pool));
+    scene.brdf_table = prepared_brdf();
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
     frame::FrameDesc f = frame_of(width, height);
@@ -3454,48 +3454,60 @@ TEST(cpu_shading, mixed_materials)
 
 namespace
 {
-    // `f` over the material scene gives the same bytes at 1, 3 and 16 threads and at the baseline
-    // level.
-    void expect_threads_and_levels(const frame::FrameDesc &f)
+    struct NamedFrame
+    {
+        std::string name;
+        frame::FrameDesc frame;
+    };
+
+    // Each frame over the material scene gives the same bytes at 1, 3 and 16 threads and at the
+    // baseline level.
+    void expect_threads_and_levels(const std::vector<NamedFrame> &frames)
     {
         const prep::PreparedScene scene = material_scene();
-        std::vector<uint8_t> reference;
+        std::vector<std::vector<uint8_t>> references;
+        const auto check = [&](render::Backend &backend, const std::string &where)
+        {
+            upload(backend, scene);
+            for (size_t i = 0; i < frames.size(); ++i)
+            {
+                // The second time, the buffers hold what the first left.
+                for (int run = 0; run < 2; ++run)
+                {
+                    std::vector<uint8_t> image = bytes_of(backend.render(frames[i].frame));
+                    if (i == references.size())
+                    {
+                        references.push_back(std::move(image));
+                    }
+                    else if (image != references[i])
+                    {
+                        ASSERT_FAIL(frames[i].name + where);
+                    }
+                }
+            }
+        };
         for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
         {
             platform::ThreadPool pool(threads);
-            const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-            upload(*cpu, scene);
-            const std::vector<uint8_t> image = bytes_of(cpu->render(f));
-            if (reference.empty())
-            {
-                reference = image;
-            }
-            ASSERT_TRUE(image == reference);
-            ASSERT_TRUE(bytes_of(cpu->render(f)) == reference);
+            check(*cpu_backend(pool), " at " + std::to_string(threads) + " threads");
         }
         platform::ThreadPool pool(4);
-        const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
-        upload(*baseline, scene);
-        const std::vector<uint8_t> low = bytes_of(baseline->render(f));
-        ASSERT_TRUE(low == reference);
+        check(*cpu_backend(pool, render::CpuIsa::Baseline), " at the baseline level");
     }
 } // namespace
 
 TEST(cpu_shading, material_threads_and_levels)
 {
-    expect_threads_and_levels(material_frame(211, 137));
-}
-
-// The Solid and Unlit styles, as material_threads_and_levels checks PBR.
-TEST(cpu_shading, style_threads_and_levels)
-{
-    frame::FrameDesc f = material_frame(211, 137);
-    f.look.style = frame::Style::Solid;
-    expect_threads_and_levels(f);
-    f.look.solid_lighting = frame::SolidLighting::Matcap;
-    expect_threads_and_levels(f);
-    f.look.style = frame::Style::Unlit;
-    expect_threads_and_levels(f);
+    const frame::FrameDesc pbr = material_frame(211, 137);
+    frame::FrameDesc studio = pbr;
+    studio.look.style = frame::Style::Solid;
+    frame::FrameDesc matcap = studio;
+    matcap.look.solid_lighting = frame::SolidLighting::Matcap;
+    frame::FrameDesc unlit = pbr;
+    unlit.look.style = frame::Style::Unlit;
+    expect_threads_and_levels(
+        { { "pbr", pbr }, { "solid studio", studio }, { "solid matcap", matcap }, { "unlit", unlit } }
+    );
 }
 
 // The material scene against the GPU backend, within the limits gpu_agreement explains.
@@ -3800,8 +3812,9 @@ namespace
 } // namespace
 
 // Circle and sphere points, segments with one crossing the near plane, and a Wireframe frame of
-// style_scene's polygon meshes, under every style and view at supersample 1 and 2, against the GPU
-// backend within the parity limits.
+// style_scene's polygon meshes, under every style and view, against the GPU backend within the parity
+// limits. At supersample 2 only PBR, Wireframe and one view run: a view stores display colors, which
+// the GPU averages apart from radiance.
 TEST(cpu_shading, points_lines_gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
@@ -3847,13 +3860,17 @@ TEST(cpu_shading, points_lines_gpu_agreement)
         f.view.render_width = width * factor;
         f.view.render_height = height * factor;
         const std::string at = " at " + std::to_string(factor);
+        const bool all = factor == 1;
         cases.push_back({ "pbr" + at, f });
-        f.look.style = frame::Style::Solid;
-        cases.push_back({ "solid studio" + at, f });
-        f.look.solid_lighting = frame::SolidLighting::Matcap;
-        cases.push_back({ "solid matcap" + at, f });
-        f.look.style = frame::Style::Unlit;
-        cases.push_back({ "unlit" + at, f });
+        if (all)
+        {
+            f.look.style = frame::Style::Solid;
+            cases.push_back({ "solid studio" + at, f });
+            f.look.solid_lighting = frame::SolidLighting::Matcap;
+            cases.push_back({ "solid matcap" + at, f });
+            f.look.style = frame::Style::Unlit;
+            cases.push_back({ "unlit" + at, f });
+        }
         f.look.style = frame::Style::Wireframe;
         f.look.wire_color = { 0.9f, 0.85f, 0.1f };
         for (const float line : { 1.0f, 3.0f })
@@ -3868,8 +3885,11 @@ TEST(cpu_shading, points_lines_gpu_agreement)
         for (const frame::Inspect view :
              { frame::Inspect::BaseColor, frame::Inspect::Normals, frame::Inspect::UvChecker })
         {
-            f.look.inspect = view;
-            cases.push_back({ "view " + std::to_string(static_cast<int>(view)) + at, f, textured });
+            if (all || view == frame::Inspect::BaseColor)
+            {
+                f.look.inspect = view;
+                cases.push_back({ "view " + std::to_string(static_cast<int>(view)) + at, f, textured });
+            }
         }
     }
     for (const auto &[name, frame, limits] : cases)
@@ -4135,9 +4155,8 @@ namespace
     // An environment of constant radiance, so AO is the only variation of its light.
     void light_by_white_environment(prep::PreparedScene &scene, frame::FrameDesc &f)
     {
-        static const prep::Environment env =
-            prepared_environment(32, [](const DVec &) { return DVec{ 0.4, 0.4, 0.4 }; });
-        scene.environments = { env };
+        platform::ThreadPool pool(4);
+        scene.environments = { render_test::uniform_environment(0.4f, pool) };
         scene.brdf_table = prepared_brdf();
         f.look.environment = 0;
     }

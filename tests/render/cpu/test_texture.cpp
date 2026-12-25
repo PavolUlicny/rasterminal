@@ -425,10 +425,14 @@ namespace
         size_t compared = 0;
         for (size_t n = 0; n < at.size(); ++n)
         {
-            // Only RGBA8 images decode when they are read.
+            Filtered want = reference(image, false, at.at(n));
             for (const bool srgb : { false, true })
             {
-                const Filtered want = reference(image, srgb && bytes, at.at(n));
+                // Only RGBA8 images decode when they are read.
+                if (srgb && bytes)
+                {
+                    want = reference(image, true, at.at(n));
+                }
                 if (want.on_an_edge)
                 {
                     continue;
