@@ -525,6 +525,7 @@ namespace render::cpu
             out.kind = map.kind;
             out.size = static_cast<int32_t>(map.size);
             out.light = map.light;
+            out.texel = map.texel;
             const size_t faces = map.kind == frame::ShadowMapKind::Cube ? 6 : 1;
             for (size_t f = 0; f < faces; ++f)
             {
@@ -536,8 +537,6 @@ namespace render::cpu
                         out.matrix[(16 * f) + (4 * r) + c] = m.m[c][r];
                     }
                 }
-                const vec3 row0 = { m.m[0][0], m.m[1][0], m.m[2][0] };
-                out.texel_scale[f] = 2.0f / (static_cast<float>(map.size) * std::sqrt(dot(row0, row0)));
             }
             if (lit)
             {

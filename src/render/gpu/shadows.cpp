@@ -29,6 +29,7 @@ namespace render::gpu
         {
             std::array<uint32_t, 4> info{}; // frame::ShadowMapKind, size, bindless slot, light or NONE
             // The light's anchor-relative position, or the travel direction of an orthographic map.
+            // w: frame::ShadowMap::texel.
             std::array<float, 4> light{};
             std::array<std::array<float, 4>, 24> rows{}; // per face, rows x, y, z and w of its matrix
         };
@@ -181,7 +182,7 @@ namespace render::gpu
                 light = map.light == scene::NONE ? derived_travel(frame, environments)
                                                  : normalize(frame.lights[map.light].direction);
             }
-            record.light = { light.x, light.y, light.z, 0.0f };
+            record.light = { light.x, light.y, light.z, map.texel };
             for (size_t face = 0; face < faces_of(map.kind); ++face)
             {
                 const mat4 &m = map.view_projection.at(face);

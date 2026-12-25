@@ -127,7 +127,10 @@ namespace frame
         ShadowMapKind kind = ShadowMapKind::Orthographic;
         uint32_t size = 0;
         std::array<mat4, 6> view_projection; // one, or six cube faces in +X -X +Y -Y +Z -Z order
-        uint32_t light = scene::NONE;        // FrameDesc::lights; NONE for the derived environment light
+        // The world size of one texel, of its longer side where they differ: everywhere on an
+        // orthographic map, times clip w on the others. Bias and normal offset scale with it.
+        float texel = 0.0f;
+        uint32_t light = scene::NONE; // FrameDesc::lights; NONE for the derived environment light
     };
 
     // The ground shadow catcher: a square perpendicular to +Y, which is up after --up,

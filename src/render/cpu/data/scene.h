@@ -78,8 +78,7 @@ namespace render::cpu
         // Per face, anchor-relative position to clip space, row-major: row r, column c of face f at
         // 16 f + 4 r + c.
         float matrix[6 * 16] = {};
-        // Per face, 2 / (size * length of row 0's xyz): the world width of one texel at clip w 1.
-        float texel_scale[6] = {};
+        float texel = 0.0f;         // frame::ShadowMap::texel
         float light_anchor[3] = {}; // perspective and cube maps: the light's position, anchor-relative
         float travel[3] = {};       // orthographic maps: the way the light travels, unit
     };

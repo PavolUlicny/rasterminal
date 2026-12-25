@@ -184,8 +184,15 @@ namespace frame
             ShadowMap map;
             map.kind = ShadowMapKind::Orthographic;
             map.size = ORTHOGRAPHIC_MAP_SIZE;
+            map.texel = static_cast<float>(std::max(hi.x - lo.x, hi.y - lo.y) / ORTHOGRAPHIC_MAP_SIZE);
             map.view_projection[0] = to_mat4(orthographic(lo.x, hi.x, lo.y, hi.y, lo.z, hi.z) * view);
             return map;
+        }
+
+        // ShadowMap::texel of a perspective map or a cube face.
+        float perspective_texel(double yfov, uint32_t size) noexcept
+        {
+            return static_cast<float>(2.0 * std::tan(yfov * 0.5) / size);
         }
 
         // The distance from `position` to the farthest bounds corner, at least the smallest extent.
@@ -207,6 +214,7 @@ namespace frame
             ShadowMap map;
             map.kind = ShadowMapKind::Perspective;
             map.size = PERSPECTIVE_MAP_SIZE;
+            map.texel = perspective_texel(yfov, map.size);
             map.view_projection[0] = to_mat4(
                 perspective(yfov, z_far / NEAR_RATIO, z_far) * view_matrix(basis_along(light.direction), light.position)
             );
@@ -221,6 +229,7 @@ namespace frame
             ShadowMap map;
             map.kind = ShadowMapKind::Cube;
             map.size = CUBE_FACE_SIZE;
+            map.texel = perspective_texel(yfov, map.size);
             for (size_t f = 0; f < CUBE_FACES.size(); ++f)
             {
                 map.view_projection[f] = to_mat4(projection * view_matrix(CUBE_FACES[f], light.position));

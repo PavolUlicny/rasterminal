@@ -127,7 +127,9 @@ struct Light
 struct ShadowMapRecord
 {
     uint4 info;      // frame::ShadowMapKind, size, bindless slot, light or NONE
-    float4 light;    // the light's anchor-relative position, or the travel direction of an orthographic map
+    // The light's anchor-relative position, or the travel direction of an orthographic map; w:
+    // frame::ShadowMap::texel.
+    float4 light;
     float4 rows[24]; // per face, rows x, y, z and w of its view-projection
 };
 
@@ -439,8 +441,7 @@ float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l)
     const bool cube = m.info.x == MAP_CUBE;
     const float size = float(m.info.y);
     uint face = cube ? cube_face(q - m.light.xyz) : 0;
-    const float w = orthographic ? 1.0 : map_clip(m, face, q).w;
-    const float texel_world = 2.0 * w / (size * length(m.rows[face * 4].xyz));
+    const float texel_world = orthographic ? m.light.w : map_clip(m, face, q).w * m.light.w;
     const float3 shifted = q + (n * shadow_normal_offset(texel_world));
     if (cube)
     {

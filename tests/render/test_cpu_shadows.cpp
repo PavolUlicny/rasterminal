@@ -58,6 +58,12 @@ TEST(cpu_shadows, acne)
     shadow_cases::acne(*cpu_backend(pool));
 }
 
+TEST(cpu_shadows, long_floor)
+{
+    platform::ThreadPool pool(4);
+    shadow_cases::long_floor(*cpu_backend(pool));
+}
+
 TEST(cpu_shadows, spot_and_point)
 {
     platform::ThreadPool pool(4);
@@ -103,7 +109,7 @@ TEST(cpu_shadows, gather_order)
     map.matrix[10] = 0.01f;
     map.matrix[11] = 0.5f;
     map.matrix[15] = 1.0f;
-    map.texel_scale[0] = 1.0f;
+    map.texel = 1.0f;
     map.travel[2] = -1.0f;
     render::cpu::FrameInputs frame;
     frame.lights.shadow_maps = &map;

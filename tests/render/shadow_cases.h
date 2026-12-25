@@ -393,15 +393,6 @@ namespace shadow_cases
         return std::ranges::any_of(boxes, [&](const Box &b) { return enters(a, d, b, 1e-9, limit).has_value(); });
     }
 
-    // The world width of one texel of map 0 (an orthographic one).
-    inline double texel_of(const frame::ShadowMap &map)
-    {
-        const mat4 &m = map.view_projection[0];
-        const double row =
-            std::hypot(static_cast<double>(m.m[0][0]), static_cast<double>(m.m[1][0]), static_cast<double>(m.m[2][0]));
-        return 2.0 / (map.size * row);
-    }
-
     inline bool rendered_maps(const render::Backend &backend)
     {
         return std::ranges::any_of(
@@ -463,7 +454,7 @@ namespace shadow_cases
             ASSERT_TRUE(rendered_maps(backend));
         }
 
-        const double texel = texel_of(f.shadow_maps[0]);
+        const auto texel = static_cast<double>(f.shadow_maps[0].texel);
         size_t inside = 0;
         size_t outside = 0;
         for (uint32_t y = 0; y < shot.height; ++y)
@@ -544,6 +535,34 @@ namespace shadow_cases
         }
         std::printf("acne: smallest clean n.l %.3f\n", std::max(dirty, 0.0));
         ASSERT_TRUE(dirty < 0.15);
+    }
+
+    // A floor 20 times as long as wide with light along its length: the map's texels are far longer
+    // than wide, and the floor still shades as without the map.
+    inline void long_floor(render::Backend &backend)
+    {
+        prep::PreparedPrimitive strip = floor_quad(1.0f);
+        for (vec3 &p : strip.positions)
+        {
+            p.z *= 20.0f;
+        }
+        prep::PreparedScene scene;
+        scene.meshes.push_back(mesh_of(strip));
+        scene.materials = { diffuse(0.8f) };
+        const prep::WorldBounds bounds = bounds_of({ -1.0, 0.0, -20.0 }, { 1.0, 1.0, 20.0 });
+        const Shot shot{ { 0.0, 3.0, 12.0 }, { 0.0, 0.0, 6.0 }, 320, 240 };
+        upload(backend, scene);
+        for (const double elevation : { 27.0, 45.0 })
+        {
+            frame::FrameDesc f = frame_of(shot, bounds);
+            add_draw(f, 0, 0, {});
+            const double a = elevation * PI / 180.0;
+            f.lights.push_back(directional({ 0.0, -std::sin(a), -std::cos(a) }, 2.0f));
+            const std::vector<uint8_t> plain = bytes_of(backend.render(f));
+            f.look.shadows = true;
+            add_map(f, 0, bounds);
+            ASSERT_TRUE(bytes_of(backend.render(f)) == plain);
+        }
     }
 
     // A closed room 8 by 4 by 4 about the origin, lit from inside.

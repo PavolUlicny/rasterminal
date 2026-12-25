@@ -19,11 +19,10 @@ namespace shadow_lookup
     using wide::broadcast;
     using wide::real3;
 
-    // A shadow map face's matrix rows and texel scale (ShadeShadowMap) in the lanes.
+    // A shadow map face's matrix rows (ShadeShadowMap) in the lanes.
     struct FaceRows
     {
         f32v m[4][4];
-        f32v texel_scale;
     };
 
     // The map's first face in every lane.
@@ -37,7 +36,6 @@ namespace shadow_lookup
                 out.m[r][c] = f32v(map.matrix[(4 * r) + c]);
             }
         }
-        out.texel_scale = f32v(map.texel_scale[0]);
         return out;
     }
 
@@ -53,7 +51,6 @@ namespace shadow_lookup
                 out.m[r][c] = simd::gather(map.matrix, first + static_cast<int32_t>((4 * r) + c));
             }
         }
-        out.texel_scale = simd::gather(map.texel_scale, face);
         return out;
     }
 
@@ -96,7 +93,7 @@ namespace shadow_lookup
         const real3 q = p + broadcast(f.lights.eye_from_anchor);
         const real3 light = broadcast(map.light_anchor);
         FaceRows rows = cube ? face_rows(map, cube_face(q - light)) : face_rows(map);
-        const f32v texel_world = orthographic ? rows.texel_scale : clip_row(rows, 3, q) * rows.texel_scale;
+        const f32v texel_world = orthographic ? f32v(map.texel) : clip_row(rows, 3, q) * map.texel;
         const real3 shifted = q + (n * wide::shadow_normal_offset(texel_world));
         i32v face(0);
         if (cube)

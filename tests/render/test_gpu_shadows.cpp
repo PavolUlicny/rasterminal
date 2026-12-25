@@ -88,6 +88,12 @@ TEST(gpu_shadows, cached_maps_shade_alike)
     }
 }
 
+TEST(gpu_shadows, long_floor)
+{
+    const gpu_test::GpuBackend gpu;
+    shadow_cases::long_floor(*gpu);
+}
+
 TEST(gpu_shadows, spot_and_point)
 {
     const gpu_test::GpuBackend gpu;
@@ -141,7 +147,7 @@ TEST(gpu_shadows, gather_order)
     };
     MapRecord record;
     record.info = { 0, size, gpu::FIRST_SHADOW_MAP_SLOT, scene::NONE };
-    record.light = { 0.0f, 0.0f, -1.0f, 0.0f };
+    record.light = { 0.0f, 0.0f, -1.0f, 1.0f };
     record.rows[0] = { 1.0f / 32.0f, 0.0f, 0.0f, 0.0f };
     record.rows[1] = { 0.0f, 1.0f / 32.0f, 0.0f, 0.0f };
     record.rows[2] = { 0.0f, 0.0f, 0.01f, 0.5f };
