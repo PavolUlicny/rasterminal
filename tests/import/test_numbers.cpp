@@ -166,10 +166,10 @@ TEST(numbers, decimal_grammar)
 // between two floats, where rounding through a double could round twice.
 TEST(numbers, decimal_rounds_as_strtod)
 {
-#if defined(__MINGW32__) && !defined(_UCRT)
-    // MinGW replaces msvcrt's strtod with its own, while the importer's fallback calls msvcrt's, and
-    // msvcrt has no strtof.
-    SKIP("msvcrt and MinGW round decimals differently");
+#ifdef __MINGW32__
+    // MinGW brings its own strtod and strtof, while the importer calls Windows' ones, and the two round
+    // a value halfway between two floats apart.
+    SKIP("MinGW and Windows round decimals differently");
 #endif
     uint64_t state = 0x9E3779B97F4A7C15ULL;
     const auto next = [&state]()
