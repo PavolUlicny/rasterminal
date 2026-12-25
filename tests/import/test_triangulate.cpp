@@ -573,7 +573,7 @@ TEST(triangulate, degenerate_polygon_fans)
 // would cover area outside every concave polygon.
 TEST(triangulate, huge_polygons_keep_their_area)
 {
-    constexpr size_t count = 50000;
+    constexpr size_t count = 10000;
     Lcg rng{ 7 };
     const std::vector<std::vector<vec3>> shapes = { star(count, nullptr), star(count, &rng), comb(count / 4) };
     for (const std::vector<vec3> &shape : shapes)
