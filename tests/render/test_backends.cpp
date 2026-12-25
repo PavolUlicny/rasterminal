@@ -14,7 +14,6 @@
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
-#include "src/render/cpu/data/output.h"
 #include "src/render/cpu/frame/cpu_backend.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
@@ -23,6 +22,7 @@
 #include "tests/render/cpu/probes.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 #include "tests/scoped_env.h"
 
 #include "rasterminal_render_assets.h"
@@ -47,6 +47,8 @@
 namespace
 {
     using render::cpu::checks::SharedFn;
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
 
     constexpr float YFOV = 1.0f;
     constexpr const char *ISA_VAR = "RASTERMINAL_CPU_ISA";
@@ -178,28 +180,6 @@ namespace
         scene.environments.push_back(equirect_environment(0.5f));
         scene.environments.push_back(cube_environment(2.0f));
         return scene;
-    }
-
-    // Rows packed tightly, whatever the image's stride.
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
-    }
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{});
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
     }
 
     void upload(render::Backend &backend, const prep::PreparedScene &scene)

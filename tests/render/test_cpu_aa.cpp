@@ -5,7 +5,6 @@
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
@@ -21,6 +20,7 @@
 #include "tests/allocations.h"
 #include "tests/render/cpu/probes.h"
 #include "tests/render/cpu/tile_planes.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -39,12 +39,18 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace
 {
     using render::cpu::checks::SharedFn;
+    using render_test::ambient;
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::directional;
+    using render_test::expect_threads_and_levels;
+    using render_test::mesh_of;
+    using render_test::upload;
     using Pixel = std::array<uint8_t, 4>;
 
     constexpr float YFOV = 1.0f;
@@ -92,33 +98,6 @@ namespace
     float linear_of(int code)
     {
         return static_cast<float>(std::pow(((code / 255.0) + 0.055) / 1.055, 2.4));
-    }
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
-
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
     }
 
     bool has_pass(const render::FrameStats &stats, const std::string &name)
@@ -191,13 +170,6 @@ namespace
         f.instance_nodes.push_back(static_cast<uint32_t>(f.instance_nodes.size()));
     }
 
-    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
-    {
-        prep::PreparedMesh mesh;
-        mesh.primitives.push_back(std::move(primitive));
-        return mesh;
-    }
-
     // A square at depth 0 facing +Z, x and y in [-half, half].
     prep::PreparedPrimitive square(float half)
     {
@@ -253,24 +225,6 @@ namespace
         m.metallic = metallic;
         m.roughness = roughness;
         return m;
-    }
-
-    frame::Light directional(vec3 travel, float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Directional;
-        l.direction = travel;
-        l.radiance = { radiance, radiance, radiance };
-        l.range = std::numeric_limits<float>::infinity();
-        return l;
-    }
-
-    frame::Light ambient(float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Ambient;
-        l.radiance = { radiance, radiance, radiance };
-        return l;
     }
 
     // A white unlit square turned 0.3 radians, 3 units ahead, filling about half the frame's
@@ -1342,25 +1296,7 @@ TEST(cpu_aa, plane_freed)
 // The busy scene at factor 3 with FXAA at 1, 3 and 16 threads, and at the baseline level.
 TEST(cpu_aa, threads_and_levels)
 {
-    const prep::PreparedScene scene = busy_scene();
     frame::FrameDesc f = busy_frame(211, 137, 3);
     f.look.fxaa = true;
-    std::vector<uint8_t> reference;
-    for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
-    {
-        platform::ThreadPool pool(threads);
-        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-        upload(*cpu, scene);
-        const std::vector<uint8_t> image = bytes_of(cpu->render(f));
-        if (reference.empty())
-        {
-            reference = image;
-        }
-        ASSERT_TRUE(image == reference);
-        ASSERT_TRUE(bytes_of(cpu->render(f)) == reference);
-    }
-    platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
-    upload(*baseline, scene);
-    ASSERT_TRUE(bytes_of(baseline->render(f)) == reference);
+    expect_threads_and_levels(busy_scene(), f, "supersampled with FXAA");
 }

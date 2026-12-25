@@ -20,10 +20,9 @@
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
 #include "src/render/cpu/scene/shade_inputs.h"
-#include "src/render/image.h"
-#include "src/scene/image.h"
 #include "tests/allocations.h"
 #include "tests/render/environments.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -42,6 +41,10 @@
 
 namespace
 {
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::expect_threads_and_levels;
+    using render_test::upload;
     using DVec = std::array<double, 3>;
 
     constexpr float YFOV = 1.0f;
@@ -57,33 +60,6 @@ namespace
     double dbl(float f)
     {
         return static_cast<double>(f);
-    }
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
-
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
     }
 
     bool has_pass(const render::FrameStats &stats, const std::string &name)
@@ -958,40 +934,18 @@ TEST(cpu_ao, values_outside_the_integers)
 // Tiles go to threads in any split, and every split and level draws the same bytes.
 TEST(cpu_ao, threads_and_levels)
 {
-    std::vector<std::pair<prep::PreparedScene, frame::FrameDesc>> cases;
     {
         prep::PreparedScene scene = scene_of({ mesh_of(corner(4.5f)) });
         frame::FrameDesc f = frame_of(211, 137, 0.5f);
         add_draw(f, 0, 0);
         light_by_environment(scene, f);
-        cases.emplace_back(std::move(scene), f);
+        expect_threads_and_levels(scene, f, "corner");
     }
     {
         prep::PreparedScene scene = ground_scene();
         frame::FrameDesc f = ground_frame(211, 137);
         light_by_environment(scene, f);
-        cases.emplace_back(std::move(scene), f);
-    }
-    for (const auto &[scene, f] : cases)
-    {
-        std::vector<uint8_t> reference;
-        for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
-        {
-            platform::ThreadPool pool(threads);
-            const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-            upload(*cpu, scene);
-            const std::vector<uint8_t> image = bytes_of(cpu->render(f));
-            if (reference.empty())
-            {
-                reference = image;
-            }
-            ASSERT_TRUE(image == reference);
-            ASSERT_TRUE(bytes_of(cpu->render(f)) == reference);
-        }
-        platform::ThreadPool pool(4);
-        const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
-        upload(*baseline, scene);
-        ASSERT_TRUE(bytes_of(baseline->render(f)) == reference);
+        expect_threads_and_levels(scene, f, "ground");
     }
 }
 

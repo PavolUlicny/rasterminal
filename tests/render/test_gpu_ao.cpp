@@ -5,14 +5,13 @@
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/progress.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/ao.h"
-#include "src/render/image.h"
 #include "src/scene/types.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -22,13 +21,16 @@
 #include <cstring>
 #include <numbers>
 #include <optional>
-#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 namespace
 {
+    using render_test::ambient;
+    using render_test::bytes_of;
+    using render_test::upload;
+
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
     constexpr uint32_t WIDTH = 160;
@@ -48,23 +50,6 @@ namespace
         {
         }
     };
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
-
-    // Rows packed tightly, whatever the image's stride.
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
-    }
 
     vec3 to_float(const dvec3 &v)
     {
@@ -226,14 +211,6 @@ namespace
         m.metallic = 0.0f;
         m.roughness = 1.0f;
         return m;
-    }
-
-    frame::Light ambient(float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Ambient;
-        l.radiance = { radiance, radiance, radiance };
-        return l;
     }
 
     uint8_t at(const std::vector<uint8_t> &codes, uint32_t x, uint32_t y)

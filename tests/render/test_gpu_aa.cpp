@@ -5,7 +5,6 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/progress.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
@@ -13,6 +12,7 @@
 #include "src/render/image.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -29,6 +29,8 @@
 
 namespace
 {
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using D3 = std::array<double, 3>;
     using F3 = std::array<float, 3>;
@@ -44,12 +46,6 @@ namespace
         {
         }
     };
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
 
     // The image without row padding.
     struct Pixels

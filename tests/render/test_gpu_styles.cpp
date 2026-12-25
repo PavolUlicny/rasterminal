@@ -5,8 +5,6 @@
 #include "src/frame/shadows.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
@@ -17,12 +15,12 @@
 #include "src/render/gpu/shading.h"
 #include "src/render/image.h"
 #include "src/render/styles.h"
-#include "src/scene/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 
 #include "rasterminal_tests_shaders.h"
 
@@ -45,6 +43,10 @@
 
 namespace
 {
+    using render_test::ambient;
+    using render_test::bounds_of;
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using D3 = std::array<double, 3>;
     using Pixel = std::array<uint8_t, 4>;
@@ -71,12 +73,6 @@ namespace
     D3 mix(const D3 &a, const D3 &b, double t)
     {
         return { a[0] + ((b[0] - a[0]) * t), a[1] + ((b[1] - a[1]) * t), a[2] + ((b[2] - a[2]) * t) };
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
     }
 
     // The eye at the origin looking down -Z over a black background, without tone mapping, so a
@@ -326,24 +322,6 @@ namespace
         l.radiance = { r, r, r };
         l.range = std::numeric_limits<float>::infinity();
         return l;
-    }
-
-    frame::Light ambient(float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Ambient;
-        l.radiance = { radiance, radiance, radiance };
-        return l;
-    }
-
-    prep::WorldBounds bounds_of(const D3 &lo, const D3 &hi)
-    {
-        prep::WorldBounds b;
-        b.min = { lo[0], lo[1], lo[2] };
-        b.max = { hi[0], hi[1], hi[2] };
-        b.center = (b.min + b.max) * 0.5;
-        b.radius = length(b.max - b.min) * 0.5;
-        return b;
     }
 
     // Gives directional light `light` its map over `bounds`, whose center is the shadow anchor. The

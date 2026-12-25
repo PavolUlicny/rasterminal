@@ -4,8 +4,6 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
@@ -16,6 +14,7 @@
 #include "tests/parity/image_diff.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -36,30 +35,14 @@
 // value is the filtered texel.
 namespace
 {
+    using render_test::cpu_backend;
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using Rgb = std::array<double, 3>;
 
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{});
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-        const platform::Progress::Snapshot s = progress.snapshot();
-        ASSERT_EQ(s.done, s.total);
-    }
 
     // An image with tightly packed rows.
     struct Pixels

@@ -6,7 +6,6 @@
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/prep/material.h"
 #include "src/prep/panorama.h"
 #include "src/prep/prepared_scene.h"
@@ -18,6 +17,7 @@
 #include "src/render/gpu/wire_lines.h"
 #include "src/render/image.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 #include "tests/scoped_env.h"
 
 #include <algorithm>
@@ -34,6 +34,8 @@
 
 namespace
 {
+    using render_test::upload;
+
     constexpr uint32_t WIDTH = 64;
     constexpr uint32_t HEIGHT = 48;
     constexpr float YFOV = 1.0f;
@@ -57,14 +59,6 @@ namespace
     {
         const ScopedEnv hook(BUDGET_VAR, std::to_string(budget).c_str());
         return {};
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-        const platform::Progress::Snapshot s = progress.snapshot();
-        ASSERT_EQ(s.done, s.total);
     }
 
     // Device bytes of everything but the render targets, from a backend made with a budget of

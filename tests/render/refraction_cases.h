@@ -10,7 +10,6 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
@@ -22,6 +21,7 @@
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/environments.h"
+#include "tests/render/render_test.h"
 #include "tests/render/transmission_materials.h"
 #include "tests/test.h"
 
@@ -45,17 +45,12 @@ namespace refraction_cases
     using D3 = std::array<double, 3>;
     using Pixel = std::array<uint8_t, 4>;
     using prep::BlendMode;
+    using render_test::upload;
 
     inline constexpr float YFOV = 1.0f;
     inline constexpr float ZNEAR = 0.01f;
     inline constexpr uint32_t WIDTH = 64;
     inline constexpr uint32_t HEIGHT = 48;
-
-    inline void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
 
     // The image without row padding.
     struct Pixels

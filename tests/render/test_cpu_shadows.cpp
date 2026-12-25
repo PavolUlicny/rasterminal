@@ -7,7 +7,6 @@
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
@@ -18,10 +17,10 @@
 #include "src/render/cpu/front/shadows.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
-#include "src/render/image.h"
 #include "src/scene/image.h"
 #include "src/scene/types.h"
 #include "tests/render/cpu/probes.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -41,45 +40,19 @@
 
 namespace
 {
+    using render_test::ambient;
+    using render_test::bounds_of;
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::expect_threads_and_levels;
+    using render_test::mesh_of;
+    using render_test::pixel_of;
+    using render_test::upload;
     using Pixel = std::array<uint8_t, 4>;
 
     constexpr double PI = std::numbers::pi;
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
-
-    // Rows packed tightly, whatever the image's stride.
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
-    }
-
-    Pixel pixel_of(const std::vector<uint8_t> &image, uint32_t width, uint32_t x, uint32_t y)
-    {
-        const size_t at = ((size_t{ y } * width) + x) * 4;
-        return { image[at], image[at + 1], image[at + 2], image[at + 3] };
-    }
 
     // The largest channel difference between two pixels.
     int difference(const Pixel &a, const Pixel &b)
@@ -221,14 +194,6 @@ namespace
         return l;
     }
 
-    frame::Light ambient(float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Ambient;
-        l.radiance = { radiance, radiance, radiance };
-        return l;
-    }
-
     // Gives light `light` its map, fitted to `bounds` as frame fits it.
     void add_map(frame::FrameDesc &f, uint32_t light, const prep::WorldBounds &bounds)
     {
@@ -240,24 +205,6 @@ namespace
         map.light = light;
         l.shadow_map = static_cast<uint32_t>(f.shadow_maps.size());
         f.shadow_maps.push_back(map);
-    }
-
-    prep::WorldBounds bounds_of(const dvec3 &lo, const dvec3 &hi)
-    {
-        prep::WorldBounds b;
-        b.min = lo;
-        b.max = hi;
-        b.center = (lo + hi) * 0.5;
-        b.radius = length(hi - lo) * 0.5;
-        return b;
-    }
-
-    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
-    {
-        primitive.vertex_count = primitive.positions.size();
-        prep::PreparedMesh mesh;
-        mesh.primitives.push_back(std::move(primitive));
-        return mesh;
     }
 
     // An axis-aligned box of half extents `half` about the origin with face normals, wound
@@ -1340,23 +1287,5 @@ TEST(cpu_shadows, threads_and_levels)
 {
     const Busy busy;
     const frame::FrameDesc f = busy.frame(211, 137);
-    std::vector<uint8_t> reference;
-    for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
-    {
-        platform::ThreadPool pool(threads);
-        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-        upload(*cpu, busy.scene);
-        const std::vector<uint8_t> image = bytes_of(cpu->render(f));
-        if (reference.empty())
-        {
-            reference = image;
-        }
-        ASSERT_TRUE(image == reference);
-        ASSERT_TRUE(bytes_of(cpu->render(f)) == reference);
-    }
-    platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
-    upload(*baseline, busy.scene);
-    const std::vector<uint8_t> low = bytes_of(baseline->render(f));
-    ASSERT_TRUE(low == reference);
+    expect_threads_and_levels(busy.scene, f, "shadows");
 }

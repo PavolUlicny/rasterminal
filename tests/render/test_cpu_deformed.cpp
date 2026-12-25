@@ -6,8 +6,6 @@
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
@@ -17,8 +15,8 @@
 #include "src/scene/types.h"
 #include "tests/parity/image_diff.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 
-#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -41,41 +39,17 @@
 
 namespace
 {
+    using render_test::ambient;
+    using render_test::bounds_of;
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::mesh_of;
+    using render_test::upload;
     using Pixel = std::array<uint8_t, 4>;
 
     constexpr double PI = std::numbers::pi;
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-        const platform::Progress::Snapshot s = progress.snapshot();
-        ASSERT_EQ(s.done, s.total);
-    }
-
-    // Rows packed tightly, whatever the image's stride.
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
-    }
 
     vec3 to_float(const dvec3 &v)
     {
@@ -108,16 +82,6 @@ namespace
             return { static_cast<uint32_t>((x + 1.0) * 0.5 * width), static_cast<uint32_t>((1.0 - y) * 0.5 * height) };
         }
     };
-
-    prep::WorldBounds bounds_of(const dvec3 &lo, const dvec3 &hi)
-    {
-        prep::WorldBounds b;
-        b.min = lo;
-        b.max = hi;
-        b.center = (lo + hi) * 0.5;
-        b.radius = length(hi - lo) * 0.5;
-        return b;
-    }
 
     // Every case's world: a floor 8 wide at y = 0 and room up to y = 2.5.
     const prep::WorldBounds &world_bounds()
@@ -206,14 +170,6 @@ namespace
         return l;
     }
 
-    frame::Light ambient(float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Ambient;
-        l.radiance = { radiance, radiance, radiance };
-        return l;
-    }
-
     void add_lights(frame::FrameDesc &f)
     {
         f.lights.push_back(directional({ 0.4, -1.0, -0.3 }, 2.0f));
@@ -232,14 +188,6 @@ namespace
         map.light = light;
         l.shadow_map = static_cast<uint32_t>(f.shadow_maps.size());
         f.shadow_maps.push_back(map);
-    }
-
-    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
-    {
-        primitive.vertex_count = primitive.positions.size();
-        prep::PreparedMesh mesh;
-        mesh.primitives.push_back(std::move(primitive));
-        return mesh;
     }
 
     // Quads as triangles (a, b, c) and (a, c, d): the outline edges, each drawn by the corner it

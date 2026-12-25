@@ -4,19 +4,16 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
-#include "src/scene/scene.h"
 #include "src/render/backend.h"
 #include "src/render/backdrop.h"
 #include "src/render/gpu/transparency.h"
 #include "src/render/image.h"
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
-#include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
 #include "tests/render/mixed_scene.h"
 #include "tests/render/refraction_cases.h"
@@ -29,7 +26,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>

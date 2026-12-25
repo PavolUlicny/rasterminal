@@ -4,8 +4,6 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
@@ -15,13 +13,13 @@
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/scene_materials.h"
 #include "src/render/image.h"
-#include "src/scene/image.h"
 #include "src/scene/scene.h"
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/background_cases.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 #include "tests/render/transmission_materials.h"
 
 #include <algorithm>
@@ -43,6 +41,8 @@
 
 namespace
 {
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using D3 = std::array<double, 3>;
     using Pixel = std::array<uint8_t, 4>;
@@ -82,14 +82,6 @@ namespace
     vec3 narrow(const D3 &v)
     {
         return { static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]) };
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-        const platform::Progress::Snapshot s = progress.snapshot();
-        ASSERT_EQ(s.done, s.total);
     }
 
     // The eye at the origin looking down -Z over a black background, without tone mapping, so a

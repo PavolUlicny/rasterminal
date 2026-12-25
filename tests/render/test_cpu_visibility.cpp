@@ -26,6 +26,7 @@
 #include "tests/guarded_array.h"
 #include "tests/render/cpu/reference_front_end.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -51,6 +52,8 @@
 // cases.
 namespace
 {
+    using render_test::cpu_backend;
+
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
     // Linear 0.5 through the sRGB encode: the color of covered pixels, whose materials (upload)
@@ -62,17 +65,6 @@ namespace
 
     using Pixel = std::array<uint8_t, 4>;
     using Triangle = std::array<vec3, 3>;
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
 
     prep::PreparedPrimitive primitive_of(std::vector<vec3> positions, std::vector<uint32_t> indices)
     {
@@ -117,10 +109,7 @@ namespace
             glow.emissive = { 0.5f, 0.5f, 0.5f };
             scene.materials.assign(8, glow);
         }
-        platform::Progress progress;
-        backend.upload(scene, progress);
-        const platform::Progress::Snapshot s = progress.snapshot();
-        ASSERT_EQ(s.done, s.total);
+        render_test::upload(backend, scene);
     }
 
     frame::InstanceTransform place(vec3 t, float scale_x = 1.0f)

@@ -5,7 +5,6 @@
 #include "src/frame/shadows.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
@@ -16,6 +15,7 @@
 #include "tests/render/brdf_table.h"
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 #include "tests/render/transmission_materials.h"
 
 #include <algorithm>
@@ -33,6 +33,8 @@
 
 namespace
 {
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using D3 = std::array<double, 3>;
     using Pixel = std::array<uint8_t, 4>;
@@ -56,12 +58,6 @@ namespace
     constexpr D3 SURFACE = { 0.2, 0.4, 0.6 };
     constexpr D3 EDGE = { 0.9, 0.3, 0.05 };
     constexpr D3 TINT = { 0.630757, 0.0512695, 0.215861 };
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
 
     // The eye at the origin looking down -Z over a black background, without tone mapping, so a
     // pixel shows its radiance clamped to 1. Orthographic views are `half` units tall each way.

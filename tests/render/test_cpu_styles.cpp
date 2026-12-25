@@ -7,7 +7,6 @@
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
@@ -17,11 +16,11 @@
 #include "src/render/cpu/frame/matcap.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
-#include "src/render/image.h"
 #include "src/render/styles.h"
 #include "src/scene/image.h"
 #include "src/scene/types.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -30,7 +29,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -41,6 +39,15 @@
 
 namespace
 {
+    using render_test::ambient;
+    using render_test::bounds_of;
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::directional;
+    using render_test::mesh_of;
+    using render_test::pixel_of;
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using DVec = std::array<double, 3>;
     using Pixel = std::array<uint8_t, 4>;
@@ -48,40 +55,6 @@ namespace
     constexpr double PI = std::numbers::pi;
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{});
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
-
-    // Rows packed tightly, whatever the image's stride.
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
-    }
-
-    Pixel pixel_of(const std::vector<uint8_t> &image, uint32_t width, uint32_t x, uint32_t y)
-    {
-        const size_t at = ((size_t{ y } * width) + x) * 4;
-        return { image[at], image[at + 1], image[at + 2], image[at + 3] };
-    }
 
     // The 8-bit code of a linear display value (shared/background.slang encode_unorm8).
     int code_of(double display)
@@ -157,14 +130,6 @@ namespace
         f.draws.push_back(draw);
         f.instances.push_back(instance);
         f.instance_nodes.push_back(static_cast<uint32_t>(f.instance_nodes.size()));
-    }
-
-    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
-    {
-        primitive.vertex_count = primitive.positions.size();
-        prep::PreparedMesh mesh;
-        mesh.primitives.push_back(std::move(primitive));
-        return mesh;
     }
 
     // A square at depth 0 facing +Z, x and y in [-half, half], with UV set 0 over [0, 1], the
@@ -286,24 +251,6 @@ namespace
         return m;
     }
 
-    frame::Light directional(vec3 travel, float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Directional;
-        l.direction = travel;
-        l.radiance = { radiance, radiance, radiance };
-        l.range = std::numeric_limits<float>::infinity();
-        return l;
-    }
-
-    frame::Light ambient(float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Ambient;
-        l.radiance = { radiance, radiance, radiance };
-        return l;
-    }
-
     // Gives light `light` of `f` a map over `bounds`, as frame fits it. The eye is at the world
     // origin.
     void add_map(frame::FrameDesc &f, uint32_t light, const prep::WorldBounds &bounds)
@@ -323,16 +270,6 @@ namespace
         f.shadow_anchor = bounds.center;
         f.eye_from_anchor = { static_cast<float>(-bounds.center.x), static_cast<float>(-bounds.center.y),
                               static_cast<float>(-bounds.center.z) };
-    }
-
-    prep::WorldBounds bounds_of(const dvec3 &lo, const dvec3 &hi)
-    {
-        prep::WorldBounds b;
-        b.min = lo;
-        b.max = hi;
-        b.center = (lo + hi) * 0.5;
-        b.radius = length(hi - lo) * 0.5;
-        return b;
     }
 
     // An environment of a bright sky above a dark ground, prepared once.

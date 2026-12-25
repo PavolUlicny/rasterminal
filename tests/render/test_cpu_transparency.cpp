@@ -5,7 +5,6 @@
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/environment.h"
 #include "src/prep/material.h"
@@ -31,11 +30,11 @@
 #include "tests/render/cpu/test_arena.h"
 #include "tests/render/gpu_test.h"
 #include "tests/render/refraction_cases.h"
+#include "tests/render/render_test.h"
 #include "tests/render/transmission_materials.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -44,7 +43,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -53,6 +51,11 @@
 
 namespace
 {
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::mesh_of;
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using DVec = std::array<double, 3>;
     using Pixel = std::array<uint8_t, 4>;
@@ -71,38 +74,10 @@ namespace
         return std::clamp(x, 0.0, 1.0);
     }
 
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
-
     Pixel pixel(const render::Image &image, uint32_t x, uint32_t y)
     {
         const uint8_t *p = image.row(y) + (size_t{ x } * 4);
         return { p[0], p[1], p[2], p[3] };
-    }
-
-    // Rows packed tightly, whatever the image's stride.
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
     }
 
     // The 8-bit code of a linear display value (shared/background.slang encode_unorm8).
@@ -232,13 +207,6 @@ namespace
         p.normals.assign(4, vec3{ 0.0f, 0.0f, 1.0f });
         p.indices = { 0, 1, 2, 0, 2, 3 };
         return p;
-    }
-
-    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
-    {
-        prep::PreparedMesh mesh;
-        mesh.primitives.push_back(std::move(primitive));
-        return mesh;
     }
 
     // An opaque surface of radiance `emissive` in a scene without lights.

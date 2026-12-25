@@ -6,8 +6,6 @@
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
@@ -17,10 +15,10 @@
 #include "src/render/cpu/data/triangles.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
-#include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -40,46 +38,21 @@
 
 namespace
 {
+    using render_test::bounds_of;
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::directional;
+    using render_test::expect_threads_and_levels;
+    using render_test::mesh_of;
+    using render_test::pixel_of;
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using DVec = std::array<double, 3>;
     using Pixel = std::array<uint8_t, 4>;
 
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
-
-    // Rows packed tightly, whatever the image's stride.
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
-    }
-
-    Pixel pixel_of(const std::vector<uint8_t> &image, uint32_t width, uint32_t x, uint32_t y)
-    {
-        const size_t at = ((size_t{ y } * width) + x) * 4;
-        return { image[at], image[at + 1], image[at + 2], image[at + 3] };
-    }
 
     bool black(const Pixel &p)
     {
@@ -189,14 +162,6 @@ namespace
         f.instance_nodes.push_back(static_cast<uint32_t>(f.instance_nodes.size()));
     }
 
-    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
-    {
-        primitive.vertex_count = primitive.positions.size();
-        prep::PreparedMesh mesh;
-        mesh.primitives.push_back(std::move(primitive));
-        return mesh;
-    }
-
     prep::PreparedPrimitive points(std::vector<vec3> positions)
     {
         prep::PreparedPrimitive p;
@@ -291,16 +256,6 @@ namespace
         return m;
     }
 
-    frame::Light directional(vec3 travel, float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Directional;
-        l.direction = travel;
-        l.radiance = { radiance, radiance, radiance };
-        l.range = std::numeric_limits<float>::infinity();
-        return l;
-    }
-
     // Gives light `light` of `f` a map over `bounds`, as frame fits it. The eye is at the world
     // origin.
     void add_map(frame::FrameDesc &f, uint32_t light, const prep::WorldBounds &bounds)
@@ -320,16 +275,6 @@ namespace
         f.shadow_anchor = bounds.center;
         f.eye_from_anchor = { static_cast<float>(-bounds.center.x), static_cast<float>(-bounds.center.y),
                               static_cast<float>(-bounds.center.z) };
-    }
-
-    prep::WorldBounds bounds_of(const dvec3 &lo, const dvec3 &hi)
-    {
-        prep::WorldBounds b;
-        b.min = lo;
-        b.max = hi;
-        b.center = (lo + hi) * 0.5;
-        b.radius = length(hi - lo) * 0.5;
-        return b;
     }
 
     bool has_pass(const render::Backend &backend, const std::string &name)
@@ -1421,53 +1366,24 @@ namespace
         add_draw(f, 3, 1, moved(1.0f, -0.4f, -3.5f), frame::DrawClass::Blend);
         return f;
     }
-
-    // `f` over busy_scene gives the same bytes at 1, 3 and 16 threads and at the baseline level.
-    void expect_threads_and_levels(const frame::FrameDesc &f, const std::string &name)
-    {
-        const prep::PreparedScene scene = busy_scene();
-        std::vector<uint8_t> reference;
-        for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
-        {
-            platform::ThreadPool pool(threads);
-            const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-            upload(*cpu, scene);
-            const std::vector<uint8_t> image = bytes_of(cpu->render(f));
-            if (reference.empty())
-            {
-                reference = image;
-            }
-            if (image != reference || bytes_of(cpu->render(f)) != reference)
-            {
-                ASSERT_FAIL(name + " at " + std::to_string(threads) + " threads");
-            }
-        }
-        platform::ThreadPool pool(4);
-        const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
-        upload(*baseline, scene);
-        const std::vector<uint8_t> low = bytes_of(baseline->render(f));
-        if (low != reference)
-        {
-            ASSERT_FAIL(name + " at the baseline level");
-        }
-    }
 } // namespace
 
 // Points, lines and the Wireframe are identical at every thread count and at the baseline level.
 TEST(cpu_points_lines, threads_and_levels)
 {
+    const prep::PreparedScene scene = busy_scene();
     const frame::FrameDesc base = busy_frame(211, 137);
-    expect_threads_and_levels(base, "pbr");
+    expect_threads_and_levels(scene, base, "pbr");
     frame::FrameDesc f = base;
     f.look.inspect = frame::Inspect::Normals;
-    expect_threads_and_levels(f, "normals view");
+    expect_threads_and_levels(scene, f, "normals view");
     f = base;
     f.look.style = frame::Style::Wireframe;
     f.look.wire_color = { 0.9f, 0.9f, 0.2f };
     f.look.line_width = 2.0f;
-    expect_threads_and_levels(f, "wireframe");
+    expect_threads_and_levels(scene, f, "wireframe");
     f.view.supersample = 3;
     f.view.render_width *= 3;
     f.view.render_height *= 3;
-    expect_threads_and_levels(f, "wireframe at supersample 3");
+    expect_threads_and_levels(scene, f, "wireframe at supersample 3");
 }

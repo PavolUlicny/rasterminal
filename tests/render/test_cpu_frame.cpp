@@ -2,19 +2,16 @@
 
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
-#include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
-#include "src/render/image.h"
 #include "tests/allocations.h"
 #include "tests/render/mixed_scene.h"
+#include "tests/render/render_test.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,35 +26,12 @@
 
 namespace
 {
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::upload;
+
     constexpr uint32_t WIDTH = 200;
     constexpr uint32_t HEIGHT = 150;
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
-
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
-    }
 
     size_t differing_pixels(const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
     {

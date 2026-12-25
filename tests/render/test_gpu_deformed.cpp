@@ -17,6 +17,7 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +38,9 @@
 // streams are those streams: the backend must draw them identically, wherever they live.
 namespace
 {
+    using render_test::mesh_of;
+    using render_test::upload;
+
     constexpr uint32_t WIDTH = 64;
     constexpr uint32_t HEIGHT = 48;
     constexpr float ZNEAR = 0.01f;
@@ -82,12 +86,6 @@ namespace
         std::unique_ptr<render::Backend> m_backend;
         int m_uncaught = std::uncaught_exceptions();
     };
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
 
     // Rows packed tightly, whatever the image's stride.
     std::vector<uint8_t> pixels_of(const render::Image &image)
@@ -149,14 +147,6 @@ namespace
         f.draws.push_back(draw);
         f.instances.push_back(t);
         f.instance_nodes.push_back(static_cast<uint32_t>(f.draws.size() + 6));
-    }
-
-    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
-    {
-        primitive.vertex_count = primitive.positions.size();
-        prep::PreparedMesh mesh;
-        mesh.primitives.push_back(std::move(primitive));
-        return mesh;
     }
 
     // A triangle in the plane z = `z` facing +Z, around (cx, cy), with normals and UVs.

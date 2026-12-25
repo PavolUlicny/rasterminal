@@ -11,7 +11,6 @@
 #include "src/render/cpu/data/fragments.h"
 #include "src/render/cpu/frame/cpu_backend.h"
 #include "src/render/cpu/frame/scratch.h"
-#include "src/render/image.h"
 #include "tests/parity/image_diff.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"

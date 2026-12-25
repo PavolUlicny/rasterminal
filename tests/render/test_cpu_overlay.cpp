@@ -4,8 +4,6 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/expected.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
@@ -13,6 +11,7 @@
 #include "src/render/image.h"
 #include "tests/allocations.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/render_test.h"
 
 #include <algorithm>
 #include <array>
@@ -30,6 +29,14 @@
 
 namespace
 {
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::directional;
+    using render_test::expect_threads_and_levels;
+    using render_test::mesh_of;
+    using render_test::pixel_of;
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using DVec = std::array<double, 3>;
     using Pixel = std::array<uint8_t, 4>;
@@ -39,40 +46,6 @@ namespace
     // The back-face tint and coverage of styles.slang.
     constexpr DVec TINT = { 0.630757, 0.0512695, 0.215861 };
     constexpr double TINT_COVERAGE = 0.6;
-
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-    }
-
-    // Rows packed tightly, whatever the image's stride.
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
-    }
-
-    Pixel pixel_of(const std::vector<uint8_t> &image, uint32_t width, uint32_t x, uint32_t y)
-    {
-        const size_t at = ((size_t{ y } * width) + x) * 4;
-        return { image[at], image[at + 1], image[at + 2], image[at + 3] };
-    }
 
     // The 8-bit code of a linear display value (shared/background.slang encode_unorm8).
     int code_of(double display)
@@ -174,14 +147,6 @@ namespace
         }
     }
 
-    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
-    {
-        primitive.vertex_count = primitive.positions.size();
-        prep::PreparedMesh mesh;
-        mesh.primitives.push_back(std::move(primitive));
-        return mesh;
-    }
-
     // A rectangle facing +Z at depth z, x in [x0, x1] and y in [y0, y1], as one polygon of two
     // triangles, with UV set 0 over [0, 1], the tangent along +X and white vertex colors.
     prep::PreparedPrimitive rect(float x0, float y0, float x1, float y1, float z = 0.0f)
@@ -249,16 +214,6 @@ namespace
         scene.textures.push_back({ static_cast<uint32_t>(scene.images.size() - 1),
                                    static_cast<uint32_t>(scene.samplers.size() - 1) });
         return static_cast<uint32_t>(scene.textures.size() - 1);
-    }
-
-    frame::Light directional(vec3 travel, float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Directional;
-        l.direction = travel;
-        l.radiance = { radiance, radiance, radiance };
-        l.range = std::numeric_limits<float>::infinity();
-        return l;
     }
 
     bool has_pass(const render::Backend &backend, const std::string &name)
@@ -868,55 +823,27 @@ namespace
         f.lights.push_back(directional({ -0.3f, -0.8f, -0.5f }, 3.0f));
         return f;
     }
-
-    // `f` over busy_scene at 1, 3 and 16 threads, and at the baseline level.
-    void expect_threads_and_levels(const frame::FrameDesc &f, const std::string &name)
-    {
-        const prep::PreparedScene scene = busy_scene();
-        std::vector<uint8_t> reference;
-        for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
-        {
-            platform::ThreadPool pool(threads);
-            const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-            upload(*cpu, scene);
-            const std::vector<uint8_t> image = bytes_of(cpu->render(f));
-            if (reference.empty())
-            {
-                reference = image;
-            }
-            if (image != reference || bytes_of(cpu->render(f)) != reference)
-            {
-                ASSERT_FAIL(name + " at " + std::to_string(threads) + " threads");
-            }
-        }
-        platform::ThreadPool pool(4);
-        const std::unique_ptr<render::Backend> baseline = cpu_backend(pool, render::CpuIsa::Baseline);
-        upload(*baseline, scene);
-        if (bytes_of(baseline->render(f)) != reference)
-        {
-            ASSERT_FAIL(name + " at the baseline level");
-        }
-    }
 } // namespace
 
 // Edges, the highlight and each view are identical at every thread count and at the baseline level.
 TEST(cpu_overlay, threads_and_levels)
 {
+    const prep::PreparedScene scene = busy_scene();
     const frame::FrameDesc base = busy_frame(211, 137);
     frame::FrameDesc f = base;
     f.look.edges = true;
     f.look.edge_color = { 0.9f, 0.9f, 0.2f };
     f.look.line_width = 2.0f;
-    expect_threads_and_levels(f, "edges");
+    expect_threads_and_levels(scene, f, "edges");
     f = base;
     f.look.back_faces = frame::BackFaces::Highlighted;
-    expect_threads_and_levels(f, "highlight");
+    expect_threads_and_levels(scene, f, "highlight");
     for (const frame::Inspect view : { frame::Inspect::BaseColor, frame::Inspect::Normals, frame::Inspect::UvChecker })
     {
         f = base;
         f.look.inspect = view;
         f.draws.back().draw_class = frame::DrawClass::Opaque;
-        expect_threads_and_levels(f, "view " + std::to_string(static_cast<int>(view)));
+        expect_threads_and_levels(scene, f, "view " + std::to_string(static_cast<int>(view)));
     }
     f.look.inspect = frame::Inspect::Normals;
     f.look.flat_shading = true;
@@ -925,5 +852,5 @@ TEST(cpu_overlay, threads_and_levels)
     f.view.supersample = 2;
     f.view.render_width *= 2;
     f.view.render_height *= 2;
-    expect_threads_and_levels(f, "normals, flat, edges and the highlight at supersample 2");
+    expect_threads_and_levels(scene, f, "normals, flat, edges and the highlight at supersample 2");
 }

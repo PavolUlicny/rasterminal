@@ -5,12 +5,10 @@
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/selection.h"
 #include "src/render/gpu/transparency.h"
-#include "tests/render/gpu_test.h"
 #include "tests/scoped_env.h"
 
 #include <cstddef>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <string>
 #include <utility>

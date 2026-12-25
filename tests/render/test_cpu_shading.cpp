@@ -33,6 +33,7 @@
 #include "tests/render/environments.h"
 #include "tests/render/cpu/tile_planes.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 #include "tests/render/transmission_materials.h"
 
 #include <algorithm>
@@ -58,6 +59,13 @@
 
 namespace
 {
+    using render_test::ambient;
+    using render_test::bytes_of;
+    using render_test::cpu_backend;
+    using render_test::directional;
+    using render_test::mesh_of;
+    using render_test::upload;
+
     namespace ref = shared_math_cases::reference;
     using DVec = std::array<double, 3>;
     using Pixel = std::array<uint8_t, 4>;
@@ -103,40 +111,10 @@ namespace
         return std::clamp(x, 0.0, 1.0);
     }
 
-    std::unique_ptr<render::Backend> cpu_backend(platform::ThreadPool &pool, render::CpuIsa isa = render::CpuIsa::Best)
-    {
-        platform::Expected<std::unique_ptr<render::Backend>, std::string> made =
-            render::create_cpu_backend(pool, render::CpuOptions{ .isa = isa });
-        if (!made)
-        {
-            ASSERT_FAIL(made.error());
-        }
-        return std::move(*made);
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-        const platform::Progress::Snapshot s = progress.snapshot();
-        ASSERT_EQ(s.done, s.total);
-    }
-
     Pixel pixel(const render::Image &image, uint32_t x, uint32_t y)
     {
         const uint8_t *p = image.row(y) + (size_t{ x } * 4);
         return { p[0], p[1], p[2], p[3] };
-    }
-
-    // Rows packed tightly, whatever the image's stride.
-    std::vector<uint8_t> bytes_of(const render::Image &image)
-    {
-        std::vector<uint8_t> out(size_t{ image.width } * image.height * 4);
-        for (uint32_t y = 0; y < image.height; ++y)
-        {
-            std::memcpy(out.data() + (size_t{ y } * image.width * 4), image.row(y), size_t{ image.width } * 4);
-        }
-        return out;
     }
 
     // The 8-bit code of a linear display value (shared/background.slang encode_unorm8).
@@ -235,13 +213,6 @@ namespace
         f.instance_nodes.push_back(static_cast<uint32_t>(f.instance_nodes.size()));
     }
 
-    prep::PreparedMesh mesh_of(prep::PreparedPrimitive primitive)
-    {
-        prep::PreparedMesh mesh;
-        mesh.primitives.push_back(std::move(primitive));
-        return mesh;
-    }
-
     // A square at depth z facing +Z, x and y in [-half, half], u along x and v along y from
     // `uv0` with `uv_scale` per unit.
     prep::PreparedPrimitive quad(float z, float half, vec2 uv0 = {}, float uv_scale = 0.0f)
@@ -307,24 +278,6 @@ namespace
         prep::Material m = material({ 0.0f, 0.0f, 0.0f }, 0.0f, 1.0f);
         m.emissive = emissive;
         return m;
-    }
-
-    frame::Light directional(vec3 travel, float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Directional;
-        l.direction = travel;
-        l.radiance = { radiance, radiance, radiance };
-        l.range = std::numeric_limits<float>::infinity();
-        return l;
-    }
-
-    frame::Light ambient(float radiance)
-    {
-        frame::Light l;
-        l.type = frame::LightType::Ambient;
-        l.radiance = { radiance, radiance, radiance };
-        return l;
     }
 
     // The camera-space direction through render pixel center (x, y) of a perspective frame_of.

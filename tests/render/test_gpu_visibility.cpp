@@ -4,7 +4,6 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
-#include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
@@ -15,6 +14,7 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/render_test.h"
 
 #include <array>
 #include <cmath>
@@ -29,6 +29,8 @@
 
 namespace
 {
+    using render_test::upload;
+
     constexpr float YFOV = 1.0f;
     constexpr float ZNEAR = 0.01f;
     // Linear 0.5 through the sRGB encode: the color of covered pixels, whose materials only emit
@@ -68,14 +70,6 @@ namespace
         mesh.primitives = std::move(primitives);
         mesh.origin = origin;
         return mesh;
-    }
-
-    void upload(render::Backend &backend, const prep::PreparedScene &scene)
-    {
-        platform::Progress progress;
-        backend.upload(scene, progress);
-        const platform::Progress::Snapshot s = progress.snapshot();
-        ASSERT_EQ(s.done, s.total);
     }
 
     frame::InstanceTransform place(vec3 t, float scale_x = 1.0f)
