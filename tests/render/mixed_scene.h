@@ -407,7 +407,8 @@ namespace mixed_scene
         put(ball, material(coated_glass), round, 0.2f, { 1.3f, 2.6f, -6.5f });
         scene.transmission.max_blur = 0.5f;
         scene.brdf_table = prep::brdf_table(&pool);
-        scene.environments.push_back(render_test::environment_of(
+        // The same for every scene, so prepared once.
+        static const prep::Environment environment = render_test::environment_of(
             [](const render_test::Direction &d)
             {
                 const double sky = d[1] > 0.0 ? 1.4 + d[1] : 0.25;
@@ -415,7 +416,8 @@ namespace mixed_scene
                 return render_test::Radiance{ sky + sun, (0.9 * sky) + sun, (0.8 * sky) + (0.7 * sun) };
             },
             pool
-        ));
+        );
+        scene.environments.push_back(environment);
         return out;
     }
 

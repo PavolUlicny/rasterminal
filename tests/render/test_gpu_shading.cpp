@@ -891,9 +891,7 @@ TEST(gpu_shading, environment)
     constexpr double radiance = 0.5;
     prep::PreparedScene scene;
     scene.meshes.push_back(mesh_of(sphere({ 0.0, 0.0, -4.0 }, 1.0)));
-    scene.environments.push_back(
-        render_test::environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool)
-    );
+    scene.environments.push_back(render_test::uniform_environment(static_cast<float>(radiance), pool));
     scene.brdf_table = prep::brdf_table(&pool);
     const std::array<std::array<double, 2>, 7> materials = {
         { { 1.0, 0.0 }, { 1.0, 0.25 }, { 1.0, 0.5 }, { 1.0, 0.75 }, { 1.0, 1.0 }, { 0.0, 0.5 }, { 0.0, 1.0 } }
@@ -1607,9 +1605,7 @@ TEST(gpu_shading, occlusion)
     const double occlusion = code[0] / 255.0;
     prep::PreparedScene scene;
     scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
-    scene.environments.push_back(
-        render_test::environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool)
-    );
+    scene.environments.push_back(render_test::uniform_environment(static_cast<float>(radiance), pool));
     scene.brdf_table = prep::brdf_table(&pool);
     scene.images.push_back(constant_image(code, false, true));
     scene.samplers.push_back(NEAREST_CLAMP);
@@ -1703,9 +1699,7 @@ TEST(gpu_shading, specular_glossiness)
     const Texel8 glossiness_code = { 0, 102, 0, 255 };
     prep::PreparedScene scene;
     scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
-    scene.environments.push_back(
-        render_test::environment_of([](const D3 &) { return D3{ radiance, radiance, radiance }; }, pool)
-    );
+    scene.environments.push_back(render_test::uniform_environment(static_cast<float>(radiance), pool));
     scene.brdf_table = prep::brdf_table(&pool);
     scene.images.push_back(constant_image(specular_code, true, true));
     scene.images.push_back(constant_image(glossiness_code, false, true));
@@ -1803,7 +1797,7 @@ TEST(gpu_shading, unlit)
     prep::PreparedMesh mesh = mesh_of(square(-3.0, 10.0));
     mesh.primitives[0].colors.assign(mesh.primitives[0].positions.size(), vertex_color);
     scene.meshes.push_back(std::move(mesh));
-    scene.environments.push_back(render_test::environment_of([](const D3 &) { return D3{ 0.5, 0.5, 0.5 }; }, pool));
+    scene.environments.push_back(render_test::uniform_environment(0.5f, pool));
     scene.brdf_table = prep::brdf_table(&pool);
     scene.images.push_back(constant_image(code, true, false));
     scene.images.push_back(constant_image({ 20, 20, 20, 255 }, true, false));
@@ -1870,7 +1864,7 @@ TEST(gpu_shading, variants_follow_the_scene)
     {
         prep::PreparedScene scene;
         scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
-        scene.environments.push_back(render_test::environment_of([](const D3 &) { return D3{ 0.5, 0.5, 0.5 }; }, pool));
+        scene.environments.push_back(render_test::uniform_environment(0.5f, pool));
         scene.brdf_table = prep::brdf_table(&pool);
         prep::Material m = lit_material(factor, 0.0, 0.5);
         m.unlit = unlit;
