@@ -815,8 +815,9 @@ class InteractiveTest(unittest.TestCase):
         viewer = self.start("--graphics", "blocks", cols=40, rows=12)
         viewer.wait_frame(image_frame)
         latencies = []
-        for _ in range(8):
-            time.sleep(0.2)
+        # Uneven pauses, so that no interval's wakeups fall right after most keys.
+        for pause in (0.2, 0.35, 0.27, 0.45, 0.23, 0.4, 0.31, 0.5):
+            time.sleep(pause)
             mark = viewer.size()
             sent = time.monotonic()
             viewer.send(b"h")
