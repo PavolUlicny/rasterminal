@@ -511,48 +511,50 @@ jobs:
   emulated:
     needs: untested
     if: needs.untested.outputs.run == 'true'
-    name: emulated ${{ matrix.label }}
+    name: emulated ${{ matrix.cpu.label }} ${{ matrix.part }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # cpu is what QEMU emulates and level what the program must choose on it. One CPU per job, since
-          # parity takes most of the time.
+        # Parity takes most of the time, so each CPU gets two jobs that render half of the images each.
+        part: [0, 1]
+        # model is what QEMU emulates and level what the program must choose on it.
+        cpu:
           # Levels PPC8, PPC9 and PPC10 in one binary, which the tests compare on Power10. Ubuntu's own
           # libraries need Power9.
-          - { label: ppc64le power10, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, cpu: power10, level: PPC10 }
-          - { label: ppc64le power9, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, cpu: power9, level: PPC9 }
+          - { label: ppc64le power10, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, model: power10, level: PPC10 }
+          - { label: ppc64le power9, arch: powerpc64le, processor: ppc64le, flags: -mcpu=power8, model: power9, level: PPC9 }
           # GCC compiles LASX only where the flags allow it everywhere.
-          - { label: loongarch64 lsx, arch: loongarch64, processor: loongarch64, flags: '', cpu: la464, level: LSX }
-          - { label: loongarch64 lasx, arch: loongarch64, processor: loongarch64, flags: -mlasx, cpu: la464, level: LASX }
+          - { label: loongarch64 lsx, arch: loongarch64, processor: loongarch64, flags: '', model: la464, level: LSX }
+          - { label: loongarch64 lasx, arch: loongarch64, processor: loongarch64, flags: -mlasx, model: la464, level: LASX }
           # The compiler turns the plain arrays into vector code of a length it does not know.
-          - { label: riscv64 gcc vlen 128, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpu: 'max,vlen=128', level: plain }
-          - { label: riscv64 gcc vlen 256, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpu: 'max,vlen=256', level: plain }
-          - { label: riscv64 clang vlen 128, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpu: 'max,vlen=128', level: plain, clang: true }
-          - { label: riscv64 clang vlen 256, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, cpu: 'max,vlen=256', level: plain, clang: true }
+          - { label: riscv64 gcc vlen 128, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, model: 'max,vlen=128', level: plain }
+          - { label: riscv64 gcc vlen 256, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, model: 'max,vlen=256', level: plain }
+          - { label: riscv64 clang vlen 128, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, model: 'max,vlen=128', level: plain, clang: true }
+          - { label: riscv64 clang vlen 256, arch: riscv64, processor: riscv64, flags: -march=rv64gcv, model: 'max,vlen=256', level: plain, clang: true }
     env:
-      QEMU_LD_PREFIX: /usr/${{ matrix.arch }}-linux-gnu
+      QEMU_LD_PREFIX: /usr/${{ matrix.cpu.arch }}-linux-gnu
     steps:
       - uses: actions/checkout@v6
 
       - uses: ./.github/actions/ccache
         with:
-          key: emulated-${{ matrix.label }}
+          # The CPUs of an architecture mostly run the same binary.
+          key: emulated-${{ matrix.cpu.clang && 'clang' || 'gcc' }}${{ matrix.cpu.flags }}-${{ matrix.cpu.arch }}
 
       - name: Install the cross compiler and QEMU
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build g++-${{ matrix.arch }}-linux-gnu qemu-user-binfmt
+          sudo apt-get install -y ninja-build g++-${{ matrix.cpu.arch }}-linux-gnu qemu-user-binfmt
 
       - name: Configure
         run: >
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON -DRASTERMINAL_GPU=OFF
-          -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=${{ matrix.processor }}
-          ${{ matrix.clang && format('-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          -DCMAKE_C_COMPILER_TARGET={0}-linux-gnu -DCMAKE_CXX_COMPILER_TARGET={0}-linux-gnu', matrix.arch)
-          || format('-DCMAKE_C_COMPILER={0}-linux-gnu-gcc -DCMAKE_CXX_COMPILER={0}-linux-gnu-g++', matrix.arch) }}
-          "-DCMAKE_C_FLAGS=${{ matrix.flags }}" "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
+          -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=${{ matrix.cpu.processor }}
+          ${{ matrix.cpu.clang && format('-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_C_COMPILER_TARGET={0}-linux-gnu -DCMAKE_CXX_COMPILER_TARGET={0}-linux-gnu', matrix.cpu.arch)
+          || format('-DCMAKE_C_COMPILER={0}-linux-gnu-gcc -DCMAKE_CXX_COMPILER={0}-linux-gnu-g++', matrix.cpu.arch) }}
+          "-DCMAKE_C_FLAGS=${{ matrix.cpu.flags }}" "-DCMAKE_CXX_FLAGS=${{ matrix.cpu.flags }}"
 
       - name: Build
         run: cmake --build build -j4 --target rasterminal rasterminal_tests rasterminal_compare
@@ -560,27 +562,28 @@ jobs:
       - uses: ./.github/actions/ccache-save
 
       - name: Test the CPU level
+        if: matrix.part == 0
         env:
-          QEMU_CPU: ${{ matrix.cpu }}
+          QEMU_CPU: ${{ matrix.cpu.model }}
         run: |
           ./build/rasterminal --no-config --backend cpu --bench 1 --bench-size 64x64 \
             tests/fixtures/spot_wide.gltf 2>&1 | tee bench.txt
-          grep "cpu, ${{ matrix.level }}," bench.txt
+          grep "cpu, ${{ matrix.cpu.level }}," bench.txt
           ./build/rasterminal_tests cpu_levels cpu_points. simd. backdrop. shared_math.
 
       - name: Parity with the references
         env:
-          QEMU_CPU: ${{ matrix.cpu }}
+          QEMU_CPU: ${{ matrix.cpu.model }}
         run: |
           python3 tools/fetch_scenes.py --set ci > /dev/null
           python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
-            --set ci --backends cpu --out parity -j 4
+            --set ci --backends cpu --out parity -j 4 --shard ${{ matrix.part }}/2
 
       - name: Upload the parity report
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: parity-report-${{ matrix.label }}
+          name: parity-report-${{ matrix.cpu.label }}-${{ matrix.part }}
           path: parity/
           if-no-files-found: ignore
 
