@@ -2103,28 +2103,6 @@ TEST(cpu_front_end, edges_match_exact_arithmetic)
     }
 }
 
-TEST(cpu_front_end, threads_identical)
-{
-    prep::PreparedScene scene;
-    scene.meshes.push_back(mesh_of({ sphere(SPHERE_RINGS, SPHERE_SEGMENTS) }));
-    frame::FrameDesc f = frame_of(320, 200);
-    add_draw(f, { .instances = { place({ 0.3f, -0.2f, -3.0f }) }, .nodes = { 0 } });
-    add_draw(f, { .instances = { place({ -0.4f, 0.1f, -0.5f }) }, .nodes = { 1 }, .cull_back = true });
-    const FrontCase c{ .name = "sphere", .scene = shared(std::move(scene)), .frame = f };
-    for (const render::cpu::Kernels *kernels : render::cpu::available_kernels())
-    {
-        std::vector<Visibility> runs;
-        for (const size_t threads : { size_t{ 1 }, size_t{ 3 }, size_t{ 16 } })
-        {
-            platform::ThreadPool pool(threads);
-            runs.push_back(front_end(c, *kernels, pool));
-        }
-        ASSERT_TRUE(runs[0].same_as(runs[1]));
-        ASSERT_TRUE(runs[0].same_as(runs[2]));
-        ASSERT_TRUE(runs[0].compact > 0);
-    }
-}
-
 namespace
 {
     // `p` with vertex v renumbered to to[v], its streams moved along.

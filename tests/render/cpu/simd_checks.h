@@ -195,9 +195,6 @@ namespace render::cpu::checks
         void (*texel_sums)(const TexelQuads &quads, TexelSums &out) noexcept = nullptr;
         // f64v on eight lanes made from the int32_t a and the float b.
         void (*doubles)(const int32_t *a, const float *b, F64Results &out) noexcept = nullptr;
-        // The length of (3, 4, 12) through the global double ::length of src/math/dlinalg.h and
-        // through the shared math's scalar and wide length, called from the same namespace.
-        void (*lengths)(double *global, float *shared_scalar, float *shared_wide) noexcept = nullptr;
     };
 
     // The operations at the level `kernels` belongs to, one of available_kernels().

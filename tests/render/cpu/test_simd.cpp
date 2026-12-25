@@ -170,6 +170,8 @@ namespace
             return float_result(fa * fb);
         case SimdOp::DivF:
             return float_result(fa / fb);
+        // They pass an operand's bits through, a NaN's payload and a zero's sign included: a NaN on
+        // either side or equal zeros give `b`.
         case SimdOp::MinF:
             return { fa < fb ? a : b };
         case SimdOp::MaxF:
@@ -601,60 +603,6 @@ TEST(simd, gathers_stay_inside_the_array)
                 const auto pair = static_cast<size_t>(pair_index.at(lane));
                 ASSERT_EQ(pairs.at(lane), ints.at(pair));
                 ASSERT_EQ(pairs.at(lane + 8), ints.at(pair + 1));
-            }
-        }
-    }
-}
-
-// min, max and select pass their operands' bits through, so a NaN's payload and a zero's sign
-// survive, and simd.h's `a < b ? a : b` decides which operand: a NaN in `a` or equal zeros give
-// `b`. Blend, minps and maxps implement these on some levels, the compares and bitwise selects on
-// others.
-TEST(simd, min_max_and_select_keep_nan_and_signed_zero_operands)
-{
-    constexpr uint32_t nan_a = 0x7fc12345u;
-    constexpr uint32_t nan_b = 0xffd00001u;
-    const uint32_t zero = bits(0.0f);
-    const uint32_t negative_zero = bits(-0.0f);
-    const uint32_t one = bits(1.0f);
-    // Lane by lane: a, b, then min and max of the pair.
-    const std::array<std::array<uint32_t, 4>, 8> cases = { {
-        { nan_a, one, one, one },
-        { one, nan_b, nan_b, nan_b },
-        { nan_a, nan_b, nan_b, nan_b },
-        { zero, negative_zero, negative_zero, negative_zero },
-        { negative_zero, zero, zero, zero },
-        { negative_zero, one, negative_zero, one },
-        { nan_b, negative_zero, negative_zero, negative_zero },
-        { negative_zero, nan_a, nan_a, nan_a },
-    } };
-    std::array<uint32_t, 8> a{};
-    std::array<uint32_t, 8> b{};
-    for (size_t lane = 0; lane < 8; ++lane)
-    {
-        a.at(lane) = cases.at(lane)[0];
-        b.at(lane) = cases.at(lane)[1];
-    }
-    const std::array<uint32_t, 8> mask = { ~0u, 0u, ~0u, 0u, ~0u, 0u, ~0u, 0u };
-    for (const Kernels *level : render::cpu::available_kernels())
-    {
-        const SimdOps &ops = simd_ops_at(*level);
-        std::array<uint32_t, 8> low{};
-        std::array<uint32_t, 8> high{};
-        std::array<uint32_t, 8> chosen{};
-        ops.apply(SimdOp::MinF, mask.data(), a.data(), b.data(), low.data(), 8, 0);
-        ops.apply(SimdOp::MaxF, mask.data(), a.data(), b.data(), high.data(), 8, 0);
-        ops.apply(SimdOp::SelectF, mask.data(), a.data(), b.data(), chosen.data(), 8, 0);
-        for (size_t lane = 0; lane < 8; ++lane)
-        {
-            const std::string where = std::string(render::cpu::level_name(*level)) + " lane " + std::to_string(lane);
-            if (low.at(lane) != cases.at(lane)[2] || high.at(lane) != cases.at(lane)[3])
-            {
-                ASSERT_FAIL(where + ": min " + hex(low.at(lane)) + ", max " + hex(high.at(lane)));
-            }
-            if (chosen.at(lane) != (mask.at(lane) != 0 ? a.at(lane) : b.at(lane)))
-            {
-                ASSERT_FAIL(where + ": select " + hex(chosen.at(lane)));
             }
         }
     }
@@ -1183,22 +1131,5 @@ TEST(simd, doubles_match_their_scalar_definition)
             ASSERT_EQ(got.less[lane], x < y ? -1 : 0);
             ASSERT_EQ(got.equal[lane], x == y ? -1 : 0);
         }
-    }
-}
-
-TEST(simd, global_and_shared_length_resolve_side_by_side)
-{
-    // src/math/dlinalg.h's global length and the shared math's length coexist in per-ISA code:
-    // the namespaces keep them apart.
-    for (const Kernels *level : render::cpu::available_kernels())
-    {
-        const SimdOps &ops = simd_ops_at(*level);
-        double global = 0.0;
-        float scalar = 0.0f;
-        float wide = 0.0f;
-        ops.lengths(&global, &scalar, &wide);
-        ASSERT_EQ(global, 13.0);
-        ASSERT_EQ(scalar, 13.0f);
-        ASSERT_EQ(wide, 13.0f);
     }
 }

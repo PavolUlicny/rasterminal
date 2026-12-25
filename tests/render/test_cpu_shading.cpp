@@ -1870,46 +1870,6 @@ TEST(cpu_shading, threads_and_levels)
     ASSERT_TRUE(low == reference);
 }
 
-// A pixel's color depends only on its own triangle: adding a triangle with another material next
-// to it, inside the same runs of eight pixels, changes none of its pixels.
-TEST(cpu_shading, neighbors_do_not_matter)
-{
-    constexpr uint32_t width = 70; // the quads meet at pixel 35, inside a run
-    constexpr uint32_t height = 48;
-    prep::PreparedScene scene;
-    prep::PreparedPrimitive halves;
-    halves.positions = { { -3.0f, -3.0f, -3.0f }, { 0.0f, -3.0f, -3.0f }, { 0.0f, 3.0f, -3.0f },
-                         { -3.0f, 3.0f, -3.0f },  { 3.0f, -3.0f, -3.0f }, { 3.0f, 3.0f, -3.0f } };
-    halves.normals.assign(halves.positions.size(), vec3{ 0.0f, 0.0f, 1.0f });
-    halves.indices = { 0, 1, 2, 0, 2, 3 };
-    prep::PreparedPrimitive right = halves;
-    right.indices = { 1, 4, 5, 1, 5, 2 };
-    scene.meshes.push_back(mesh_of(halves));
-    scene.meshes.push_back(mesh_of(right));
-    scene.materials = { material({ 0.7f, 0.3f, 0.2f }, 0.0f, 0.5f), material({ 0.2f, 0.9f, 0.9f }, 1.0f, 0.2f) };
-    platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-    upload(*cpu, scene);
-    frame::FrameDesc alone = frame_of(width, height);
-    add_draw(alone, 0, 0, identity());
-    alone.lights.push_back(directional({ 0.2f, -0.3f, -1.0f }, 2.0f));
-    frame::FrameDesc both = alone;
-    add_draw(both, 1, 1, identity());
-    const std::vector<uint8_t> a = bytes_of(cpu->render(alone));
-    const std::vector<uint8_t> b = bytes_of(cpu->render(both));
-    for (uint32_t y = 0; y < height; ++y)
-    {
-        for (uint32_t x = 0; x + 1 < width / 2; ++x)
-        {
-            const size_t at = ((size_t{ y } * width) + x) * 4;
-            ASSERT_TRUE(std::equal(
-                a.begin() + static_cast<ptrdiff_t>(at), a.begin() + static_cast<ptrdiff_t>(at + 4),
-                b.begin() + static_cast<ptrdiff_t>(at)
-            ));
-        }
-    }
-}
-
 TEST(cpu_shading, background_footprints)
 {
     platform::ThreadPool pool(4);

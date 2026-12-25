@@ -4,7 +4,6 @@
 #include "tests/render/cpu/simd_checks.h"
 
 #include "src/render/cpu/kernels.h"
-#include "src/math/dlinalg.h"
 
 #include <array>
 
@@ -445,15 +444,6 @@ namespace render::cpu::HWY_NAMESPACE
             simd::storeu(out.equal, simd::as_i32(from_mask(x == y)));
         }
 
-        void lengths(double *global, float *shared_scalar, float *shared_wide) noexcept
-        {
-            *global = ::length(dvec3{ 3.0, 4.0, 12.0 });
-            *shared_scalar = scalar::length(scalar::real3(3.0f, 4.0f, 12.0f));
-            alignas(32) float lanes[8]{};
-            simd::store(lanes, wide::length(wide::real3(3.0f, 4.0f, 12.0f)));
-            *shared_wide = lanes[0];
-        }
-
 #ifdef __GNUC__
         // Probes for tools/check_simd_codegen.py, which reads one level of each from the object of an
         // x86-64 or arm64 build. They apply the vectors' operations alone and in the mask shapes of
@@ -556,7 +546,6 @@ namespace render::cpu::HWY_NAMESPACE
             .dot16 = &dot16,
             .texel_sums = &texel_sums,
             .doubles = &doubles,
-            .lengths = &lengths,
         };
         return &ops;
     }

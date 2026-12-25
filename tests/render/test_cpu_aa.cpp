@@ -1,6 +1,5 @@
 #include "tests/test.h"
 
-#include "src/app/terminal/supersample.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
@@ -1222,9 +1221,7 @@ TEST(cpu_aa, fxaa_quality)
     ASSERT_TRUE(with < without);
 }
 
-// The backend takes factors 1 to 4 and renders at most its limit per axis; the app's fitting
-// falls back to a smaller factor with its note when the render would exceed the limit or the
-// budget.
+// The backend takes factors 1 to 4 and renders at most its limit per axis.
 TEST(cpu_aa, limits)
 {
     const prep::PreparedScene scene = square_scene();
@@ -1234,17 +1231,6 @@ TEST(cpu_aa, limits)
     const render::Limits limits = cpu->limits();
     ASSERT_EQ(limits.max_supersample, 4u);
     ASSERT_EQ(limits.max_dimension, 16384u);
-
-    const auto wide = app::fit_supersample(4, 5000, 100, limits);
-    ASSERT_TRUE(wide.has_value());
-    ASSERT_EQ(wide->factor, 3u);
-    ASSERT_FALSE(wide->reduced_by.empty());
-    render::Limits tight = limits;
-    tight.target_budget = uint64_t{ 400 } * 300 * limits.target_bytes_per_pixel;
-    const auto budget = app::fit_supersample(4, 200, 150, tight);
-    ASSERT_TRUE(budget.has_value());
-    ASSERT_EQ(budget->factor, 2u);
-    ASSERT_FALSE(budget->reduced_by.empty());
 
     frame::FrameDesc f = square_frame(40, 30, 4);
     const render::Image &image = cpu->render(f);

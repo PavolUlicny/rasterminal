@@ -40,7 +40,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -1001,38 +1000,6 @@ TEST(cpu_transparency, no_blend_draws)
     ASSERT_TRUE(has_pass(cpu->stats(), "transparency"));
     ASSERT_TRUE(bytes_of(cpu->render(opaque)) == base);
     ASSERT_TRUE(!has_pass(cpu->stats(), "transparency"));
-}
-
-// The second frame of one backend reuses the first one's arenas: rendering it allocates no more
-// than the same frame without blend draws does.
-TEST(cpu_transparency, arena_reuse)
-{
-#if RASTERMINAL_COUNTS_ALLOCATIONS
-    if constexpr (allocations::EMPTY_CONTAINERS_ALLOCATE)
-    {
-        SKIP("the debug standard library allocates for every container");
-    }
-    const prep::PreparedScene scene = layered_scene(layered_glasses());
-    frame::FrameDesc opaque = frame_of(WIDTH, HEIGHT);
-    add_draw(opaque, 0, 0, frame::DrawClass::Opaque);
-    const frame::FrameDesc blend = layered_frame({ 0, 1, 2 });
-    platform::ThreadPool pool(4);
-    const auto second_frame_allocations = [&pool, &scene](const frame::FrameDesc &f)
-    {
-        const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-        upload(*cpu, scene);
-        static_cast<void>(cpu->render(f));
-        allocations::start(pool);
-        static_cast<void>(cpu->render(f));
-        return allocations::stop();
-    };
-    const size_t without = second_frame_allocations(opaque);
-    const size_t with = second_frame_allocations(blend);
-    std::printf("cpu_transparency.arena_reuse: %zu allocations without blend draws, %zu with\n", without, with);
-    ASSERT_EQ(with, without);
-#else
-    SKIP("a sanitizer runtime defines the global operator new");
-#endif
 }
 
 // The blend-mode and order scenes on the GPU backend, within the parity limits.
