@@ -447,11 +447,14 @@ TEST(prep_textures, bump_to_normal)
     s.images.push_back(rgba8(8, 8, u_ramp));
     s.images.push_back(rgba8(8, 8, v_ramp));
     s.images.push_back(flat(8, 8, { 100, 0, 0, 255 }));
+    const std::array<uint8_t, 8> tent = { 0, 100, 200, 200, 100, 0, 0, 0 };
+    s.images.push_back(rgba8(8, 8, [&](uint32_t x, uint32_t) { return Texel{ tent[x], 0, 0, 255 }; }));
     s.samplers.push_back(sampler_with(scene::Wrap::ClampToEdge, scene::Wrap::ClampToEdge));
     const prep::TextureResult result = prepare(
-        s, { bump_use(0, 1.0f, 0), bump_use(1, 1.0f, 0), bump_use(2, 1.0f, 0), bump_use(0, 2.0f, 0), bump_use(0, 1.0f) }
+        s, { bump_use(0, 1.0f, 0), bump_use(1, 1.0f, 0), bump_use(2, 1.0f, 0), bump_use(0, 2.0f, 0), bump_use(0, 1.0f),
+             bump_use(3, 20.0f, 0) }
     );
-    ASSERT_EQ(result.images.size(), size_t{ 5 });
+    ASSERT_EQ(result.images.size(), size_t{ 6 });
     for (const prep::PreparedImage &image : result.images)
     {
         ASSERT_TRUE(image.format == prep::TexelFormat::RGBA8);
@@ -473,8 +476,9 @@ TEST(prep_textures, bump_to_normal)
     expect_texel(at(result.images[0], 0, 0, 3), encoded_normal(-slope / 2.0f, 0.0f));
     expect_texel(at(result.images[4], 0, 0, 3), encoded_normal(-(16.0f - 112.0f) / 255.0f / 2.0f, 0.0f));
 
-    // Mips are renormalized: each texel decodes to a unit vector within 8-bit precision.
-    const Texel mip = at(result.images[3], 1, 1, 1);
+    // Mips are renormalized: each texel decodes to a unit vector within 8-bit precision. Columns 2
+    // and 3 of the tent slope opposite ways, so their plain average is only a quarter long.
+    const Texel mip = at(result.images[5], 1, 1, 1);
     const float x = (static_cast<float>(mip[0]) / 127.5f) - 1.0f;
     const float y = (static_cast<float>(mip[1]) / 127.5f) - 1.0f;
     const float z = (static_cast<float>(mip[2]) / 127.5f) - 1.0f;
@@ -681,10 +685,13 @@ TEST(prep_textures, frees_each_image_after_its_last_reader)
     ));
     s.images.push_back(flat(2, 2, { 10, 20, 30, 255 }));
     s.images.push_back(flat(1, 1, { 40, 50, 60, 255 }));
+    // A pool batches jobs up to an eighth of all source bytes; the large image lets the small ones
+    // share a batch.
+    s.images.push_back(flat(32, 32, { 70, 80, 90, 255 }));
     s.image_based_lights.emplace_back();
     s.image_based_lights[0].specular_images.push_back({ 2, 2, 2, 2, 2, 2 });
     const std::vector<prep::TextureUse> uses = { scene_use(0, true), bump_use(0, 1.0f), scene_use(1, false),
-                                                 scene_use(2, false) };
+                                                 scene_use(2, false), scene_use(3, false) };
     platform::ThreadPool pool(4);
     for (platform::ThreadPool *p : { static_cast<platform::ThreadPool *>(nullptr), &pool })
     {

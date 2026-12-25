@@ -898,13 +898,18 @@ TEST(prep_materials, max_blur_over_transmissive_materials)
         m.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
         return m;
     };
-    // G holds roughness; its largest texel is 102 / 255 = 0.4.
+    // G holds roughness; its largest texel, the last of a map a pool splits, is 102 / 255 = 0.4.
     scene::Image packed;
     packed.source_channels = scene::SourceChannels::RGB;
     scene::ImageLevel level;
-    level.width = 3;
-    level.height = 1;
-    level.pixels = { 255, 0, 255, 255, 255, 102, 255, 255, 255, 51, 255, 255 };
+    level.width = 512;
+    level.height = 512;
+    level.pixels.assign(size_t{ 512 } * 512 * 4, uint8_t{ 255 });
+    for (size_t at = 1; at < level.pixels.size(); at += 4)
+    {
+        level.pixels[at] = 51;
+    }
+    level.pixels[level.pixels.size() - 3] = 102;
     packed.levels.push_back(std::move(level));
     const uint32_t mr = add_texture(s, add_image(s, std::move(packed)));
     scene::Material textured = glass("textured", 0.5f, 1.5f);
@@ -916,6 +921,8 @@ TEST(prep_materials, max_blur_over_transmissive_materials)
 
     s.materials = { textured, remapped, opaque };
     ASSERT_NEAR(prep::prepare_materials(s, nullptr).transmission.max_blur, 0.2, 1e-6);
+    platform::ThreadPool pool(8);
+    ASSERT_NEAR(prep::prepare_materials(s, &pool).transmission.max_blur, 0.2, 1e-6);
     s.materials = { remapped, opaque };
     ASSERT_NEAR(prep::prepare_materials(s, nullptr).transmission.max_blur, 0.15, 1e-6);
     ASSERT_TRUE(prep::prepare_materials(s, nullptr).transmission.can_refract());

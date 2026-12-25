@@ -684,6 +684,10 @@ TEST(environment, pool_reports_the_first_bad_texel)
     ASSERT_TRUE(error() == "environment texel (9, 2) is not finite");
     set_float_texel(image, 9, 2, 1.0f);
     ASSERT_TRUE(error() == "environment texel (7, 120) is negative");
+    // The last row of the first range against the first row of the next one, which reports sooner.
+    set_float_texel(image, 7, 64, -1.0f);
+    set_float_texel(image, 9, 63, std::numeric_limits<float>::quiet_NaN());
+    ASSERT_TRUE(error() == "environment texel (9, 63) is not finite");
 }
 
 // The background keeps the file's resolution, above any size it was once cut to, and a level 0
