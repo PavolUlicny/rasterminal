@@ -67,6 +67,7 @@ namespace testing
             return any;
         };
         int passed = 0, failed = 0, skipped = 0;
+        std::vector<const TestCase *> failures;
         for (const auto &t : registry())
         {
             if (!selected(t))
@@ -88,6 +89,7 @@ namespace testing
             {
                 std::printf("  \x1b[31mFAIL\x1b[0m  %s.%s\n        %s\n", t.suite, t.name, e.what());
                 failed++;
+                failures.push_back(&t);
             }
             catch (const std::exception &e)
             {
@@ -95,11 +97,17 @@ namespace testing
                     "  \x1b[31mFAIL\x1b[0m  %s.%s (unexpected exception)\n        %s\n", t.suite, t.name, e.what()
                 );
                 failed++;
+                failures.push_back(&t);
             }
             // A crash loses what stdout still buffers, and with it the name of the test that crashed.
             std::fflush(stdout);
         }
         std::printf("\n%d passed, %d failed, %d skipped (%zu total)\n", passed, failed, skipped, registry().size());
+        // Again after the summary, since a failure can be thousands of lines up.
+        for (const TestCase *t : failures)
+        {
+            std::printf("  \x1b[31mFAIL\x1b[0m  %s.%s\n", t->suite, t->name);
+        }
         for (size_t i = 0; i < prefixes.size(); ++i)
         {
             if (!used[i])
