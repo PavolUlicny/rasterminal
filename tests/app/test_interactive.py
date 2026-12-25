@@ -364,6 +364,10 @@ class Viewer(Terminal):
         line, _, self.reports = self.reports.partition(b"\n")
         return line.decode().strip()
 
+    def reported(self):
+        """Whether next_report would return at once."""
+        return b"\n" in self.reports or bool(select.select([self.report], [], [], 0)[0])
+
     def command(self, line):
         """Continues the stopped job as `line` says (see JOB_SHELL), once SIGCONT is sent."""
         self.commands.write(line + "\n")
@@ -555,13 +559,10 @@ class InteractiveTest(unittest.TestCase):
         self.assertNotIn(b"--graphics", viewer.since(0))
         self.quit(viewer)
 
-    # The GPU backend in the loop, on the device the environment selects (VK_DRIVER_FILES).
-    def test_gpu(self):
-        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
-        viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks")
-        self.addCleanup(viewer.close)
+    def wait_gpu_frame(self, viewer):
+        """Waits for the viewer's first image; skips the test if it ended for want of a device."""
         start = time.monotonic()
-        while not viewer.frames() and viewer.shell.poll() is None and time.monotonic() - start < TIMEOUT:
+        while not viewer.frames() and not viewer.reported() and time.monotonic() - start < TIMEOUT:
             time.sleep(0.05)
         if not viewer.frames():
             result = viewer.finish()
@@ -570,6 +571,13 @@ class InteractiveTest(unittest.TestCase):
                 self.skipTest(reason.strip())
             self.fail(f"{result}: {reason}")
         viewer.wait_frame(image_frame)
+
+    # The GPU backend in the loop, on the device the environment selects (VK_DRIVER_FILES).
+    def test_gpu(self):
+        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
+        viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks")
+        self.addCleanup(viewer.close)
+        self.wait_gpu_frame(viewer)
         self.assertNotIn("VUID", viewer.error_text())
         self.quit(viewer)
 
@@ -585,16 +593,7 @@ class InteractiveTest(unittest.TestCase):
         viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks", *args, cols=160, env=env,
                         **kwargs)
         self.addCleanup(viewer.close)
-        start = time.monotonic()
-        while not viewer.frames() and viewer.shell.poll() is None and time.monotonic() - start < TIMEOUT:
-            time.sleep(0.05)
-        if not viewer.frames():
-            result = viewer.finish()
-            reason = viewer.error_text()
-            if result == "exit 1" and "no GPU backend" in reason and not gpu_required():
-                self.skipTest(reason.strip())
-            self.fail(f"{result}: {reason}")
-        viewer.wait_frame(image_frame)
+        self.wait_gpu_frame(viewer)
         return viewer
 
     # The first loss reloads the file on screen into a new device, which draws it again. Each
