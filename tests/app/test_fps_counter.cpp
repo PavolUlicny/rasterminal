@@ -29,7 +29,7 @@ TEST(fps_counter, counts_the_frames_of_the_last_second)
     ASSERT_FALSE(fps.deadline().has_value());
     render(fps, start, start + std::chrono::seconds(3), milliseconds(40));
     // 25 frames per second, measured over the second before the last update.
-    ASSERT_NEAR(fps.value().value_or(0.0), 25.0, 1.0);
+    ASSERT_EQ(fps.value().value_or(0.0), 25.0);
 }
 
 // Twice a second while frames come, so frames in between leave the value alone.

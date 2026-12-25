@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <thread>
 #include <vector>
 
@@ -420,15 +421,12 @@ TEST(sixel_palette, cielab_round_trips_and_clips)
             }
         }
     }
-    // Saturated Lab outside sRGB, as a centroid of saturated colours can be.
-    for (const Lab lab : { Lab{ 50.0f, 120.0f, -120.0f }, Lab{ 100.0f, 0.0f, 0.0f }, Lab{ 0.0f, -80.0f, 90.0f },
-                           Lab{ 110.0f, 0.0f, 0.0f }, Lab{ -5.0f, 0.0f, 0.0f } })
-    {
-        const Color c = srgb8_from_cielab(lab);
-        (void)c; // any uint8_t is a valid result, so only the conversion itself is under test
-        const float lin = linear_to_srgb(std::nanf(""));
-        ASSERT_TRUE(lin == 0.0f);
-    }
+    // Saturated Lab outside sRGB, as a centroid of saturated colours can be, clips each channel.
+    ASSERT_TRUE(srgb8_from_cielab({ 50.0f, 120.0f, -120.0f }) == Color(184, 0, 255));
+    ASSERT_TRUE(srgb8_from_cielab({ 0.0f, -80.0f, 90.0f }) == Color(0, 34, 0));
+    ASSERT_TRUE(srgb8_from_cielab({ -5.0f, 0.0f, 0.0f }) == Color(0, 0, 0));
+    ASSERT_TRUE(srgb8_from_cielab({ 110.0f, 0.0f, 0.0f }) == Color(255, 255, 255));
+    ASSERT_EQ(linear_to_srgb(std::nanf("")), 0.0f);
     ASSERT_TRUE(srgb8_from_cielab({ 100.0f, 0.0f, 0.0f }) == Color(255, 255, 255));
     ASSERT_TRUE(srgb8_from_cielab({ 0.0f, 0.0f, 0.0f }) == Color(0, 0, 0));
     ASSERT_TRUE(srgb8_from_cielab({ 150.0f, 0.0f, 0.0f }) == Color(255, 255, 255));
@@ -669,6 +667,26 @@ TEST(sixel_palette, table_entries_never_collide_with_the_sentinel)
         }
     }
     ASSERT_EQ(sixel::detail::pinned_entry(255), 0xFFFFFFFFu);
+}
+
+// The alternates lie within the nearest entry's distance plus 1 dE. mapping_matches_the_reference_rule
+// takes them from table_entry itself, so only this test sees a wrong choice.
+TEST(sixel_palette, table_entry_takes_the_three_closest_alternates_in_reach)
+{
+    const auto value_at_50 = [](std::initializer_list<float> lightness)
+    {
+        sixel::detail::LabEntries entries;
+        for (const float L : lightness)
+        {
+            entries.L[static_cast<std::size_t>(entries.count++)] = L;
+        }
+        return sixel::detail::table_entry({ 50.0f, 0.0f, 0.0f }, entries);
+    };
+    const auto packed = [](uint32_t nearest, uint32_t first, uint32_t second, uint32_t third)
+    { return nearest | (first << 8u) | (second << 16u) | (third << 24u); };
+    // The nearest entry is 2 away, so 2.9 is in reach and 3.1 is not.
+    ASSERT_EQ(value_at_50({ 53.1f, 52.0f, 52.9f }), packed(1, 2, 1, 1));
+    ASSERT_EQ(value_at_50({ 52.9f, 52.0f, 52.2f, 52.6f, 52.4f }), packed(1, 2, 4, 3));
 }
 
 TEST(sixel_palette, mapping_matches_the_reference_rule)

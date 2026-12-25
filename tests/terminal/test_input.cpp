@@ -381,13 +381,15 @@ TEST(parse_input, sixel_register_body)
     ASSERT_TRUE(body("\033[?1;0;1S", n));
     ASSERT_EQ(n, 1);
     n = 7;
-    ASSERT_FALSE(body("\033[?1;0;0S", n));     // zero registers
-    ASSERT_FALSE(body("\033[?1;3;16S", n));    // failure status
-    ASSERT_FALSE(body("\033[?1;0;16;16S", n)); // a fourth parameter
-    ASSERT_FALSE(body("\033[?2;0;16S", n));    // another item
-    ASSERT_FALSE(body("\033[?1;;16S", n));     // empty status
-    ASSERT_FALSE(body("\033[1;0;16S", n));     // no private marker
-    ASSERT_FALSE(body("\033[?1;0;1:6S", n));   // sub-parameter colon
+    ASSERT_FALSE(body("\033[?1;0;0S", n));       // zero registers
+    ASSERT_FALSE(body("\033[?1;0;1000001S", n)); // past the accumulation cap
+    ASSERT_FALSE(body("\033[?1;0S", n));         // no count
+    ASSERT_FALSE(body("\033[?1;3;16S", n));      // failure status
+    ASSERT_FALSE(body("\033[?1;0;16;16S", n));   // a fourth parameter
+    ASSERT_FALSE(body("\033[?2;0;16S", n));      // another item
+    ASSERT_FALSE(body("\033[?1;;16S", n));       // empty status
+    ASSERT_FALSE(body("\033[1;0;16S", n));       // no private marker
+    ASSERT_FALSE(body("\033[?1;0;1:6S", n));     // sub-parameter colon
     ASSERT_EQ(n, 7);
 }
 
@@ -542,6 +544,8 @@ TEST(parse_input, grammar_properties_hold_over_every_short_byte_string)
         stack.pop_back();
         const terminal::detail::ParseResult r = parse(s);
 
+        // Over-consumption would underflow the reader's buffer compaction, and a complete event
+        // that consumes nothing would keep its loop from ending.
         ASSERT_TRUE(r.consumed >= 0);
         ASSERT_TRUE(r.consumed <= static_cast<int>(s.size()));
         ASSERT_EQ(r.kind == PK::Incomplete, r.consumed == 0);

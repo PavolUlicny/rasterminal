@@ -119,6 +119,13 @@ TEST(image_diff, share_and_p99_follow_the_index_rule)
     ASSERT_NEAR(black_on_white(200, 3).p99, 100.0, 1e-3);
     ASSERT_EQ(black_on_white(150, 1).p99, 0.0);
     ASSERT_NEAR(black_on_white(150, 2).p99, 100.0, 1e-3);
+
+    // Large enough for several of the chunks the comparison hands to its threads.
+    const parity::DiffStats large = black_on_white(150000, 25000);
+    ASSERT_NEAR(large.share, 1.0 / 6.0, 1e-12);
+    ASSERT_NEAR(large.mean, 100.0 / 6.0, 1e-3);
+    ASSERT_NEAR(large.p99, 100.0, 1e-3);
+    ASSERT_NEAR(large.max, 100.0, 1e-3);
 }
 
 // Red (255, 0, 0) is linear (1, 0, 0). XYZ over the D65 white is (0.433950, 0.212673, 0.017757),
@@ -143,6 +150,16 @@ TEST(image_diff, transparent_against_opaque_black_differs_over_white)
     const parity::DiffStats stats = parity::compare(transparent.view(), black.view(), nullptr);
     ASSERT_FALSE(stats.identical);
     ASSERT_NEAR(stats.max, 100.0, 1e-3);
+}
+
+// Over white both pixels are white. Over black the half-transparent one is 128/255 = 0.501961 in linear
+// light, L* = 116 * cbrt(0.501961) - 16 = 76.189, against black.
+TEST(image_diff, half_transparent_white_differs_over_black)
+{
+    const Pixels half(1, 1, { 255, 255, 255, 128 });
+    const Pixels transparent(1, 1, { 255, 255, 255, 0 });
+    const parity::DiffStats stats = parity::compare(half.view(), transparent.view(), nullptr);
+    ASSERT_NEAR(stats.max, 76.189, 1e-3);
 }
 
 // With full alpha the difference is the plain sRGB-to-CIELAB distance; a nearby pair checks it

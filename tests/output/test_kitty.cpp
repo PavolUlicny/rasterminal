@@ -12,6 +12,8 @@
 
 #include "miniz.h" // independent inflate for the transmitted frames
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -22,6 +24,7 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -119,8 +122,23 @@ namespace
     }
 
 #ifndef _WIN32
+    // Skips where the system refuses shared memory, so that a frame the presenter failed to put
+    // there fails the test instead.
+    void require_shared_memory()
+    {
+        const std::string name = "/rasterminal-test-" + std::to_string(getpid());
+        const int fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0600);
+        if (fd < 0)
+        {
+            SKIP("no POSIX shared memory");
+        }
+        close(fd);
+        shm_unlink(name.c_str());
+    }
+
     // The shared-memory object a frame was written to, read back while the presenter that owns
-    // it is alive. Empty when the object does not exist.
+    // it is alive. Empty when the object does not exist. Through a mapping, since macOS gives
+    // these objects no read(), and up to `expect` bytes, since it rounds their size up to a page.
     std::vector<unsigned char> read_shm_slot(unsigned slot, size_t expect)
     {
         char name[64];
@@ -130,19 +148,17 @@ namespace
         {
             return {};
         }
-        std::vector<unsigned char> got(expect);
-        size_t at = 0;
-        while (at < expect)
-        {
-            const ssize_t r = read(fd, got.data() + at, expect - at);
-            if (r <= 0)
-            {
-                break;
-            }
-            at += static_cast<size_t>(r);
-        }
+        struct stat info = {};
+        const size_t size = fstat(fd, &info) == 0 ? std::min(static_cast<size_t>(info.st_size), expect) : 0;
+        void *mapped = size > 0 ? mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
         close(fd);
-        got.resize(at);
+        if (mapped == MAP_FAILED)
+        {
+            return {};
+        }
+        const auto *bytes = static_cast<const unsigned char *>(mapped);
+        std::vector<unsigned char> got(bytes, bytes + size);
+        munmap(mapped, size);
         return got;
     }
 
@@ -212,6 +228,20 @@ TEST(kitty_presenter, chunked_deflate_inflates_to_the_frame)
     const std::string out = encode(*p, img);
     ASSERT_TRUE(first_keys(out).find(",o=z,") != std::string::npos);
     ASSERT_TRUE(sent_pixels(out, size_t{ 700 } * 500u * 3u) == image_bytes(img, 3));
+    // Each chunk but the last ends in a sync flush. One stream over the whole frame has none.
+    const std::vector<unsigned char> stream = payload(out);
+    constexpr std::array<unsigned char, 4> SYNC_FLUSH = { 0x00, 0x00, 0xFF, 0xFF };
+    int flushes = 0;
+    for (auto at = stream.begin();; ++at)
+    {
+        at = std::search(at, stream.end(), SYNC_FLUSH.begin(), SYNC_FLUSH.end());
+        if (at == stream.end())
+        {
+            break;
+        }
+        ++flushes;
+    }
+    ASSERT_TRUE(flushes >= 16);
 }
 
 TEST(kitty_presenter, bytes_do_not_depend_on_the_pool)
@@ -298,6 +328,7 @@ TEST(kitty_presenter, an_empty_area_deletes_the_shown_image_once)
 #ifndef _WIN32
 TEST(kitty_presenter, shared_memory_holds_the_image_rows)
 {
+    require_shared_memory();
     for (const size_t padding : { size_t{ 0 }, size_t{ 20 } })
     {
         TestImage img = frame(64, 30, 9, padding);
@@ -315,6 +346,7 @@ TEST(kitty_presenter, shared_memory_holds_the_image_rows)
 
 TEST(kitty_presenter, shared_memory_names_rotate)
 {
+    require_shared_memory();
     const TestImage img = frame(8, 4, 10);
     const auto p = output::make_kitty_presenter(shm_caps(), nullptr);
     std::vector<std::string> names;
@@ -323,10 +355,7 @@ TEST(kitty_presenter, shared_memory_names_rotate)
         const std::vector<unsigned char> name = payload(encode(*p, img));
         names.emplace_back(name.begin(), name.end());
     }
-    if (read_shm_slot(0, 4).empty())
-    {
-        SKIP("no POSIX shared memory");
-    }
+    ASSERT_FALSE(read_shm_slot(0, 4).empty());
     const std::string prefix = "/rasterminal-" + std::to_string(static_cast<unsigned long>(getpid())) + "-";
     for (size_t i = 0; i < names.size(); i++)
     {
@@ -338,15 +367,16 @@ TEST(kitty_presenter, shared_memory_names_rotate)
 // terminal that has not read a frame yet leaves its object for the handler to unlink.
 TEST(kitty_presenter, a_termination_handler_can_unlink_every_frame)
 {
+    require_shared_memory();
     const TestImage img = frame(8, 4, 10);
     const auto p = output::make_kitty_presenter(shm_caps(), nullptr);
     for (int i = 0; i < 4; i++)
     {
         (void)encode(*p, img);
     }
-    if (read_shm_slot(0, 4).empty())
+    for (unsigned slot = 0; slot < 4; slot++)
     {
-        SKIP("no POSIX shared memory");
+        ASSERT_FALSE(read_shm_slot(slot, 4).empty());
     }
     platform::unlink_remembered_shm();
     for (unsigned slot = 0; slot < 4; slot++)

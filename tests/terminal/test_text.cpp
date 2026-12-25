@@ -72,9 +72,15 @@ TEST(text, sanitize_controls_replaces_every_listed_format_control)
     ASSERT_TRUE(sanitize_controls("\xd8\x80") == "??");           // U+0600 Arabic number sign
     ASSERT_TRUE(sanitize_controls("\xdb\x9d") == "??");           // U+06DD Arabic end of ayah
     ASSERT_TRUE(sanitize_controls("\xdc\x8f") == "??");           // U+070F Syriac abbreviation
+    ASSERT_TRUE(sanitize_controls("\xe0\xa2\x90") == "???");      // U+0890 Arabic pound mark
+    ASSERT_TRUE(sanitize_controls("\xe0\xa3\xa2") == "???");      // U+08E2 Arabic disputed ayah
+    ASSERT_TRUE(sanitize_controls("\xe2\x81\xa0") == "???");      // U+2060 word joiner
+    ASSERT_TRUE(sanitize_controls("\xe2\x81\xa6") == "???");      // U+2066 left-to-right isolate
     ASSERT_TRUE(sanitize_controls("\xe2\x81\xaa") == "???");      // U+206A inhibit symmetric swap
     ASSERT_TRUE(sanitize_controls("\xf0\x91\x81\xbf") == "????"); // U+1107F Brahmi number joiner
     ASSERT_TRUE(sanitize_controls("\xf0\x91\x82\xbd") == "????"); // U+110BD Kaithi number sign
+    ASSERT_TRUE(sanitize_controls("\xf0\x91\x83\x8d") == "????"); // U+110CD Kaithi number above
+    ASSERT_TRUE(sanitize_controls("\xf0\x9b\xb2\xa0") == "????"); // U+1BCA0 shorthand overlap
     ASSERT_TRUE(sanitize_controls("\xf0\x93\x90\xb0") == "????"); // U+13430 Egyptian vertical join
     ASSERT_TRUE(sanitize_controls("\xf0\x9d\x85\xb3") == "????"); // U+1D173 musical begin beam
 }
