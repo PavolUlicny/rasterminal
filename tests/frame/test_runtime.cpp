@@ -1644,7 +1644,7 @@ TEST(frame, fox_fixture_plays_every_animation)
     const std::string path = sample_model("Fox/glTF-Binary/Fox.glb");
     if (path.empty())
     {
-        SKIP("Fox.glb is not fetched (tools/fetch_scenes.py --set ci)");
+        SKIP("Fox.glb is not fetched (tools/fetch_scenes.py --set tests)");
     }
     const prep::PreparedScene s = load_prepared(path);
     ASSERT_EQ(s.metadata.animations.size(), size_t{ 3 });
@@ -1658,7 +1658,7 @@ TEST(frame, morph_stress_test_fixture_plays_every_animation)
     const std::string path = sample_model("MorphStressTest/glTF-Binary/MorphStressTest.glb");
     if (path.empty())
     {
-        SKIP("MorphStressTest.glb is not fetched (tools/fetch_scenes.py --set perf)");
+        SKIP("MorphStressTest.glb is not fetched (tools/fetch_scenes.py --set tests)");
     }
     const prep::PreparedScene s = load_prepared(path);
     platform::ThreadPool pool(4);

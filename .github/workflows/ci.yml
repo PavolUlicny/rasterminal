@@ -258,6 +258,10 @@ jobs:
       - name: Test
         run: ctest --timeout 3600 --test-dir build -C ${{ matrix.build_type }} --output-on-failure
 
+      - name: List skipped tests
+        shell: bash
+        run: grep -A1 SKIP build/Testing/Temporary/LastTest.log || true
+
       # A runner with AVX2 picks that level, so the whole suite runs at the lowest one only when
       # forced. The sanitizer jobs name the tests that depend on the level; this one needs no list.
       - name: Test at the baseline CPU level
@@ -299,7 +303,15 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/rasterminal/glTF-Sample-Assets
-          key: parity-scenes-${{ steps.scenes.outputs.commit }}
+          key: sample-models-${{ steps.scenes.outputs.commit }}
+
+      # These tests skip without their model, so a pass alone does not show that they ran.
+      - name: Test the sample models
+        if: steps.scenes.outcome == 'success'
+        run: |
+          python3 tools/fetch_scenes.py --set tests > /dev/null
+          ./build/rasterminal_tests frame.fox_fixture frame.morph_stress_test_fixture | tee models.txt
+          grep -q '^2 passed, 0 failed, 0 skipped' models.txt
 
       - name: Parity on the ci set (CPU and lavapipe)
         id: parity
