@@ -2740,13 +2740,21 @@ TEST(cpu_masked, coverage)
     ASSERT_NEAR(static_cast<double>(shown), area, area * 0.03);
 }
 
-// Eight texels per pixel, so the samples read level 3: the coverage-preserving mips keep the
-// disc's area, and the edge stays within a pixel's footprint.
+// Eight texels per pixel, so the samples read level 3. The other levels hold no disc.
 TEST(cpu_masked, minified)
 {
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     prep::PreparedScene scene = disc_scene(256, pool);
+    prep::PreparedImage &image = scene.images[0];
+    for (size_t level = 0; level < image.levels.size(); ++level)
+    {
+        const prep::MipLevel &l = image.levels[level];
+        for (size_t i = 0; level != 3 && i < size_t{ l.width } * l.height; ++i)
+        {
+            image.texels[l.offset + (i * 4) + 3] = 0;
+        }
+    }
     upload(*cpu, scene);
     frame::FrameDesc f = pixel_frame();
     add_draw(f, masked_draw(square_at(32.0f, 32.0f, 16.0f), 0));

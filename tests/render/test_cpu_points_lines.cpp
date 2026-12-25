@@ -489,7 +489,7 @@ TEST(cpu_points_lines, dropped_points)
         float z;
         const char *name;
     };
-    for (const Case c : { Case{ false, 1.0f, "behind the eye" }, Case{ false, -0.5f * ZNEAR, "before the near plane" },
+    for (const Case c : { Case{ false, 1.0f, "behind the eye" }, Case{ true, -0.5f * ZNEAR, "before the near plane" },
                           Case{ true, -150.0f, "past the far plane" } })
     {
         frame::FrameDesc f = frame_of(64, 64, c.orthographic);

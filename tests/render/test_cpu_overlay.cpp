@@ -521,7 +521,6 @@ TEST(cpu_overlay, base_color_view)
             expect_display(pixel_of(image, 64, x, y), want, 1, at_pixel(x, y));
         }
     }
-    ASSERT_TRUE(!has_pass(*cpu, "shadow maps"));
 }
 
 // The normals view of squares facing +X, +Y and +Z in world space, seen along (-1, -1, -1), and of

@@ -824,7 +824,8 @@ TEST(cpu_styles, textures_off)
     }
 }
 
-// A masked caster's shadow follows the textures toggle: the cached map renders again.
+// A masked caster's shadow follows the textures toggle: the cached map renders again, and without
+// textures it is that of the same material without them.
 TEST(cpu_styles, textures_off_and_shadows)
 {
     prep::PreparedScene scene;
@@ -835,26 +836,31 @@ TEST(cpu_styles, textures_off_and_shadows)
         mesh.primitives[0].colors.clear();
     }
     scene.materials = { material({ 0.8f, 0.8f, 0.8f }), cut_out(scene, { 0.8f, 0.8f, 0.8f }) };
+    prep::Material untextured = scene.materials[1];
+    untextured.base_color_texture = {};
+    scene.materials.push_back(untextured);
     constexpr uint32_t size = 64;
-    const auto frame_with = [&](bool textures)
+    const auto frame_with = [&](bool textures, uint32_t caster = 1)
     {
         frame::FrameDesc f = frame_of(size, size, false);
         f.look.textures = textures;
         add_draw(f, 0, 0, moved(0.0f, 0.0f, -4.0f));
-        add_draw(f, 1, 1, moved(-0.4f, 0.0f, -3.0f), frame::DrawClass::Mask);
+        add_draw(f, 1, caster, moved(-0.4f, 0.0f, -3.0f), frame::DrawClass::Mask);
         f.lights = { directional({ 0.6f, 0.0f, -1.0f }, 2.0f), ambient(0.2f) };
         add_map(f, 0, bounds_of({ -3.0, -3.0, -4.0 }, { 3.0, 3.0, -3.0 }));
         return f;
     };
-    const auto fresh = [&](bool textures)
+    const auto fresh = [&](const frame::FrameDesc &f)
     {
         platform::ThreadPool pool(4);
         const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
         upload(*cpu, scene);
-        return bytes_of(cpu->render(frame_with(textures)));
+        return bytes_of(cpu->render(f));
     };
-    const std::vector<uint8_t> on = fresh(true);
-    const std::vector<uint8_t> off = fresh(false);
+    const std::vector<uint8_t> on = fresh(frame_with(true));
+    const std::vector<uint8_t> off = fresh(frame_with(false));
+    ASSERT_FALSE(off == on);
+    ASSERT_TRUE(off == fresh(frame_with(true, 2)));
     frame::FrameDesc unshadowed = frame_with(false);
     unshadowed.look.shadows = false;
     unshadowed.shadow_maps.clear();

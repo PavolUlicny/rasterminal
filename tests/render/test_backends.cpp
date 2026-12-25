@@ -363,29 +363,30 @@ namespace
         const char *name;
         frame::Look look;
         bool exact;
+        bool between_codes; // some sRGB values lie between 8-bit codes, so dithering moves them
     };
 
     std::vector<Case> cases()
     {
         std::vector<Case> out;
-        out.push_back({ "color", look_of(frame::Background::Color), true });
-        out.push_back({ "gradient", look_of(frame::Background::Gradient), true });
+        out.push_back({ "color", look_of(frame::Background::Color), true, false });
+        out.push_back({ "gradient", look_of(frame::Background::Gradient), true, true });
         frame::Look transparent = look_of(frame::Background::Environment);
         transparent.transparent_background = true;
-        out.push_back({ "transparent", transparent, true });
+        out.push_back({ "transparent", transparent, true, false });
         frame::Look missing = look_of(frame::Background::Environment);
         missing.environment = 7;
-        out.push_back({ "missing environment", missing, true });
+        out.push_back({ "missing environment", missing, true, false });
         // Dithered codes sit on boundaries that the backends' sRGB encodes may round apart.
         frame::Look dithered = look_of(frame::Background::Gradient);
         dithered.dither = true;
-        out.push_back({ "dithered gradient", dithered, false });
+        out.push_back({ "dithered gradient", dithered, false, true });
         // AgX lifts black, so empty pixels get an alpha between 0 and 255 to keep.
         frame::Look lifted = look_of(frame::Background::Environment);
         lifted.transparent_background = true;
         lifted.tone_mapper = frame::ToneMapper::Agx;
         lifted.dither = true;
-        out.push_back({ "dithered transparent", lifted, false });
+        out.push_back({ "dithered transparent", lifted, false, false });
         for (const frame::ToneMapper mapper : { frame::ToneMapper::KhronosNeutral, frame::ToneMapper::Agx,
                                                 frame::ToneMapper::Aces, frame::ToneMapper::None })
         {
@@ -396,7 +397,7 @@ namespace
                 look.tone_mapper = mapper;
                 look.exposure = 0.5f;
                 look.environment_intensity = 1.5f;
-                out.push_back({ environment == 0 ? "equirect" : "cube", look, false });
+                out.push_back({ environment == 0 ? "equirect" : "cube", look, false, true });
             }
         }
         return out;
@@ -782,9 +783,9 @@ namespace
         return moved;
     }
 
-    // Turning dithering off again gives the undithered bytes, alpha never moves, and the gradient,
-    // whose values fall between codes, does move. The solid color's sRGB values are whole codes,
-    // which noise below one step leaves exact.
+    // Turning dithering off again gives the undithered bytes, and alpha never moves. The gradient and
+    // the skies, whose values fall between codes, do move. The other backgrounds' sRGB values are
+    // whole codes, which noise below one step leaves exact.
     void expect_dither_toggles(render::Backend &backend)
     {
         // The CPU backend renders from the scene in place.
@@ -792,6 +793,11 @@ namespace
         upload(backend, scene);
         for (const Case &c : cases())
         {
+            // The same frame as "gradient" once this sets the dither.
+            if (c.look.dither && c.look.background == frame::Background::Gradient)
+            {
+                continue;
+            }
             frame::Look look = c.look;
             look.dither = false;
             const frame::FrameDesc plain_frame = frame_of(203, 117, look, 0.3f, 0.2f);
@@ -799,9 +805,11 @@ namespace
             look.dither = true;
             const std::vector<uint8_t> dithered = bytes_of(backend.render(frame_of(203, 117, look, 0.3f, 0.2f)));
             const bool moved = expect_dither_of(plain, dithered, c.name);
-            if (look.background == frame::Background::Gradient && !moved)
+            if (moved != c.between_codes)
             {
-                ASSERT_FAIL(std::string(c.name) + ": dithering changed nothing");
+                ASSERT_FAIL(
+                    std::string(c.name) + (moved ? ": dithering moved whole codes" : ": dithering changed nothing")
+                );
             }
             ASSERT_TRUE(bytes_of(backend.render(plain_frame)) == plain);
         }
