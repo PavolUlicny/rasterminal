@@ -23,6 +23,7 @@
 #include "tests/render/cpu/probes.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
+#include "tests/scoped_env.h"
 
 #include "rasterminal_render_assets.h"
 
@@ -50,57 +51,6 @@ namespace
     constexpr float YFOV = 1.0f;
     constexpr const char *ISA_VAR = "RASTERMINAL_CPU_ISA";
     constexpr const char *LOSE_VAR = "RASTERMINAL_GPU_LOSE_AFTER";
-
-    // The test binary is single-threaded here, so environment mutation is safe.
-    void set_env(const char *name, const char *value)
-    {
-#ifdef _WIN32
-        _putenv_s(name, value);
-#else
-        setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
-#endif
-    }
-
-    void unset_env(const char *name)
-    {
-#ifdef _WIN32
-        _putenv_s(name, "");
-#else
-        unsetenv(name); // NOLINT(concurrency-mt-unsafe)
-#endif
-    }
-
-    // Restores the variable even after a failed assertion.
-    class ScopedEnv
-    {
-      public:
-        explicit ScopedEnv(const char *name) : m_name(name)
-        {
-            const char *v = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
-            m_was_set = v != nullptr;
-            m_saved = m_was_set ? v : "";
-        }
-        ~ScopedEnv()
-        {
-            if (m_was_set)
-            {
-                set_env(m_name, m_saved.c_str());
-            }
-            else
-            {
-                unset_env(m_name);
-            }
-        }
-        ScopedEnv(const ScopedEnv &) = delete;
-        ScopedEnv &operator=(const ScopedEnv &) = delete;
-        ScopedEnv(ScopedEnv &&) = delete;
-        ScopedEnv &operator=(ScopedEnv &&) = delete;
-
-      private:
-        const char *m_name;
-        std::string m_saved;
-        bool m_was_set = false;
-    };
 
     // Turns +X toward -Z by `radians` about +Y; column-major.
     mat4 rotation_y(float radians)

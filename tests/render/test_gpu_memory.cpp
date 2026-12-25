@@ -18,11 +18,11 @@
 #include "src/render/gpu/wire_lines.h"
 #include "src/render/image.h"
 #include "tests/render/gpu_test.h"
+#include "tests/scoped_env.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -51,80 +51,13 @@ namespace
     constexpr uint64_t SHADOW_RESERVE =
         uint64_t{ frame::ORTHOGRAPHIC_MAP_SIZE } * frame::ORTHOGRAPHIC_MAP_SIZE * sizeof(float);
 
-    // The test binary is single-threaded here, so environment mutation is safe.
-    void set_env(const char *name, const char *value)
-    {
-#ifdef _WIN32
-        _putenv_s(name, value);
-#else
-        setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
-#endif
-    }
-
-    void unset_env(const char *name)
-    {
-#ifdef _WIN32
-        _putenv_s(name, "");
-#else
-        unsetenv(name); // NOLINT(concurrency-mt-unsafe)
-#endif
-    }
-
-    // Sets the variable for the scope and restores it even after a failed assertion.
-    class ScopedEnv
-    {
-      public:
-        ScopedEnv(const char *name, const std::string &value) : m_name(name)
-        {
-            const char *v = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
-            m_was_set = v != nullptr;
-            m_saved = m_was_set ? v : "";
-            set_env(name, value.c_str());
-        }
-        ~ScopedEnv() { restore(); }
-        ScopedEnv(const ScopedEnv &) = delete;
-        ScopedEnv &operator=(const ScopedEnv &) = delete;
-        ScopedEnv(ScopedEnv &&) = delete;
-        ScopedEnv &operator=(ScopedEnv &&) = delete;
-
-        void restore()
-        {
-            if (m_restored)
-            {
-                return;
-            }
-            m_restored = true;
-            if (m_was_set)
-            {
-                set_env(m_name, m_saved.c_str());
-            }
-            else
-            {
-                unset_env(m_name);
-            }
-        }
-
-      private:
-        const char *m_name;
-        bool m_was_set = false;
-        bool m_restored = false;
-        std::string m_saved;
-    };
-
     // A backend made with RASTERMINAL_GPU_MEMORY_BUDGET at `budget` bytes. The variable is set
     // only while the backend is made.
-    class BudgetBackend
+    gpu_test::GpuBackend budget_backend(uint64_t budget)
     {
-      public:
-        explicit BudgetBackend(uint64_t budget) : m_hook(BUDGET_VAR, std::to_string(budget)) { m_hook.restore(); }
-
-        render::Backend &operator*() const { return *m_backend; }
-        render::Backend *operator->() const { return &*m_backend; }
-
-      private:
-        ScopedEnv m_hook;
-        gpu_test::GpuBackend m_backend;
-    };
+        const ScopedEnv hook(BUDGET_VAR, std::to_string(budget).c_str());
+        return {};
+    }
 
     void upload(render::Backend &backend, const prep::PreparedScene &scene)
     {
@@ -280,7 +213,7 @@ namespace
     // frame its bytes per pixel count no look's targets.
     uint64_t whole_need(const prep::PreparedScene &scene)
     {
-        const BudgetBackend probe(GIBIBYTE);
+        const gpu_test::GpuBackend probe = budget_backend(GIBIBYTE);
         upload(*probe, scene);
         ASSERT_TRUE(probe->upload_notes().empty());
         const render::Limits limits = probe->limits();
@@ -327,7 +260,7 @@ TEST(gpu_memory, hooks_rejected)
 TEST(gpu_memory, budget_hook)
 {
     const prep::PreparedScene scene = textured(level_colored(64, 64));
-    const BudgetBackend gpu(GIBIBYTE);
+    const gpu_test::GpuBackend gpu = budget_backend(GIBIBYTE);
     upload(*gpu, scene);
     const uint64_t used = used_bytes(*gpu, GIBIBYTE);
     ASSERT_TRUE(used > 0 && used < MEBIBYTE);
@@ -348,14 +281,14 @@ TEST(gpu_memory, one_halving)
         whole = pixels_of(gpu->render(textured_frame()));
     }
     const uint64_t budget = need - (2 * MEBIBYTE);
-    const BudgetBackend gpu(budget);
+    const gpu_test::GpuBackend gpu = budget_backend(budget);
     upload(*gpu, scene);
     const std::span<const std::string> notes = gpu->upload_notes();
     ASSERT_EQ(notes.size(), size_t{ 1 });
     ASSERT_TRUE(contains(notes, "textures at 1/2 size to fit the GPU memory budget"));
     // Level 0 of 1024 by 1024 RGBA8 is four mebibytes.
     const uint64_t used = used_bytes(*gpu, budget);
-    const BudgetBackend reference(GIBIBYTE);
+    const gpu_test::GpuBackend reference = budget_backend(GIBIBYTE);
     upload(*reference, scene);
     ASSERT_EQ(used_bytes(*reference, GIBIBYTE) - used, 4 * MEBIBYTE);
     const std::vector<uint8_t> halved = pixels_of(gpu->render(textured_frame()));
@@ -377,7 +310,7 @@ TEST(gpu_memory, fits)
         ASSERT_TRUE(gpu->upload_notes().empty());
         whole = pixels_of(gpu->render(textured_frame()));
     }
-    const BudgetBackend gpu(need + (2 * MEBIBYTE));
+    const gpu_test::GpuBackend gpu = budget_backend(need + (2 * MEBIBYTE));
     upload(*gpu, scene);
     ASSERT_TRUE(gpu->upload_notes().empty());
     ASSERT_TRUE(pixels_of(gpu->render(textured_frame())) == whole);
@@ -388,7 +321,7 @@ TEST(gpu_memory, fits)
 TEST(gpu_memory, floor)
 {
     const prep::PreparedScene scene = textured(level_colored(1024, 1024));
-    const BudgetBackend gpu(MEBIBYTE);
+    const gpu_test::GpuBackend gpu = budget_backend(MEBIBYTE);
     try
     {
         upload(*gpu, scene);
@@ -430,12 +363,12 @@ TEST(gpu_memory, oversized)
             );
         }
     }
-    const BudgetBackend gpu(GIBIBYTE);
+    const gpu_test::GpuBackend gpu = budget_backend(GIBIBYTE);
     upload(*gpu, wide);
     const std::span<const std::string> notes = gpu->upload_notes();
     ASSERT_EQ(notes.size(), size_t{ 1 });
     ASSERT_TRUE(contains(notes, "a texture larger than the GPU's limit of " + std::to_string(limit)));
-    const BudgetBackend reference(GIBIBYTE);
+    const gpu_test::GpuBackend reference = budget_backend(GIBIBYTE);
     upload(*reference, fitting);
     ASSERT_TRUE(reference->upload_notes().empty());
     ASSERT_EQ(used_bytes(*gpu, GIBIBYTE), used_bytes(*reference, GIBIBYTE));
@@ -533,12 +466,12 @@ TEST(gpu_memory, background_halves_to_fit)
 {
     const prep::PreparedScene scene = with_background(level_colored(64, 64));
     const uint64_t budget = whole_need(scene) - (2 * MEBIBYTE);
-    const BudgetBackend gpu(budget);
+    const gpu_test::GpuBackend gpu = budget_backend(budget);
     upload(*gpu, scene);
     const std::span<const std::string> notes = gpu->upload_notes();
     ASSERT_EQ(notes.size(), size_t{ 1 });
     ASSERT_TRUE(contains(notes, "the environment background loads at 2048 by 1024 to fit the GPU memory budget"));
-    const BudgetBackend reference(GIBIBYTE);
+    const gpu_test::GpuBackend reference = budget_backend(GIBIBYTE);
     upload(*reference, scene);
     ASSERT_EQ(used_bytes(*reference, GIBIBYTE) - used_bytes(*gpu, budget), PANORAMA_4K);
     frame::FrameDesc f = textured_frame();
@@ -570,7 +503,7 @@ TEST(gpu_memory, pool_hook)
         scene.materials.push_back(glass);
         add_draw(f, i, i, frame::DrawClass::Blend);
     }
-    const ScopedEnv hook(POOL_VAR, std::to_string(uint64_t{ 4096 } * 24));
+    const ScopedEnv hook(POOL_VAR, std::to_string(uint64_t{ 4096 } * 24).c_str());
     const gpu_test::GpuBackend gpu;
     upload(*gpu, scene);
     static_cast<void>(gpu->render(f));

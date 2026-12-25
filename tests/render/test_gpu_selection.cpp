@@ -6,9 +6,9 @@
 #include "src/render/gpu/selection.h"
 #include "src/render/gpu/transparency.h"
 #include "tests/render/gpu_test.h"
+#include "tests/scoped_env.h"
 
 #include <cstddef>
-#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -96,47 +96,6 @@ namespace
         request.selector = std::move(selector);
         return request;
     }
-
-    // The test binary is single-threaded here, so environment mutation is safe.
-    class ScopedEnv
-    {
-      public:
-        ScopedEnv(const char *name, const char *value) : m_name(name)
-        {
-            const char *was = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
-            if (was != nullptr)
-            {
-                m_saved = was;
-            }
-            set(value);
-        }
-        ~ScopedEnv() { set(m_saved ? m_saved->c_str() : nullptr); }
-        ScopedEnv(const ScopedEnv &) = delete;
-        ScopedEnv &operator=(const ScopedEnv &) = delete;
-        ScopedEnv(ScopedEnv &&) = delete;
-        ScopedEnv &operator=(ScopedEnv &&) = delete;
-
-      private:
-        // Null unsets the variable.
-        void set(const char *value)
-        {
-#ifdef _WIN32
-            _putenv_s(m_name, value != nullptr ? value : "");
-#else
-            if (value != nullptr)
-            {
-                setenv(m_name, value, 1); // NOLINT(concurrency-mt-unsafe)
-            }
-            else
-            {
-                unsetenv(m_name); // NOLINT(concurrency-mt-unsafe)
-            }
-#endif
-        }
-
-        const char *m_name;
-        std::optional<std::string> m_saved;
-    };
 } // namespace
 
 TEST(gpu_selection, default_takes_the_first_usable_hardware_device_in_system_order)

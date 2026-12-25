@@ -3,10 +3,10 @@
 #include "src/render/backend.h"
 #include "src/render/cpu/kernels.h"
 #include "src/render/cpu/levels.h"
+#include "tests/scoped_env.h"
 
 #include <algorithm>
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 #include <span>
 #include <string>
@@ -27,54 +27,6 @@ namespace
 {
     using render::CpuIsa;
     using render::cpu::Kernels;
-
-    // The test binary is single-threaded, so environment mutation is safe.
-    void set_env(const char *name, const char *value)
-    {
-#ifdef _WIN32
-        _putenv_s(name, value);
-#else
-        setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
-#endif
-    }
-
-    void unset_env(const char *name)
-    {
-#ifdef _WIN32
-        _putenv_s(name, "");
-#else
-        unsetenv(name); // NOLINT(concurrency-mt-unsafe)
-#endif
-    }
-
-    // Restores the variable even after a failed assertion.
-    struct ScopedEnv
-    {
-        const char *name;
-        std::string saved;
-        bool was_set;
-        explicit ScopedEnv(const char *n) : name(n)
-        {
-            const char *v = getenv(name); // NOLINT(concurrency-mt-unsafe)
-            was_set = v != nullptr;
-            saved = was_set ? v : "";
-        }
-        ~ScopedEnv()
-        {
-            if (was_set)
-            {
-                set_env(name, saved.c_str());
-            }
-            else
-            {
-                unset_env(name);
-            }
-        }
-        ScopedEnv(const ScopedEnv &) = delete;
-        ScopedEnv &operator=(const ScopedEnv &) = delete;
-        ScopedEnv(ScopedEnv &&) = delete;
-        ScopedEnv &operator=(ScopedEnv &&) = delete;
-    };
 
     constexpr const char *ISA_VAR = "RASTERMINAL_CPU_ISA";
 
@@ -269,7 +221,7 @@ TEST(cpu_levels, expected)
         ASSERT_FAIL("levels " + joined(got) + ", expected " + joined(want));
     }
     const ScopedEnv guard(ISA_VAR);
-    unset_env(ISA_VAR);
+    set_env(ISA_VAR, nullptr);
     ASSERT_TRUE(chosen("") == want.back());
     // An empty variable counts as unset.
     ASSERT_TRUE(chosen_by_variable("") == want.back());
@@ -280,7 +232,7 @@ TEST(cpu_levels, names)
     const ScopedEnv guard(ISA_VAR);
     const std::vector<std::string_view> levels = expected_levels();
     const std::string_view baseline = levels.size() > 1 && levels.front() == "plain" ? levels[1] : levels.front();
-    unset_env(ISA_VAR);
+    set_env(ISA_VAR, nullptr);
     ASSERT_TRUE(chosen("baseline") == baseline);
     ASSERT_TRUE(chosen_by_variable("baseline") == baseline);
     // Highway would answer a level this CPU lacks with a lower one.
@@ -291,7 +243,7 @@ TEST(cpu_levels, names)
     {
         const bool available = std::ranges::find(levels, name) != levels.end();
         const std::optional<std::string_view> want = available ? std::optional(name) : std::nullopt;
-        unset_env(ISA_VAR);
+        set_env(ISA_VAR, nullptr);
         if (chosen(name) != want || chosen_by_variable(std::string(name)) != want)
         {
             ASSERT_FAIL(std::string(name) + (available ? " is refused" : " is accepted"));
