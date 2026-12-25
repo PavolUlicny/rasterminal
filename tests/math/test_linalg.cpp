@@ -1,6 +1,5 @@
 #include "tests/test.h"
 #include "src/math/linalg.h"
-#include <cmath>
 
 // vec3
 
@@ -24,6 +23,9 @@ TEST(vec3, cross_anticommutative)
     vec3 a{ 1, 2, 3 }, b{ 4, 5, 6 };
     vec3 ab = cross(a, b);
     vec3 ba = cross(b, a);
+    ASSERT_NEAR(ab.x, -3.0f, 1e-6f);
+    ASSERT_NEAR(ab.y, 6.0f, 1e-6f);
+    ASSERT_NEAR(ab.z, -3.0f, 1e-6f);
     ASSERT_NEAR(ab.x, -ba.x, 1e-6f);
     ASSERT_NEAR(ab.y, -ba.y, 1e-6f);
     ASSERT_NEAR(ab.z, -ba.z, 1e-6f);
@@ -53,19 +55,6 @@ TEST(mat4, identity_times_vec_is_vec)
     ASSERT_NEAR(r.y, 3.0f, 1e-6f);
     ASSERT_NEAR(r.z, 5.0f, 1e-6f);
     ASSERT_NEAR(r.w, 1.0f, 1e-6f);
-}
-
-TEST(mat4, identity_times_identity_is_identity)
-{
-    mat4 I = mat4::identity();
-    mat4 II = I * I;
-    for (int c = 0; c < 4; c++)
-    {
-        for (int r = 0; r < 4; r++)
-        {
-            ASSERT_NEAR(II.m[c][r], c == r ? 1.0f : 0.0f, 1e-6f);
-        }
-    }
 }
 
 TEST(mat4, default_constructor_is_zero)
@@ -104,7 +93,7 @@ TEST(mat4, multiplication_is_associative)
 
 TEST(mat4, multiplication_is_noncommutative)
 {
-    // T*R * origin != R*T * origin: T translates +x, R rotates 90° about y (built inline).
+    // T translates by +x, R rotates 90 degrees about y.
     mat4 T = mat4::identity();
     T.m[3][0] = 1.0f;
     mat4 R = mat4::identity();
@@ -113,10 +102,14 @@ TEST(mat4, multiplication_is_noncommutative)
     R.m[0][2] = -1.0f;
     R.m[2][2] = 0.0f;
     vec4 origin{ 0.0f, 0.0f, 0.0f, 1.0f };
-    vec4 tr = T * R * origin; // rotate first (no-op on origin), then translate: (1,0,0)
-    vec4 rt = R * T * origin; // translate first → (1,0,0), then rotate 90° about y → (0,0,-1)
-    float diff = (tr - rt).xyz().length();
-    ASSERT_TRUE(diff > 0.5f);
+    vec4 tr = T * R * origin;
+    vec4 rt = R * T * origin;
+    ASSERT_NEAR(tr.x, 1.0f, 1e-6f);
+    ASSERT_NEAR(tr.y, 0.0f, 1e-6f);
+    ASSERT_NEAR(tr.z, 0.0f, 1e-6f);
+    ASSERT_NEAR(rt.x, 0.0f, 1e-6f);
+    ASSERT_NEAR(rt.y, 0.0f, 1e-6f);
+    ASSERT_NEAR(rt.z, -1.0f, 1e-6f);
 }
 
 // utilities
@@ -170,7 +163,7 @@ TEST(vec3, normalize_just_above_threshold)
 
 TEST(vec3, normalize_below_threshold_returns_zero)
 {
-    // length_sq ≈ 1e-20, below the 1e-16 guard → returns {0,0,0}.
+    // length_sq is about 1e-20, below the 1e-16 guard.
     vec3 n = normalize(vec3{ 1e-10f, 0.0f, 0.0f });
     ASSERT_NEAR(n.x, 0.0f, 1e-6f);
     ASSERT_NEAR(n.y, 0.0f, 1e-6f);
@@ -313,182 +306,4 @@ TEST(vec2, arithmetic_operators)
     vec2 q = a / 2.0f;
     ASSERT_NEAR(q.x, 1.5f, 1e-6f);
     ASSERT_NEAR(q.y, 3.5f, 1e-6f);
-}
-
-// quat
-
-TEST(quat, identity_rotate_is_no_op)
-{
-    vec3 v{ 1.0f, 2.0f, 3.0f };
-    vec3 r = quat::identity().rotate(v);
-    ASSERT_NEAR(r.x, 1.0f, 1e-5f);
-    ASSERT_NEAR(r.y, 2.0f, 1e-5f);
-    ASSERT_NEAR(r.z, 3.0f, 1e-5f);
-}
-
-TEST(quat, rotate_90_around_y_maps_x_to_neg_z)
-{
-    // 90° rotation about +Y maps +X → -Z (right-handed).
-    vec3 r = quat::from_axis_angle({ 0.0f, 1.0f, 0.0f }, to_radians(90.0f)).rotate({ 1, 0, 0 });
-    ASSERT_NEAR(r.x, 0.0f, 1e-5f);
-    ASSERT_NEAR(r.y, 0.0f, 1e-5f);
-    ASSERT_NEAR(r.z, -1.0f, 1e-5f);
-}
-
-TEST(quat, rotate_90_around_y_maps_z_to_pos_x)
-{
-    vec3 r = quat::from_axis_angle({ 0.0f, 1.0f, 0.0f }, to_radians(90.0f)).rotate({ 0, 0, 1 });
-    ASSERT_NEAR(r.x, 1.0f, 1e-5f);
-    ASSERT_NEAR(r.y, 0.0f, 1e-5f);
-    ASSERT_NEAR(r.z, 0.0f, 1e-5f);
-}
-
-TEST(quat, rotate_90_around_x_maps_y_to_pos_z)
-{
-    // 90° rotation about +X maps +Y → +Z.
-    vec3 r = quat::from_axis_angle({ 1.0f, 0.0f, 0.0f }, to_radians(90.0f)).rotate({ 0, 1, 0 });
-    ASSERT_NEAR(r.x, 0.0f, 1e-5f);
-    ASSERT_NEAR(r.y, 0.0f, 1e-5f);
-    ASSERT_NEAR(r.z, 1.0f, 1e-5f);
-}
-
-TEST(quat, rotate_preserves_vector_length)
-{
-    vec3 v{ 3.0f, 4.0f, 0.0f };
-    quat q = quat::from_axis_angle(normalize(vec3{ 1.0f, 1.0f, 0.0f }), to_radians(73.0f));
-    vec3 r = q.rotate(v);
-    ASSERT_NEAR(r.length(), v.length(), 1e-5f);
-}
-
-TEST(quat, normalize_produces_unit_length)
-{
-    quat q{ 1.0f, 2.0f, 3.0f, 4.0f };
-    quat n = normalize(q);
-    float len_sq = (n.x * n.x) + (n.y * n.y) + (n.z * n.z) + (n.w * n.w);
-    ASSERT_NEAR(len_sq, 1.0f, 1e-5f);
-}
-
-TEST(quat, normalize_zero_returns_identity)
-{
-    quat n = normalize(quat{ 0.0f, 0.0f, 0.0f, 0.0f });
-    ASSERT_NEAR(n.x, 0.0f, 1e-6f);
-    ASSERT_NEAR(n.y, 0.0f, 1e-6f);
-    ASSERT_NEAR(n.z, 0.0f, 1e-6f);
-    ASSERT_NEAR(n.w, 1.0f, 1e-6f);
-}
-
-TEST(quat, composition_identity_is_neutral)
-{
-    quat q = quat::from_axis_angle({ 0.0f, 1.0f, 0.0f }, to_radians(45.0f));
-    vec3 via_q = q.rotate({ 1, 0, 0 });
-    vec3 via_qi = (q * quat::identity()).rotate({ 1, 0, 0 });
-    ASSERT_NEAR(via_qi.x, via_q.x, 1e-5f);
-    ASSERT_NEAR(via_qi.y, via_q.y, 1e-5f);
-    ASSERT_NEAR(via_qi.z, via_q.z, 1e-5f);
-}
-
-TEST(quat, two_90deg_rotations_equal_180deg)
-{
-    // Two 90° rotations around Y should map +X to -X (same as a 180° rotation).
-    quat q90 = quat::from_axis_angle({ 0.0f, 1.0f, 0.0f }, to_radians(90.0f));
-    vec3 r = (q90 * q90).rotate({ 1, 0, 0 });
-    ASSERT_NEAR(r.x, -1.0f, 1e-5f);
-    ASSERT_NEAR(r.y, 0.0f, 1e-5f);
-    ASSERT_NEAR(r.z, 0.0f, 1e-5f);
-}
-
-TEST(quat, composition_is_noncommutative)
-{
-    // Rotating around X then Y produces a different result than Y then X.
-    quat rx = quat::from_axis_angle({ 1.0f, 0.0f, 0.0f }, to_radians(90.0f));
-    quat ry = quat::from_axis_angle({ 0.0f, 1.0f, 0.0f }, to_radians(90.0f));
-    vec3 rxy = (rx * ry).rotate({ 0, 1, 0 });
-    vec3 ryx = (ry * rx).rotate({ 0, 1, 0 });
-    float diff = (rxy - ryx).length();
-    ASSERT_TRUE(diff > 0.1f);
-}
-
-TEST(quat, normalize_unit_is_idempotent)
-{
-    quat q = quat::from_axis_angle({ 0.0f, 1.0f, 0.0f }, to_radians(45.0f));
-    quat n = normalize(q);
-    float len_sq = (n.x * n.x) + (n.y * n.y) + (n.z * n.z) + (n.w * n.w);
-    ASSERT_NEAR(len_sq, 1.0f, 1e-5f);
-    // Normalizing again should leave it unchanged.
-    quat nn = normalize(n);
-    ASSERT_NEAR(nn.x, n.x, 1e-6f);
-    ASSERT_NEAR(nn.y, n.y, 1e-6f);
-    ASSERT_NEAR(nn.z, n.z, 1e-6f);
-    ASSERT_NEAR(nn.w, n.w, 1e-6f);
-}
-
-TEST(quat, normalize_below_threshold_returns_identity)
-{
-    // length_sq = 1e-10 < 1e-8 threshold → returns identity.
-    quat n = normalize(quat{ 1e-5f, 0.0f, 0.0f, 0.0f });
-    ASSERT_NEAR(n.x, 0.0f, 1e-6f);
-    ASSERT_NEAR(n.y, 0.0f, 1e-6f);
-    ASSERT_NEAR(n.z, 0.0f, 1e-6f);
-    ASSERT_NEAR(n.w, 1.0f, 1e-6f);
-}
-
-TEST(quat, from_axis_angle_full_turn_is_no_op)
-{
-    vec3 v{ 1.0f, 2.0f, 3.0f };
-    quat q = quat::from_axis_angle({ 0.0f, 1.0f, 0.0f }, to_radians(360.0f));
-    vec3 r = q.rotate(v);
-    ASSERT_NEAR(r.x, v.x, 1e-4f);
-    ASSERT_NEAR(r.y, v.y, 1e-4f);
-    ASSERT_NEAR(r.z, v.z, 1e-4f);
-}
-
-TEST(quat, from_axis_angle_zero_angle_is_identity)
-{
-    vec3 v{ 1.0f, 2.0f, 3.0f };
-    quat q = quat::from_axis_angle({ 0.0f, 1.0f, 0.0f }, 0.0f);
-    vec3 r = q.rotate(v);
-    ASSERT_NEAR(r.x, v.x, 1e-6f);
-    ASSERT_NEAR(r.y, v.y, 1e-6f);
-    ASSERT_NEAR(r.z, v.z, 1e-6f);
-}
-
-TEST(quat, from_axis_angle_negative_is_inverse)
-{
-    vec3 v{ 1.0f, 0.0f, 0.0f };
-    vec3 axis{ 0.0f, 1.0f, 0.0f };
-    float angle = to_radians(73.0f);
-    quat q_fwd = quat::from_axis_angle(axis, angle);
-    quat q_bwd = quat::from_axis_angle(axis, -angle);
-    vec3 r = q_bwd.rotate(q_fwd.rotate(v));
-    ASSERT_NEAR(r.x, v.x, 1e-4f);
-    ASSERT_NEAR(r.y, v.y, 1e-4f);
-    ASSERT_NEAR(r.z, v.z, 1e-4f);
-}
-
-TEST(quat, from_axis_angle_non_unit_axis_scales_imaginary)
-{
-    // Precondition: axis must be unit. With axis=(2,0,0), imaginary part = axis*sin(half).
-    // At 90°, sin(45°) ≈ 0.7071, so q.x ≈ 2*0.7071 ≈ 1.414 > 1.
-    quat q = quat::from_axis_angle({ 2.0f, 0.0f, 0.0f }, to_radians(90.0f));
-    ASSERT_TRUE(q.x > 1.0f);
-}
-
-// normalize(quat) 1e-8 threshold boundary
-
-TEST(quat, normalize_just_below_threshold_returns_identity)
-{
-    // len_sq = (sqrt(9.9e-9))^2 = 9.9e-9 < 1e-8 → guard fires → identity.
-    const float mag = std::sqrt(9.9e-9f);
-    quat n = normalize(quat{ mag, 0.0f, 0.0f, 0.0f });
-    ASSERT_NEAR(n.w, 1.0f, 1e-6f);
-    ASSERT_NEAR(n.x, 0.0f, 1e-6f);
-}
-
-TEST(quat, normalize_just_above_threshold_normalizes)
-{
-    // len_sq = (sqrt(1.01e-8))^2 = 1.01e-8 > 1e-8 → guard does not fire → unit quat.
-    const float mag = std::sqrt(1.01e-8f);
-    quat n = normalize(quat{ mag, 0.0f, 0.0f, 0.0f });
-    const float len_sq = (n.x * n.x) + (n.y * n.y) + (n.z * n.z) + (n.w * n.w);
-    ASSERT_NEAR(len_sq, 1.0f, 1e-5f);
 }

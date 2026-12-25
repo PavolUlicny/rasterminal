@@ -1,6 +1,7 @@
 #include "tests/test.h"
 
 #include "src/import/triangulate.h"
+#include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 
 #include <algorithm>
@@ -88,14 +89,19 @@ namespace
         }
     }
 
+    vec3 turned(const dquat &rotation, const vec3 &corner)
+    {
+        return to_vec3(rotate(rotation, to_dvec3(corner)));
+    }
+
     std::vector<vec3> rotate(const std::vector<vec3> &corners)
     {
-        const quat rotation = quat::from_axis_angle(normalize(vec3{ 0.3f, -0.4f, 0.5f }), 0.7f);
+        const dquat rotation = from_axis_angle({ 0.3, -0.4, 0.5 }, 0.7);
         std::vector<vec3> rotated;
         rotated.reserve(corners.size());
         for (const vec3 &corner : corners)
         {
-            rotated.push_back(rotation.rotate(corner));
+            rotated.push_back(turned(rotation, corner));
         }
         return rotated;
     }
@@ -615,14 +621,12 @@ TEST(triangulate, zero_width_spikes)
     // cross itself; an exact flat test would admit ears across the fold (area 48).
     for (int step = 0; step < 64; step++)
     {
-        const quat turn = quat::from_axis_angle(
-            normalize(vec3{ 0.3f, -0.4f, 0.5f + static_cast<float>(step) }), 0.1f * static_cast<float>(step + 1)
-        );
+        const dquat turn = from_axis_angle({ 0.3, -0.4, 0.5 + step }, 0.1 * (step + 1));
         std::vector<vec3> corners;
         corners.reserve(spikes.size());
         for (const vec3 &corner : spikes)
         {
-            corners.push_back(turn.rotate(corner));
+            corners.push_back(turned(turn, corner));
         }
         const std::vector<uint32_t> triangles = triangulate(corners);
         ASSERT_EQ(triangles.size(), size_t{ 12 });

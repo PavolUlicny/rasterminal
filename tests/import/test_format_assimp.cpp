@@ -410,13 +410,9 @@ Frame Root {
     }
 
     // Where a helper node's rotation sends the scene's forward direction.
-    vec3 rotated_forward(const scene::dquat &rotation)
+    scene::dvec3 rotated_forward(const scene::dquat &rotation)
     {
-        const quat value(
-            static_cast<float>(rotation.x), static_cast<float>(rotation.y), static_cast<float>(rotation.z),
-            static_cast<float>(rotation.w)
-        );
-        return value.rotate(vec3(0.0f, 0.0f, -1.0f));
+        return rotate(rotation, { 0.0, 0.0, -1.0 });
     }
 
     struct ColladaMaterial
@@ -3240,7 +3236,7 @@ TEST(assimp_scene, camera_and_light_helpers)
     ASSERT_NEAR(camera_helper.local.trs.rotation.z, 0.0, 1e-9);
     ASSERT_NEAR(camera_helper.local.trs.rotation.w, 1.0, 1e-9);
     // Collada cameras look down -Z, so the helper's rotation is the identity.
-    const vec3 camera_forward = rotated_forward(camera_helper.local.trs.rotation);
+    const scene::dvec3 camera_forward = rotated_forward(camera_helper.local.trs.rotation);
     ASSERT_NEAR(camera_forward.x, 0.0f, 1e-6f);
     ASSERT_NEAR(camera_forward.y, 0.0f, 1e-6f);
     ASSERT_NEAR(camera_forward.z, -1.0f, 1e-6f);
@@ -3266,7 +3262,7 @@ TEST(assimp_scene, camera_and_light_helpers)
     ASSERT_EQ(light_helper.parent, uint32_t{ 3 });
     ASSERT_EQ(light_helper.light, uint32_t{ 0 });
     ASSERT_TRUE(light_helper.children.empty());
-    const vec3 light_forward = rotated_forward(light_helper.local.trs.rotation);
+    const scene::dvec3 light_forward = rotated_forward(light_helper.local.trs.rotation);
     ASSERT_NEAR(light_forward.x, 0.0f, 1e-6f);
     ASSERT_NEAR(light_forward.y, 0.0f, 1e-6f);
     ASSERT_NEAR(light_forward.z, -1.0f, 1e-6f);
@@ -3289,7 +3285,7 @@ TEST(assimp_scene, camera_and_light_helpers)
     ASSERT_NEAR(nff_helper.local.trs.translation.y, 2.0, 1e-9);
     ASSERT_NEAR(nff_helper.local.trs.translation.z, 3.0, 1e-9);
     // The camera looks from (1, 2, 3) at (2, 2, 2): 45 degrees from -Z towards +X.
-    const vec3 nff_forward = rotated_forward(nff_helper.local.trs.rotation);
+    const scene::dvec3 nff_forward = rotated_forward(nff_helper.local.trs.rotation);
     ASSERT_NEAR(nff_forward.x, 0.70710678f, 1e-6f);
     ASSERT_NEAR(nff_forward.y, 0.0f, 1e-6f);
     ASSERT_NEAR(nff_forward.z, -0.70710678f, 1e-6f);

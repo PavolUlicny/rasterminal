@@ -222,47 +222,6 @@ inline std::optional<mat4> inverse(const mat4 &m) noexcept
     return result;
 }
 
-struct quat
-{
-    float x, y, z, w;
-
-    constexpr quat() noexcept : x(0), y(0), z(0), w(1) {}
-    constexpr quat(float x_, float y_, float z_, float w_) noexcept : x(x_), y(y_), z(z_), w(w_) {}
-
-    static constexpr quat identity() noexcept { return { 0, 0, 0, 1 }; }
-
-    static quat from_axis_angle(const vec3 &axis, float radians) noexcept
-    {
-        const float half = radians * 0.5f;
-        const float s = std::sin(half);
-        return { axis.x * s, axis.y * s, axis.z * s, std::cos(half) };
-    }
-
-    constexpr quat operator*(const quat &o) const noexcept
-    {
-        return { (w * o.x) + (x * o.w) + (y * o.z) - (z * o.y), (w * o.y) - (x * o.z) + (y * o.w) + (z * o.x),
-                 (w * o.z) + (x * o.y) - (y * o.x) + (z * o.w), (w * o.w) - (x * o.x) - (y * o.y) - (z * o.z) };
-    }
-
-    [[nodiscard]] constexpr vec3 rotate(const vec3 &v) const noexcept
-    {
-        const vec3 qv{ x, y, z };
-        const vec3 t = cross(qv, v) * 2.0f;
-        return v + t * w + cross(qv, t);
-    }
-};
-
-inline quat normalize(const quat &q) noexcept
-{
-    const float len_sq = (q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w);
-    if (len_sq < 1e-8f)
-    {
-        return quat::identity();
-    }
-    const float inv = 1.0f / std::sqrt(len_sq);
-    return { q.x * inv, q.y * inv, q.z * inv, q.w * inv };
-}
-
 constexpr float clamp(float v, float lo, float hi) noexcept
 {
     return v < lo ? lo : (v > hi ? hi : v);
