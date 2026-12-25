@@ -1,11 +1,11 @@
 #include "tests/test.h"
+#include "tests/loader_util.h"
 
 #include "src/import/formats/assimp_prechecks.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,31 +13,6 @@
 
 namespace
 {
-    std::string tmp_path(const char *name)
-    {
-        return (std::filesystem::temp_directory_path() / name).string();
-    }
-
-    struct TmpFile
-    {
-        std::string path;
-        TmpFile(std::string p, const std::string &contents) : path(std::move(p))
-        {
-            FILE *f = std::fopen(path.c_str(), "wb");
-            ASSERT_TRUE(f != nullptr);
-            const size_t written = std::fwrite(contents.data(), 1, contents.size(), f);
-            // fclose flushes, so a deferred write failure surfaces there, not in the fwrite count.
-            const int closed = std::fclose(f);
-            ASSERT_EQ(written, contents.size());
-            ASSERT_EQ(closed, 0);
-        }
-        ~TmpFile() { std::remove(path.c_str()); }
-        TmpFile(const TmpFile &) = delete;
-        TmpFile &operator=(const TmpFile &) = delete;
-        TmpFile(TmpFile &&) = delete;
-        TmpFile &operator=(TmpFile &&) = delete;
-    };
-
     void expect_reason(std::string_view extension, const std::string &path, const std::string &expected)
     {
         const std::string reason = importer::assimp::precheck(extension, path);

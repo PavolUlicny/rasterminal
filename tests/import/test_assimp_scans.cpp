@@ -1,4 +1,5 @@
 #include "tests/test.h"
+#include "tests/loader_util.h"
 
 #include "src/import/formats/assimp_ac3d_scan.h"
 #include "src/import/formats/assimp_collada_scan.h"
@@ -9,7 +10,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdio>
-#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -18,31 +18,6 @@
 
 namespace
 {
-    std::string tmp_path(const char *name)
-    {
-        return (std::filesystem::temp_directory_path() / name).string();
-    }
-
-    struct TmpFile
-    {
-        std::string path;
-        TmpFile(std::string p, const std::string &contents) : path(std::move(p))
-        {
-            FILE *f = std::fopen(path.c_str(), "wb");
-            ASSERT_TRUE(f != nullptr);
-            const size_t written = std::fwrite(contents.data(), 1, contents.size(), f);
-            // fclose flushes, so a deferred write failure surfaces there, not in the fwrite count.
-            const int closed = std::fclose(f);
-            ASSERT_EQ(written, contents.size());
-            ASSERT_EQ(closed, 0);
-        }
-        ~TmpFile() { std::remove(path.c_str()); }
-        TmpFile(const TmpFile &) = delete;
-        TmpFile &operator=(const TmpFile &) = delete;
-        TmpFile(TmpFile &&) = delete;
-        TmpFile &operator=(TmpFile &&) = delete;
-    };
-
     // OpenGEX's up metric. Z is the default.
     constexpr const char *kOgexZupTriangle = R"(Metric (key = "distance") {float {1}}
 Metric (key = "angle") {float {1}}
