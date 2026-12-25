@@ -6,6 +6,7 @@
 #include "src/import/formats/assimp_ifc_scan.h"
 #include "src/import/formats/assimp_ogex_scan.h"
 #include "src/import/formats/assimp_x3d_scan.h"
+#include "tests/import/assimp_models.h"
 
 #include <array>
 #include <cstddef>
@@ -18,58 +19,8 @@
 
 namespace
 {
-    // OpenGEX's up metric. Z is the default.
-    constexpr const char *kOgexZupTriangle = R"(Metric (key = "distance") {float {1}}
-Metric (key = "angle") {float {1}}
-Metric (key = "time") {float {1}}
-Metric (key = "up") {string {"z"}}
+    using assimp_models::kOgexZupTriangle;
 
-GeometryNode $node1
-{
-	Name {string {"Tri"}}
-	ObjectRef {ref {$geometry1}}
-	MaterialRef {ref {$material1}}
-
-	Transform
-	{
-		float[16]
-		{
-			{0x3F800000, 0x00000000, 0x00000000, 0x00000000,
-			 0x00000000, 0x3F800000, 0x00000000, 0x00000000,
-			 0x00000000, 0x00000000, 0x3F800000, 0x00000000,
-			 0xBEF33B00, 0x411804DE, 0x00000000, 0x3F800000}
-		}
-	}
-}
-
-GeometryObject $geometry1
-{
-	Mesh (primitive = "triangles")
-	{
-		VertexArray (attrib = "position")
-		{
-			float[3]
-			{
-				{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 2.0}
-			}
-		}
-
-		IndexArray
-		{
-			unsigned_int32[3]
-			{
-				{0, 1, 2}
-			}
-		}
-	}
-}
-
-Material $material1
-{
-	Name {string {"mat"}}
-	Color (attrib = "diffuse") {float[3] {{1.0, 1.0, 1.0}}}
-}
-)";
 } // namespace
 
 TEST(assimp_scan, ogex_finds_up_axis_after_a_long_comment)

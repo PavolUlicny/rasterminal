@@ -2,6 +2,7 @@
 #include "tests/loader_util.h"
 
 #include "src/import/formats/assimp_prechecks.h"
+#include "tests/import/assimp_models.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,9 @@
 
 namespace
 {
+    using assimp_models::kAmfTexturedTriangle;
+    using assimp_models::kMd5MeshTriangle;
+
     void expect_reason(std::string_view extension, const std::string &path, const std::string &expected)
     {
         const std::string reason = importer::assimp::precheck(extension, path);
@@ -52,48 +56,6 @@ namespace
         return out;
     }
 
-    constexpr const char *kMd5MeshTriangle = "MD5Version 10\n"
-                                             "commandline \"\"\n\n"
-                                             "numJoints 1\n"
-                                             "numMeshes 1\n\n"
-                                             "joints {\n"
-                                             "\t\"origin\"\t-1 ( 0 0 0 ) ( 0 0 0 )\n"
-                                             "}\n\n"
-                                             "mesh {\n"
-                                             "\tshader \"rast_assimp_absent_texture\"\n\n"
-                                             "\tnumverts 3\n"
-                                             "\tvert 0 ( 0.0 0.0 ) 0 1 0\n"
-                                             "\tvert 1 ( 1.0 0.0 ) 1 1 0\n"
-                                             "\tvert 2 ( 0.0 1.0 ) 2 1 0\n\n"
-                                             "\tnumtris 1\n"
-                                             "\ttri 0 0 1 2\n\n"
-                                             "\tnumweights 3\n"
-                                             "\tweight 0 0 1 ( 0 0 0 )\n"
-                                             "\tweight 1 0 1 ( 1 0 0 )\n"
-                                             "\tweight 2 0 1 ( 0 1 0 )\n"
-                                             "}\n";
-
-    constexpr const char *kAmfTexturedTriangle = R"(<?xml version="1.0" encoding="utf-8"?>
-<amf unit="millimeter">
-  <texture id="rt" width="1" height="1" depth="1" type="grayscale">/w==</texture>
-  <texture id="gt" width="1" height="1" depth="1" type="grayscale">gA==</texture>
-  <texture id="bt" width="1" height="1" depth="1" type="grayscale">AA==</texture>
-  <object id="obj"><mesh>
-    <vertices>
-      <vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>
-      <vertex><coordinates><x>1</x><y>0</y><z>0</z></coordinates></vertex>
-      <vertex><coordinates><x>0</x><y>1</y><z>0</z></coordinates></vertex>
-    </vertices>
-    <volume>
-      <triangle><v1>0</v1><v2>1</v2><v3>2</v3>
-        <texmap rtexid="rt" gtexid="gt" btexid="bt">
-          <utex1>0</utex1><utex2>1</utex2><utex3>0</utex3>
-          <vtex1>0</vtex1><vtex2>0</vtex2><vtex3>1</vtex3>
-        </texmap>
-      </triangle>
-    </volume>
-  </mesh></object>
-</amf>)";
 } // namespace
 
 TEST(assimp_prechecks, terragen_oversized_declared_grid_fails_in_the_prescreen)
