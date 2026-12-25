@@ -1368,10 +1368,11 @@ namespace
     constexpr const char *kLodPercentObjects = R"FBX(	NodeAttribute: 440, "NodeAttribute::LodPct", "LodGroup" {
 		TypeFlags: "LodGroup"
 		Properties70:  {
-			P: "Thresholds|Level0", "Distance", "", "",4
+			P: "Thresholds|Level0", "Distance", "", "",40
 			P: "Thresholds|Level1", "Distance", "", "",20
 			P: "DisplayLevels|Level0", "int", "Integer", "",0
 			P: "DisplayLevels|Level1", "int", "Integer", "",1
+			P: "DisplayLevels|Level2", "int", "Integer", "",2
 			P: "ThresholdsUsedAsPercentage", "bool", "", "",1
 			P: "MinMaxDistance", "bool", "", "",1
 			P: "MinDistance", "double", "Number", "",5
@@ -1384,7 +1385,10 @@ namespace
 	Model: 241, "Model::PctNear", "Null" {
 		Version: 232
 	}
-	Model: 242, "Model::PctFar", "Null" {
+	Model: 242, "Model::PctMid", "Null" {
+		Version: 232
+	}
+	Model: 243, "Model::PctFar", "Null" {
 		Version: 232
 	}
 )FBX";
@@ -1394,6 +1398,7 @@ namespace
 	C: "OO",440,240
 	C: "OO",241,240
 	C: "OO",242,240
+	C: "OO",243,240
 )FBX";
 
     // The stack's Properties70 block: the playback range ufbx bakes start and end from.
@@ -1994,12 +1999,11 @@ TEST(fbx_scene, uv_seams)
     ASSERT_EQ(primitive.indices[14], 2u);
 }
 
-// 20k triangles on three positions, every corner on its own UV: the splitter meets 60k
-// distinct corner tuples, which a walk over each position's earlier vertices would compare
-// one by one.
+// 200 triangles on three positions, every corner on its own UV, all listed twice: the second
+// listing must find the 600 vertices of the first after the hash table has grown.
 TEST(fbx_scene, corners_with_unique_uvs_dedup_through_a_hash)
 {
-    constexpr uint32_t kTriangles = 20000;
+    constexpr uint32_t kTriangles = 200;
     std::string corners;
     std::string uvs;
     std::string uv_indices;
@@ -2014,6 +2018,8 @@ TEST(fbx_scene, corners_with_unique_uvs_dedup_through_a_hash)
             uv_index++;
         }
     }
+    corners += corners;
+    uv_indices += uv_indices;
     corners.pop_back();
     uvs.pop_back();
     uv_indices.pop_back();
@@ -2023,9 +2029,18 @@ TEST(fbx_scene, corners_with_unique_uvs_dedup_through_a_hash)
                                 "\t\t\ta: 0,0,0,1,0,0,0,1,0\n"
                                 "\t\t}\n"
                                 "\t\tPolygonVertexIndex: *" +
-                                std::to_string(kTriangles * 3) + " {\n\t\t\ta: " + corners +
+                                std::to_string(kTriangles * 3 * 2) + " {\n\t\t\ta: " + corners +
                                 "\n\t\t}\n"
                                 "\t\tGeometryVersion: 124\n"
+                                // Without a normal of its own the mesh gets generated ones, which
+                                // give nearly every corner a separate normal index.
+                                "\t\tLayerElementNormal: 0 {\n"
+                                "\t\t\tVersion: 101\n"
+                                "\t\t\tName: \"\"\n"
+                                "\t\t\tMappingInformationType: \"AllSame\"\n"
+                                "\t\t\tReferenceInformationType: \"Direct\"\n"
+                                "\t\t\tNormals: *3 {\n\t\t\t\ta: 0,0,1\n\t\t\t}\n"
+                                "\t\t}\n"
                                 "\t\tLayerElementUV: 0 {\n"
                                 "\t\t\tVersion: 101\n"
                                 "\t\t\tName: \"UVMap\"\n"
@@ -2035,11 +2050,15 @@ TEST(fbx_scene, corners_with_unique_uvs_dedup_through_a_hash)
                                 std::to_string(kTriangles * 3 * 2) + " {\n\t\t\t\ta: " + uvs +
                                 "\n\t\t\t}\n"
                                 "\t\t\tUVIndex: *" +
-                                std::to_string(kTriangles * 3) + " {\n\t\t\t\ta: " + uv_indices +
+                                std::to_string(kTriangles * 3 * 2) + " {\n\t\t\t\ta: " + uv_indices +
                                 "\n\t\t\t}\n"
                                 "\t\t}\n"
                                 "\t\tLayer: 0 {\n"
                                 "\t\t\tVersion: 100\n"
+                                "\t\t\tLayerElement:  {\n"
+                                "\t\t\t\tType: \"LayerElementNormal\"\n"
+                                "\t\t\t\tTypedIndex: 0\n"
+                                "\t\t\t}\n"
                                 "\t\t\tLayerElement:  {\n"
                                 "\t\t\t\tType: \"LayerElementUV\"\n"
                                 "\t\t\t\tTypedIndex: 0\n"
@@ -2055,7 +2074,9 @@ TEST(fbx_scene, corners_with_unique_uvs_dedup_through_a_hash)
     ASSERT_EQ(primitive.vertices.count(), static_cast<size_t>(kTriangles * 3));
     ASSERT_EQ(primitive.vertices.uvs.size(), static_cast<size_t>(1));
     ASSERT_EQ(primitive.vertices.uvs[0].values.size(), static_cast<size_t>(kTriangles * 3));
-    ASSERT_EQ(primitive.indices.size(), static_cast<size_t>(kTriangles * 3));
+    ASSERT_EQ(primitive.indices.size(), static_cast<size_t>(kTriangles * 3 * 2));
+    const auto second = primitive.indices.begin() + static_cast<std::ptrdiff_t>(kTriangles * 3);
+    ASSERT_TRUE(std::equal(primitive.indices.begin(), second, second, primitive.indices.end()));
 }
 
 TEST(fbx_scene, tangents_and_colors)
@@ -2154,6 +2175,11 @@ TEST(fbx_scene, curves)
     ASSERT_EQ(line.primitives[0].vertices.count(), static_cast<size_t>(4));
     assert_indices(line.primitives[0].indices, { 0, 1, 1, 2, 2, 3, 3, 0 });
     assert_origin(line.origin, 0.5, 0.5, 0.0, 1e-6);
+    const std::vector<vec3> &corners = line.primitives[0].vertices.positions;
+    assert_point(corners[0], line.origin, 0.0, 0.0, 0.0, 1e-6);
+    assert_point(corners[1], line.origin, 1.0, 0.0, 0.0, 1e-6);
+    assert_point(corners[2], line.origin, 1.0, 1.0, 0.0, 1e-6);
+    assert_point(corners[3], line.origin, 0.0, 1.0, 0.0, 1e-6);
 
     // Tessellations keep the name of the curve or surface they were made from.
     const scene::Mesh &curve = mesh_for(model, 2);
@@ -2162,6 +2188,8 @@ TEST(fbx_scene, curves)
     ASSERT_TRUE(curve.primitives[0].topology == scene::Topology::Lines);
     ASSERT_EQ(curve.primitives[0].vertices.count(), static_cast<size_t>(9));
     ASSERT_EQ(curve.primitives[0].indices.size(), static_cast<size_t>(16));
+    assert_point(curve.primitives[0].vertices.positions.front(), curve.origin, 0.0, 0.0, 0.0, 1e-6);
+    assert_point(curve.primitives[0].vertices.positions.back(), curve.origin, 2.0, 2.0, 0.0, 1e-6);
 
     const scene::Mesh &patch = mesh_for(model, 3);
     ASSERT_TRUE(patch.name == "Patch");
@@ -3585,7 +3613,10 @@ TEST(fbx_scene, lod_group_distance_limits)
     ASSERT_TRUE(relative.nodes[percent].lod.has_value());
     const scene::LodGroup percent_group = relative.nodes[percent].lod.value_or(scene::LodGroup{});
     ASSERT_TRUE(percent_group.metric == scene::LodMetric::ScreenCoverage);
-    ASSERT_NEAR(percent_group.thresholds[0], 0.04, 1e-12);
+    // Percentages shrink from level to level.
+    ASSERT_EQ(percent_group.thresholds.size(), static_cast<size_t>(2));
+    ASSERT_NEAR(percent_group.thresholds[0], 0.4, 1e-12);
+    ASSERT_NEAR(percent_group.thresholds[1], 0.2, 1e-12);
     ASSERT_TRUE(std::isnan(percent_group.cull));
     ASSERT_NEAR(std::stod(*find_property(relative.nodes[percent].extras, "lod_distance_min")), 5.0, 1e-12);
     ASSERT_NEAR(std::stod(*find_property(relative.nodes[percent].extras, "lod_distance_max")), 80.0, 1e-12);
