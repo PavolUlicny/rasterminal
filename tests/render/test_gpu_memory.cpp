@@ -378,7 +378,7 @@ namespace
     {
         prep::PreparedImage image;
         prep::lay_out_levels(image, side, side);
-        image.texels = {};
+        image.texels = std::vector<uint8_t>(); // = {} would keep the allocation
         return image;
     }
 
