@@ -44,12 +44,18 @@ namespace render
         // 2^EV times the look's and the environment's intensity, so the exposed radiance 2^EV L is
         // this times the environment's sample.
         float scale = 1.0f;
+        // The mip level of the equirectangular background whose texels match a pixel's footprint where
+        // the ray has length 1, less half a level: a trilinear read of the matching level blurs, and
+        // half a level finer came closest to supersampled images.
+        float equirect_level = 0.0f;
         frame::ToneMapper tone_mapper = frame::ToneMapper::KhronosNeutral;
         EnvironmentSource source = EnvironmentSource::None;
     };
 
     // `source` and `environment_intensity` describe frame.look.environment in the uploaded scene;
-    // the source is None when the scene has no such environment.
-    [[nodiscard]] Background
-    background_of(const frame::FrameDesc &frame, EnvironmentSource source, float environment_intensity);
+    // the source is None when the scene has no such environment. `equirect_height` is the height of
+    // its background's level 0 as the backend holds it, 0 without one.
+    [[nodiscard]] Background background_of(
+        const frame::FrameDesc &frame, EnvironmentSource source, float environment_intensity, uint32_t equirect_height
+    );
 } // namespace render

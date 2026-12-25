@@ -1073,6 +1073,56 @@ namespace shared_math_cases
         { 0.2f, 0.4f, 0.8f, 0.5f, 0.5f },
         { 0.2f, 0.4f, 0.8f, 1.0f, 1.0f },
     } };
+    // The octants, the axes, both sides of the reduction's bound tan(pi / 8), a texel from the
+    // seam, and magnitudes far apart.
+    constexpr std::array<Input, 17> ARC_TANGENT_EDGES = { {
+        { 0.0f, 0.0f },
+        { 0.0f, 1.0f },
+        { 0.0f, -1.0f },
+        { 1.0f, 0.0f },
+        { -1.0f, 0.0f },
+        { 1.0f, 1.0f },
+        { 1.0f, -1.0f },
+        { -1.0f, 1.0f },
+        { -1.0f, -1.0f },
+        { 0.41421354f, 1.0f },
+        { 0.4142136f, 1.0f },
+        { -1.0f, 0.4142136f },
+        { 1e-4f, -1.0f },
+        { -1e-4f, -1.0f },
+        { 1e-30f, -1.0f },
+        { 1e-30f, 1.0f },
+        { 1.0f, 1e-30f },
+    } };
+    // The axes, both poles with a trace of a horizontal part, both sides of the seam at -X, and rays
+    // far from unit length.
+    constexpr std::array<Input, 13> EQUIRECT_UV_EDGES = { {
+        { 1.0f, 0.0f, 0.0f },
+        { -1.0f, 0.0f, 0.0f },
+        { 0.0f, 1.0f, 0.0f },
+        { 0.0f, -1.0f, 0.0f },
+        { 0.0f, 0.0f, 1.0f },
+        { 0.0f, 0.0f, -1.0f },
+        { 1.0f, 1.0f, 1.0f },
+        { 1e-4f, 1.0f, -1e-4f },
+        { -1e-4f, -1.0f, 1e-4f },
+        { -1.0f, 0.1f, 1e-4f },
+        { -1.0f, 0.1f, -1e-4f },
+        { 1e4f, -2e4f, 3e4f },
+        { -1e-4f, 2e-4f, -3e-4f },
+    } };
+    // A ray through a wide view and the level of its center.
+    constexpr std::array<Domain, 4> EQUIRECT_LEVEL_DOMAINS = { {
+        { -8.0, 8.0, false },
+        { -8.0, 8.0, false },
+        { -8.0, 8.0, false },
+        { -50.0, 14.0, false },
+    } };
+    constexpr std::array<Input, 3> EQUIRECT_LEVEL_EDGES = { {
+        { 0.0f, 0.0f, -1.0f, 0.0f },
+        { 0.0f, 0.0f, -1.0f, 3.25f },
+        { 1.0f, -1.0f, -1.0f, -0.5f },
+    } };
 
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
@@ -1085,9 +1135,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
     // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
     // 3 ulp elsewhere).
-    inline const std::array<Case, 77> &cases()
+    inline const std::array<Case, 80> &cases()
     {
-        static const std::array<Case, 77> all = { {
+        static const std::array<Case, 80> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -1639,6 +1689,42 @@ namespace shared_math_cases
               0.0,
               COAT_TRANSMITTANCE_EDGES,
               2.5e-7,
+              0.0 },
+            // Rounding of the ratio, the polynomial and the added multiple of pi / 4.
+            { SharedFn::ArcTangent2,
+              "arc_tangent2",
+              2,
+              1,
+              { -1.0, 1.0, false },
+              {},
+              0.0,
+              4e-7,
+              ARC_TANGENT_EDGES,
+              0.0,
+              8e-7 },
+            // The bound that shared/equirect.slang states, and twice it for the GPU's division and
+            // square root.
+            { SharedFn::EquirectUv,
+              "equirect_uv",
+              3,
+              2,
+              { -1.0, 1.0, false },
+              {},
+              2e-7,
+              0.0,
+              EQUIRECT_UV_EDGES,
+              4e-7,
+              0.0 },
+            { SharedFn::EquirectLevel,
+              "equirect_level",
+              4,
+              1,
+              {},
+              EQUIRECT_LEVEL_DOMAINS,
+              4e-6,
+              0.0,
+              EQUIRECT_LEVEL_EDGES,
+              6e-6,
               0.0 },
         } };
         return all;
@@ -2530,6 +2616,13 @@ namespace shared_math_cases
             return { reference::coat_direct(x[0], x[1], x[2], x[3]), 0.0, 0.0 };
         case SharedFn::CoatTransmittance:
             return reference::coat_transmittance({ x[0], x[1], x[2] }, x[3], x[4]);
+        case SharedFn::ArcTangent2:
+            return { std::atan2(x[0], x[1]), 0.0, 0.0 };
+        case SharedFn::EquirectUv:
+            return { 0.5 + (std::atan2(x[2], x[0]) / (2.0 * std::numbers::pi)),
+                     std::atan2(std::hypot(x[0], x[2]), x[1]) / std::numbers::pi, 0.0 };
+        case SharedFn::EquirectLevel:
+            return { x[3] - (1.5 * std::log2(std::hypot(x[0], x[1], x[2]))), 0.0, 0.0 };
         case SharedFn::EncodeUnorm8Dithered:
             return {
                 std::min(

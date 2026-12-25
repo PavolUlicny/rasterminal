@@ -210,10 +210,7 @@ namespace render::cpu::HWY_NAMESPACE
                 real3 sky;
                 if (bg.source == EnvironmentSource::Equirect)
                 {
-                    f32v u;
-                    f32v v;
-                    environment::equirect_uv(d, u, v);
-                    sky = environment::sample_equirect(*f.lights.environment, u, v);
+                    sky = environment::sample_panorama(*f.lights.environment, d, bg.equirect_level);
                 }
                 else
                 {

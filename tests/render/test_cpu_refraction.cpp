@@ -140,6 +140,12 @@ TEST(cpu_refraction, environment)
     refraction_cases::environment(*cpu_backend(pool));
 }
 
+TEST(cpu_refraction, minified_environment)
+{
+    platform::ThreadPool pool(4);
+    refraction_cases::minified_environment(*cpu_backend(pool));
+}
+
 TEST(cpu_refraction, blur_threshold)
 {
     platform::ThreadPool pool(4);

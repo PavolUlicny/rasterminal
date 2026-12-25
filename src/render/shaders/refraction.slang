@@ -16,6 +16,7 @@ typealias sint = int;
 typealias sreal = float;
 
 #include "shared/backdrop.slang"
+#include "shared/equirect.slang"
 #include "transparent_lists.slang"
 
 // render::BackgroundMode's environment.
@@ -26,7 +27,7 @@ static const float HALF_MAX = 65504.0;
 struct Push
 {
     float4 ray_origin; // render::Background's ray through render pixel center (px, py)
-    float4 ray_x;
+    float4 ray_x; // w: render::Background::equirect_level
     float4 ray_y;
     uint width; // of the render
     // backdrop_resolve's render rows: [first_row, first_row + rows).
@@ -92,7 +93,7 @@ void backdrop_resolve(uint3 id: SV_DispatchThreadID)
         // As post composites the environment background: it joins the radiance through T.
         const float2 center = float2(pixel) + 0.5;
         const float3 ray = push.ray_origin.xyz + (push.ray_x.xyz * center.x) + (push.ray_y.xyz * center.y);
-        l += environment_along(ray, push.source, push.texture, push.sampler) * push.scale * t;
+        l += environment_along(ray, push.source, push.texture, push.sampler, push.ray_x.w) * push.scale * t;
         t = float3(0.0, 0.0, 0.0);
     }
     const BackdropLevel base = backdrop_level(0);

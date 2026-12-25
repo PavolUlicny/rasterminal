@@ -6,6 +6,7 @@
 #include "src/prep/environment.h"
 #include "src/prep/geometry.h"
 #include "src/prep/materials.h"
+#include "src/prep/panorama.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
 #include "src/prep/textures.h"
@@ -54,10 +55,7 @@ namespace prep
                 texels += size_t{ size } * size * 6;
             }
             fill_black(env.specular, texels);
-            env.background.format = TexelFormat::RGBA16F;
-            env.background.linear = true;
-            env.background.levels.push_back(MipLevel{ 2, 1, 0 });
-            fill_black(env.background, 2);
+            env.background = panorama_layout(2, 1);
             return env;
         }
 

@@ -27,8 +27,10 @@
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
 #include "tests/parity/image_diff.h"
+#include "tests/render/background_cases.h"
 #include "tests/render/cpu/probes.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/render/environments.h"
 #include "tests/render/cpu/tile_planes.h"
 #include "tests/render/gpu_test.h"
 #include "tests/render/transmission_materials.h"
@@ -1509,8 +1511,6 @@ TEST(cpu_shading, post)
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
-    render::cpu::ConvertedEnvironment converted = render::cpu::convert_environment(scene.environments[0], nullptr);
-    const render::cpu::ShadeEnvironment &env = converted.view;
 
     const auto tonemap = [](frame::ToneMapper mapper, const DVec &c)
     {
@@ -1527,31 +1527,13 @@ TEST(cpu_shading, post)
         }
         return DVec{ clamp01(c[0]), clamp01(c[1]), clamp01(c[2]) };
     };
-    // prep::sample_equirect in double over the prepared texels the backend samples in place.
-    const std::vector<uint8_t> &sky_texels = scene.environments[0].background.texels;
+    // A pixel covers less than a texel of the sky, so level 0 shows.
     const auto sky_at = [&](const DVec &d)
     {
         const DVec n = unit3(d);
-        const double u = 0.5 + (std::atan2(n[2], n[0]) / (2.0 * PI));
-        const double v = std::acos(std::clamp(n[1], -1.0, 1.0)) / PI;
-        const double fx = (u * env.equirect_width) - 0.5;
-        const double fy = (v * env.equirect_height) - 0.5;
-        const auto x0 = static_cast<int64_t>(std::floor(fx));
-        const auto y0 = static_cast<int64_t>(std::floor(fy));
-        const double ax = fx - std::floor(fx);
-        const double ay = fy - std::floor(fy);
-        const auto at = [&](int64_t x, int64_t y)
-        {
-            x = ((x % env.equirect_width) + env.equirect_width) % env.equirect_width;
-            y = std::clamp<int64_t>(y, 0, env.equirect_height - 1);
-            std::array<uint16_t, 3> half{};
-            std::memcpy(half.data(), sky_texels.data() + (((y * env.equirect_width) + x) * 8), sizeof(half));
-            return DVec{ dbl(prep::half_to_float(half[0])), dbl(prep::half_to_float(half[1])),
-                         dbl(prep::half_to_float(half[2])) };
-        };
-        const DVec top = (at(x0, y0) * (1.0 - ax)) + (at(x0 + 1, y0) * ax);
-        const DVec bottom = (at(x0, y0 + 1) * (1.0 - ax)) + (at(x0 + 1, y0 + 1) * ax);
-        return (top * (1.0 - ay)) + (bottom * ay);
+        const render_test::Radiance c =
+            render_test::panorama_at(scene.environments[0].background, { n[0], n[1], n[2] }, 0.0);
+        return DVec{ c[0], c[1], c[2] };
     };
 
     const vec3 top = { 0.2f, 0.4f, 0.8f };
@@ -1928,68 +1910,22 @@ TEST(cpu_shading, neighbors_do_not_matter)
     }
 }
 
-// The background's equirect mapping in the kernels, polynomial atan2 included, against double
-// atan2 over directions of every octant, the axes and the poles. The bound is the one
-// texture/environment.h states.
-TEST(cpu_shading, equirect_mapping_accuracy)
+TEST(cpu_shading, background_footprints)
 {
-    constexpr double bound = 2e-7;
-    const render::cpu::Kernels &kernels = **render::cpu::select_kernels(render::CpuIsa::Best);
-    std::vector<float> xs;
-    std::vector<float> ys;
-    std::vector<float> zs;
-    const auto add = [&](double x, double y, double z)
-    {
-        xs.push_back(static_cast<float>(x));
-        ys.push_back(static_cast<float>(y));
-        zs.push_back(static_cast<float>(z));
-    };
-    for (const DVec &d : { DVec{ 1, 0, 0 }, DVec{ -1, 0, 0 }, DVec{ 0, 1, 0 }, DVec{ 0, -1, 0 }, DVec{ 0, 0, 1 },
-                           DVec{ 0, 0, -1 }, DVec{ 1, 1, 1 }, DVec{ -1, 1e-30, 0 }, DVec{ 1e-30, -1, 1e-30 } })
-    {
-        add(d[0], d[1], d[2]);
-    }
-    uint64_t state = 12345;
-    const auto next = [&state]()
-    {
-        state = (state * 6364136223846793005ULL) + 1442695040888963407ULL;
-        return static_cast<double>(state >> 11U) / 9007199254740992.0;
-    };
-    for (size_t i = 0; i < 200000; ++i)
-    {
-        const double y = (2.0 * next()) - 1.0;
-        const double phi = 2.0 * PI * next();
-        const double r = std::sqrt(1.0 - (y * y));
-        add(r * std::cos(phi), y, r * std::sin(phi));
-    }
-    std::vector<float> u(xs.size());
-    std::vector<float> v(xs.size());
-    render::cpu::checks::SharedArrays arrays;
-    arrays.in[0] = xs.data();
-    arrays.in[1] = ys.data();
-    arrays.in[2] = zs.data();
-    arrays.out[0] = u.data();
-    arrays.out[1] = v.data();
-    arrays.count = xs.size();
-    render::cpu::checks::probes_at(kernels).environment(
-        render::cpu::ShadeEnvironment{}, render::cpu::checks::EnvironmentProbe::EquirectUv, arrays
-    );
-    double worst = 0.0;
-    for (size_t i = 0; i < xs.size(); ++i)
-    {
-        const double x = dbl(xs[i]);
-        const double y = dbl(ys[i]);
-        const double z = dbl(zs[i]);
-        const double want_u = 0.5 + (std::atan2(z, x) / (2.0 * PI));
-        const double want_v = std::atan2(std::sqrt((x * x) + (z * z)), y) / PI;
-        const double du = std::abs(dbl(u[i]) - want_u);
-        // u = 0 and u = 1 are the same column.
-        worst = std::max({ worst, std::min(du, 1.0 - du), std::abs(dbl(v[i]) - want_v) });
-    }
-    if (worst > bound)
-    {
-        ASSERT_FAIL("worst error " + std::to_string(worst));
-    }
+    platform::ThreadPool pool(4);
+    background_cases::footprints(*cpu_backend(pool), 1);
+}
+
+TEST(cpu_shading, background_orthographic)
+{
+    platform::ThreadPool pool(4);
+    background_cases::orthographic(*cpu_backend(pool), 1);
+}
+
+TEST(cpu_shading, background_minified_error)
+{
+    platform::ThreadPool pool(4);
+    background_cases::minified_error(*cpu_backend(pool));
 }
 
 // Faces of six distinct constant colors, sampled just either side of every edge and at every

@@ -146,6 +146,9 @@ namespace render::gpu
             const prep::PreparedScene &scene, const TexturePlan &plan, uint32_t first_slot, platform::Progress &progress
         );
 
+        // Destroys what the last upload made.
+        void release();
+
         // The plan with the fewest dropped levels whose texels and tables take at most `available`
         // bytes, or the one with every image at its last level when none does. Throws
         // std::runtime_error for an image whose last level is larger than `max_texture_size`.
@@ -172,7 +175,6 @@ namespace render::gpu
         [[nodiscard]] uint64_t bytes() const { return m_bytes; }
 
       private:
-        void release();
         [[nodiscard]] SamplerHandle sampler_for(const prep::Sampler &sampler);
         [[nodiscard]] BufferHandle table(std::span<const std::byte> bytes, const char *name);
 

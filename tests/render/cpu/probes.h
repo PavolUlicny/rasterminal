@@ -103,6 +103,9 @@ namespace render::cpu::checks
         CoatWeight,
         CoatDirect,
         CoatTransmittance,
+        ArcTangent2,
+        EquirectUv,
+        EquirectLevel,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.
@@ -123,9 +126,8 @@ namespace render::cpu::checks
     // What Probes::environment evaluates.
     enum class EnvironmentProbe : uint8_t
     {
-        EquirectUv,       // in x, y, z: a direction; out u, v
-        EquirectRadiance, // in x, y, z; out r, g, b
-        Cube,             // in x, y, z and a fractional level; out r, g, b
+        Panorama, // in x, y, z and Background::equirect_level; out r, g, b
+        Cube,     // in x, y, z and a fractional level; out r, g, b
     };
 
     // The lanes of the batches a tile's surfaces shade in, batch after batch.

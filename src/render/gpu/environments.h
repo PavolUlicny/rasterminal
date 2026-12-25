@@ -13,6 +13,11 @@
 #include <cstdint>
 #include <vector>
 
+namespace platform
+{
+    class Progress;
+} // namespace platform
+
 namespace render::gpu
 {
     // Bindless slots: the depth target takes 0 (visibility.h), the BRDF table 1, the dithering
@@ -28,8 +33,8 @@ namespace render::gpu
     inline constexpr uint32_t FIRST_ENVIRONMENT_SLOT = FIRST_SHADOW_MAP_SLOT + SHADOW_MAP_SLOTS;
     inline constexpr uint32_t SLOTS_PER_ENVIRONMENT = 2;
 
-    // Sampler slots. The panorama wraps around and clamps at the poles (prep::sample_equirect);
-    // backgrounds read level 0 only. Shadow maps are read by gathers of nearest texels, with depth
+    // Sampler slots. The panorama wraps around and clamps at the poles (prep::sample_equirect), and
+    // a cube shown as the background reads level 0 only. Shadow maps are read by gathers of nearest texels, with depth
     // 0 outside the map (shadows.h). Material samplers follow.
     inline constexpr uint32_t EQUIRECT_SAMPLER = 0;
     inline constexpr uint32_t CUBE_SAMPLER = 1;
@@ -41,6 +46,7 @@ namespace render::gpu
     {
         TextureHandle specular; // none when the environment has no specular cube
         TextureHandle background;
+        uint32_t background_height = 0; // of the background's largest uploaded level
         EnvironmentSource source = EnvironmentSource::None;
         float intensity = 1.0f;
         std::array<vec3, 9> irradiance = {}; // radiance SH, as prep stores them
@@ -48,6 +54,15 @@ namespace render::gpu
         // environment's frame, and the radiance SH without it.
         vec3 light_direction = { 0.0f, 1.0f, 0.0f };
         std::array<vec3, 9> ambient = {};
+    };
+
+    // The levels each environment's background uploads.
+    struct EnvironmentPlan
+    {
+        std::vector<uint32_t> first_levels;
+        uint64_t background_bytes = 0;
+        uint64_t bytes = 0;   // the backgrounds, the specular cubes and the BRDF table
+        bool smallest = true; // no background has a level left to skip
     };
 
     class Environments
@@ -62,10 +77,19 @@ namespace render::gpu
         Environments(Environments &&) = delete;
         Environments &operator=(Environments &&) = delete;
 
-        // Replaces the uploaded environments and BRDF table with the scene's.
-        void upload(const prep::PreparedScene &scene);
+        // Replaces the uploaded environments and BRDF table with the scene's, each background with the
+        // levels `plan` names. Advances `progress` once per mebibyte of uploaded texels and once more at the
+        // end, so a small scene still has a unit. Throws std::invalid_argument for a plan for another scene.
+        void upload(const prep::PreparedScene &scene, const EnvironmentPlan &plan, platform::Progress &progress);
 
-        [[nodiscard]] static uint64_t bytes_needed(const prep::PreparedScene &scene);
+        // Destroys what the last upload made.
+        void release();
+
+        // Backgrounds without their first `dropped` levels nor those larger than `max_texture_size`,
+        // but always with their last.
+        [[nodiscard]] static EnvironmentPlan
+        plan(const prep::PreparedScene &scene, uint32_t max_texture_size, uint32_t dropped);
+        [[nodiscard]] static uint64_t progress_units(const EnvironmentPlan &plan);
         // The first bindless slot after the environments of `scene`.
         [[nodiscard]] static uint32_t slots_used(const prep::PreparedScene &scene);
 
@@ -81,9 +105,17 @@ namespace render::gpu
         [[nodiscard]] static uint32_t background_slot(uint32_t index) { return specular_slot(index) + 1; }
 
       private:
-        void release();
+        [[nodiscard]] TextureHandle upload_image(
+            const prep::PreparedImage &image,
+            TextureKind kind,
+            uint32_t levels,
+            const char *name,
+            platform::Progress &progress
+        );
         [[nodiscard]] TextureHandle
-        upload_image(const prep::PreparedImage &image, TextureKind kind, uint32_t levels, const char *name);
+        upload_panorama(const prep::Panorama &panorama, uint32_t first, platform::Progress &progress);
+        // Adds to bytes(), and to `progress` the mebibytes that completes.
+        void count_uploaded(uint64_t bytes, platform::Progress &progress);
 
         Device *m_device;
         std::vector<UploadedEnvironment> m_environments;

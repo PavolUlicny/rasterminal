@@ -3,6 +3,7 @@
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 #include "src/prep/environment.h"
+#include "src/prep/panorama.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/spherical_harmonics.h"
 #include "src/prep/texture_mips.h"
@@ -781,6 +782,23 @@ TEST(shared_math, rgb9e5_round_trips_and_bounds_its_error)
                 ASSERT_TRUE(exact[i] == (Color{ powers[i][0], powers[i][1], powers[i][2] }));
             }
         }
+    }
+}
+
+TEST(shared_math, rgb9e5_equals_prep_rgb9e5)
+{
+    // Preparation packs the environment's background with its own copy of the format.
+    const shared_math_cases::Case &pack =
+        *std::ranges::find(shared_math_cases::cases(), SharedFn::Rgb9e5Pack, &shared_math_cases::Case::fn);
+    const std::vector<Input> colors = shared_math_cases::inputs(pack);
+    const Kernels &k = *render::cpu::available_kernels().front();
+    const std::vector<uint32_t> words = packed(k, true, SharedFn::Rgb9e5Pack, colors);
+    const std::vector<Color> radiance = unpacked(k, true, SharedFn::Rgb9e5Unpack, words);
+    for (size_t i = 0; i < colors.size(); ++i)
+    {
+        ASSERT_EQ(prep::rgb9e5({ colors[i][0], colors[i][1], colors[i][2] }), words[i]);
+        const vec3 c = prep::rgb9e5_unpack(words[i]);
+        ASSERT_TRUE(radiance[i] == (Color{ c.x, c.y, c.z }));
     }
 }
 

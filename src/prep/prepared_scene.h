@@ -137,6 +137,21 @@ namespace prep
         bool linear = false;
     };
 
+    // An equirectangular image of radiance for the background, with its mip chain down to 1 by 1.
+    // Texels are RGB9E5 words, red in the low bits, as rgb9e5_unpack of the shaders reads them.
+    struct Panorama
+    {
+        struct Level
+        {
+            uint32_t width = 0;
+            uint32_t height = 0;
+            size_t first = 0; // index of its first texel
+        };
+
+        std::vector<Level> levels;
+        std::vector<uint32_t> texels;
+    };
+
     enum class Filter : uint8_t
     {
         Nearest,
@@ -177,10 +192,9 @@ namespace prep
         // GGX-prefiltered cube, RGBA16F, six levels for roughness level / 5. Level 0 is the
         // unfiltered cube.
         PreparedImage specular;
-        // Equirectangular radiance for the background, RGBA16F, one level: the background is
-        // sampled at level 0 only. Empty for an EXT_lights_image_based environment, which draws
-        // the background from specular level 0.
-        PreparedImage background;
+        // What the background shows, at the file's resolution. Empty for an EXT_lights_image_based
+        // environment, which draws the background from specular level 0.
+        Panorama background;
         std::array<vec3, 9> irradiance = {}; // order-2 SH of the radiance, linear
         // The derived shadow light: direction toward the light, its color, and the SH of
         // the irradiance with that light removed.

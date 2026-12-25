@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -740,6 +741,90 @@ namespace refraction_cases
         const D3 lift = { bright[0] - dark[0], bright[1] - dark[1], bright[2] - dark[2] };
         const uint32_t changed = expect_refracted_row(image, own, 1, at, split_x, weight, { 0.0, 0.0, 0.0 }, lift);
         ASSERT_TRUE(changed >= 2);
+    }
+
+    // The backdrop holds the background at the level the composite shows it at. The glass is thick
+    // enough to shift every pixel but those near the center, which show the background without the
+    // backdrop, and the black sky behind the eye leaves nothing to reflect.
+    inline void minified_environment(render::Backend &backend)
+    {
+        constexpr uint32_t width = 1024;
+        constexpr double thickness = 0.5;
+        const Eye eye = perspective_eye(1);
+        platform::ThreadPool pool(4);
+        prep::PreparedScene scene;
+        scene.meshes.push_back(square(-2.0));
+        scene.materials.push_back(with_volume(dielectric(WHITE), thickness, scene));
+        scene.brdf_table = prep::brdf_table(&pool);
+        // A period of 8 texels, so the levels around the one shown differ in contrast.
+        scene.environments.push_back(render_test::environment_of(
+            [](const D3 &d)
+            {
+                const double wave = std::sin(130.0 * d[0]) * std::sin(130.0 * d[1]);
+                return d[2] < 0.0 ? D3{ 0.5 + (0.4 * wave), 0.5 - (0.4 * wave), 0.5 } : D3{};
+            },
+            pool, width
+        ));
+        upload(backend, scene);
+        frame::FrameDesc f = frame_of();
+        f.look.background = frame::Background::Environment;
+        add_all(f, scene);
+        const Pixels image = pixels_of(backend.render(f));
+        ASSERT_TRUE(ran(backend, "backdrop"));
+
+        // A pixel at the center covers 2 tan(YFOV / 2) / HEIGHT radians squared, and one along a ray
+        // of length r covers r^3 less.
+        const double center = std::log2(2.0 * eye.half_y / HEIGHT * (width / 2.0) / std::numbers::pi) - 0.5;
+        ASSERT_TRUE(center > 1.0);
+        std::vector<D3> backdrop;
+        for (uint32_t y = 0; y < HEIGHT; ++y)
+        {
+            for (uint32_t x = 0; x < WIDTH; ++x)
+            {
+                const D3 ray = eye.ray(x + 0.5, y + 0.5)[1];
+                const double length = std::sqrt(ref::dot(ray, ray));
+                backdrop.push_back(render_test::panorama_at(
+                    scene.environments[0].background, { ray[0] / length, ray[1] / length, ray[2] / length },
+                    center - (1.5 * std::log2(length))
+                ));
+            }
+        }
+        const D3 normal = { 0.0, 0.0, 1.0 };
+        for (uint32_t y = 0; y < HEIGHT; ++y)
+        {
+            for (uint32_t x = 0; x < WIDTH; ++x)
+            {
+                const D3 ray = eye.ray(x + 0.5, y + 0.5)[1];
+                const double length = std::sqrt(ref::dot(ray, ray));
+                const D3 d =
+                    ref::refraction_direction(normal, { -ray[0] / length, -ray[1] / length, -ray[2] / length }, IOR);
+                const D3 exit = { (2.0 * ray[0]) + (d[0] * thickness), (2.0 * ray[1]) + (d[1] * thickness),
+                                  -2.0 + (d[2] * thickness) };
+                double qx = eye.screen_x(exit) - 0.5;
+                double qy = ((0.5 - (0.5 * exit[1] / (-exit[2] * eye.half_y))) * HEIGHT) - 0.5;
+                // Glass that shifts less shows the background straight through.
+                if (std::max(std::abs(qx - x), std::abs(qy - y)) < 1.0 / 16.0)
+                {
+                    qx = x;
+                    qy = y;
+                }
+                const auto x0 = static_cast<uint32_t>(std::clamp(qx, 0.0, WIDTH - 2.0));
+                const auto y0 = static_cast<uint32_t>(std::clamp(qy, 0.0, HEIGHT - 2.0));
+                const double fx = std::clamp(qx - x0, 0.0, 1.0);
+                const double fy = std::clamp(qy - y0, 0.0, 1.0);
+                const double weight = remainder_at(*scene.brdf_table, 1.0 / length);
+                D3 want{};
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    const auto at = [&](uint32_t i, uint32_t j)
+                    { return backdrop[(size_t{ y0 + j } * WIDTH) + x0 + i].at(c); };
+                    const double top = at(0, 0) + ((at(1, 0) - at(0, 0)) * fx);
+                    const double bottom = at(0, 1) + ((at(1, 1) - at(0, 1)) * fx);
+                    want.at(c) = weight * (top + ((bottom - top) * fy));
+                }
+                expect_codes(image.at(x, y), want, 3, std::to_string(x) + "," + std::to_string(y));
+            }
+        }
     }
 
     // Blur alone refracts from the smallest code whose level reaches BACKDROP_MIN_LOD: one code below

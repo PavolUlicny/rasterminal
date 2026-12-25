@@ -8,10 +8,12 @@
 #include "src/platform/expected.h"
 #include "src/platform/progress.h"
 #include "src/prep/material.h"
+#include "src/prep/panorama.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/ao.h"
+#include "src/render/gpu/memory_plan.h"
 #include "src/render/gpu/post.h"
 #include "src/render/gpu/wire_lines.h"
 #include "src/render/image.h"
@@ -128,6 +130,8 @@ namespace
     {
         platform::Progress progress;
         backend.upload(scene, progress);
+        const platform::Progress::Snapshot s = progress.snapshot();
+        ASSERT_EQ(s.done, s.total);
     }
 
     // Device bytes of everything but the render targets, from a backend made with a budget of
@@ -436,6 +440,110 @@ TEST(gpu_memory, oversized)
     ASSERT_TRUE(reference->upload_notes().empty());
     ASSERT_EQ(used_bytes(*gpu, GIBIBYTE), used_bytes(*reference, GIBIBYTE));
     ASSERT_TRUE(pixels_of(gpu->render(textured_frame())) == pixels_of(reference->render(textured_frame())));
+}
+
+namespace
+{
+    constexpr uint64_t PANORAMA_4K = uint64_t{ 4096 } * 2048 * 4;
+
+    // A 4096 by 2048 background whose levels each have their own gray, beside one texture `texture`
+    // texels a side.
+    prep::PreparedScene with_background(uint32_t texture)
+    {
+        prep::PreparedScene scene = textured(level_colored(texture, texture));
+        prep::Environment env;
+        env.background = prep::panorama_layout(4096, 2048);
+        for (size_t k = 0; k < env.background.levels.size(); ++k)
+        {
+            const prep::Panorama::Level &level = env.background.levels[k];
+            const float gray = 0.07f * static_cast<float>(k + 1);
+            std::fill_n(
+                env.background.texels.begin() + static_cast<ptrdiff_t>(level.first),
+                size_t{ level.width } * level.height, prep::rgb9e5({ gray, gray, gray })
+            );
+        }
+        scene.environments.push_back(std::move(env));
+        return scene;
+    }
+} // namespace
+
+// Backgrounds and textures share the memory: whichever is larger loses levels first, and the GPU's
+// largest image caps both.
+TEST(gpu_memory, plan_shares_between_backgrounds_and_textures)
+{
+    constexpr uint32_t any_size = 16384;
+    const prep::PreparedScene small_texture = with_background(1024);
+    const render::gpu::MemoryPlan whole = render::gpu::plan_memory(small_texture, any_size, GIBIBYTE);
+    ASSERT_TRUE(whole.fits);
+    ASSERT_EQ(whole.environments.first_levels.at(0), 0U);
+    ASSERT_EQ(whole.textures.dropped, 0U);
+    const uint64_t need = whole.environments.bytes + whole.textures.texel_bytes + whole.textures.table_bytes;
+    ASSERT_TRUE(whole.environments.background_bytes > PANORAMA_4K);
+
+    // Exactly enough, then a byte short.
+    ASSERT_EQ(render::gpu::plan_memory(small_texture, any_size, need).environments.first_levels.at(0), 0U);
+    const render::gpu::MemoryPlan tight = render::gpu::plan_memory(small_texture, any_size, need - 1);
+    ASSERT_TRUE(tight.fits);
+    ASSERT_EQ(tight.environments.first_levels.at(0), 1U);
+    ASSERT_EQ(tight.textures.dropped, 0U);
+    ASSERT_EQ(whole.environments.background_bytes - tight.environments.background_bytes, PANORAMA_4K);
+
+    const prep::PreparedScene large_texture = with_background(8192);
+    // Without the background the texture would fit whole, but the larger of the two gives way.
+    const render::gpu::MemoryPlan textures_first = render::gpu::plan_memory(large_texture, any_size, 360 * MEBIBYTE);
+    ASSERT_TRUE(textures_first.fits);
+    ASSERT_EQ(textures_first.environments.first_levels.at(0), 0U);
+    ASSERT_EQ(textures_first.textures.dropped, 1U);
+
+    // Seven textures of 2048 a side: a level less of the background would not give them one back.
+    prep::PreparedScene many = with_background(2048);
+    for (uint32_t i = 1; i < 7; ++i)
+    {
+        many.images.push_back(many.images[0]);
+        many.textures.push_back({ .image = i, .sampler = 0 });
+        many.materials.push_back(many.materials[0]);
+        many.materials.back().base_color_texture.texture = i;
+    }
+    const render::gpu::MemoryPlan kept = render::gpu::plan_memory(many, any_size, 86 * MEBIBYTE);
+    ASSERT_TRUE(kept.fits);
+    ASSERT_EQ(kept.textures.dropped, 1U);
+    ASSERT_EQ(kept.environments.first_levels.at(0), 0U);
+
+    const render::gpu::MemoryPlan limited = render::gpu::plan_memory(small_texture, 1024, GIBIBYTE);
+    ASSERT_TRUE(limited.fits);
+    ASSERT_EQ(limited.environments.first_levels.at(0), 2U);
+    ASSERT_EQ(limited.textures.dropped, 0U);
+
+    const render::gpu::MemoryPlan none = render::gpu::plan_memory(small_texture, any_size, 0);
+    ASSERT_FALSE(none.fits);
+    ASSERT_TRUE(none.environments.smallest);
+    ASSERT_EQ(none.environments.background_bytes, uint64_t{ 4 });
+}
+
+// A background that misses the budget loads from its next level, says so, and still renders.
+TEST(gpu_memory, background_halves_to_fit)
+{
+    const prep::PreparedScene scene = with_background(64);
+    const uint64_t budget = whole_need(scene) - (2 * MEBIBYTE);
+    const BudgetBackend gpu(budget);
+    upload(*gpu, scene);
+    const std::span<const std::string> notes = gpu->upload_notes();
+    ASSERT_EQ(notes.size(), size_t{ 1 });
+    ASSERT_TRUE(contains(notes, "the environment background loads at 2048 by 1024 to fit the GPU memory budget"));
+    const BudgetBackend reference(GIBIBYTE);
+    upload(*reference, scene);
+    ASSERT_EQ(used_bytes(*reference, GIBIBYTE) - used_bytes(*gpu, budget), PANORAMA_4K);
+    frame::FrameDesc f = textured_frame();
+    f.look.background = frame::Background::Environment;
+    f.look.environment = 0;
+    // A pixel covers several texels of the full background, so both show the same levels of the chain,
+    // up to the rounding of a level index that counts from another first level.
+    const std::vector<uint8_t> halved = pixels_of(gpu->render(f));
+    const std::vector<uint8_t> whole = pixels_of(reference->render(f));
+    for (size_t i = 0; i < whole.size(); ++i)
+    {
+        ASSERT_NEAR(halved[i], whole[i], 1);
+    }
 }
 
 // The pool hook caps the transparency pool, so a frame of eight full-frame glass layers runs in

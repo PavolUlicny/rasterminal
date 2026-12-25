@@ -1067,6 +1067,12 @@ TEST(gpu_transparency, refraction_environment)
     refraction_cases::environment(*owned);
 }
 
+TEST(gpu_transparency, refraction_minified_environment)
+{
+    const GpuBackend owned;
+    refraction_cases::minified_environment(*owned);
+}
+
 // Transmission that cannot refract costs nothing: no backdrop pass or memory. A volume adds the
 // backdrop's bytes per pixel and caps the render's pixels, and styles other than PBR skip it.
 // release_targets frees it with the other targets.

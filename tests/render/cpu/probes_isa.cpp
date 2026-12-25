@@ -503,6 +503,22 @@ namespace render::cpu::HWY_NAMESPACE
             case SharedFn::CoatTransmittance:
                 scalar_n<5>(a, [](X x) { return scalar::coat_transmittance(vec3_at<real3>(x, 0), x[3], x[4]); });
                 break;
+            case SharedFn::ArcTangent2:
+                scalar_n<2>(a, [](X x) { return scalar::arc_tangent2(x[0], x[1]); });
+                break;
+            case SharedFn::EquirectUv:
+                scalar_n<3>(
+                    a,
+                    [](X x)
+                    {
+                        const scalar::real2 uv = scalar::equirect_uv(vec3_at<real3>(x, 0));
+                        return real3(uv.x, uv.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::EquirectLevel:
+                scalar_n<4>(a, [](X x) { return scalar::equirect_level(vec3_at<real3>(x, 0), x[3]); });
+                break;
             }
         }
 
@@ -880,6 +896,22 @@ namespace render::cpu::HWY_NAMESPACE
                     a, [](X x) SIMD_LAMBDA { return wide::coat_transmittance(vec3_at<real3>(x, 0), x[3], x[4]); }
                 );
                 break;
+            case SharedFn::ArcTangent2:
+                wide_n<2>(a, [](X x) SIMD_LAMBDA { return wide::arc_tangent2(x[0], x[1]); });
+                break;
+            case SharedFn::EquirectUv:
+                wide_n<3>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        const wide::real2 uv = wide::equirect_uv(vec3_at<real3>(x, 0));
+                        return real3(uv.x, uv.y, 0.0f);
+                    }
+                );
+                break;
+            case SharedFn::EquirectLevel:
+                wide_n<4>(a, [](X x) SIMD_LAMBDA { return wide::equirect_level(vec3_at<real3>(x, 0), x[3]); });
+                break;
             }
         }
 
@@ -897,38 +929,12 @@ namespace render::cpu::HWY_NAMESPACE
                     }
                 }
                 const real3 d(simd::load(in[0]), simd::load(in[1]), simd::load(in[2]));
+                const real3 r = probe == EnvironmentProbe::Cube ? environment::sample_cube(env, d, simd::load(in[3]))
+                                                                : environment::sample_panorama(env, d, in[3][0]);
                 alignas(LANE_ALIGN) float out[3][LANES] = {};
-                switch (probe)
-                {
-                case EnvironmentProbe::EquirectUv:
-                {
-                    f32v u;
-                    f32v v;
-                    environment::equirect_uv(d, u, v);
-                    simd::store(out[0], u);
-                    simd::store(out[1], v);
-                    break;
-                }
-                case EnvironmentProbe::EquirectRadiance:
-                {
-                    f32v u;
-                    f32v v;
-                    environment::equirect_uv(d, u, v);
-                    const real3 r = environment::sample_equirect(env, u, v);
-                    simd::store(out[0], r.x);
-                    simd::store(out[1], r.y);
-                    simd::store(out[2], r.z);
-                    break;
-                }
-                case EnvironmentProbe::Cube:
-                {
-                    const real3 r = environment::sample_cube(env, d, simd::load(in[3]));
-                    simd::store(out[0], r.x);
-                    simd::store(out[1], r.y);
-                    simd::store(out[2], r.z);
-                    break;
-                }
-                }
+                simd::store(out[0], r.x);
+                simd::store(out[1], r.y);
+                simd::store(out[2], r.z);
                 for (size_t c = 0; c < 3; ++c)
                 {
                     if (arrays.out[c] != nullptr)

@@ -118,7 +118,7 @@ take in the same way.
 | `RASTERMINAL_REQUIRE_GPU=1` | GPU tests fail instead of skipping when no device is found. |
 | `RASTERMINAL_GPU_LOSE_AFTER=N` | Each GPU backend renders N frames, then acts as if the device was lost: its next render, and every render, upload and pixel query after it, reports the loss. The device itself is not harmed. |
 | `RASTERMINAL_GPU_LOSE_AFTER_UPLOADS=N` | As `RASTERMINAL_GPU_LOSE_AFTER`, but each GPU backend completes N scene uploads and acts lost from the next. |
-| `RASTERMINAL_GPU_MEMORY_BUDGET=BYTES` | The GPU memory budget, in place of the driver's when smaller. Textures shrink to fit it. |
+| `RASTERMINAL_GPU_MEMORY_BUDGET=BYTES` | The GPU memory budget, in place of the driver's when smaller. Material textures and environment backgrounds shrink to fit it. |
 | `RASTERMINAL_GPU_POOL_LIMIT=BYTES` | Caps the GPU transparency pool, so frames with many transparent layers render in strips. |
 | `RASTERMINAL_GPU_HIDE_METAL=1` | No Metal device is listed, so on a Mac too `VK_DRIVER_FILES` decides which devices the tests see. |
 | `RASTERMINAL_GPU_METAL_RESIDENCY=fallback` | The Metal device uses no residency set and makes each encoder's textures resident itself, as on systems without residency sets. |

@@ -652,14 +652,27 @@ namespace render::gpu::metal
             {
                 throw std::out_of_range("write_texture outside the texture");
             }
-            const uint64_t expected = uint64_t{ level_size(target.desc.width, level) } *
-                                      level_size(target.desc.height, level) * format_info(target.desc.format).bytes;
-            if (texels.size() != expected)
+            const uint32_t height = level_size(target.desc.height, level);
+            const uint64_t row =
+                uint64_t{ level_size(target.desc.width, level) } * format_info(target.desc.format).bytes;
+            if (texels.size() != row * height)
             {
                 throw std::invalid_argument("write_texture needs one whole level of one layer");
             }
-            const uint64_t staged = stage(texels);
-            m_uploads.push_back({ .offset = staged, .texture = handle, .level = level, .layer = layer });
+            // In bands, so that the staging buffer, which never shrinks, does not grow to a large
+            // level.
+            const auto band = static_cast<uint32_t>(std::clamp<uint64_t>(MIN_STAGING_BYTES / row, 1, height));
+            for (uint32_t y = 0; y < height; y += band)
+            {
+                const uint32_t rows = std::min(band, height - y);
+                const uint64_t staged = stage(texels.subspan(y * row, rows * row));
+                m_uploads.push_back({ .offset = staged,
+                                      .texture = handle,
+                                      .level = level,
+                                      .layer = layer,
+                                      .first_row = y,
+                                      .rows = rows });
+            }
         }
     }
 

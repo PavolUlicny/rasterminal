@@ -783,17 +783,16 @@ namespace render::gpu::metal
         {
             const Texture &t = m_textures[upload.texture.index];
             const uint32_t width = level_size(t.desc.width, upload.level);
-            const uint32_t height = level_size(t.desc.height, upload.level);
             const uint32_t bytes = format_info(t.desc.format).bytes;
             [blit copyFromBuffer:m_staging
                        sourceOffset:upload.offset
                   sourceBytesPerRow:NSUInteger{ width } * bytes
-                sourceBytesPerImage:NSUInteger{ width } * height * bytes
-                         sourceSize:MTLSizeMake(width, height, 1)
+                sourceBytesPerImage:NSUInteger{ width } * upload.rows * bytes
+                         sourceSize:MTLSizeMake(width, upload.rows, 1)
                           toTexture:t.texture
                    destinationSlice:upload.layer
                    destinationLevel:upload.level
-                  destinationOrigin:MTLOriginMake(0, 0, 0)];
+                  destinationOrigin:MTLOriginMake(0, upload.first_row, 0)];
         }
         [blit updateFence:m_upload_fence];
         [blit endEncoding];

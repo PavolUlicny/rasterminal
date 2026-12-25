@@ -5,9 +5,12 @@
 #include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <numbers>
 
 namespace render
 {
@@ -50,7 +53,9 @@ namespace render
         return environment.specular.levels.empty() ? EnvironmentSource::None : EnvironmentSource::Cube;
     }
 
-    Background background_of(const frame::FrameDesc &frame, EnvironmentSource source, float environment_intensity)
+    Background background_of(
+        const frame::FrameDesc &frame, EnvironmentSource source, float environment_intensity, uint32_t equirect_height
+    )
     {
         const frame::Look &look = frame.look;
         Background out;
@@ -130,6 +135,17 @@ namespace render
         out.ray_origin = narrow(environment[0]);
         out.ray_x = narrow(environment[1]);
         out.ray_y = narrow(environment[2]);
+        if (equirect_height > 0)
+        {
+            // The rays o + x px + y py of a pixel cover the solid angle |o . (x cross y)| / |ray|^3. An
+            // orthographic view's are parallel and cover none; the floor keeps its level finite.
+            const auto &[o, x, y] = environment;
+            const double volume = (o[0] * ((x[1] * y[2]) - (x[2] * y[1]))) + (o[1] * ((x[2] * y[0]) - (x[0] * y[2]))) +
+                                  (o[2] * ((x[0] * y[1]) - (x[1] * y[0])));
+            const double pixel = std::sqrt(std::max(std::abs(volume), 1e-30));
+            const double texel = std::numbers::pi / equirect_height;
+            out.equirect_level = static_cast<float>(std::log2(pixel / texel) - 0.5);
+        }
         return out;
     }
 } // namespace render

@@ -291,7 +291,7 @@ namespace importer
                 at += text.size();
                 return true;
             };
-            // Nine digits cannot overflow, and more are past stb_image's limit, 1 << 24.
+            // Nine digits cannot overflow, and more are past any image.
             const auto number = [&](uint32_t &value)
             {
                 while (at < line.size() && (line[at] == ' ' || (line[at] >= '\t' && line[at] <= '\r')))
@@ -382,16 +382,15 @@ namespace importer
                 error = "Radiance HDR header is not valid";
                 return false;
             }
-            // stb_image's limits: each side at most 1 << 24, and the RGBA float bytes within an int.
-            // Dividing keeps the test exact where size_t is 32 bits and the product would wrap.
-            constexpr uint32_t MAX_SIDE = 1U << 24U;
-            constexpr uint32_t MAX_PIXELS = (INT_MAX / 4) / 4;
-            if (width > MAX_SIDE || height > MAX_SIDE || height > MAX_PIXELS / width)
+            std::vector<uint8_t> out;
+            size_t pixels = 0;
+            size_t out_bytes = 0;
+            if (!checked_mul(size_t{ width }, height, pixels) || !checked_mul(pixels, 4 * sizeof(float), out_bytes) ||
+                out_bytes > out.max_size())
             {
                 error = "image too large";
                 return false;
             }
-            const size_t pixels = size_t{ width } * height;
             const auto remaining = [&] { return static_cast<size_t>(end - at); };
             const auto marked = [&] { return remaining() >= 4 && at[0] == 2 && at[1] == 2 && (at[2] & 0x80U) == 0; };
             const bool flat = width < 8 || width >= 32768 || !marked();
@@ -405,8 +404,8 @@ namespace importer
                 return false;
             }
 
-            std::vector<uint8_t> out = level_buffer(width, height, 4 * sizeof(float));
-            out.resize(pixels * 4 * sizeof(float));
+            out = level_buffer(width, height, 4 * sizeof(float));
+            out.resize(out_bytes);
             const std::array<float, 256> &scales = rgbe_scales();
             uint8_t *texel = out.data();
             const auto store = [&](uint8_t r, uint8_t g, uint8_t b, uint8_t e)

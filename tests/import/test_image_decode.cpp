@@ -5,7 +5,6 @@
 #include "src/import/decode/image_decode.h"
 
 #include <array>
-#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -614,23 +613,20 @@ TEST(image_decode, malformed_radiance_fails)
         bad.insert(bad.end(), rle.begin(), rle.end());
         expect_failure(bad);
     }
-    // stb_image's limits: a side over 1 << 24, and RGBA floats past INT_MAX bytes. Neither
-    // allocates.
-    expect_failure(radiance_file((1U << 24U) + 1, 1, rle));
-    expect_failure(radiance_file(16384, 16384, rle));
-    expect_failure(radiance_file(16384, (INT_MAX / 16 / 16384) + 1, rle));
     // 65536 by 65536 is 2^32 pixels, which a 32-bit size_t wraps to 0.
     expect_failure(radiance_file(65536, 65536, rle));
 
-    // Headers within the limits whose data is far too short, flat and run-length: the decoder
-    // reports the truncation before it allocates, so even a 32-bit build does not run out of
-    // memory first.
-    for (const auto &[width, height] : { std::pair<uint32_t, uint32_t>{ 7, 4'000'000 }, { 16384, 8191 } })
+    // Headers whose data is far too short, flat and run-length: the decoder reports the truncation
+    // before it allocates, so a short file cannot claim gigabytes. 16384 by 8192 is a common size of
+    // 16K files; its floats are more than a vector holds on a 32-bit host.
+    for (const auto &[width, height] :
+         { std::pair<uint32_t, uint32_t>{ 7, 4'000'000 }, { 16384, 8191 }, { 16384, 8192 } })
     {
         const std::vector<uint8_t> claim = radiance_file(width, height, rle);
         scene::Image image;
         std::string error;
         ASSERT_FALSE(importer::decode_image(claim.data(), claim.size(), image, error));
-        ASSERT_TRUE(error == "Radiance HDR data truncated");
+        const bool fits = uint64_t{ width } * height * 16 <= std::vector<uint8_t>().max_size();
+        ASSERT_TRUE(error == (fits ? "Radiance HDR data truncated" : "image too large"));
     }
 }

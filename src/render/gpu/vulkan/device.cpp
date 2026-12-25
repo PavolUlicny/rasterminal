@@ -92,6 +92,8 @@ namespace render::gpu::vulkan
             return { VK_FORMAT_R16G16B16A16_SFLOAT, 8 };
         case Format::RGBA32Float:
             return { VK_FORMAT_R32G32B32A32_SFLOAT, 16 };
+        case Format::RGB9E5Float:
+            return { VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, 4 };
         case Format::RG16Float:
             return { VK_FORMAT_R16G16_SFLOAT, 4 };
         case Format::R16Float:
@@ -928,16 +930,27 @@ namespace render::gpu::vulkan
         {
             throw std::out_of_range("write_texture outside the texture");
         }
-        const uint64_t expected = uint64_t{ level_size(target.desc.width, level) } *
-                                  level_size(target.desc.height, level) * format_info(target.desc.format).bytes;
-        if (texels.size() != expected)
+        const uint32_t height = level_size(target.desc.height, level);
+        const uint64_t row = uint64_t{ level_size(target.desc.width, level) } * format_info(target.desc.format).bytes;
+        if (texels.size() != row * height)
         {
             throw std::invalid_argument("write_texture needs one whole level of one layer");
         }
-        const uint64_t staged = stage(texels);
-        m_uploads.push_back(
-            { .offset = staged, .size = texels.size(), .texture = handle, .level = level, .layer = layer }
-        );
+        // In bands, so that the staging buffer, which never shrinks, does not grow to a large level.
+        const auto band = static_cast<uint32_t>(std::clamp<uint64_t>(MIN_STAGING_BYTES / row, 1, height));
+        for (uint32_t y = 0; y < height; y += band)
+        {
+            const uint32_t rows = std::min(band, height - y);
+            const std::span<const std::byte> bytes = texels.subspan(y * row, rows * row);
+            const uint64_t staged = stage(bytes);
+            m_uploads.push_back({ .offset = staged,
+                                  .size = bytes.size(),
+                                  .texture = handle,
+                                  .level = level,
+                                  .layer = layer,
+                                  .first_row = y,
+                                  .rows = rows });
+        }
     }
 
     void VulkanDevice::bind_storage_buffer(uint32_t binding, BufferHandle handle)

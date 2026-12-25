@@ -8,6 +8,7 @@
 #include "src/prep/cube_map.h"
 #include "src/prep/environment.h"
 #include "src/prep/ggx.h"
+#include "src/prep/panorama.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/spherical_harmonics.h"
 #include "src/prep/texture_mips.h"
@@ -102,6 +103,12 @@ namespace
         std::array<uint16_t, 4> half{};
         std::memcpy(half.data(), image.texels.data() + at, sizeof(half));
         return { prep::half_to_float(half[0]), prep::half_to_float(half[1]), prep::half_to_float(half[2]) };
+    }
+
+    vec3 stored(const prep::Panorama &panorama, size_t level, uint32_t x, uint32_t y)
+    {
+        const prep::Panorama::Level &l = panorama.levels[level];
+        return prep::rgb9e5_unpack(panorama.texels[l.first + (size_t{ y } * l.width) + x]);
     }
 
     // Every stored texel of one level, all layers.
@@ -562,9 +569,12 @@ TEST(environment, constant_environment)
     {
         assert_near(env.ambient[k], env.irradiance[k], 0.0f);
     }
-    ASSERT_EQ(env.background.levels.size(), size_t{ 1 });
+    ASSERT_EQ(env.background.levels.size(), size_t{ 7 });
     ASSERT_EQ(env.background.levels[0].width, 64u);
-    assert_near(stored(env.background, 0, 0, 10, 20), c, 1e-3f);
+    for (const uint32_t word : env.background.texels)
+    {
+        assert_near(prep::rgb9e5_unpack(word), c, 2e-3f);
+    }
     ASSERT_NEAR(env.intensity, 1.0, 0.0);
     ASSERT_NEAR(env.rotation.w, 1.0, 0.0);
 }
@@ -649,7 +659,7 @@ TEST(environment, prefilter_smooths_with_roughness)
     }
 }
 
-// The sun is above the half-float maximum: the stored images clamp it, the SH and the light keep
+// The sun is above the half-float and RGB9E5 maximums: the stored images clamp it, the SH and the light keep
 // all of it. A 64 by 32 source is its own SH downsample, so the sun's share of Y00 is exact.
 TEST(environment, sun_above_half_maximum_keeps_its_energy)
 {
@@ -664,7 +674,7 @@ TEST(environment, sun_above_half_maximum_keeps_its_energy)
     const prep::Environment bright = with_sun(1.0e6f);
     const prep::Environment clamped = with_sun(65504.0f);
 
-    ASSERT_NEAR(stored(bright.background, 0, 0, 40, 10).x, 65504.0, 0.0);
+    ASSERT_NEAR(stored(bright.background, 0, 40, 10).x, prep::RGB9E5_MAX, 0.0);
     for (size_t k = 0; k < bright.specular.levels.size(); ++k)
     {
         for (const vec3 &t : stored_level(bright.specular, k))
@@ -703,7 +713,7 @@ TEST(environment, inputs)
         }
         image.levels.push_back(std::move(level));
         const prep::Environment env = prepare_ok(image, &pool);
-        ASSERT_NEAR(stored(env.background, 0, 0, 3, 3).x, linear, 1e-3);
+        ASSERT_NEAR(stored(env.background, 0, 3, 3).x, linear, 1e-3);
         ASSERT_NEAR(env.irradiance[0].x, linear * 0.282095f * 4.0f * PI, 1e-3);
     }
 
@@ -740,24 +750,115 @@ TEST(environment, pool_reports_the_first_bad_texel)
     ASSERT_TRUE(error() == "environment texel (7, 120) is negative");
 }
 
-TEST(environment, background_is_capped)
+// The background keeps the file's resolution, above any size it was once cut to, and a level 0
+// texel is the file's.
+TEST(environment, background_keeps_the_resolution_of_the_file)
 {
     platform::ThreadPool pool(8);
+    const auto checker = [](const vec3 &, uint32_t x, uint32_t y)
+    { return (x + y) % 2 == 0 ? vec3{ 2.0f, 0.5f, 0.25f } : vec3{ 0.5f, 1.0f, 0.0f }; };
+    const prep::Environment env = prepare_ok(float_image(3000, 1500, checker), &pool);
+    const std::vector<prep::Panorama::Level> &levels = env.background.levels;
+    // Odd sizes round down: 3000 by 1500 to 375 by 187 at level 3 and 1 by 1 at level 11.
+    ASSERT_EQ(levels.size(), size_t{ 12 });
+    size_t texels = 0;
+    for (size_t k = 0; k < levels.size(); ++k)
+    {
+        ASSERT_EQ(levels[k].width, std::max(3000U >> k, 1U));
+        ASSERT_EQ(levels[k].height, std::max(1500U >> k, 1U));
+        ASSERT_EQ(levels[k].first, texels);
+        texels += size_t{ levels[k].width } * levels[k].height;
+    }
+    ASSERT_EQ(env.background.texels.size(), texels);
+    for (uint32_t i = 0; i < 1000; ++i)
+    {
+        const uint32_t x = (i * 7919) % 3000;
+        const uint32_t y = (i * 104729) % 1500;
+        assert_near(stored(env.background, 0, x, y), checker({}, x, y), 0.0f);
+    }
+    for (size_t k = 1; k < levels.size(); ++k)
+    {
+        // The checker's mean, within the format's step.
+        assert_near(
+            stored(env.background, k, levels[k].width / 3, levels[k].height / 2), { 1.25f, 0.75f, 0.125f }, 4e-3f
+        );
+    }
+}
+
+// A level's texel is the average of what it covers: four texels at the horizon, and near a pole
+// the row's texels within a horizon texel's angle, but never more than halving had joined.
+TEST(environment, background_levels_widen_toward_the_poles)
+{
+    constexpr uint32_t width = 256;
+    constexpr uint32_t height = 128;
+    // A vertical line, so a level's row shows the width it was averaged over.
     const prep::Environment env = prepare_ok(
         float_image(
-            2560, 1280, [](const vec3 &, uint32_t x, uint32_t) { return x < 1280 ? vec3{ 2, 2, 2 } : vec3{ 1, 1, 1 }; }
+            width, height,
+            [](const vec3 &, uint32_t x, uint32_t) { return x == 128 ? vec3{ 1.0f, 1.0f, 1.0f } : vec3{}; }
         ),
-        &pool
+        nullptr
     );
-    ASSERT_EQ(env.background.levels.size(), size_t{ 1 });
-    ASSERT_EQ(env.background.levels[0].width, 2048u);
-    ASSERT_EQ(env.background.levels[0].height, 1024u);
-    ASSERT_EQ(env.background.texels.size(), size_t{ 2048 } * 1024 * 8);
-    ASSERT_NEAR(stored(env.background, 0, 0, 100, 500).x, 2.0, 1e-3);
-    ASSERT_NEAR(stored(env.background, 0, 0, 2000, 500).x, 1.0, 1e-3);
-    // Source column 1280 starts exactly where destination column 1024 does, so neither mixes.
-    ASSERT_NEAR(stored(env.background, 0, 0, 1023, 500).x, 2.0, 1e-3);
-    ASSERT_NEAR(stored(env.background, 0, 0, 1024, 500).x, 1.0, 1e-3);
+    for (uint32_t level = 1; level <= 4; ++level)
+    {
+        const prep::Panorama::Level &l = env.background.levels[level];
+        for (uint32_t y = 0; y < l.height; ++y)
+        {
+            const double theta = std::numbers::pi * (y + 0.5) / l.height;
+            const double box = std::min({ 1.0 / std::sin(theta), std::exp2(level), static_cast<double>(l.width) });
+            double sum = 0.0;
+            double peak = 0.0;
+            uint32_t lit = 0;
+            for (uint32_t x = 0; x < l.width; ++x)
+            {
+                const auto c = static_cast<double>(stored(env.background, level, x, y).x);
+                sum += c;
+                peak = std::max(peak, c);
+                lit += c > 0.0 ? 1 : 0;
+            }
+            // Averaging along the row keeps the row's energy.
+            ASSERT_NEAR(sum, std::exp2(-static_cast<double>(level)), 2e-3);
+            ASSERT_NEAR(peak, std::exp2(-static_cast<double>(level)) / box, 2e-3 * peak);
+            const double reach = std::ceil(((box - 1.0) * 0.5) - 1e-9);
+            ASSERT_EQ(lit, static_cast<uint32_t>((2.0 * reach) + 1.0));
+        }
+    }
+}
+
+// The lighting of a file at least 4096 texels wide reads a halved level, so it still holds a single
+// texel's energy, which point samples of the full file would mostly miss.
+TEST(environment, large_file_light_keeps_a_single_texels_energy)
+{
+    platform::ThreadPool pool(8);
+    constexpr uint32_t width = 4096;
+    constexpr uint32_t height = 2048;
+    prep::Equirect source{ width, height, std::vector<vec3>(size_t{ width } * height, vec3{ 0.1f, 0.1f, 0.1f }) };
+    // Beside the texel that the source cube's bilinear reads would land on.
+    constexpr uint32_t x = 2501;
+    constexpr uint32_t y = 901;
+    source.texels[(size_t{ y } * width) + x] = { 60000.0f, 60000.0f, 60000.0f };
+    const prep::Environment env = prepare_ok(float_image(source), &pool);
+    const double texel = (2.0 * std::numbers::pi / width) *
+                         (std::cos(std::numbers::pi * y / height) - std::cos(std::numbers::pi * (y + 1.0) / height));
+    const double want = 0.282095 * ((0.1 * 4.0 * std::numbers::pi) + (60000.0 * texel));
+    ASSERT_NEAR(env.irradiance[0].x, want, 1e-3 * want);
+    // Level 0 of the specular cube: the texel's energy over the whole sphere.
+    double cube = 0.0;
+    const uint32_t size = env.specular.levels[0].width;
+    for (uint32_t face = 0; face < 6; ++face)
+    {
+        for (uint32_t t = 0; t < size; ++t)
+        {
+            for (uint32_t s = 0; s < size; ++s)
+            {
+                const double a = ((2.0 * (s + 0.5)) / size) - 1.0;
+                const double b = ((2.0 * (t + 0.5)) / size) - 1.0;
+                const double solid_angle = 4.0 / (size * size * std::pow(1.0 + (a * a) + (b * b), 1.5));
+                cube += static_cast<double>(stored(env.specular, 0, face, s, t).x) * solid_angle;
+            }
+        }
+    }
+    ASSERT_NEAR(cube, (0.1 * 4.0 * std::numbers::pi) + (60000.0 * texel), 0.15 * 60000.0 * texel);
 }
 
 // Cube levels follow each other with the six faces of a level back to back.
@@ -1073,7 +1174,7 @@ TEST(default_environment, timing)
         m = progress_marks(image, pool);
     }
     const std::array<const char *, 11> stages = { "equirect conversion", "source cube and mips",    "SH and light",
-                                                  "background",          "specular level 0",        "specular level 1",
+                                                  "background chain",    "specular level 0",        "specular level 1",
                                                   "specular level 2",    "specular level 3",        "specular level 4",
                                                   "specular level 5",    "specular encode and rest" };
     ASSERT_EQ(marks[0].size(), stages.size());

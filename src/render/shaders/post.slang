@@ -29,6 +29,7 @@ typealias sreal = float;
 #include "shared/brdf.slang"
 #include "shared/styles.slang"
 #include "shared/backdrop.slang"
+#include "shared/equirect.slang"
 #include "transparent_lists.slang"
 
 // Match render::BackgroundMode and frame::ToneMapper.
@@ -75,7 +76,7 @@ struct Push
     float4 top; // sRGB
     float4 bottom;
     float4 ray_origin; // render::Background's ray through render pixel center (px, py)
-    float4 ray_x;
+    float4 ray_x; // w: render::Background::equirect_level
     float4 ray_y;
     uint width; // of the render, SUPERSAMPLE times the output's
     uint height;
@@ -144,7 +145,7 @@ float3 environment(uint2 pixel)
 {
     const float2 center = float2(pixel) + 0.5;
     const float3 ray = push.ray_origin.xyz + (push.ray_x.xyz * center.x) + (push.ray_y.xyz * center.y);
-    return environment_along(ray, push.source, push.texture, push.sampler);
+    return environment_along(ray, push.source, push.texture, push.sampler, push.ray_x.w);
 }
 
 // Tone maps a render pixel's exposed radiance and composites it over the background through

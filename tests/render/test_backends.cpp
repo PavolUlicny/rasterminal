@@ -10,6 +10,7 @@
 #include "src/platform/thread_pool.h"
 #include "src/prep/cube_map.h"
 #include "src/prep/environment.h"
+#include "src/prep/panorama.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
 #include "src/render/backend.h"
@@ -20,6 +21,7 @@
 #include "src/render/image.h"
 #include "tests/parity/image_diff.h"
 #include "tests/render/cpu/probes.h"
+#include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
 
 #include "rasterminal_render_assets.h"
@@ -174,34 +176,22 @@ namespace
         return { prep::half_to_float(half[0]), prep::half_to_float(half[1]), prep::half_to_float(half[2]) };
     }
 
-    // The equirect texel center's direction, the inverse of prep::equirect_uv.
-    vec3 equirect_direction(uint32_t width, uint32_t height, uint32_t x, uint32_t y)
-    {
-        constexpr float pi = std::numbers::pi_v<float>;
-        const float theta = pi * (static_cast<float>(y) + 0.5f) / static_cast<float>(height);
-        const float phi = 2.0f * pi * (((static_cast<float>(x) + 0.5f) / static_cast<float>(width)) - 0.5f);
-        return { std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi) };
-    }
-
     prep::Environment equirect_environment(float intensity)
     {
         constexpr uint32_t width = 64;
         constexpr uint32_t height = 32;
+        constexpr float pi = std::numbers::pi_v<float>;
         prep::Environment env;
         env.intensity = intensity;
-        env.background.format = prep::TexelFormat::RGBA16F;
-        env.background.linear = true;
-        env.background.levels.push_back({ width, height, 0 });
-        env.background.texels.resize(size_t{ width } * height * 8);
-        for (uint32_t y = 0; y < height; ++y)
-        {
-            for (uint32_t x = 0; x < width; ++x)
+        env.background = render_test::panorama_of(
+            width, height,
+            [](uint32_t x, uint32_t y)
             {
-                put_half(
-                    env.background.texels, (size_t{ y } * width) + x, sky(equirect_direction(width, height, x, y))
-                );
+                const float theta = pi * (static_cast<float>(y) + 0.5f) / height;
+                const float phi = 2.0f * pi * (((static_cast<float>(x) + 0.5f) / width) - 0.5f);
+                return sky({ std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi) });
             }
-        }
+        );
         return env;
     }
 
@@ -469,7 +459,8 @@ TEST(backends, cpu_background_modes)
 
     // The environment against a direct sample of the same texels along a ray derived here from
     // the camera, both rotations and the pixel center. Both intensities and the exposure scale
-    // the radiance. One step of difference allows for the backend's own ray arithmetic.
+    // the radiance. A pixel covers less than a texel, so level 0 shows. One step of difference allows for
+    // the backend's own ray arithmetic.
     const float yaw = 0.4f;
     const float turn = -1.1f;
     for (const uint32_t index : { 0u, 1u })
@@ -483,7 +474,7 @@ TEST(backends, cpu_background_modes)
             equirect.height = env.background.levels[0].height;
             for (size_t i = 0; i < size_t{ equirect.width } * equirect.height; ++i)
             {
-                equirect.texels.push_back(get_half(env.background.texels, i));
+                equirect.texels.push_back(prep::rgb9e5_unpack(env.background.texels[i]));
             }
         }
         else
@@ -604,8 +595,7 @@ namespace
         scene.environments.resize(1);
         scene.environments[0].specular.levels.push_back({ 1, 1, 0 });
         scene.environments[0].specular.texels.assign(48, 1);
-        scene.environments[0].background.levels.push_back({ 2, 1, 0 });
-        scene.environments[0].background.texels.assign(16, 1);
+        scene.environments[0].background = prep::panorama_layout(2, 1);
         scene.environments[0].intensity = 2.0f;
         scene.brdf_table = prep::brdf_table(nullptr);
         scene.metadata.nodes.resize(1);
@@ -669,7 +659,7 @@ TEST(backends, gpu_release_keeps_what_frame_reads)
     ASSERT_EQ(scene.environments[0].specular.texels.capacity(), size_t{ 0 });
     ASSERT_EQ(scene.environments[0].background.texels.capacity(), size_t{ 0 });
     // Which environment has a background, and its intensity, stay for frame and the background.
-    ASSERT_EQ(scene.environments[0].background.levels.size(), size_t{ 1 });
+    ASSERT_EQ(scene.environments[0].background.levels.size(), size_t{ 2 });
     ASSERT_NEAR(scene.environments[0].intensity, 2.0, 0.0);
     ASSERT_TRUE(scene.brdf_table == nullptr);
     ASSERT_EQ(scene.metadata.nodes.size(), size_t{ 1 });
@@ -706,7 +696,7 @@ TEST(backends, cpu_release_keeps_what_the_cpu_backend_renders_from)
     ASSERT_EQ(scene.textures.size(), size_t{ 1 });
     ASSERT_EQ(scene.environments[0].specular.texels.capacity(), size_t{ 0 });
     ASSERT_EQ(scene.environments[0].specular.levels.size(), size_t{ 1 });
-    ASSERT_EQ(scene.environments[0].background.texels.size(), size_t{ 16 });
+    ASSERT_EQ(scene.environments[0].background.texels.size(), size_t{ 3 });
     ASSERT_TRUE(scene.brdf_table != nullptr);
     ASSERT_TRUE(upload_refused(*cpu, scene));
 }

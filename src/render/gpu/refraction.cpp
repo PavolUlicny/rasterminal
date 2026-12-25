@@ -49,9 +49,9 @@ namespace render::gpu
         // Shader byte offsets are 32-bit.
         constexpr uint64_t MAX_OFFSET_BYTES = std::numeric_limits<uint32_t>::max();
 
-        std::array<float, 4> padded(const vec3 &v)
+        std::array<float, 4> padded(const vec3 &v, float w = 0.0f)
         {
-            return { v.x, v.y, v.z, 0.0f };
+            return { v.x, v.y, v.z, w };
         }
 
         // The buffer's bytes for a capacity chain of `levels` levels.
@@ -185,7 +185,7 @@ namespace render::gpu
         const bool cube = env.source == EnvironmentSource::Cube;
         BackdropPush push;
         push.ray_origin = padded(background.ray_origin);
-        push.ray_x = padded(background.ray_x);
+        push.ray_x = padded(background.ray_x, background.equirect_level);
         push.ray_y = padded(background.ray_y);
         push.width = frame.width;
         push.first_row = frame.first_row;

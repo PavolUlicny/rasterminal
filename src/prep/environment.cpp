@@ -6,6 +6,7 @@
 #include "src/platform/thread_pool.h"
 #include "src/prep/cube_map.h"
 #include "src/prep/ggx.h"
+#include "src/prep/panorama.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/spherical_harmonics.h"
 #include "src/prep/texture_mips.h"
@@ -482,27 +483,6 @@ namespace prep
             return true;
         }
 
-        PreparedImage encode_background(const Equirect &source, platform::ThreadPool *pool)
-        {
-            const uint32_t width = std::min(source.width, BACKGROUND_MAX_WIDTH);
-            const uint32_t height = width / 2;
-            std::vector<vec3> resized;
-            const std::vector<vec3> *texels = &source.texels;
-            if (width != source.width)
-            {
-                resized.resize(size_t{ width } * height);
-                box_resample(source.texels.data(), source.width, source.height, resized.data(), width, height);
-                texels = &resized;
-            }
-            PreparedImage image;
-            image.format = TexelFormat::RGBA16F;
-            image.linear = true;
-            image.levels.push_back(MipLevel{ width, height, 0 });
-            image.texels.resize(texels->size() * RGBA16F_BYTES);
-            store_texels(*texels, image.texels.data(), pool);
-            return image;
-        }
-
         void set_irradiance(Environment &env, const Sh9 &radiance, const std::vector<vec3> &grid)
         {
             env.irradiance = radiance;
@@ -630,9 +610,22 @@ namespace prep
             }
         };
 
-        // The source cube beside the background, which share only the equirect they read.
         FloatCube cube;
         Environment env;
+        env.background = panorama_layout(source->width, source->height);
+        store_level(env.background, 0, *source, pool);
+        // The light reads the coarsest level that still has a texel for each of the source cube's, so
+        // that none of a larger file's texels is skipped.
+        size_t level = 0;
+        while (source->width / 2 >= 4 * MAX_SOURCE_FACE)
+        {
+            if (stopped())
+            {
+                return Unexpected{ std::string(CANCELLED) };
+            }
+            *source = halve(*source, pool);
+            store_level(env.background, ++level, *source, pool);
+        }
         run_both(
             pool,
             [&]
@@ -643,7 +636,12 @@ namespace prep
             },
             [&]
             {
-                env.background = encode_background(*source, pool);
+                Equirect smaller;
+                for (const Equirect *above = &*source; ++level < env.background.levels.size(); above = &smaller)
+                {
+                    smaller = halve(*above, pool);
+                    store_level(env.background, level, smaller, pool);
+                }
                 advance();
             }
         );

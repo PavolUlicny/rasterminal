@@ -350,7 +350,8 @@ namespace render::gpu::vulkan
             const VkBufferImageCopy region{
                 .bufferOffset = upload.offset,
                 .imageSubresource = { t.aspect, upload.level, upload.layer, 1 },
-                .imageExtent = { level_size(t.desc.width, upload.level), level_size(t.desc.height, upload.level), 1 },
+                .imageOffset = { 0, static_cast<int32_t>(upload.first_row), 0 },
+                .imageExtent = { level_size(t.desc.width, upload.level), upload.rows, 1 },
             };
             m_vk.vkCmdCopyBufferToImage(m_cmd, m_staging, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         }
