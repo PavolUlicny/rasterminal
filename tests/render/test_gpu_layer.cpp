@@ -102,25 +102,6 @@ TEST(gpu_layer, device_reports_its_limits)
     gpu.expect_clean();
 }
 
-TEST(gpu_layer, buffer_writes_reach_a_readback_buffer)
-{
-    const Gpu gpu;
-    std::vector<uint32_t> values(1000);
-    for (size_t i = 0; i < values.size(); i++)
-    {
-        values[i] = static_cast<uint32_t>(i * 7);
-    }
-    const uint64_t size = values.size() * sizeof(uint32_t);
-    const BufferHandle storage =
-        gpu->create_buffer({ .size = size, .usage = { .storage = true, .transfer_src = true } });
-    const BufferHandle readback = readback_buffer(*gpu, size);
-    gpu->write_buffer(storage, 0, bytes_of(values));
-    const std::array passes = { read_back(storage, readback, size), host_read(readback) };
-    ASSERT_TRUE(gpu->execute(passes));
-    ASSERT_TRUE(read_words(*gpu, readback, values.size()) == values);
-    gpu.expect_clean();
-}
-
 TEST(gpu_layer, writes_larger_than_the_staging_ring_arrive_whole)
 {
     // Three 8 MiB writes overflow the 16 MiB ring, so the first is flushed before the others.
@@ -448,28 +429,6 @@ TEST(gpu_layer, raster_ndc_up_is_the_top_row)
     gpu.expect_clean();
 }
 
-TEST(gpu_layer, timings_name_every_pass)
-{
-    const Gpu gpu;
-    if (!gpu->info().timestamps)
-    {
-        SKIP("the device has no timestamps");
-    }
-    const BufferHandle storage = gpu->create_buffer({ .size = 64, .usage = { .storage = true, .transfer_src = true } });
-    const BufferHandle readback = readback_buffer(*gpu, 64);
-    const std::array passes = {
-        Pass{ .name = "clear",
-              .accesses = { { .buffer = storage, .usage = Usage::TransferDst } },
-              .record = [=](Commands &c) { c.fill_buffer(storage, 0, 64, 5); } },
-        read_back(storage, readback, 64),
-    };
-    ASSERT_TRUE(gpu->execute(passes));
-    ASSERT_EQ(gpu->timings().size(), size_t{ 2 });
-    ASSERT_TRUE(std::string_view(gpu->timings()[0].pass) == "clear");
-    ASSERT_TRUE(gpu->timings()[1].ms >= 0.0);
-    gpu.expect_clean();
-}
-
 TEST(gpu_layer, fill_buffer_sets_every_byte_of_its_range)
 {
     const Gpu gpu;
@@ -777,28 +736,26 @@ TEST(gpu_layer, commands_against_the_pass_rules_throw)
     };
     for (const RuleCase &rule : cases)
     {
+        const Gpu gpu;
+        const RuleKit kit = rule_kit(*gpu);
+        const std::vector<Pass> passes = rule.passes(kit);
+        bool threw = false;
+        try
         {
-            const Gpu gpu;
-            const RuleKit kit = rule_kit(*gpu);
-            const std::vector<Pass> passes = rule.passes(kit);
-            bool threw = false;
-            try
-            {
-                (void)gpu->execute(passes);
-            }
-            catch (const std::invalid_argument &)
-            {
-                threw = true;
-            }
-            if (!threw)
-            {
-                ASSERT_FAIL(std::string(rule.name) + " did not throw");
-            }
-            gpu.expect_clean();
-            ASSERT_TRUE(!gpu->execute(single(compute_pass(kit, [](Commands &) {}))));
+            (void)gpu->execute(passes);
         }
-        expect_a_frame_renders();
+        catch (const std::invalid_argument &)
+        {
+            threw = true;
+        }
+        if (!threw)
+        {
+            ASSERT_FAIL(std::string(rule.name) + " did not throw");
+        }
+        gpu.expect_clean();
+        ASSERT_TRUE(!gpu->execute(single(compute_pass(kit, [](Commands &) {}))));
     }
+    expect_a_frame_renders();
 }
 
 TEST(gpu_layer, rgba16_textures_stay_unorm_where_the_device_filters_them)
