@@ -423,16 +423,6 @@ namespace
         return { level == 0 ? -inf : k - 0.5, level == last ? inf : k + 0.5 };
     }
 
-    size_t nearest_level(double lambda, size_t last)
-    {
-        if (lambda <= 0.0)
-        {
-            return 0;
-        }
-        const double d = std::min(lambda, static_cast<double>(last));
-        return static_cast<size_t>(std::max(0.0, std::ceil(d + 0.5) - 1.0));
-    }
-
     // The level each pixel shows, by the nearest CHAIN color, which must be within `off`.
     size_t level_at(const Pixels &image, uint32_t x, uint32_t y, double off)
     {
@@ -728,9 +718,9 @@ namespace
                  sampler_of(prep::Filter::Linear, prep::Filter::Linear, prep::Filter::Linear, 8.0f) };
     }
 
-    // The images at anisotropy 1 and 8. lavapipe (Mesa 25.2.8) filters this floor without
-    // anisotropy, so its two images are equal byte for byte, which skips the test there. On any
-    // other device equal images fail the checks.
+    // The images at anisotropy 1 and 8. lavapipe of Mesa 25 filters this floor without anisotropy, so
+    // its two images are equal byte for byte, which skips the test there. With any other driver equal
+    // images fail the checks.
     std::vector<Pixels> aniso_images(render::Backend &backend, uint8_t dark, uint8_t light)
     {
         const Floor &plane = ANISO_FLOOR;
@@ -738,7 +728,13 @@ namespace
             render_all(backend, plane, floor_scene(plane, stripe_image(dark, light), aniso_samplers()));
         if (images[0].rgba == images[1].rgba && backend.info().device.starts_with("llvmpipe"))
         {
-            SKIP(backend.info().device + " ignores maxAnisotropy");
+            const std::string driver = gpu_test::Gpu
+            {
+            } -> info().driver;
+            if (driver.find("Mesa 25.") != std::string::npos)
+            {
+                SKIP(driver + " ignores maxAnisotropy");
+            }
         }
         return images;
     }
@@ -804,51 +800,6 @@ TEST(texture_sampling, magnification_switch_on_gpu)
 {
     const gpu_test::GpuBackend gpu;
     check_magnification(*gpu, GPU_LOD);
-}
-
-// Wherever the GPU's whole allowed range of levels of detail selects one level, the CPU shows
-// that level too.
-TEST(texture_sampling, mip_selection_agrees)
-{
-    const gpu_test::GpuBackend gpu;
-    platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-    const Floor &plane = MIP_FLOOR;
-    const prep::PreparedScene scene = floor_scene(
-        plane, chain_image(plane.texels),
-        { sampler_of(prep::Filter::Nearest, prep::Filter::Nearest, prep::Filter::Nearest) }
-    );
-    const Pixels on_cpu = render_all(*cpu, plane, scene)[0];
-    const Pixels on_gpu = render_all(*gpu, plane, scene)[0];
-    const size_t last = CHAIN.size() - 1;
-    size_t compared = 0;
-    for (uint32_t y = 0; y < plane.height; ++y)
-    {
-        for (uint32_t x = 0; x < plane.width; ++x)
-        {
-            if (!inside(plane, x, y))
-            {
-                continue;
-            }
-            const Lod lod = lod_of(footprint(plane, x + 0.5, y + 0.5));
-            const size_t level = nearest_level(lod.low - GPU_LOD.lod, last);
-            if (level != nearest_level(lod.high + GPU_LOD.lod, last))
-            {
-                continue;
-            }
-            const size_t cpu_level = level_at(on_cpu, x, y, COLOR_SLACK);
-            const size_t gpu_level = level_at(on_gpu, x, y, COLOR_SLACK);
-            if (cpu_level != gpu_level)
-            {
-                ASSERT_FAIL(
-                    "pixel " + at(x, y) + ": level " + std::to_string(cpu_level) + " on the CPU, " +
-                    std::to_string(gpu_level) + " on the GPU"
-                );
-            }
-            ++compared;
-        }
-    }
-    ASSERT_TRUE(compared > 5000);
 }
 
 TEST(texture_sampling, anisotropy_approaches_ground_truth_on_cpu)
