@@ -1111,7 +1111,7 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"\x1b[C")
         viewer.wait_frame(image_frame, mark)
         viewer.wait_quiet()
-        self.assertEqual(len(viewer.images(mark)), 1)
+        self.assertEqual(len(viewer.frames(mark)), 1)
         self.quit(viewer)
 
     def test_mouse(self):
@@ -1131,7 +1131,7 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"\x1b[<64;40;12M")
         viewer.wait_frame(image_frame, mark)
         viewer.wait_quiet()
-        self.assertEqual(len(viewer.images(mark)), 1)
+        self.assertEqual(len(viewer.frames(mark)), 1)
         self.quit(viewer)
 
     def drag_image(self, reply, press, drag):
