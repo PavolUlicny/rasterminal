@@ -64,6 +64,8 @@ namespace render::cpu
         SpecularWeight,
         Transmission,
         Thickness,
+        SheenColor, // before the roughness, for the same reason
+        SheenRoughness,
         Clearcoat,
         ClearcoatRoughness,
         ClearcoatNormal,
@@ -120,6 +122,7 @@ namespace render::cpu
         switch (slot)
         {
         case LayerSlot::SpecularColor:
+        case LayerSlot::SheenColor:
         case LayerSlot::Lightmap:
             return SlotKind::Color;
         case LayerSlot::ClearcoatNormal:
@@ -127,6 +130,7 @@ namespace render::cpu
         case LayerSlot::SpecularWeight:
         case LayerSlot::Transmission:
         case LayerSlot::Thickness:
+        case LayerSlot::SheenRoughness:
         case LayerSlot::Clearcoat:
         case LayerSlot::ClearcoatRoughness:
         case LayerSlot::Count:
@@ -145,6 +149,7 @@ namespace render::cpu
         Specular,          // F0 of specular-glossiness or the specular layer, and the layer's weight
         Attenuation,       // the volume's color and distance in world units, 0 for infinity
         Volume,            // thickness in mesh units, transmission factor
+        Sheen,             // linear color, roughness
         Clearcoat,         // factor, roughness, F0, normal scale
         ClearcoatColor,    // linear
         Count

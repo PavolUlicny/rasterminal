@@ -322,6 +322,15 @@ namespace mixed_scene
                                    .color = { 0.9f, 0.8f, 0.4f } },
             scene
         );
+        prep::Material velvet = lit({ 0.3f, 0.05f, 0.1f }, 0.8f);
+        render_test::add_layer(
+            velvet, prep::Layer::Sheen,
+            prep::SheenParams{ .color_texture = slot(color),
+                               .roughness_texture = slot(color, prep::Channel::A),
+                               .color = { 0.9f, 0.6f, 0.8f },
+                               .roughness = 0.7f },
+            scene
+        );
         prep::Material plain = lit({ 0.6f, 0.6f, 0.6f }, 1.0f);
         plain.unlit = true;
         prep::Material textured_glass = blended({ 0.9f, 0.9f, 1.0f }, 0.8f, prep::BlendMode::Blend);
@@ -405,6 +414,7 @@ namespace mixed_scene
         put(ball, material(satin), round, 0.2f, { -1.3f, 2.6f, -6.5f });
         put(ball, material(varnished), { 0.6f, 0.4f, 0.2f }, 0.2f, { 0.0f, 2.6f, -6.5f });
         put(ball, material(coated_glass), round, 0.2f, { 1.3f, 2.6f, -6.5f });
+        put(ball, material(velvet), round, 0.2f, { 2.6f, 2.6f, -6.5f });
         scene.transmission.max_blur = 0.5f;
         scene.brdf_table = prep::brdf_table(&pool);
         // The same for every scene, so prepared once.

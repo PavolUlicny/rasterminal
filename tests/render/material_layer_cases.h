@@ -53,6 +53,13 @@ namespace material_layer_cases
         D3 n = { 0.0, 0.0, 1.0 };
     };
 
+    // The sheen of a material at a point, its textures applied.
+    struct Sheen
+    {
+        D3 color{};
+        double roughness = 0.0;
+    };
+
     // A material at a point, its textures applied.
     struct Shown
     {
@@ -66,6 +73,7 @@ namespace material_layer_cases
         double specular_weight = 1.0;
         double transmission = 0.0;
         D3 n = { 0.0, 0.0, 1.0 };
+        Sheen sheen;
         Coat coat;
         D3 lightmap = { 1.0, 1.0, 1.0 };
     };
@@ -121,6 +129,7 @@ namespace material_layer_cases
         out.color = m.emissive;
         const double e = lights.environment;
         D3 coat = { e * m.occlusion, e * m.occlusion, e * m.occlusion };
+        D3 sheen{};
         for (const Lights::Directional &light : lights.directional)
         {
             const D3 &l = light.toward;
@@ -149,6 +158,7 @@ namespace material_layer_cases
                                                         l[0],
                                                         l[1],
                                                         l[2] });
+            const double brushed = ref::sheen_direct(m.sheen.roughness, n_dot_v, cosine(m.n, l), cosine(m.n, h));
             const double coated =
                 ref::coat_direct(m.coat.roughness, cosine(m.coat.n, l), coat_n_dot_v, cosine(m.coat.n, h));
             // A surface facing away from a light is in its own shadow.
@@ -159,6 +169,7 @@ namespace material_layer_cases
             {
                 const double radiance = light.radiance.at(c);
                 out.color.at(c) += ((reflected.at(c) * front) + (through.at(c) * either)) * radiance;
+                sheen.at(c) += brushed * front * radiance;
                 coat.at(c) += coated * front * radiance;
             }
         }
@@ -167,14 +178,18 @@ namespace material_layer_cases
                                              e, e, e, ref::PI * e, ref::PI * e, ref::PI * e, 1.0 - m.transmission });
         const double remainder =
             ref::dielectric_remainder(m.f0, m.specular_weight, roughness, n_dot_v, split[0], split[1]);
+        const double albedo = ref::sheen_albedo(m.sheen.roughness, n_dot_v);
+        const double under = ref::sheen_transmittance(m.sheen.color, albedo);
         const double weight = ref::coat_weight(m.coat.factor, m.coat.f0, coat_n_dot_v);
         const D3 transmittance = ref::coat_transmittance(m.coat.color, m.coat.factor, weight);
         for (size_t c = 0; c < 3; ++c)
         {
             const double diffuse = m.base_color.at(c) * (1.0 - m.metallic);
             out.color.at(c) += ((lights.ambient * diffuse * (1.0 - m.transmission)) + image.at(c)) * m.occlusion;
+            sheen.at(c) += (lights.ambient + e) * m.occlusion * albedo;
+            out.color.at(c) = (out.color.at(c) * under) + (sheen.at(c) * m.sheen.color.at(c));
             out.color.at(c) = ((out.color.at(c) * transmittance.at(c)) + (coat.at(c) * weight)) * m.lightmap.at(c);
-            out.background.at(c) = diffuse * m.transmission * remainder * m.occlusion * transmittance.at(c);
+            out.background.at(c) = diffuse * m.transmission * remainder * m.occlusion * under * transmittance.at(c);
         }
         return out;
     }
@@ -529,6 +544,27 @@ namespace material_layer_cases
         return m;
     }
 
+    // `m` under a sheen of `sheen`'s values, before its textures.
+    inline prep::Material with_sheen(
+        prep::Material m,
+        const Sheen &sheen,
+        prep::PreparedScene &scene,
+        prep::TextureSlot color = {},
+        prep::TextureSlot roughness = {}
+    )
+    {
+        add_layer(
+            m, prep::Layer::Sheen,
+            prep::SheenParams{ .color_texture = color,
+                               .roughness_texture = roughness,
+                               .color = { static_cast<float>(sheen.color[0]), static_cast<float>(sheen.color[1]),
+                                          static_cast<float>(sheen.color[2]) },
+                               .roughness = static_cast<float>(sheen.roughness) },
+            scene
+        );
+        return m;
+    }
+
     // KHR_materials_clearcoat over every kind of light the surface sends: a whole and a half coat, a rough
     // one, a colored one of another ior over emission, metal and the specular layer.
     inline void clearcoat(render::Backend &backend)
@@ -850,47 +886,58 @@ namespace material_layer_cases
         }
     }
 
-    // A coat over a volume takes a near light from where it reaches the surface, not from where the
-    // refracted ray leaves the volume. Everything under the coat is black.
-    inline void clearcoat_over_volume(render::Backend &backend)
+    // A coat or a sheen over a volume takes a near light from where it reaches the surface, not from where
+    // the refracted ray leaves the volume. Everything under it is black.
+    inline void layers_over_volume(render::Backend &backend)
     {
         prep::PreparedScene scene;
         const Coat coat = { .factor = 1.0, .roughness = 0.5, .f0 = 0.5 };
-        const Shown black = { .base_color = { 0.0, 0.0, 0.0 } };
-        scene.materials = { with_clearcoat(
-            refraction_cases::with_volume(with_specular(material_of(black), { 0.0, 0.0, 0.0 }, 0.0, scene), 1.5, scene),
-            coat, scene
-        ) };
+        const Sheen sheen = { { 1.0, 1.0, 1.0 }, 0.6 };
+        const auto black_glass = [&]
+        {
+            const Shown black = { .base_color = { 0.0, 0.0, 0.0 } };
+            return refraction_cases::with_volume(
+                with_specular(material_of(black), { 0.0, 0.0, 0.0 }, 0.0, scene), 1.5, scene
+            );
+        };
+        scene.materials.push_back(with_clearcoat(black_glass(), coat, scene));
+        scene.materials.push_back(with_sheen(black_glass(), sheen, scene));
         const Plane plane;
         scene.meshes = { plane.mesh() };
         platform::ThreadPool pool(1);
         scene.brdf_table = prep::brdf_table(&pool);
         refraction_cases::upload(backend, scene);
-        frame::FrameDesc f = refraction_cases::frame_of();
-        refraction_cases::add_draw(f, 0, 0, frame::DrawClass::Blend);
-        f.instances[0] = plane.transform();
-        frame::Light point;
-        point.type = frame::LightType::Point;
-        point.position = { 0.3f, 0.2f, -0.75f };
-        point.radiance = { 1.0f, 1.0f, 1.0f };
-        point.range = std::numeric_limits<float>::infinity();
-        f.lights.push_back(point);
-        const Pixels image = refraction_cases::pixels_of(backend.render(f));
         const refraction_cases::Eye eye = refraction_cases::perspective_eye(1);
-        for (uint32_t y = 1; y < HEIGHT; y += 5)
+        for (const uint32_t i : { 0U, 1U })
         {
-            for (uint32_t x = 1; x < WIDTH; x += 5)
+            frame::FrameDesc f = refraction_cases::frame_of();
+            refraction_cases::add_draw(f, 0, i, frame::DrawClass::Blend);
+            f.instances[0] = plane.transform();
+            frame::Light point;
+            point.type = frame::LightType::Point;
+            point.position = { 0.3f, 0.2f, -0.75f };
+            point.radiance = { 1.0f, 1.0f, 1.0f };
+            point.range = std::numeric_limits<float>::infinity();
+            f.lights.push_back(point);
+            const Pixels image = refraction_cases::pixels_of(backend.render(f));
+            for (uint32_t y = 1; y < HEIGHT; y += 5)
             {
-                const D3 r = eye.ray(x + 0.5, y + 0.5)[1];
-                const D3 v = unit({ -r[0], -r[1], -r[2] });
-                const D3 to_light = { 0.3 - (2.0 * r[0]), 0.2 - (2.0 * r[1]), 1.25 };
-                const D3 l = unit(to_light);
-                const D3 h = unit({ l[0] + v[0], l[1] + v[1], l[2] + v[2] });
-                const double lit = ref::coat_weight(coat.factor, coat.f0, v[2]) *
-                                   ref::coat_direct(coat.roughness, l[2], v[2], h[2]) / ref::dot(to_light, to_light);
-                refraction_cases::expect_codes(
-                    image.at(x, y), { lit, lit, lit }, 1, "at " + std::to_string(x) + "," + std::to_string(y)
-                );
+                for (uint32_t x = 1; x < WIDTH; x += 5)
+                {
+                    const D3 r = eye.ray(x + 0.5, y + 0.5)[1];
+                    const D3 v = unit({ -r[0], -r[1], -r[2] });
+                    const D3 to_light = { 0.3 - (2.0 * r[0]), 0.2 - (2.0 * r[1]), 1.25 };
+                    const D3 l = unit(to_light);
+                    const D3 h = unit({ l[0] + v[0], l[1] + v[1], l[2] + v[2] });
+                    const double reflected = i == 0 ? ref::coat_weight(coat.factor, coat.f0, v[2]) *
+                                                          ref::coat_direct(coat.roughness, l[2], v[2], h[2])
+                                                    : ref::sheen_direct(sheen.roughness, v[2], l[2], h[2]);
+                    const double lit = reflected / ref::dot(to_light, to_light);
+                    refraction_cases::expect_codes(
+                        image.at(x, y), { lit, lit, lit }, 1,
+                        (i == 0 ? "coat at " : "sheen at ") + std::to_string(x) + "," + std::to_string(y)
+                    );
+                }
             }
         }
     }
@@ -935,15 +982,178 @@ namespace material_layer_cases
         ASSERT_TRUE(images[1] != images[2]);
     }
 
+    // KHR_materials_sheen over every kind of light the surface sends, from below its least roughness to the
+    // whole, and under a coat.
+    inline void sheen(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        std::vector<Case> cases;
+        const auto add = [&](const std::string &name, Shown shown, const Sheen &sheen)
+        {
+            shown.sheen = sheen;
+            cases.push_back({ name, with_sheen(material_of(shown), sheen, scene), shown });
+        };
+        const D3 white = { 1.0, 1.0, 1.0 };
+        const D3 colored = { 0.9, 0.4, 0.1 };
+        add("white sheen", {}, { white, 0.5 });
+        add("colored sheen", {}, { colored, 0.4 });
+        add("smoothest sheen", {}, { white, 0.0 });
+        add("roughest sheen", {}, { white, 1.0 });
+        add("sheen on black", { .base_color = {} }, { white, 0.7 });
+        add("sheen on metal", { .metallic = 1.0, .roughness = 0.3 }, { colored, 0.6 });
+        add("sheen over emission", { .emissive = { 0.1, 0.2, 0.3 } }, { colored, 0.8 });
+        Shown all;
+        all.f0 = { 0.3, 0.1, 0.02 };
+        all.specular_weight = 0.5;
+        all.sheen = { { 0.2, 0.7, 0.5 }, 0.9 };
+        all.coat = { .factor = 0.8, .roughness = 0.4, .f0 = 0.2, .color = { 0.9, 0.5, 0.1 } };
+        const prep::Material below = with_specular(material_of(all), all.f0, all.specular_weight, scene);
+        cases.push_back({ "sheen between specular and coat",
+                          with_clearcoat(with_sheen(below, all.sheen, scene), all.coat, scene), all });
+        // Off to the side too, where the lobe is strongest.
+        Lights lights = front_lights();
+        lights.directional.push_back({ unit({ 1.0, 0.2, 0.15 }), { 0.4, 0.5, 0.6 } });
+        expect_cases(backend, scene, cases, lights);
+        expect_cases(backend, scene, cases, { .directional = {}, .ambient = 0.5, .environment = 0.0 });
+    }
+
+    // The sheen dims the background's weight and the light from behind, and takes no light itself from
+    // behind the surface or through a caster.
+    inline void sheen_over_transmission(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const NormalMap map = normal_map(scene, { 0.0, 0.8, 0.6 });
+        Shown shown;
+        shown.roughness = 0.4;
+        shown.transmission = 0.8;
+        shown.sheen = { { 0.9, 0.5, 0.2 }, 0.6 };
+        const prep::Material glass =
+            render_test::transmissive(material_of(shown), 0.8f, prep::AlphaClass::Opaque, scene);
+        const prep::Material flat = with_sheen(glass, shown.sheen, scene);
+        prep::Material leaning = with_sheen(
+            render_test::transmissive(material_of(shown), 0.8f, prep::AlphaClass::Opaque, scene), shown.sheen, scene
+        );
+        leaning.normal_texture = map.slot;
+        Shown tilted = shown;
+        tilted.n = map.normal;
+        const std::vector<Case> cases = { { "sheen on glass", flat, shown }, { "leaning sheen", leaning, tilted } };
+        const D3 bright = { 1.0, 1.5, 2.0 };
+        const D3 behind = unit({ 0.0, 1.0, -0.45 });
+        const D3 above = unit({ 0.0, 0.5, 1.0 });
+        expect_cases(
+            backend, scene, cases, { { { behind, bright, Shadow::Mapped }, { above, { 0.4, 0.5, 0.6 } } }, 0.1, 0.1 }
+        );
+        expect_cases(backend, scene, cases, { { { above, bright, Shadow::Blocked } }, 0.1, 0.1 });
+    }
+
+    // The color comes from an sRGB image and the roughness from its alpha. Without textures the factors stay.
+    inline void sheen_textures(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const uint32_t texture = add_texel(scene, { 0.8, 0.6, 0.2, 0.4 }, true);
+        const Sheen factors = { { 1.0, 0.8, 0.9 }, 0.9 };
+        Shown shown;
+        const prep::Material both = with_sheen(
+            material_of(shown), factors, scene, mixed_scene::slot(texture), mixed_scene::slot(texture, prep::Channel::A)
+        );
+        const prep::Material rough =
+            with_sheen(material_of(shown), factors, scene, {}, mixed_scene::slot(texture, prep::Channel::A));
+        shown.sheen = { { ref::srgb_decode(0.8), 0.8 * ref::srgb_decode(0.6), 0.9 * ref::srgb_decode(0.2) },
+                        0.9 * 0.4 };
+        Shown roughened = shown;
+        roughened.sheen.color = factors.color;
+        expect_cases(
+            backend, scene, { { "sheen textures", both, shown }, { "roughness texture alone", rough, roughened } },
+            front_lights()
+        );
+        shown.sheen = factors;
+        frame::Look look;
+        look.textures = false;
+        expect_cases(backend, scene, { { "no textures", both, shown } }, front_lights(), {}, look);
+    }
+
+    // Occlusion darkens what the sheen reflects of the environment and the ambient light, and a lightmap
+    // all of it.
+    inline void sheen_occluded(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const uint32_t occlusion = add_texel(scene, { 0.4, 1.0, 1.0, 1.0 }, false);
+        const uint32_t baked = add_texel(scene, { 0.8, 0.6, 0.4, 1.0 }, true);
+        Shown shown;
+        shown.occlusion = 0.4;
+        shown.sheen = { { 1.0, 0.8, 0.6 }, 0.7 };
+        prep::Material m = material_of(shown);
+        m.occlusion_texture = mixed_scene::slot(occlusion);
+        m = with_sheen(m, shown.sheen, scene);
+        Case dark{ "occlusion", m, shown };
+        add_layer(m, prep::Layer::Lightmap, prep::LightmapParams{ .texture = mixed_scene::slot(baked) }, scene);
+        shown.lightmap = { ref::srgb_decode(0.8), ref::srgb_decode(0.6), ref::srgb_decode(0.4) };
+        expect_cases(backend, std::move(scene), { std::move(dark), { "lightmap", m, shown } }, front_lights());
+    }
+
+    // A white sheen takes from a white surface what it adds, so in even light the surface stays as bright
+    // as the light.
+    inline void sheen_keeps_white(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        for (const double roughness : { 0.1, 0.5, 1.0 })
+        {
+            scene.materials.push_back(with_sheen(
+                with_specular(material_of({ .base_color = { 1.0, 1.0, 1.0 } }), {}, 0.0, scene),
+                { { 1.0, 1.0, 1.0 }, roughness }, scene
+            ));
+        }
+        prep::PreparedPrimitive ball = mixed_scene::sphere(12, 16);
+        ball.colors.clear();
+        mixed_scene::add_mesh(scene, std::move(ball));
+        platform::ThreadPool pool(1);
+        scene.brdf_table = prep::brdf_table(&pool);
+        constexpr double level = 0.3;
+        const double encoded = ref::srgb_encode(level);
+        scene.environments = { render_test::uniform_environment(static_cast<float>(level), pool) };
+        refraction_cases::upload(backend, scene);
+        for (uint32_t i = 0; i < scene.materials.size(); ++i)
+        {
+            for (const bool ambient : { false, true })
+            {
+                frame::FrameDesc f = refraction_cases::frame_of({ encoded, encoded, encoded });
+                refraction_cases::add_draw(f, 0, i, frame::DrawClass::Opaque);
+                f.instances[0].rows = { vec4{ 1.0f, 0.0f, 0.0f, 0.0f }, vec4{ 0.0f, 1.0f, 0.0f, 0.0f },
+                                        vec4{ 0.0f, 0.0f, 1.0f, -2.0f } };
+                if (ambient)
+                {
+                    f.look.environment_intensity = 0.0f;
+                    add_lights(f, { .directional = {}, .ambient = level, .environment = 0.0 });
+                }
+                const Pixels image = refraction_cases::pixels_of(backend.render(f));
+                for (uint32_t y = 8; y < HEIGHT - 8; y += 3)
+                {
+                    for (uint32_t x = 8; x < WIDTH - 8; x += 3)
+                    {
+                        const D3 want = { level, level, level };
+                        refraction_cases::expect_codes(
+                            image.at(x, y), want, 1,
+                            "material " + std::to_string(i) + (ambient ? ", ambient light at " : ", environment at ") +
+                                std::to_string(x) + "," + std::to_string(y)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     // Points and lines have no tangents: a coat's normal map does nothing on them, and the coat faces the
-    // eye as the element does.
-    inline void clearcoat_on_points_and_lines(render::Backend &backend)
+    // eye as the element does. The sheen under it does too.
+    inline void layers_on_points_and_lines(render::Backend &backend)
     {
         prep::PreparedScene scene;
         const NormalMap map = normal_map(scene, { 0.4, 0.4, 0.8 });
         Shown shown;
+        shown.sheen = { { 0.8, 0.6, 0.4 }, 0.6 };
         shown.coat = { .factor = 1.0, .roughness = 0.4, .f0 = 0.3 };
-        scene.materials = { with_clearcoat(material_of(shown), shown.coat, scene, { .normal = map.slot }) };
+        scene.materials = { with_clearcoat(
+            with_sheen(material_of(shown), shown.sheen, scene), shown.coat, scene, { .normal = map.slot }
+        ) };
         prep::PreparedPrimitive point;
         point.topology = scene::Topology::Points;
         point.positions = { { 0.0f, 0.0f, -2.0f } };

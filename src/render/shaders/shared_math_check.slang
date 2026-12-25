@@ -30,6 +30,7 @@ typealias sreal = float;
 #include "shared/styles.slang"
 #include "shared/transmission.slang"
 #include "shared/clearcoat.slang"
+#include "shared/sheen.slang"
 #include "shared/backdrop.slang"
 #include "shared/equirect.slang"
 
@@ -338,6 +339,15 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         break;
     case 80:
         r.x = specular_lobe(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3));
+        break;
+    case 81:
+        r.x = sheen_direct(sheen_lobe_of(arg(i, 0), arg(i, 1)), arg(i, 2), arg(i, 3));
+        break;
+    case 82:
+        r.x = sheen_albedo(arg(i, 0), arg(i, 1));
+        break;
+    case 83:
+        r.x = sheen_transmittance(arg3(i, 0), arg(i, 3));
         break;
     default:
         break;

@@ -49,6 +49,9 @@ unusedFunction:src/render/cpu/kernels_isa.cpp
 // Two words, passed like the std::string_view it wraps.
 passedByValue:src/render/cpu/levels.cpp
 
+// Slang has no references, and the calls inline.
+passedByValue:src/render/shaders/shared/*.slang
+
 // Keep these explicit loops; some must remain constexpr.
 useStlAlgorithm:src/platform/control.h
 useStlAlgorithm:src/platform/terminal_io.h

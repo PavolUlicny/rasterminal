@@ -1068,6 +1068,41 @@ namespace shared_math_cases
         { 0.5f, 0.0f, 0.5f, 0.7f },
         { 1.0f, 1.0f, 1.0f, 1.0f },
     } };
+    // Roughness, N.V, N.L and N.H.
+    constexpr std::array<Domain, 4> SHEEN_DIRECT_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 1e-4, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+    } };
+    // The least roughness across the surface and just off it, a light behind the surface and one on the
+    // horizon, both sides of the shadowing's middle, and a half vector along the normal.
+    constexpr std::array<Input, 7> SHEEN_DIRECT_EDGES = { {
+        { 0.0f, 1e-4f, 1e-4f, 0.0f },
+        { 0.07f, 0.1f, 0.1f, 0.1f },
+        { 0.5f, 1e-4f, 0.0f, 0.5f },
+        { 1.0f, 1e-4f, 1e-7f, 0.5f },
+        { 0.5f, 0.5f, 0.49999997f, 0.5f },
+        { 0.5f, 0.49999997f, 0.5f, 0.5f },
+        { 1.0f, 1.0f, 1.0f, 1.0f },
+    } };
+    constexpr std::array<Domain, 2> SHEEN_ALBEDO_DOMAINS = { { { 0.0, 1.0, false }, { 1e-4, 1.0, false } } };
+    // Where the fit reaches 1, and the corners.
+    constexpr std::array<Input, 5> SHEEN_ALBEDO_EDGES = { {
+        { 0.0f, 1e-4f },
+        { 0.07f, 0.02f },
+        { 0.0f, 1.0f },
+        { 1.0f, 1e-4f },
+        { 1.0f, 1.0f },
+    } };
+    // Black, and each channel the strongest.
+    constexpr std::array<Input, 5> SHEEN_TRANSMITTANCE_EDGES = { {
+        { 0.0f, 0.0f, 0.0f, 1.0f },
+        { 1.0f, 1.0f, 1.0f, 1.0f },
+        { 0.9f, 0.4f, 0.8f, 0.5f },
+        { 0.2f, 0.9f, 0.8f, 0.5f },
+        { 0.2f, 0.4f, 0.9f, 0.5f },
+    } };
     // A black, a white and a colored coat, and one that reflects everything.
     constexpr std::array<Input, 4> COAT_TRANSMITTANCE_EDGES = { {
         { 0.0f, 0.0f, 0.0f, 1.0f, 0.04f },
@@ -1137,9 +1172,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
     // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
     // 3 ulp elsewhere).
-    inline const std::array<Case, 81> &cases()
+    inline const std::array<Case, 84> &cases()
     {
-        static const std::array<Case, 81> all = { {
+        static const std::array<Case, 84> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -1739,6 +1774,40 @@ namespace shared_math_cases
               COAT_DIRECT_EDGES,
               0.0,
               1e-6 },
+            // The powers and exponentials carry the error of logarithms up to 100 and 25.
+            { SharedFn::SheenDirect,
+              "sheen_direct",
+              4,
+              1,
+              {},
+              SHEEN_DIRECT_DOMAINS,
+              1e-6,
+              1e-5,
+              SHEEN_DIRECT_EDGES,
+              1e-6,
+              2.2e-5 },
+            { SharedFn::SheenAlbedo,
+              "sheen_albedo",
+              2,
+              1,
+              {},
+              SHEEN_ALBEDO_DOMAINS,
+              1e-6,
+              1e-6,
+              SHEEN_ALBEDO_EDGES,
+              1e-6,
+              3e-6 },
+            { SharedFn::SheenTransmittance,
+              "sheen_transmittance",
+              4,
+              1,
+              { 0.0, 1.0, false },
+              {},
+              1.5e-7,
+              0.0,
+              SHEEN_TRANSMITTANCE_EDGES,
+              1.5e-7,
+              0.0 },
         } };
         return all;
     }
@@ -1974,6 +2043,48 @@ namespace shared_math_cases
                 out[c] = (1.0 - (clearcoat * (1.0 - color[c]))) * (1.0 - weight);
             }
             return out;
+        }
+        // KHR_materials_sheen at a roughness of at least 0.07, from the extension's own listing.
+        inline double sheen_lambda(double alpha, double cosine)
+        {
+            const double t = (1.0 - alpha) * (1.0 - alpha);
+            const auto curve = [t](double x)
+            {
+                const double a = std::lerp(21.5473, 25.3245, t);
+                const double b = std::lerp(3.82987, 3.32435, t);
+                const double c = std::lerp(0.19823, 0.16801, t);
+                const double d = std::lerp(-1.97760, -1.27393, t);
+                const double e = std::lerp(-4.32054, -4.85967, t);
+                return (a / (1.0 + (b * std::pow(x, c)))) + (d * x) + e;
+            };
+            return std::exp(cosine < 0.5 ? curve(cosine) : (2.0 * curve(0.5)) - curve(1.0 - cosine));
+        }
+        inline double sheen_direct(double roughness, double n_dot_v, double n_dot_l, double n_dot_h)
+        {
+            if (n_dot_l <= 0.0)
+            {
+                return 0.0;
+            }
+            const double alpha = std::max(roughness, 0.07) * std::max(roughness, 0.07);
+            const double sine = std::sqrt(1.0 - (n_dot_h * n_dot_h));
+            const double distribution = (2.0 + (1.0 / alpha)) * std::pow(sine, 1.0 / alpha) / (2.0 * PI);
+            const double visibility =
+                1.0 / ((1.0 + sheen_lambda(alpha, n_dot_v) + sheen_lambda(alpha, n_dot_l)) * 4.0 * n_dot_v * n_dot_l);
+            return distribution * visibility * n_dot_l;
+        }
+        // The fit that shared/sheen.slang states.
+        inline double sheen_albedo(double roughness, double n_dot_v)
+        {
+            const double r = std::max(roughness, 0.07);
+            const double i = 1.0 / (r + 0.1);
+            const double c0 = -1.1435 + (0.7954 * r) + (0.3343 * i);
+            const double c1 = 3.4634 - (2.9014 * r) - (3.1462 * i);
+            const double c2 = -1.3945 + (1.4691 * r) + (0.6245 * i);
+            return std::min(std::exp(c0 + (c1 * n_dot_v) + (c2 * n_dot_v * n_dot_v)), 1.0);
+        }
+        inline double sheen_transmittance(const DColor &color, double albedo)
+        {
+            return 1.0 - (std::max({ color[0], color[1], color[2] }) * albedo);
         }
         // What the specular lobes of a dielectric leave of the environment's light, in the channel
         // where they leave the least.
@@ -2655,6 +2766,12 @@ namespace shared_math_cases
                      std::atan2(std::hypot(x[0], x[2]), x[1]) / std::numbers::pi, 0.0 };
         case SharedFn::SpecularLobe:
             return { reference::specular_lobe(x[0], x[1], x[2], x[3]), 0.0, 0.0 };
+        case SharedFn::SheenDirect:
+            return { reference::sheen_direct(x[0], x[1], x[2], x[3]), 0.0, 0.0 };
+        case SharedFn::SheenAlbedo:
+            return { reference::sheen_albedo(x[0], x[1]), 0.0, 0.0 };
+        case SharedFn::SheenTransmittance:
+            return { reference::sheen_transmittance({ x[0], x[1], x[2] }, x[3]), 0.0, 0.0 };
         case SharedFn::EquirectLevel:
             return { x[3] - (1.5 * std::log2(std::hypot(x[0], x[1], x[2]))), 0.0, 0.0 };
         case SharedFn::EncodeUnorm8Dithered:

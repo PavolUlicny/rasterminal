@@ -44,6 +44,7 @@ float layer_scalar(LayerInputs in, uint slot, uint value)
 #include "layers/specular.slang"
 #include "layers/transmission.slang"
 #include "layers/volume.slang"
+#include "layers/sheen.slang"
 #include "layers/clearcoat.slang"
 #include "layers/lightmap.slang"
 
@@ -57,6 +58,7 @@ struct LayerValues
     float transmission;
     float thickness;
     uint volume; // the volume's block
+    Sheen sheen;
     Clearcoat clearcoat;
     float3 lightmap;
 };
@@ -65,10 +67,11 @@ struct LayerValues
 static const uint LAYER_SPECULAR = 0;
 static const uint LAYER_TRANSMISSION = 1;
 static const uint LAYER_VOLUME = 2;
-static const uint LAYER_CLEARCOAT = 3;
-static const uint LAYER_LIGHTMAP = 4;
-static const uint LAYER_WORDS[5] = { SPECULAR_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS, CLEARCOAT_WORDS,
-                                     LIGHTMAP_WORDS };
+static const uint LAYER_SHEEN = 3;
+static const uint LAYER_CLEARCOAT = 4;
+static const uint LAYER_LIGHTMAP = 5;
+static const uint LAYER_WORDS[6] = { SPECULAR_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS,
+                                     SHEEN_WORDS,    CLEARCOAT_WORDS,    LIGHTMAP_WORDS };
 
 // The first word of `layer`'s block: the blocks of the material's layers follow each other from
 // its offset in prep::Layer order, as prep::layer_block finds them.
@@ -91,6 +94,8 @@ LayerValues fetch_layers(LayerInputs in)
     values.transmission = 0.0;
     values.thickness = 0.0;
     values.volume = 0;
+    values.sheen.color = float3(0.0, 0.0, 0.0);
+    values.sheen.roughness = 0.0;
     values.clearcoat = no_clearcoat();
     values.lightmap = float3(1.0, 1.0, 1.0);
     if (has_layer(in.mask, LAYER_SPECULAR))
@@ -105,6 +110,10 @@ LayerValues fetch_layers(LayerInputs in)
     {
         values.volume = layer_block(in, LAYER_VOLUME);
         values.thickness = volume_fetch(in, values.volume);
+    }
+    if (has_layer(in.mask, LAYER_SHEEN))
+    {
+        values.sheen = sheen_fetch(in, layer_block(in, LAYER_SHEEN));
     }
     if (has_layer(in.mask, LAYER_CLEARCOAT))
     {
@@ -132,6 +141,10 @@ void surface_hooks(LayerValues values, inout Surface s)
     {
         volume_surface_hook(values.volume, values.thickness, s);
     }
+    if (has_layer(values.mask, LAYER_SHEEN))
+    {
+        sheen_surface_hook(values.sheen, s);
+    }
     if (has_layer(values.mask, LAYER_CLEARCOAT))
     {
         clearcoat_surface_hook(values.clearcoat, s);
@@ -139,7 +152,7 @@ void surface_hooks(LayerValues values, inout Surface s)
 }
 
 // The layers lobe_hooks calls: a material with none of them skips it.
-static const uint LOBE_LAYERS = (1u << LAYER_TRANSMISSION) | (1u << LAYER_CLEARCOAT);
+static const uint LOBE_LAYERS = (1u << LAYER_TRANSMISSION) | (1u << LAYER_SHEEN) | (1u << LAYER_CLEARCOAT);
 
 // Per punctual light: adds the light the layers' lobes send to the eye.
 void lobe_hooks(LayerValues values, Surface s, LayerLight light, inout Sent sent)
@@ -147,6 +160,10 @@ void lobe_hooks(LayerValues values, Surface s, LayerLight light, inout Sent sent
     if (has_layer(values.mask, LAYER_TRANSMISSION))
     {
         transmission_lobe_hook(s, light, sent);
+    }
+    if (has_layer(values.mask, LAYER_SHEEN))
+    {
+        sheen_lobe_hook(s, light, sent);
     }
     if (has_layer(values.mask, LAYER_CLEARCOAT))
     {
@@ -166,6 +183,10 @@ void image_hooks(LayerValues values, Frame f, Surface s, float occlusion, inout 
 // After lighting: may change what the surface sends, emission and the background's weight included.
 void result_hooks(LayerValues values, Surface s, inout Sent sent)
 {
+    if (has_layer(values.mask, LAYER_SHEEN))
+    {
+        sheen_result_hook(s, sent);
+    }
     if (has_layer(values.mask, LAYER_CLEARCOAT))
     {
         clearcoat_result_hook(s, sent);

@@ -677,6 +677,7 @@ namespace prep
                         { material.specular.has_value(), "specular" },
                         { material.transmission.has_value(), "transmission" },
                         { material.volume.has_value(), "volume" },
+                        { material.sheen.has_value(), "sheen" },
                         { material.clearcoat.has_value(), "clearcoat" },
                     };
                     for (const auto &[present, name] : dropped)
@@ -998,9 +999,9 @@ namespace prep
             {
                 specular(material, out, sets);
                 transmission(material, out, sets);
+                sheen(material, out, sets);
                 clearcoat(material, out, sets);
                 const std::pair<bool, const char *> ignored[] = {
-                    { material.sheen.has_value(), "sheen" },
                     { material.volume_scatter.has_value(), "volume scatter" },
                     { material.iridescence.has_value(), "iridescence" },
                     { material.anisotropy.has_value(), "anisotropy" },
@@ -1130,6 +1131,29 @@ namespace prep
                 // thickness already stands for.
                 out.double_sided = false;
                 return true;
+            }
+
+            void sheen(const scene::Material &material, Material &out, UvNumbers &sets)
+            {
+                if (!material.sheen)
+                {
+                    return;
+                }
+                const scene::Sheen &source = *material.sheen;
+                const scene::Sheen defaults;
+                const vec3 color = unit3(source.color, defaults.color, "sheen color");
+                if (color.x <= 0.0f && color.y <= 0.0f && color.z <= 0.0f)
+                {
+                    return;
+                }
+                const scene::TextureRef &roughnesses = source.roughness_texture;
+                add_layer(
+                    out, Layer::Sheen,
+                    SheenParams{ scene_slot(source.color_texture, Channel::R, true, sets),
+                                 scene_slot(roughnesses, resolve_channel(roughnesses.channel, Channel::A), false, sets),
+                                 { color.x, color.y, color.z },
+                                 unit(source.roughness, defaults.roughness, "sheen roughness") }
+                );
             }
 
             void clearcoat(const scene::Material &material, Material &out, UvNumbers &sets)

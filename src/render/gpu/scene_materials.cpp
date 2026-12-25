@@ -35,10 +35,13 @@ namespace render::gpu
         static_assert(offsetof(prep::TextureSlot, transform) == 8 && offsetof(prep::TextureSlot, channel) == 32);
         // LAYER_WORDS in src/render/shaders/layers/layers.slang, and the hooks it calls, in
         // prep::Layer order.
-        constexpr std::array<uint32_t, 5> SHADER_LAYER_WORDS = { 24, 11, 15, 36, 10 };
-        constexpr std::array<prep::Hooks, 5> SHADER_LAYER_HOOKS = {
-            prep::Hooks{ .surface = true }, prep::Hooks{ .surface = true, .lobe = true },
-            prep::Hooks{ .surface = true }, prep::Hooks{ .surface = true, .lobe = true, .image = true, .result = true },
+        constexpr std::array<uint32_t, 6> SHADER_LAYER_WORDS = { 24, 11, 15, 24, 36, 10 };
+        constexpr std::array<prep::Hooks, 6> SHADER_LAYER_HOOKS = {
+            prep::Hooks{ .surface = true },
+            prep::Hooks{ .surface = true, .lobe = true },
+            prep::Hooks{ .surface = true },
+            prep::Hooks{ .surface = true, .lobe = true, .result = true },
+            prep::Hooks{ .surface = true, .lobe = true, .image = true, .result = true },
             prep::Hooks{ .result = true },
         };
 

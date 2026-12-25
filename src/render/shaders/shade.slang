@@ -24,6 +24,7 @@ typealias sreal = float;
 #include "shared/ibl.slang"
 #include "shared/transmission.slang"
 #include "shared/clearcoat.slang"
+#include "shared/sheen.slang"
 #include "shared/sh.slang"
 #include "shared/lights.slang"
 #include "shared/material.slang"
@@ -177,6 +178,11 @@ struct Surface
     float attenuation_distance;
     float3 attenuation_color;
     float path;
+    // The sheen: its linear color, its lobe toward the eye and the share of white light from everywhere that
+    // a white one reflects there.
+    float3 sheen_color;
+    SheenLobe sheen_lobe;
+    float sheen_albedo;
     // The clearcoat: its unit normal on the eye's side, the share of its light it reflects and the share of
     // the light from below it lets through.
     float3 coat_n;
@@ -189,6 +195,8 @@ struct Surface
 struct Sent
 {
     float3 color;      // everything under the clearcoat; the whole after its result hook
+    float3 sheen;      // what the sheen reflects of the punctual lights, before its color
+    float3 arriving;   // for the sheen: the light from everywhere, as the radiance of an even environment
     float3 coat;       // what the clearcoat reflects, before its weight
     float3 background; // the weight of the background seen through the surface
 };
@@ -850,6 +858,9 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     s.attenuation_distance = 0.0;
     s.attenuation_color = float3(1.0, 1.0, 1.0);
     s.path = 0.0;
+    s.sheen_color = float3(0.0, 0.0, 0.0);
+    s.sheen_lobe = {};
+    s.sheen_albedo = 0.0;
     s.coat_n = float3(0.0, 0.0, 0.0);
     s.coat_roughness = 0.0;
     s.coat_weight = 0.0;
@@ -871,6 +882,8 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
 
     Sent sent;
     sent.color = float3(0.0, 0.0, 0.0);
+    sent.sheen = float3(0.0, 0.0, 0.0);
+    sent.arriving = float3(0.0, 0.0, 0.0);
     sent.coat = float3(0.0, 0.0, 0.0);
     sent.background = float3(0.0, 0.0, 0.0);
     float3 ambient = float3(0.0, 0.0, 0.0);
@@ -936,6 +949,11 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         s.specular_glossiness ? specular_glossiness_diffuse(s.albedo, s.f0) : s.albedo * (1.0 - s.metallic);
     sent.color += ambient * diffuse * (s.diffuse_weight * occlusion);
     sent.color += emissive;
+    const bool sheen = (SCENE_LAYERS & (1u << LAYER_SHEEN)) != 0;
+    if (sheen)
+    {
+        sent.arriving = ambient * occlusion;
+    }
 
     if (f.counts.w != 0)
     {
@@ -966,6 +984,10 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
                                  table.y, prefiltered, irradiance, s.diffuse_weight);
         }
         sent.color += image * f.scales.x * occlusion;
+        if (sheen)
+        {
+            sent.arriving += irradiance * (f.scales.x * occlusion / PI);
+        }
         image_hooks(fetched, f, s, occlusion, sent);
     }
 

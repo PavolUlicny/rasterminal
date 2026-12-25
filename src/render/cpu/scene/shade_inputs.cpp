@@ -278,6 +278,9 @@ namespace render::cpu
                 prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission).texture);
             set(LayerSlot::Thickness,
                 prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume).thickness_texture);
+            const auto sheen = prep::layer_params<prep::SheenParams>(material, table, prep::Layer::Sheen);
+            set(LayerSlot::SheenColor, sheen.color_texture);
+            set(LayerSlot::SheenRoughness, sheen.roughness_texture);
             const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
             set(LayerSlot::Clearcoat, coat.factor_texture);
             set(LayerSlot::ClearcoatRoughness, coat.roughness_texture);
@@ -760,6 +763,7 @@ namespace render::cpu
             const auto transmission =
                 prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission);
             const auto volume = prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume);
+            const auto sheen = prep::layer_params<prep::SheenParams>(material, table, prep::Layer::Sheen);
             const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
             const auto set = [&out](ValueRow row, const vec3 &xyz, float w)
             {
@@ -776,6 +780,7 @@ namespace render::cpu
             set(ValueRow::Specular, { specular.f0[0], specular.f0[1], specular.f0[2] }, specular.weight);
             set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
             set(ValueRow::Volume, { volume.thickness, transmission.factor, 0.0f }, 0.0f);
+            set(ValueRow::Sheen, { sheen.color[0], sheen.color[1], sheen.color[2] }, sheen.roughness);
             set(ValueRow::Clearcoat, { coat.factor, coat.roughness, coat.f0 }, coat.normal_texture.scale);
             set(ValueRow::ClearcoatColor, { coat.color[0], coat.color[1], coat.color[2] }, 0.0f);
 

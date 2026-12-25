@@ -87,14 +87,39 @@ TEST(cpu_material_layers, clearcoat_mirrors_about_its_normal)
     run(material_layer_cases::clearcoat_mirrors_about_its_normal);
 }
 
-TEST(cpu_material_layers, clearcoat_on_points_and_lines)
+TEST(cpu_material_layers, sheen)
 {
-    run(material_layer_cases::clearcoat_on_points_and_lines);
+    run(material_layer_cases::sheen);
 }
 
-TEST(cpu_material_layers, clearcoat_over_volume)
+TEST(cpu_material_layers, sheen_over_transmission)
 {
-    run(material_layer_cases::clearcoat_over_volume);
+    run(material_layer_cases::sheen_over_transmission);
+}
+
+TEST(cpu_material_layers, sheen_textures)
+{
+    run(material_layer_cases::sheen_textures);
+}
+
+TEST(cpu_material_layers, sheen_occluded)
+{
+    run(material_layer_cases::sheen_occluded);
+}
+
+TEST(cpu_material_layers, sheen_keeps_white)
+{
+    run(material_layer_cases::sheen_keeps_white);
+}
+
+TEST(cpu_material_layers, layers_on_points_and_lines)
+{
+    run(material_layer_cases::layers_on_points_and_lines);
+}
+
+TEST(cpu_material_layers, layers_over_volume)
+{
+    run(material_layer_cases::layers_over_volume);
 }
 
 TEST(cpu_material_layers, clearcoat_roughness_floor)

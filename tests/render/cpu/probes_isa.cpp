@@ -522,6 +522,15 @@ namespace render::cpu::HWY_NAMESPACE
             case SharedFn::SpecularLobe:
                 scalar_n<4>(a, [](X x) { return scalar::specular_lobe(x[0], x[1], x[2], x[3]); });
                 break;
+            case SharedFn::SheenDirect:
+                scalar_n<4>(a, [](X x) { return scalar::sheen_direct(scalar::sheen_lobe_of(x[0], x[1]), x[2], x[3]); });
+                break;
+            case SharedFn::SheenAlbedo:
+                scalar_n<2>(a, [](X x) { return scalar::sheen_albedo(x[0], x[1]); });
+                break;
+            case SharedFn::SheenTransmittance:
+                scalar_n<4>(a, [](X x) { return scalar::sheen_transmittance(vec3_at<real3>(x, 0), x[3]); });
+                break;
             }
         }
 
@@ -917,6 +926,17 @@ namespace render::cpu::HWY_NAMESPACE
                 break;
             case SharedFn::SpecularLobe:
                 wide_n<4>(a, [](X x) SIMD_LAMBDA { return wide::specular_lobe(x[0], x[1], x[2], x[3]); });
+                break;
+            case SharedFn::SheenDirect:
+                wide_n<4>(
+                    a, [](X x) SIMD_LAMBDA { return wide::sheen_direct(wide::sheen_lobe_of(x[0], x[1]), x[2], x[3]); }
+                );
+                break;
+            case SharedFn::SheenAlbedo:
+                wide_n<2>(a, [](X x) SIMD_LAMBDA { return wide::sheen_albedo(x[0], x[1]); });
+                break;
+            case SharedFn::SheenTransmittance:
+                wide_n<4>(a, [](X x) SIMD_LAMBDA { return wide::sheen_transmittance(vec3_at<real3>(x, 0), x[3]); });
                 break;
             }
         }

@@ -154,6 +154,7 @@ namespace
         1U << slot_index(LayerSlot::SpecularColor) | 1U << slot_index(LayerSlot::SpecularWeight);
     constexpr uint32_t TRANSMISSION = 1U << slot_index(LayerSlot::Transmission);
     constexpr uint32_t THICKNESS = 1U << slot_index(LayerSlot::Thickness);
+    constexpr uint32_t SHEEN = 1U << slot_index(LayerSlot::SheenColor) | 1U << slot_index(LayerSlot::SheenRoughness);
     constexpr uint32_t CLEARCOAT = 1U << slot_index(LayerSlot::Clearcoat) |
                                    1U << slot_index(LayerSlot::ClearcoatRoughness) |
                                    1U << slot_index(LayerSlot::ClearcoatNormal);
@@ -250,7 +251,7 @@ TEST(cpu_programs, layers)
     prep::Material glass = factors(0.5f, 0.0f);
     glass.alpha_class = prep::AlphaClass::Blend;
     glass.blend_mode = prep::BlendMode::Transmission;
-    prep::PreparedScene scene = scene_of({ glass, glass, glass, prep::Material{}, prep::Material{} });
+    prep::PreparedScene scene = scene_of({ glass, glass, glass, prep::Material{}, prep::Material{}, prep::Material{} });
     add_layer(scene, 0, prep::Layer::Transmission, prep::TransmissionParams{ .texture = {}, .factor = 0.25f });
     add_layer(scene, 1, prep::Layer::Transmission, prep::TransmissionParams{ .texture = {}, .factor = 0.5f });
     add_layer(scene, 2, prep::Layer::Transmission, prep::TransmissionParams{ .texture = {}, .factor = 0.5f });
@@ -273,6 +274,7 @@ TEST(cpu_programs, layers)
                                .f0 = 0.125f,
                                .color = { 0.1f, 0.2f, 0.3f } }
     );
+    add_layer(scene, 5, prep::Layer::Sheen, prep::SheenParams{ .color = { 0.1f, 0.2f, 0.3f }, .roughness = 0.4f });
     const Uploaded u(std::move(scene));
     ASSERT_EQ(u.binding(0, Purpose::Lit).program, u.binding(1, Purpose::Lit).program);
     ASSERT_TRUE(u.binding(1, Purpose::Lit).program != u.binding(2, Purpose::Lit).program);
@@ -285,6 +287,7 @@ TEST(cpu_programs, layers)
     ASSERT_TRUE(row(3, render::cpu::ValueRow::Specular) == (std::array{ 0.1f, 0.2f, 0.3f, 0.75f }));
     ASSERT_TRUE(row(4, render::cpu::ValueRow::Clearcoat) == (std::array{ 0.5f, 0.25f, 0.125f, 2.0f }));
     ASSERT_TRUE(row(4, render::cpu::ValueRow::ClearcoatColor) == (std::array{ 0.1f, 0.2f, 0.3f, 0.0f }));
+    ASSERT_TRUE(row(5, render::cpu::ValueRow::Sheen) == (std::array{ 0.1f, 0.2f, 0.3f, 0.4f }));
 }
 
 TEST(cpu_programs, values_by_row)
@@ -347,6 +350,10 @@ TEST(cpu_programs, purposes_list_only_their_slots)
     glossy.glossiness_texture = slot(COLOR, prep::Channel::A);
     prep::PreparedScene scene = scene_of({ full, masked, blended, multiply, glass, flat, glossy });
     add_layer(
+        scene, 0, prep::Layer::Sheen,
+        prep::SheenParams{ .color_texture = slot(COLOR), .roughness_texture = slot(LIKE_IT, prep::Channel::A) }
+    );
+    add_layer(
         scene, 0, prep::Layer::Clearcoat,
         prep::ClearcoatParams{ .factor_texture = slot(LIKE_IT),
                                .roughness_texture = slot(LIKE_IT, prep::Channel::G),
@@ -369,7 +376,7 @@ TEST(cpu_programs, purposes_list_only_their_slots)
                                  bit(CoreSlot::Normal) | bit(CoreSlot::Occlusion);
     constexpr uint32_t glossy_slots = bit(CoreSlot::Specular) | bit(CoreSlot::Glossiness);
     const std::array<std::array<uint32_t, 3>, 7> expected = { {
-        { surface | CLEARCOAT | LIGHTMAP, base, 0 },
+        { surface | SHEEN | CLEARCOAT | LIGHTMAP, base, 0 },
         { surface, base, 0 },
         { surface | OPACITY, base | OPACITY, OPACITY },
         { surface | OPACITY, base | OPACITY, base | OPACITY },

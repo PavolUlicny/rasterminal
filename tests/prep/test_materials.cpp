@@ -802,6 +802,7 @@ TEST(prep_materials, clearcoat)
     full.specular = scene::Specular{ .factor = 0.5f };
     full.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
     full.volume = scene::Volume{ .thickness = 1.0f };
+    full.sheen = scene::Sheen{ .color = { 1.0f, 1.0f, 1.0f } };
     full.lightmap_texture = ref(packed);
     const scene::Material strong =
         coated("strong", { .factor = 2.0f, .roughness = -1.0f, .color = { 2.0f, 1.0f, 1.0f }, .ior = 0.5f });
@@ -849,6 +850,61 @@ TEST(prep_materials, clearcoat)
     expect_notes(result, expected);
 }
 
+// A sheen needs a color that is not black. Its values stay in [0, 1].
+TEST(prep_materials, sheen)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t packed = add_texture(s, add_image(s, alpha_image({ 0, 255 })));
+    const auto brushed = [](const char *name, const scene::Sheen &sheen)
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.sheen = sheen;
+        return m;
+    };
+    s.materials = {
+        brushed("black", { .color_texture = ref(packed), .roughness = 0.5f }),
+        brushed("blue", { .color = { 0.0f, 0.0f, 0.25f }, .roughness = 0.5f }),
+        brushed(
+            "textured", { .color = { 1.0f, 0.5f, 0.25f },
+                          .color_texture = ref(packed),
+                          .roughness = 1.0f,
+                          .roughness_texture = ref(packed) }
+        ),
+        brushed("strong", { .color = { 2.0f, 0.5f, 0.5f }, .roughness = 3.0f }),
+        brushed("unset", { .color = { nan, 1.0f, 1.0f }, .roughness = nan }),
+        brushed("negative", { .color = { -1.0f, 0.0f, 0.0f } }),
+    };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto params = [&result](size_t i) { return block_of<prep::SheenParams>(result, i, prep::Layer::Sheen); };
+    ASSERT_EQ(result.materials[1].layer_mask, 0u);
+    ASSERT_TRUE(params(2).color == (std::array{ 0.0f, 0.0f, 0.25f }));
+    ASSERT_EQ(params(2).roughness, 0.5f);
+    ASSERT_FALSE(params(2).color_texture.present());
+    ASSERT_FALSE(params(2).roughness_texture.present());
+    ASSERT_TRUE(params(3).color == (std::array{ 1.0f, 0.5f, 0.25f }));
+    // One image holds both. Alpha reads the same through the sRGB view, so the roughness adds no linear one.
+    ASSERT_EQ(params(3).color_texture.texture, params(3).roughness_texture.texture);
+    ASSERT_EQ(params(3).roughness_texture.channel, static_cast<uint32_t>(prep::Channel::A));
+    ASSERT_TRUE(result.textures[params(3).color_texture.texture].srgb);
+    ASSERT_FALSE(result.textures[params(3).color_texture.texture].linear);
+    ASSERT_TRUE(params(4).color == (std::array{ 1.0f, 0.5f, 0.5f }));
+    ASSERT_EQ(params(4).roughness, 1.0f);
+    ASSERT_TRUE(params(5).color == (std::array{ 0.0f, 1.0f, 1.0f }));
+    ASSERT_EQ(params(5).roughness, 0.0f);
+    ASSERT_EQ(result.materials[6].layer_mask, 0u);
+    const std::vector<std::string> expected = {
+        "materials 'strong', 'negative': sheen color outside [0, 1], clamped",
+        "material 'strong': sheen roughness outside [0, 1], clamped",
+        "material 'unset': sheen color is not finite, default used",
+        "material 'unset': sheen roughness is not finite, default used",
+    };
+    expect_notes(result, expected);
+}
+
 TEST(prep_materials, metallic_roughness_layers)
 {
     scene::Scene s;
@@ -864,6 +920,7 @@ TEST(prep_materials, metallic_roughness_layers)
     sg.alpha_mode = scene::AlphaMode::Opaque;
     sg.volume = scene::Volume{ .thickness = 1.0f };
     sg.specular.emplace();
+    sg.sheen.emplace();
     sg.clearcoat.emplace();
     s.materials = { unlit, sg };
 
@@ -878,6 +935,7 @@ TEST(prep_materials, metallic_roughness_layers)
         "materials 'unlit', 'sg': specular needs the metallic-roughness model, ignored",
         "material 'unlit': transmission needs the metallic-roughness model, ignored",
         "material 'sg': volume needs the metallic-roughness model, ignored",
+        "material 'sg': sheen needs the metallic-roughness model, ignored",
         "material 'sg': clearcoat needs the metallic-roughness model, ignored",
     };
     expect_notes(result, expected);
@@ -963,11 +1021,9 @@ TEST(prep_materials, unsupported_extension_notes)
     s.source.format = "glTF";
     scene::Material coated = named("coated");
     coated.alpha_mode = scene::AlphaMode::Opaque;
-    coated.sheen.emplace();
     coated.iridescence.emplace();
     scene::Material fancy;
     fancy.alpha_mode = scene::AlphaMode::Opaque;
-    fancy.sheen.emplace();
     fancy.volume_scatter.emplace();
     fancy.anisotropy.emplace();
     fancy.diffuse_transmission.emplace();
@@ -979,7 +1035,6 @@ TEST(prep_materials, unsupported_extension_notes)
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
     const std::vector<std::string> expected = {
-        "materials 'coated', #1: sheen is not supported yet, ignored",
         "material 'coated': iridescence is not supported yet, ignored",
         "material #1: volume scatter is not supported yet, ignored",
         "material #1: anisotropy is not supported yet, ignored",

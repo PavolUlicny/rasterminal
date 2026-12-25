@@ -53,10 +53,12 @@ namespace shading
     struct Sent
     {
         real3 color;      // everything under the clearcoat; the whole after its result hook
+        real3 sheen;      // what the sheen reflects of the punctual lights, before its color
+        real3 arriving;   // for the sheen: the light from everywhere, as the radiance of an even environment
         real3 coat;       // what the clearcoat reflects, before its weight
         real3 background; // the weight of the background seen through the surface
 
-        Sent() noexcept : color(0.0f), coat(0.0f), background(0.0f) {}
+        Sent() noexcept : color(0.0f), sheen(0.0f), arriving(0.0f), coat(0.0f), background(0.0f) {}
     };
 
     // What the dielectric reflects at normal incidence, and the share of its Fresnel it reflects at every
@@ -86,6 +88,11 @@ namespace shading
         real3 attenuation_color;
         real3 ray;
         f32v path;
+        // The sheen: its color, its lobe toward the eye and the share of white light from everywhere that a
+        // white one reflects there. Only its own hooks read them.
+        real3 sheen_color;
+        wide::SheenLobe sheen_lobe;
+        f32v sheen_albedo;
         // The clearcoat: its unit normal toward the viewer's side, the share of its light it reflects and
         // the share of the light from below it lets through.
         real3 coat_normal;
@@ -96,8 +103,8 @@ namespace shading
         // The values that leave the surface as it is.
         explicit SurfaceLayers(const Surface &s) noexcept
             : dielectric(plain_dielectric(s)), diffuse_weight(1.0f), transmission(0.0f), thickness(0.0f),
-              attenuation_distance(0.0f), attenuation_color(1.0f), ray(0.0f), path(0.0f), coat_normal(0.0f),
-              coat_roughness(0.0f), coat_weight(0.0f), coat_transmittance(1.0f)
+              attenuation_distance(0.0f), attenuation_color(1.0f), ray(0.0f), path(0.0f), sheen_color(0.0f),
+              sheen_albedo(0.0f), coat_normal(0.0f), coat_roughness(0.0f), coat_weight(0.0f), coat_transmittance(1.0f)
         {
         }
     };
@@ -217,6 +224,44 @@ namespace shading
             const real3 d = wide::refraction_direction(s.normal, in.hit.toward_eye, s.ior);
             layers.path = refracted_length(in.triangles, layers.thickness, d);
             layers.ray = d * layers.path;
+        }
+    };
+
+    // Fibers over everything above (shared/sheen.slang), with the surface's normal and occlusion.
+    struct SheenHooks
+    {
+        static constexpr prep::Layer LAYER = prep::Layer::Sheen;
+        static constexpr prep::Hooks HOOKS{ .surface = true, .lobe = true, .result = true };
+
+        static void surface(const LayerInputs &in, const Surface &s, SurfaceLayers &layers) noexcept
+        {
+            const Evaluated &e = in.evaluated;
+            const real4 values = e.row(ValueRow::Sheen);
+            const f32v roughness = e.scaled(values.w, LayerSlot::SheenRoughness);
+            const f32v n_dot_v = n_dot_v_of(in, s.normal);
+            layers.sheen_color = e.tinted(rgb(values), LayerSlot::SheenColor);
+            layers.sheen_lobe = wide::sheen_lobe_of(roughness, n_dot_v);
+            layers.sheen_albedo = wide::sheen_albedo(roughness, n_dot_v);
+        }
+
+        static void lobe(
+            const LayerInputs &in, const Surface &s, const SurfaceLayers &layers, const Incident &incident, Sent &sent
+        ) noexcept
+        {
+            const real3 h = wide::normalize(incident.toward + in.hit.toward_eye);
+            const f32v reflected = wide::sheen_direct(
+                layers.sheen_lobe, wide::saturate(wide::dot(s.normal, incident.toward)),
+                wide::saturate(wide::dot(s.normal, h))
+            );
+            sent.sheen = sent.sheen + (incident.front * reflected);
+        }
+
+        static void result(const LayerInputs & /*in*/, const SurfaceLayers &layers, Sent &sent) noexcept
+        {
+            const f32v under = wide::sheen_transmittance(layers.sheen_color, layers.sheen_albedo);
+            const real3 reflected = sent.sheen + (sent.arriving * layers.sheen_albedo);
+            sent.color = (sent.color * under) + (reflected * layers.sheen_color);
+            sent.background = sent.background * under;
         }
     };
 
@@ -381,12 +426,14 @@ namespace shading
     };
 
     // One row per prep::Layer, in its order.
-    using LayerRows = LayerTable<SpecularHooks, TransmissionHooks, VolumeHooks, ClearcoatHooks, LightmapHooks>;
+    using LayerRows =
+        LayerTable<SpecularHooks, TransmissionHooks, VolumeHooks, SheenHooks, ClearcoatHooks, LightmapHooks>;
     static_assert(LayerRows::matches_prep(), "the CPU layer table must list prep::LAYERS in order");
 
     inline constexpr uint32_t ALL_LAYERS = LayerRows::ALL;
     inline constexpr uint32_t SPECULAR_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Specular);
     inline constexpr uint32_t TRANSMISSION_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
+    inline constexpr uint32_t SHEEN_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Sheen);
     // The layers only transmissive materials have.
     inline constexpr uint32_t TRANSMISSION_LAYERS =
         TRANSMISSION_LAYER | (1U << static_cast<uint32_t>(prep::Layer::Volume));

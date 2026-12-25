@@ -86,6 +86,7 @@ namespace prep
         Specular,
         Transmission,
         Volume,
+        Sheen,
         Clearcoat,
         Lightmap,
     };
@@ -126,6 +127,16 @@ namespace prep
         // World units; 0 stands for infinity, which attenuates nothing.
         float attenuation_distance = 0.0f;
         std::array<float, 3> attenuation_color = { 1.0f, 1.0f, 1.0f }; // linear, in [0, 1]
+    };
+
+    // KHR_materials_sheen: a layer of fibers over the material and under its coat, present only with a color
+    // that is not black.
+    struct SheenParams
+    {
+        TextureSlot color_texture;                         // sRGB
+        TextureSlot roughness_texture;                     // channel A
+        std::array<float, 3> color = { 0.0f, 0.0f, 0.0f }; // linear, in [0, 1]
+        float roughness = 0.0f;
     };
 
     // KHR_materials_clearcoat: a thin dielectric layer over everything above, present only with a factor
@@ -171,6 +182,8 @@ namespace prep
         LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true } },
         LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },
+        LayerInfo{ Layer::Sheen, "sheen", block_words<SheenParams>(),
+                   Hooks{ .surface = true, .lobe = true, .result = true } },
         LayerInfo{ Layer::Clearcoat, "clearcoat", block_words<ClearcoatParams>(),
                    Hooks{ .surface = true, .lobe = true, .image = true, .result = true } },
         LayerInfo{ Layer::Lightmap, "lightmap", block_words<LightmapParams>(), Hooks{ .result = true } },

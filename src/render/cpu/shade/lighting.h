@@ -92,6 +92,10 @@ namespace shading
         if (ambient_lit)
         {
             sent.color = sent.color + (ambient * diffuse_albedo(in, s) * (layers.diffuse_weight * s.occlusion));
+            if ((SHEEN_LAYER & mask) != 0)
+            {
+                sent.arriving = ambient * s.occlusion;
+            }
         }
     }
 
@@ -135,6 +139,10 @@ namespace shading
                                       bias, prefiltered * intensity, irradiance * intensity, layers.diffuse_weight
                                   );
         sent.color = sent.color + (light * s.occlusion);
+        if ((Compiled & in.batch.program->layer_mask & SHEEN_LAYER) != 0)
+        {
+            sent.arriving = sent.arriving + (irradiance * (intensity * s.occlusion * (1.0f / wide::PI)));
+        }
         LayerRows::image<Compiled>(in, s, layers, sent);
     }
 

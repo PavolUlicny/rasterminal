@@ -107,6 +107,9 @@ namespace render::cpu::checks
         EquirectUv,
         EquirectLevel,
         SpecularLobe,
+        SheenDirect,
+        SheenAlbedo,
+        SheenTransmittance,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

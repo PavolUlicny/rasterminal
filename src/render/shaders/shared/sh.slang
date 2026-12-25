@@ -19,7 +19,6 @@ struct Sh9
 // The irradiance E at the unit normal `n`: each coefficient times its band's clamped-cosine
 // factor (prep COSINE_LOBE) times the basis function at `n` (prep sh_basis), summed in prep's
 // order. Order-2 SH ring below zero opposite bright sources; the result is clamped at 0.
-// cppcheck-suppress passedByValue -- Slang has no references, and the call inlines.
 inline real3 sh_irradiance(Sh9 radiance, real3 n)
 {
     const sreal band1 = 2.0f * PI / 3.0f;

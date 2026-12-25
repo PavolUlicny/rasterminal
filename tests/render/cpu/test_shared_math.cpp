@@ -375,6 +375,73 @@ TEST(shared_math, clearcoat_values)
     }
 }
 
+// The sheen's fitted albedo is the integral of its own lobe over the hemisphere, limited to 1: from a
+// roughness of 0.2 up closely, and below, where the lobe is a spike, as far as the fit goes.
+TEST(shared_math, sheen_albedo_is_the_lobes_integral)
+{
+    constexpr size_t steps = 256;
+    struct View
+    {
+        float roughness;
+        float n_dot_v;
+        double bound;
+    };
+    const std::vector<View> views = {
+        { 0.0f, 0.5f, 0.03 },  { 0.0f, 1.0f, 0.03 },   { 0.1f, 0.3f, 0.06 },  { 0.2f, 0.05f, 0.05 },
+        { 0.2f, 0.5f, 0.03 },  { 0.35f, 0.05f, 0.03 }, { 0.35f, 0.7f, 0.02 }, { 0.5f, 0.05f, 0.03 },
+        { 0.5f, 0.3f, 0.02 },  { 0.5f, 1.0f, 0.025 },  { 0.75f, 0.1f, 0.03 }, { 0.75f, 0.6f, 0.02 },
+        { 1.0f, 0.05f, 0.03 }, { 1.0f, 0.5f, 0.02 },   { 1.0f, 1.0f, 0.025 },
+    };
+    // Even steps in the light's azimuth, by symmetry half a turn, and in its squared cosine's angle, dense
+    // near the horizon.
+    std::vector<Input> lights;
+    std::vector<double> solid_angles;
+    std::vector<Input> albedos;
+    for (const View &view : views)
+    {
+        albedos.push_back({ view.roughness, view.n_dot_v });
+        const double v = double{ view.n_dot_v };
+        const double v_side = std::sqrt(1.0 - (v * v));
+        for (size_t i = 0; i < steps; ++i)
+        {
+            const double u = (static_cast<double>(i) + 0.5) / static_cast<double>(steps);
+            const double l = u * u;
+            const double l_side = std::sqrt(1.0 - (l * l));
+            for (size_t j = 0; j < steps; ++j)
+            {
+                const double phi = std::numbers::pi * (static_cast<double>(j) + 0.5) / static_cast<double>(steps);
+                const double x = v_side + (l_side * std::cos(phi));
+                const double y = l_side * std::sin(phi);
+                const double z = v + l;
+                lights.push_back({ view.roughness, view.n_dot_v, static_cast<float>(l),
+                                   static_cast<float>(z / std::sqrt((x * x) + (y * y) + (z * z))) });
+                solid_angles.push_back(
+                    2.0 * u * 2.0 * std::numbers::pi / (static_cast<double>(steps) * static_cast<double>(steps))
+                );
+            }
+        }
+    }
+    const Kernels &k = *render::cpu::available_kernels().front();
+    const Outputs lobe = evaluate(entry_of(k, true), SharedFn::SheenDirect, lights);
+    const Outputs albedo = evaluate(entry_of(k, true), SharedFn::SheenAlbedo, albedos);
+    for (size_t n = 0; n < views.size(); ++n)
+    {
+        double sum = 0.0;
+        for (size_t i = n * steps * steps; i < (n + 1) * steps * steps; ++i)
+        {
+            sum += double{ lobe.channels[0][i] } * solid_angles[i];
+        }
+        const double error = std::abs(std::min(sum, 1.0) - double{ albedo.channels[0][n] });
+        if (error > views[n].bound)
+        {
+            ASSERT_FAIL(
+                "roughness " + std::to_string(views[n].roughness) + ", N.V " + std::to_string(views[n].n_dot_v) +
+                ": the lobe reflects " + std::to_string(sum) + ", the fit says " + std::to_string(albedo.channels[0][n])
+            );
+        }
+    }
+}
+
 TEST(shared_math, sh_irradiance_equals_prep_irradiance_at)
 {
     // Environments as prep sees them: a constant plus three directional lights, each projected
