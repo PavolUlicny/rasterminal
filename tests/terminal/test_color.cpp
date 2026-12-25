@@ -91,16 +91,18 @@ TEST(color, quantize_256_palette_exact_idempotent)
 
 TEST(color, quant256_idx_packed_matches_color_form)
 {
-    // The packed form must agree with the Color form, exhaustively over the
-    // full RGB cube, and ignore the reserved top byte.
-    for (uint32_t r = 0; r < 256; r++)
+    // Both forms only shift and mask, so every value of one channel between neighbours of all
+    // zeros and all ones shows a bit that lands in the wrong place. The reserved top byte is ignored.
+    for (uint32_t channel = 0; channel < 3; channel++)
     {
-        for (uint32_t g = 0; g < 256; g++)
+        for (const uint32_t others : { 0x000000u, 0xFFFFFFu })
         {
-            for (uint32_t b = 0; b < 256; b++)
+            for (uint32_t value = 0; value < 256; value++)
             {
-                const uint32_t packed = r | (g << 8u) | (b << 16u);
-                const Color c{ static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b) };
+                const uint32_t shift = 8 * channel;
+                const uint32_t packed = (others & ~(0xFFu << shift)) | (value << shift);
+                const Color c{ static_cast<uint8_t>(packed), static_cast<uint8_t>(packed >> 8u),
+                               static_cast<uint8_t>(packed >> 16u) };
                 ASSERT_EQ(quant256_idx_packed(packed), quant256_idx(c));
                 ASSERT_EQ(quant256_idx_packed(packed | 0xFF000000u), quant256_idx(c));
             }
