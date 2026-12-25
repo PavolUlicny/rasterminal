@@ -63,25 +63,32 @@ inline real dielectric_fresnel(real3 f0, real specular_weight, real p)
     return specular_weight * (f + ((1.0f - f) * p));
 }
 
+// The specular lobe D V of an isotropic surface, which its Fresnel and N.L weight.
+inline real specular_lobe(real roughness, real n_dot_l, real n_dot_v, real n_dot_h)
+{
+    const real alpha = alpha_of(roughness);
+    return ggx_distribution(n_dot_h, alpha) * smith_visibility(n_dot_l, n_dot_v, alpha);
+}
+
 // Reflected radiance per unit incoming radiance, N.L included. Appendix B's mix
 // (1 - metallic) fresnel_mix(diffuse, specular) + metallic conductor_fresnel(specular) written
 // out: the dielectric Fresnel fd weakens the diffuse, and the two specular Fresnel terms add up to
 // one Schlick term of the mixed F0 and F90. The dielectric reflects f0 at normal incidence and white
 // at grazing, both times `specular_weight`: gray f0_from_ior and 1 without KHR_materials_specular.
-// Callers clamp n_dot_l, n_dot_h and v_dot_h to [0, 1] and n_dot_v to [1e-4, 1].
+// The metal reflects `metal_f0` at normal incidence, which is `base_color` unless a layer changed it.
+// `lobe` is D V, from specular_lobe where the surface is isotropic.
+// Callers clamp n_dot_l and v_dot_h to [0, 1].
 // `diffuse_weight` scales the diffuse lobe alone: 1 - transmission on transmissive surfaces, else 1.
 inline real3 brdf_direct(
-    real3 base_color, real metallic, real roughness, real3 f0, real specular_weight, real n_dot_l, real n_dot_v,
-    real n_dot_h, real v_dot_h, real diffuse_weight)
+    real3 base_color, real3 metal_f0, real metallic, real3 f0, real specular_weight, real lobe, real n_dot_l,
+    real v_dot_h, real diffuse_weight)
 {
-    const real alpha = alpha_of(roughness);
-    const real s = ggx_distribution(n_dot_h, alpha) * smith_visibility(n_dot_l, n_dot_v, alpha);
     const real p = schlick_weight(v_dot_h);
     const real fd = dielectric_fresnel(f0, specular_weight, p);
-    const real3 mixed = lerp(specular_weight * f0, base_color, metallic);
+    const real3 mixed = lerp(specular_weight * f0, metal_f0, metallic);
     const real f90 = lerp(specular_weight, 1.0f, metallic);
     const real3 f = mixed + ((f90 - mixed) * p);
     const real diffuse =
         diffuse_weight * (1.0f - metallic) * (1.0f - fd) * (1.0f / PI); // NOLINT(modernize-use-std-numbers)
-    return ((base_color * diffuse) + (f * s)) * n_dot_l;
+    return ((base_color * diffuse) + (f * lobe)) * n_dot_l;
 }

@@ -10,11 +10,10 @@ inline real coat_weight(real clearcoat, real f0, real n_dot_v)
 }
 
 // Light the coat's lobe reflects per unit incoming radiance, N.L included, before its weight. Callers
-// clamp as for brdf_direct.
+// clamp n_dot_l and n_dot_h to [0, 1] and n_dot_v to [1e-4, 1].
 inline real coat_direct(real roughness, real n_dot_l, real n_dot_v, real n_dot_h)
 {
-    const real alpha = alpha_of(roughness);
-    return ggx_distribution(n_dot_h, alpha) * smith_visibility(n_dot_l, n_dot_v, alpha) * n_dot_l;
+    return specular_lobe(roughness, n_dot_l, n_dot_v, n_dot_h) * n_dot_l;
 }
 
 // The share of the light from below that passes a coat of this `weight`. The coat's `color` tints it by

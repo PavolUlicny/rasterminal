@@ -294,7 +294,7 @@ to darken the coat's reflections too. A layer that adds light over the rest keep
 to the coat's in `Sent`, in `shade.slang` and in `src/render/cpu/shade/layers.h`, and its result hook
 puts that over the color. Preparation drops a layer whose values change nothing. A layer
 with its own normal map also joins `normal_uvs` in `src/prep/materials.cpp`, which builds its
-tangents, and the test for `MATERIAL_NORMAL_MAPPED` in `src/render/gpu/scene_materials.cpp`.
+tangents, and the test for `MATERIAL_TANGENTS` in `src/render/gpu/scene_materials.cpp`.
 
 ### Parity and reference images
 

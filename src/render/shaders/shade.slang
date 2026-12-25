@@ -42,16 +42,16 @@ static const uint LIGHT_AMBIENT = 3;
 static const uint MAP_ORTHOGRAPHIC = 0;
 static const uint MAP_CUBE = 2;
 // gpu::MATERIAL_UNLIT, MATERIAL_SPECULAR_GLOSSINESS, MATERIAL_GLOSSINESS_IN_SPECULAR and
-// MATERIAL_NORMAL_MAPPED.
+// MATERIAL_TANGENTS.
 static const uint MATERIAL_UNLIT = 1;
 static const uint MATERIAL_SPECULAR_GLOSSINESS = 2;
 static const uint MATERIAL_GLOSSINESS_IN_SPECULAR = 4;
-static const uint MATERIAL_NORMAL_MAPPED = 32;
+static const uint MATERIAL_TANGENTS = 32;
 // The scene's material features (gpu::ShadeFeatures), set per pipeline variant: code for a
 // feature no material uses compiles out.
 [vk::constant_id(0)] const bool SCENE_UNLIT = true;
 [vk::constant_id(1)] const bool SCENE_SPECULAR_GLOSSINESS = true;
-[vk::constant_id(2)] const bool SCENE_NORMAL_MAPS = true;
+[vk::constant_id(2)] const bool SCENE_TANGENTS = true;
 [vk::constant_id(3)] const bool SCENE_OCCLUSION = true;
 [vk::constant_id(4)] const uint SCENE_LAYERS = 0xFFFFFFFF;
 // The frame's shadow maps and ground catcher (gpu::ShadeVariant).
@@ -264,8 +264,8 @@ float3 reflected(Surface s, float3 l, float3 incoming)
         return brdf_direct_specular(s.albedo, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
     }
     return brdf_direct(
-               s.albedo, s.metallic, s.roughness, s.f0, s.specular_weight, n_dot_l, n_dot_v, n_dot_h, v_dot_h,
-               s.diffuse_weight) *
+               s.albedo, s.albedo, s.metallic, s.f0, s.specular_weight,
+               specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h), n_dot_l, v_dot_h, s.diffuse_weight) *
            incoming;
 }
 
@@ -668,7 +668,7 @@ float4 base_color_at(Triangle t, Material m)
 TangentFrame tangent_frame(Triangle t, Material m, VertexNormal normal, float3 plain)
 {
     TangentFrame frame = unmapped(plain);
-    if (SCENE_NORMAL_MAPS && (m.flags.x & MATERIAL_NORMAL_MAPPED) != 0 && t.primitive.first_tangent != NONE)
+    if (SCENE_TANGENTS && (m.flags.x & MATERIAL_TANGENTS) != 0 && t.primitive.first_tangent != NONE)
     {
         const uint3 at = (t.c.vertex - t.primitive.first_vertex + t.primitive.first_tangent) * 16;
         const float4 tangent = (asfloat(tangents.Load4(at.x)) * t.c.b.x) + (asfloat(tangents.Load4(at.y)) * t.c.b.y) +
@@ -962,8 +962,8 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         }
         else
         {
-            image = ibl_radiance(s.albedo, s.metallic, clamped, s.f0, s.specular_weight, n_dot_v, table.x, table.y,
-                                 prefiltered, irradiance, s.diffuse_weight);
+            image = ibl_radiance(s.albedo, s.albedo, s.metallic, clamped, s.f0, s.specular_weight, n_dot_v, table.x,
+                                 table.y, prefiltered, irradiance, s.diffuse_weight);
         }
         sent.color += image * f.scales.x * occlusion;
         image_hooks(fetched, f, s, occlusion, sent);

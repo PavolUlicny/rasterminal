@@ -300,8 +300,8 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
         const float roughness = (static_cast<float>(row) + 0.5f) / size;
         const auto add = [&](float metallic, float f0, float weight)
         {
-            in.push_back({ 1.0f, 1.0f, 1.0f, metallic, roughness, f0, f0, f0, weight, n_dot_v, scale, bias, 1.0f, 1.0f,
-                           1.0f, pi, pi, pi, 1.0f });
+            in.push_back({ 1.0f,   1.0f,    1.0f,  1.0f, 1.0f, 1.0f, metallic, roughness, f0, f0, f0,
+                           weight, n_dot_v, scale, bias, 1.0f, 1.0f, 1.0f,     pi,        pi, pi, 1.0f });
         };
         add(1.0f, 0.04f, 1.0f);
         // What a gray specular lobe reflects and what it leaves add up at every weight.
@@ -323,7 +323,7 @@ TEST(shared_math, ibl_radiance_of_a_white_surface_in_a_uniform_environment_is_on
                     {
                         ASSERT_FAIL(
                             std::string(render::cpu::level_name(*k)) + ": " +
-                            shared_math_cases::describe(in[i], 19, 0, channel[i], 1.0)
+                            shared_math_cases::describe(in[i], 22, 0, channel[i], 1.0)
                         );
                     }
                 }
@@ -491,8 +491,9 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
     // bit. 1 - F0 is exact for an F0 of 0 and 0.25.
     const auto &all = shared_math_cases::cases();
     const auto case_of = [&all](SharedFn fn) { return *std::ranges::find(all, fn, &shared_math_cases::Case::fn); };
-    const std::vector<Input> direct_in = shared_math_cases::inputs(case_of(SharedFn::BrdfDirect));
-    const std::vector<Input> ibl_in = shared_math_cases::inputs(case_of(SharedFn::IblRadiance));
+    const std::vector<Input> direct_in = shared_math_cases::inputs(case_of(SharedFn::BrdfDirectSpecular));
+    const std::vector<Input> ibl_in = shared_math_cases::inputs(case_of(SharedFn::IblRadianceSpecular));
+    std::vector<Input> lobes;
     std::vector<Input> direct;
     std::vector<Input> direct_specular;
     std::vector<Input> ibl;
@@ -501,24 +502,33 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
     {
         const float f0 = i % 2 == 0 ? 0.25f : 0.0f;
         const Input &d = direct_in[i];
-        direct.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], f0, f0, f0, 1.0f,
-                           d[9], d[10], d[11], d[12], 1.0f });
-        direct_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[9], d[10], d[11], d[12] });
+        lobes.push_back({ d[6], d[7], d[8], d[9] });
+        const Color base = { d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0) };
+        // The lobe, channel 11, comes from the kernels under test.
+        direct.push_back({ base[0], base[1], base[2], base[0], base[1], base[2], 0.0f, f0, f0, f0, 1.0f, 0.0f, d[7],
+                           d[10], 1.0f });
+        direct_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[6], d[7], d[8], d[9], d[10] });
     }
     for (size_t i = 0; i < ibl_in.size(); ++i)
     {
         const float f0 = i % 2 == 0 ? 0.25f : 0.0f;
         const Input &d = ibl_in[i];
-        ibl.push_back({ d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0), 0.0f, d[4], f0, f0, f0, 1.0f, d[9],
-                        d[10], d[11], d[12], d[13], d[14], d[15], d[16], d[17], 1.0f });
-        ibl_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[4], d[9], d[10], d[11], d[12], d[13], d[14], d[15],
-                                 d[16], d[17] });
+        const Color base = { d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0) };
+        ibl.push_back({ base[0], base[1], base[2], base[0], base[1], base[2], 0.0f,  d[6],  f0,    f0,    f0,
+                        1.0f,    d[7],    d[8],    d[9],    d[10],   d[11],   d[12], d[13], d[14], d[15], 1.0f });
+        ibl_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13],
+                                 d[14], d[15] });
     }
     for (const Kernels *k : render::cpu::available_kernels())
     {
         for (const bool wide : { false, true })
         {
             const auto entry = entry_of(*k, wide);
+            const Outputs lobe = evaluate(entry, SharedFn::SpecularLobe, lobes);
+            for (size_t i = 0; i < direct.size(); ++i)
+            {
+                direct[i][11] = lobe.channels[0][i];
+            }
             const std::array<std::array<Outputs, 2>, 2> pairs = { {
                 { evaluate(entry, SharedFn::BrdfDirect, direct),
                   evaluate(entry, SharedFn::BrdfDirectSpecular, direct_specular) },

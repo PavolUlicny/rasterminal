@@ -23,7 +23,8 @@ inline real3 specular_glossiness_diffuse(real3 diffuse, real3 f0)
 // Appendix B's BRDF on the extension's inputs: diffuse (1 - F) c_diff / pi with the per-channel
 // Schlick F of F0, and specular F D V. Against brdf_direct at metallic 0 and weight 1, the
 // intended differences are c_diff's 1 - max(F0) factor and the Fresnel weight of the diffuse taken
-// per channel rather than from the strongest one. Callers clamp as for brdf_direct.
+// per channel rather than from the strongest one. Callers clamp n_dot_l, n_dot_h and v_dot_h to
+// [0, 1] and n_dot_v to [1e-4, 1].
 inline real3 brdf_direct_specular(
     real3 diffuse, real3 f0, real roughness, real n_dot_l, real n_dot_v, real n_dot_h, real v_dot_h)
 {

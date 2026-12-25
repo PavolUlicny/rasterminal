@@ -315,7 +315,7 @@ namespace render::gpu
                                                                        : 0U;
         }
         const auto coat = prep::layer_params<prep::ClearcoatParams>(m, scene.layer_table, prep::Layer::Clearcoat);
-        record.flags[0] |= m.normal_texture.present() || coat.normal_texture.present() ? MATERIAL_NORMAL_MAPPED : 0U;
+        record.flags[0] |= m.normal_texture.present() || coat.normal_texture.present() ? MATERIAL_TANGENTS : 0U;
         if (m.specular_glossiness)
         {
             record.flags[0] |= MATERIAL_SPECULAR_GLOSSINESS;
@@ -373,7 +373,7 @@ namespace render::gpu
         {
             out.unlit = out.unlit || (r.flags[0] & MATERIAL_UNLIT) != 0;
             out.specular_glossiness = out.specular_glossiness || (r.flags[0] & MATERIAL_SPECULAR_GLOSSINESS) != 0;
-            out.normal_maps = out.normal_maps || (r.flags[0] & MATERIAL_NORMAL_MAPPED) != 0;
+            out.tangents = out.tangents || (r.flags[0] & MATERIAL_TANGENTS) != 0;
             out.occlusion = out.occlusion || r.occlusion_texture.image != none;
             out.layers |= r.flags[1];
         }
@@ -389,7 +389,7 @@ namespace render::gpu
         {
             *slot = MaterialSlot{};
         }
-        out.flags[0] &= ~(MATERIAL_GLOSSINESS_IN_SPECULAR | MATERIAL_NORMAL_MAPPED);
+        out.flags[0] &= ~(MATERIAL_GLOSSINESS_IN_SPECULAR | MATERIAL_TANGENTS);
         return out;
     }
 

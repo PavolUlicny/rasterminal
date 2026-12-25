@@ -66,7 +66,8 @@ namespace shading
                 in.batch.program->specular_glossiness
                     ? wide::brdf_direct_specular(s.base_color, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h)
                     : wide::brdf_direct(
-                          s.base_color, s.metallic, s.roughness, d.f0, d.weight, n_dot_l, n_dot_v, n_dot_h, v_dot_h,
+                          s.base_color, s.base_color, s.metallic, d.f0, d.weight,
+                          wide::specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h), n_dot_l, v_dot_h,
                           layers.diffuse_weight
                       );
             real3 lit = reflected * radiance * reach.falloff;
@@ -130,8 +131,8 @@ namespace shading
                                       irradiance * intensity
                                   )
                                 : wide::ibl_radiance(
-                                      s.base_color, s.metallic, roughness, d.f0, d.weight, n_dot_v, scale, bias,
-                                      prefiltered * intensity, irradiance * intensity, layers.diffuse_weight
+                                      s.base_color, s.base_color, s.metallic, roughness, d.f0, d.weight, n_dot_v, scale,
+                                      bias, prefiltered * intensity, irradiance * intensity, layers.diffuse_weight
                                   );
         sent.color = sent.color + (light * s.occlusion);
         LayerRows::image<Compiled>(in, s, layers, sent);

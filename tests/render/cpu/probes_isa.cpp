@@ -190,25 +190,25 @@ namespace render::cpu::HWY_NAMESPACE
                 scalar_n<1>(a, [](X x) { return scalar::alpha_of(x[0]); });
                 break;
             case SharedFn::BrdfDirect:
-                scalar_n<14>(
+                scalar_n<15>(
                     a,
                     [](X x)
                     {
                         return scalar::brdf_direct(
-                            vec3_at<real3>(x, 0), x[3], x[4], vec3_at<real3>(x, 5), x[8], x[9], x[10], x[11], x[12],
-                            x[13]
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], vec3_at<real3>(x, 7), x[10], x[11], x[12],
+                            x[13], x[14]
                         );
                     }
                 );
                 break;
             case SharedFn::IblRadiance:
-                scalar_n<19>(
+                scalar_n<22>(
                     a,
                     [](X x)
                     {
                         return scalar::ibl_radiance(
-                            vec3_at<real3>(x, 0), x[3], x[4], vec3_at<real3>(x, 5), x[8], x[9], x[10], x[11],
-                            vec3_at<real3>(x, 12), vec3_at<real3>(x, 15), x[18]
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], vec3_at<real3>(x, 8), x[11], x[12],
+                            x[13], x[14], vec3_at<real3>(x, 15), vec3_at<real3>(x, 18), x[21]
                         );
                     }
                 );
@@ -519,6 +519,9 @@ namespace render::cpu::HWY_NAMESPACE
             case SharedFn::EquirectLevel:
                 scalar_n<4>(a, [](X x) { return scalar::equirect_level(vec3_at<real3>(x, 0), x[3]); });
                 break;
+            case SharedFn::SpecularLobe:
+                scalar_n<4>(a, [](X x) { return scalar::specular_lobe(x[0], x[1], x[2], x[3]); });
+                break;
             }
         }
 
@@ -571,25 +574,25 @@ namespace render::cpu::HWY_NAMESPACE
                 wide_n<1>(a, [](X x) SIMD_LAMBDA { return wide::alpha_of(x[0]); });
                 break;
             case SharedFn::BrdfDirect:
-                wide_n<14>(
+                wide_n<15>(
                     a,
                     [](X x) SIMD_LAMBDA
                     {
                         return wide::brdf_direct(
-                            vec3_at<real3>(x, 0), x[3], x[4], vec3_at<real3>(x, 5), x[8], x[9], x[10], x[11], x[12],
-                            x[13]
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], vec3_at<real3>(x, 7), x[10], x[11], x[12],
+                            x[13], x[14]
                         );
                     }
                 );
                 break;
             case SharedFn::IblRadiance:
-                wide_n<19>(
+                wide_n<22>(
                     a,
                     [](X x) SIMD_LAMBDA
                     {
                         return wide::ibl_radiance(
-                            vec3_at<real3>(x, 0), x[3], x[4], vec3_at<real3>(x, 5), x[8], x[9], x[10], x[11],
-                            vec3_at<real3>(x, 12), vec3_at<real3>(x, 15), x[18]
+                            vec3_at<real3>(x, 0), vec3_at<real3>(x, 3), x[6], x[7], vec3_at<real3>(x, 8), x[11], x[12],
+                            x[13], x[14], vec3_at<real3>(x, 15), vec3_at<real3>(x, 18), x[21]
                         );
                     }
                 );
@@ -911,6 +914,9 @@ namespace render::cpu::HWY_NAMESPACE
                 break;
             case SharedFn::EquirectLevel:
                 wide_n<4>(a, [](X x) SIMD_LAMBDA { return wide::equirect_level(vec3_at<real3>(x, 0), x[3]); });
+                break;
+            case SharedFn::SpecularLobe:
+                wide_n<4>(a, [](X x) SIMD_LAMBDA { return wide::specular_lobe(x[0], x[1], x[2], x[3]); });
                 break;
             }
         }

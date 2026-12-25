@@ -106,6 +106,7 @@ namespace render::cpu::checks
         ArcTangent2,
         EquirectUv,
         EquirectLevel,
+        SpecularLobe,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

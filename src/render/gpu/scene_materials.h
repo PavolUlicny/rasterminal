@@ -40,8 +40,8 @@ namespace render::gpu
     // by the opacity (prep::Material::coverage).
     inline constexpr uint32_t MATERIAL_COVERAGE_MASK = 8U;
     inline constexpr uint32_t MATERIAL_COVERAGE_BLEND = 16U;
-    // The material or one of its layers reads a tangent-space normal map.
-    inline constexpr uint32_t MATERIAL_NORMAL_MAPPED = 32U;
+    // Shading reads the mesh's tangents: for a normal map of the material or of one of its layers.
+    inline constexpr uint32_t MATERIAL_TANGENTS = 32U;
 
     // prep::Material as surface.slang reads it.
     struct MaterialRecord
@@ -72,7 +72,7 @@ namespace render::gpu
     {
         bool unlit = false;
         bool specular_glossiness = false;
-        bool normal_maps = false;
+        bool tangents = false;
         bool occlusion = false;
         uint32_t layers = 0; // the union of the layer masks
 

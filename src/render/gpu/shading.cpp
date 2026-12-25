@@ -112,7 +112,7 @@ namespace render::gpu
         return { {
             { .id = 0, .value = features.unlit ? 1U : 0U },
             { .id = 1, .value = features.specular_glossiness ? 1U : 0U },
-            { .id = 2, .value = features.normal_maps ? 1U : 0U },
+            { .id = 2, .value = features.tangents ? 1U : 0U },
             { .id = 3, .value = features.occlusion ? 1U : 0U },
             { .id = 4, .value = features.layers },
             { .id = 5, .value = variant.shadows ? 1U : 0U },
@@ -306,7 +306,7 @@ namespace render::gpu
         if (look.inspect != frame::Inspect::None)
         {
             const bool normals = look.inspect == frame::Inspect::Normals;
-            m_variant.features = { .normal_maps = normals && opaque.normal_maps };
+            m_variant.features = { .tangents = normals && opaque.tangents };
             m_fragment_features = {};
             m_variant.style = frame::Style::Pbr;
             m_variant.solid_lighting = frame::SolidLighting::Studio;
