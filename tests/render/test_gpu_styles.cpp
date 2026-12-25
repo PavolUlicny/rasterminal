@@ -923,6 +923,7 @@ TEST(gpu_styles, textures_off_shadows)
         ASSERT_TRUE(ran(gpu, "shadow maps"));
     }
     ASSERT_TRUE(off.at(spot, height / 2) == off.at(shade, height / 2));
+    ASSERT_TRUE(on.at(spot, height / 2)[0] > off.at(spot, height / 2)[0] + 40);
     const Pixels again = pixels_of(gpu.render(frame_with(true)));
     if (gpu_test::names_passes(gpu))
     {
