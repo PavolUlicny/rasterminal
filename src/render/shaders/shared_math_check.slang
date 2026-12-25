@@ -33,6 +33,7 @@ typealias sreal = float;
 #include "shared/sheen.slang"
 #include "shared/angles.slang"
 #include "shared/iridescence.slang"
+#include "shared/anisotropy.slang"
 #include "shared/backdrop.slang"
 #include "shared/equirect.slang"
 
@@ -69,6 +70,37 @@ uint word_arg(uint i, uint k)
 float3 word_result(uint word)
 {
     return float3(float(word & 0xffffu), float(word >> 16), 0.0);
+}
+
+// The stretched lobe of a surface facing +Z with its tangent along +X.
+Stretch stretch_at(float roughness, float strength, float rule, float3 v)
+{
+    return stretch_of(roughness, strength, rule, float3(0.0, 0.0, 1.0), v, clamp(v.z, 1e-4, 1.0), float3(1.0, 0.0, 0.0));
+}
+
+float3 stretch_alphas(float roughness, float strength, float rule)
+{
+    const Stretch s = stretch_at(roughness, strength, rule, float3(0.0, 0.0, 1.0));
+    return float3(s.along, s.across, stretched_roughness(s));
+}
+
+// The weighted mean of the directions the arc's reflections come from.
+float3 arc_mean(Stretch s, float3 v)
+{
+    const float3 n = float3(0.0, 0.0, 1.0);
+    Arc arc = arc_of(s, n, v);
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float total = 0.0;
+    for (int i = 0; i < 32; ++i)
+    {
+        const float3 h = arc_half(arc, s, n);
+        const float3 l = arc_light(arc, h);
+        const float weight = float(i) < arc.count ? arc_weight(arc, s, n, h, l) : 0.0;
+        sum += l * weight;
+        total += weight;
+        arc = arc_next(arc);
+    }
+    return sum / total;
 }
 
 [shader("compute")]
@@ -363,6 +395,30 @@ void evaluate(uint3 id: SV_DispatchThreadID)
     case 87:
         r = film_dielectric_f0(film_of(arg(i, 0), arg(i, 1), arg(i, 2), arg(i, 3)), arg(i, 4), arg3(i, 5), arg(i, 8));
         break;
+    case 88:
+        r = stretch_alphas(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
+    case 89:
+    {
+        const float3 n = normalize(arg3(i, 0));
+        r = stretch_of(0.5, 0.5, 0.0, n, n, 1.0, stretch_axis(arg3(i, 3), arg3(i, 6), arg(i, 9), arg(i, 10), arg(i, 11)))
+                .tangent;
+        break;
+    }
+    case 90:
+    {
+        const float3 v = normalize(arg3(i, 3));
+        const float3 l = normalize(arg3(i, 6));
+        const float3 h = normalize(l + v);
+        r.x = stretched_lobe(stretch_at(arg(i, 0), arg(i, 1), arg(i, 2), v), l, h, saturate(l.z), saturate(h.z));
+        break;
+    }
+    case 91:
+    {
+        const float3 v = normalize(arg3(i, 3));
+        r = arc_mean(stretch_at(arg(i, 0), arg(i, 1), arg(i, 2), v), v);
+        break;
+    }
     default:
         break;
     }

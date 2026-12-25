@@ -85,6 +85,7 @@ namespace prep
     {
         Specular,
         Iridescence,
+        Anisotropy,
         Transmission,
         Volume,
         Sheen,
@@ -124,6 +125,19 @@ namespace prep
         // In nanometers, where the thickness texture is 0 and where it is 1 or absent. Either may be the larger.
         float thickness_min = 100.0f;
         float thickness_max = 400.0f;
+    };
+
+    // KHR_materials_anisotropy: a specular lobe stretched along a direction in the surface, present only with a
+    // strength above 0.
+    struct AnisotropyParams
+    {
+        TextureSlot texture; // the strength in its channel, and the direction in R and G where directed
+        float strength = 0.0f;
+        // The direction in the frame of the tangents, which turns the texture's.
+        float cosine = 1.0f;
+        float sine = 0.0f;
+        uint32_t rule = 0;     // a scene::AnisotropyRule
+        uint32_t directed = 0; // 1 where the texture holds a direction
     };
 
     // KHR_materials_transmission: the fraction of light the surface lets through.
@@ -194,6 +208,7 @@ namespace prep
     inline constexpr std::array LAYERS = {
         LayerInfo{ Layer::Specular, "specular", block_words<SpecularParams>(), Hooks{ .surface = true } },
         LayerInfo{ Layer::Iridescence, "iridescence", block_words<IridescenceParams>(), Hooks{ .surface = true } },
+        LayerInfo{ Layer::Anisotropy, "anisotropy", block_words<AnisotropyParams>(), Hooks{ .surface = true } },
         LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true } },
         LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },

@@ -40,7 +40,8 @@ namespace render::gpu
     // by the opacity (prep::Material::coverage).
     inline constexpr uint32_t MATERIAL_COVERAGE_MASK = 8U;
     inline constexpr uint32_t MATERIAL_COVERAGE_BLEND = 16U;
-    // Shading reads the mesh's tangents: for a normal map of the material or of one of its layers.
+    // Shading reads the mesh's tangents: for a normal map of the material or of one of its layers, or for
+    // the direction of its anisotropy.
     inline constexpr uint32_t MATERIAL_TANGENTS = 32U;
 
     // prep::Material as surface.slang reads it.

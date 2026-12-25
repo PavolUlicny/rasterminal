@@ -2058,6 +2058,12 @@ TEST(gpu_shading, records)
     ASSERT_EQ(gpu::material_record(scene, mapped, images).flags[0], gpu::MATERIAL_TANGENTS);
     ASSERT_EQ(gpu::untextured(gpu::material_record(scene, mapped, images)).flags[0], 0U);
 
+    // An anisotropy needs them for its direction, with a map or without.
+    prep::Material brushed;
+    render_test::add_layer(brushed, prep::Layer::Anisotropy, prep::AnisotropyParams{ .strength = 1.0f }, scene);
+    ASSERT_EQ(gpu::material_record(scene, brushed, images).flags[0], gpu::MATERIAL_TANGENTS);
+    ASSERT_EQ(gpu::untextured(gpu::material_record(scene, brushed, images)).flags[0], gpu::MATERIAL_TANGENTS);
+
     // References preparation never makes: a linear-only image read as sRGB, and a layer block
     // past the table's end.
     const auto rejects = [&](const prep::Material &bad)

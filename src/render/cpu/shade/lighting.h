@@ -29,6 +29,39 @@ namespace shading
         return (Compiled & REFLECTANCE_LAYERS) != 0 ? layers.metal_f0 : s.base_color;
     }
 
+    template <uint32_t Compiled> bool is_stretched(const LayerInputs &in) noexcept
+    {
+        return (Compiled & in.batch.program->layer_mask & ANISOTROPY_LAYER) != 0;
+    }
+
+    // The environment's radiance through the surface's stretched lobe, before its intensity.
+    inline real3 stretched_reflection(const LayerInputs &in, const real3 &normal, const wide::Stretch &stretch) noexcept
+    {
+        wide::Arc arc = wide::arc_of(stretch, normal, in.hit.toward_eye);
+        real3 sum(0.0f);
+        f32v total(0.0f);
+        // Lanes with fewer reflections than the others give the rest no weight.
+        for (f32v i(0.5f); simd::any(i < arc.count); i = i + 1.0f)
+        {
+            const real3 h = wide::arc_half(arc, stretch, normal);
+            const real3 l = wide::arc_light(arc, h);
+            const f32v weight = simd::select(i < arc.count, wide::arc_weight(arc, stretch, normal, h, l), f32v(0.0f));
+            sum = sum + (environment_along(in, l, arc.roughness) * weight);
+            total = total + weight;
+            arc = wide::arc_next(arc);
+        }
+        return sum / total;
+    }
+
+    // The roughness at which image light reads the BRDF table and the specular cube.
+    template <uint32_t Compiled>
+    f32v image_roughness(const LayerInputs &in, const Surface &s, const SurfaceLayers &layers) noexcept
+    {
+        // The least alpha_of takes.
+        return is_stretched<Compiled>(in) ? wide::stretched_roughness(layers.stretch)
+                                          : simd::max(s.roughness, f32v(0.03f));
+    }
+
     inline real3 diffuse_albedo(const LayerInputs &in, const Surface &s) noexcept
     {
         return in.batch.program->specular_glossiness ? wide::specular_glossiness_diffuse(s.base_color, s.f0)
@@ -50,6 +83,7 @@ namespace shading
         const bool lobes = (LayerRows::lobes<Compiled>() & mask) != 0;
         // Whether light from behind the surface counts too.
         const bool behind = (TRANSMISSION_LAYER & mask) != 0;
+        const bool stretched = is_stretched<Compiled>(in);
         real3 ambient(0.0f);
         bool ambient_lit = false;
         for (const ShadeLight &light : lights_of(frame, in.tile))
@@ -72,8 +106,9 @@ namespace shading
                     ? wide::brdf_direct_specular(s.base_color, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h)
                     : wide::brdf_direct(
                           s.base_color, metal_f0_of<Compiled>(s, layers), s.metallic, d.f0, d.weight,
-                          wide::specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h), n_dot_l, v_dot_h,
-                          layers.diffuse_weight
+                          stretched ? wide::stretched_lobe(layers.stretch, l, h, n_dot_l, n_dot_h)
+                                    : wide::specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h),
+                          n_dot_l, v_dot_h, layers.diffuse_weight
                       );
             real3 lit = reflected * radiance * reach.falloff;
             real3 front = radiance * reach.falloff;
@@ -115,9 +150,9 @@ namespace shading
         const real3 &n = s.normal;
         const f32v n_dot_v = n_dot_v_of(in, n);
         const Dielectric d = dielectric_of<Compiled>(s, layers);
-        // The roughness alpha_of clamps to, which the table and the cube are read at.
-        const f32v roughness = simd::max(s.roughness, f32v(0.03f));
-        const real3 prefiltered = environment_reflection(in, n, roughness);
+        const f32v roughness = image_roughness<Compiled>(in, s, layers);
+        const real3 prefiltered = is_stretched<Compiled>(in) ? stretched_reflection(in, n, layers.stretch)
+                                                             : environment_reflection(in, n, roughness);
         f32v scale;
         f32v bias;
         environment::brdf_lookup(lights.brdf_table, lights.brdf_size, n_dot_v, roughness, scale, bias);
@@ -147,7 +182,8 @@ namespace shading
         sent.color = sent.color + (light * s.occlusion);
         if ((Compiled & in.batch.program->layer_mask & SHEEN_LAYER) != 0)
         {
-            sent.arriving = sent.arriving + (irradiance * (intensity * s.occlusion * (1.0f / wide::PI)));
+            const real3 even = irradiance * (1.0f / wide::PI); // NOLINT(modernize-use-std-numbers)
+            sent.arriving = sent.arriving + (even * (intensity * s.occlusion));
         }
         LayerRows::image<Compiled>(in, s, layers, sent);
     }
@@ -197,7 +233,7 @@ namespace shading
         const LightPart &lights = in.frame.lights;
         const f32v n_dot_v = n_dot_v_of(in, s.normal);
         const Dielectric d = dielectric_of<Compiled>(s, layers);
-        const f32v roughness = simd::max(s.roughness, f32v(0.03f));
+        const f32v roughness = image_roughness<Compiled>(in, s, layers);
         f32v scale;
         f32v bias;
         environment::brdf_lookup(lights.brdf_table, lights.brdf_size, n_dot_v, roughness, scale, bias);

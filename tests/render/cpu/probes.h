@@ -114,6 +114,10 @@ namespace render::cpu::checks
         CosineOfTurns,
         FilmF0,
         FilmDielectricF0,
+        StretchOf,
+        StretchTangent,
+        StretchedLobe,
+        ArcMean,
     };
 
     // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.

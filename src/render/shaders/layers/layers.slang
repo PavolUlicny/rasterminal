@@ -43,6 +43,7 @@ float layer_scalar(LayerInputs in, uint slot, uint value)
 
 #include "layers/specular.slang"
 #include "layers/iridescence.slang"
+#include "layers/anisotropy.slang"
 #include "layers/transmission.slang"
 #include "layers/volume.slang"
 #include "layers/sheen.slang"
@@ -57,6 +58,7 @@ struct LayerValues
     uint mask;
     Specular specular;
     Iridescence iridescence;
+    Anisotropy anisotropy;
     float transmission;
     float thickness;
     uint volume; // the volume's block
@@ -68,13 +70,14 @@ struct LayerValues
 // prep::Layer values: a material has layer k when bit k of its mask is set.
 static const uint LAYER_SPECULAR = 0;
 static const uint LAYER_IRIDESCENCE = 1;
-static const uint LAYER_TRANSMISSION = 2;
-static const uint LAYER_VOLUME = 3;
-static const uint LAYER_SHEEN = 4;
-static const uint LAYER_CLEARCOAT = 5;
-static const uint LAYER_LIGHTMAP = 6;
-static const uint LAYER_WORDS[7] = { SPECULAR_WORDS, IRIDESCENCE_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS,
-                                     SHEEN_WORDS,    CLEARCOAT_WORDS,   LIGHTMAP_WORDS };
+static const uint LAYER_ANISOTROPY = 2;
+static const uint LAYER_TRANSMISSION = 3;
+static const uint LAYER_VOLUME = 4;
+static const uint LAYER_SHEEN = 5;
+static const uint LAYER_CLEARCOAT = 6;
+static const uint LAYER_LIGHTMAP = 7;
+static const uint LAYER_WORDS[8] = { SPECULAR_WORDS, IRIDESCENCE_WORDS, ANISOTROPY_WORDS, TRANSMISSION_WORDS,
+                                     VOLUME_WORDS,   SHEEN_WORDS,       CLEARCOAT_WORDS,  LIGHTMAP_WORDS };
 
 // The first word of `layer`'s block: the blocks of the material's layers follow each other from
 // its offset in prep::Layer order, as prep::layer_block finds them.
@@ -97,6 +100,7 @@ LayerValues fetch_layers(LayerInputs in)
     values.iridescence.factor = 0.0;
     values.iridescence.ior = 1.0;
     values.iridescence.thickness = 0.0;
+    values.anisotropy = no_anisotropy();
     values.transmission = 0.0;
     values.thickness = 0.0;
     values.volume = 0;
@@ -111,6 +115,10 @@ LayerValues fetch_layers(LayerInputs in)
     if (has_layer(in.mask, LAYER_IRIDESCENCE))
     {
         values.iridescence = iridescence_fetch(in, layer_block(in, LAYER_IRIDESCENCE));
+    }
+    if (has_layer(in.mask, LAYER_ANISOTROPY))
+    {
+        values.anisotropy = anisotropy_fetch(in, layer_block(in, LAYER_ANISOTROPY));
     }
     if (has_layer(in.mask, LAYER_TRANSMISSION))
     {
@@ -146,6 +154,10 @@ void surface_hooks(LayerValues values, inout Surface s)
     if (has_layer(values.mask, LAYER_IRIDESCENCE))
     {
         iridescence_surface_hook(values.iridescence, s);
+    }
+    if (has_layer(values.mask, LAYER_ANISOTROPY))
+    {
+        anisotropy_surface_hook(values.anisotropy, s);
     }
     if (has_layer(values.mask, LAYER_TRANSMISSION))
     {

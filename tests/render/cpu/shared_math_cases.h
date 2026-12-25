@@ -1138,6 +1138,82 @@ namespace shared_math_cases
         { 1.7f, 300.0f, 0.1f, 0.3f, 1.0f, 0.0672153635f, 0.0672153635f, 0.0672153635f, 1.0f },
         { 1.75f, 300.0f, 0.1f, 0.3f, 1.0f, 0.0743801653f, 0.0743801653f, 0.0743801653f, 1.0f },
     } };
+    // The roughness, the strength and a scene::AnisotropyRule, which the formula takes as the nearest whole.
+    constexpr std::array<Domain, 3> STRETCH_DOMAINS = {
+        { { 0.0, 1.0, false }, { 0.0, 1.0, false }, { 0.0, 2.4, false } }
+    };
+    // Every rule at the ends of the strength on a smooth and a rough surface.
+    constexpr std::array<Input, 9> STRETCH_EDGES = { {
+        { 0.0f, 0.0f, 0.0f },
+        { 0.0f, 0.0f, 1.0f },
+        { 0.0f, 0.0f, 2.0f },
+        { 0.0f, 1.0f, 0.0f },
+        { 0.0f, 1.0f, 1.0f },
+        { 0.0f, 1.0f, 2.0f },
+        { 1.0f, 1.0f, 0.0f },
+        { 1.0f, 1.0f, 1.0f },
+        { 1.0f, 1.0f, 2.0f },
+    } };
+    // The normal, the frame's normal, tangent and handedness, and the direction in it. Normals and tangents
+    // keep apart, where the direction in the surface would be a small difference.
+    constexpr std::array<Domain, 12> TANGENT_DOMAINS = { {
+        { -0.3, 0.3, false },
+        { -0.3, 0.3, false },
+        { 0.5, 1.0, false },
+        { -0.3, 0.3, false },
+        { -0.3, 0.3, false },
+        { 0.5, 1.0, false },
+        { 0.5, 1.0, false },
+        { -0.3, 0.3, false },
+        { -0.3, 0.3, false },
+        { -1.0, 1.0, false },
+        { 0.1, 1.0, false },
+        { -1.0, 1.0, false },
+    } };
+    // No tangent, on a normal along z and on one along x, no direction, and a tangent along the normal.
+    constexpr std::array<Input, 4> TANGENT_EDGES = { {
+        { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+        { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+        { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+        { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f },
+    } };
+    // The stretch, and the directions to the eye and the light, whose lengths do not count.
+    constexpr std::array<Domain, 9> STRETCHED_LOBE_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 2.4, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { 0.02, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -0.2, 1.0, false },
+    } };
+    // The peak of the smoothest lobe and of a stretched one, an eye behind the surface, and light from exactly
+    // behind the eye, from the surface's back.
+    constexpr std::array<Input, 4> STRETCHED_LOBE_EDGES = { {
+        { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f },
+        { 0.0f, 1.0f, 1.0f, 0.6f, 0.0f, 0.8f, -0.6f, 0.0f, 0.8f },
+        { 0.4f, 0.8f, 0.0f, 0.6f, 0.6f, -0.1f, -0.6f, 0.2f, 0.8f },
+        { 0.4f, 0.8f, 0.0f, 0.6f, 0.0f, 0.8f, -0.6f, 0.0f, -0.8f },
+    } };
+    // The stretch and the direction to the eye.
+    constexpr std::array<Domain, 6> ARC_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 2.4, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { 0.02, 1.0, false },
+    } };
+    // No stretch, the most samples, and an eye behind the surface along and across the tangent.
+    constexpr std::array<Input, 5> ARC_EDGES = { {
+        { 0.5f, 0.0f, 0.0f, 0.3f, 0.2f, 1.0f },
+        { 0.3f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f },
+        { 0.1f, 1.0f, 1.0f, 0.5f, 0.1f, 1.0f },
+        { 0.3f, 0.7f, 0.0f, 1.0f, 0.0f, -0.1f },
+        { 0.3f, 0.7f, 0.0f, 0.0f, 1.0f, -0.1f },
+    } };
     // A black, a white and a colored coat, and one that reflects everything.
     constexpr std::array<Input, 4> COAT_TRANSMITTANCE_EDGES = { {
         { 0.0f, 0.0f, 0.0f, 1.0f, 0.04f },
@@ -1207,9 +1283,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
     // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
     // 3 ulp elsewhere).
-    inline const std::array<Case, 88> &cases()
+    inline const std::array<Case, 92> &cases()
     {
-        static const std::array<Case, 88> all = { {
+        static const std::array<Case, 92> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -1877,6 +1953,30 @@ namespace shared_math_cases
               FILM_EDGES,
               6e-5,
               0.0 },
+            { SharedFn::StretchOf, "stretch_of", 3, 3, {}, STRETCH_DOMAINS, 0.0, 3e-7, STRETCH_EDGES, 0.0, 3e-7 },
+            { SharedFn::StretchTangent,
+              "stretch_tangent",
+              12,
+              3,
+              {},
+              TANGENT_DOMAINS,
+              4e-7,
+              0.0,
+              TANGENT_EDGES,
+              4e-7,
+              0.0 },
+            { SharedFn::StretchedLobe,
+              "stretched_lobe",
+              9,
+              1,
+              {},
+              STRETCHED_LOBE_DOMAINS,
+              0.0,
+              2.2e-5,
+              STRETCHED_LOBE_EDGES,
+              0.0,
+              3.2e-5 },
+            { SharedFn::ArcMean, "arc_mean", 6, 3, {}, ARC_DOMAINS, 2.6e-6, 0.0, ARC_EDGES, 3e-6, 0.0 },
         } };
         return all;
     }
@@ -2223,6 +2323,132 @@ namespace shared_math_cases
                 c /= std::max(std::lerp(weight, 1.0, factor), 1e-6);
             }
             return out;
+        }
+        inline DColor cross(const DColor &a, const DColor &b)
+        {
+            return { (a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0]) };
+        }
+        inline DColor unit(const DColor &a)
+        {
+            const double inverse = 1.0 / std::sqrt(dot(a, a));
+            return { a[0] * inverse, a[1] * inverse, a[2] * inverse };
+        }
+        // GGX with an alpha along its unit tangent and one across it: KHR_materials_anisotropy's rule for them,
+        // Standard Surface's or OpenPBR's.
+        struct Stretch
+        {
+            double along = 1.0;
+            double across = 1.0;
+            DColor tangent = { 1.0, 0.0, 0.0 };
+            DColor bitangent = { 0.0, 1.0, 0.0 };
+        };
+        inline Stretch stretch_of(double roughness, double strength, double rule)
+        {
+            const double alpha = alpha_of(roughness);
+            const double q = std::max(1.0 - strength, 0.02);
+            Stretch s;
+            if (rule < 0.5)
+            {
+                s.along = std::lerp(alpha, 1.0, strength * strength);
+                s.across = alpha;
+            }
+            else if (rule < 1.5)
+            {
+                s.along = alpha / std::sqrt(q);
+                s.across = alpha * std::sqrt(q);
+            }
+            else
+            {
+                s.along = alpha * std::sqrt(2.0 / (1.0 + (q * q)));
+                s.across = q * s.along;
+            }
+            s.along = std::min(s.along, 1.0);
+            s.across = std::max(s.across, alpha_of(0.0));
+            return s;
+        }
+        inline double stretched_roughness(const Stretch &s)
+        {
+            return std::pow(((s.along * s.along) + (s.across * s.across)) / 2.0, 0.25);
+        }
+        // The unit direction in the surface of (x, y) in the frame of `mesh_n`, `t` and the handedness w, or any
+        // where there is none.
+        inline DColor
+        stretch_tangent(const DColor &n, const DColor &mesh_n, const DColor &t, double w, double x, double y)
+        {
+            const DColor b = cross(mesh_n, t);
+            const double tt = dot(t, t);
+            const double bb = w * w * dot(b, b);
+            DColor axis{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                axis.at(c) =
+                    (tt > 0.0 ? x * t.at(c) / std::sqrt(tt) : 0.0) + (bb > 0.0 ? y * w * b.at(c) / std::sqrt(bb) : 0.0);
+            }
+            const double along = dot(axis, n);
+            DColor flat = { axis[0] - (along * n[0]), axis[1] - (along * n[1]), axis[2] - (along * n[2]) };
+            if (dot(flat, flat) <= 1e-12)
+            {
+                flat = cross(n, std::abs(n[2]) < 0.9 ? DColor{ 0.0, 0.0, 1.0 } : DColor{ 1.0, 0.0, 0.0 });
+            }
+            return unit(flat);
+        }
+        inline double stretched_root(const Stretch &s, const DColor &d, double n_dot_d)
+        {
+            return std::hypot(s.along * dot(s.tangent, d), s.across * dot(s.bitangent, d), n_dot_d);
+        }
+        // D V, from the extension's listing.
+        inline double stretched_lobe(const Stretch &s, const DColor &n, const DColor &v, const DColor &l)
+        {
+            const double n_dot_l = clamp01(dot(n, l));
+            if (n_dot_l == 0.0 && dot(v, l) < -1.0 + 1e-12)
+            {
+                // No half vector: the peak, which N.L then takes to 0.
+                return 1.0 / (PI * s.along * s.across) * 0.5 / (std::max(dot(n, v), 1e-4) * stretched_root(s, l, 0.0));
+            }
+            const double n_dot_v = std::clamp(dot(n, v), 1e-4, 1.0);
+            const DColor h = unit({ l[0] + v[0], l[1] + v[1], l[2] + v[2] });
+            const double a2 = s.along * s.across;
+            const double squared = std::pow(dot(s.tangent, h) / s.along, 2.0) +
+                                   std::pow(dot(s.bitangent, h) / s.across, 2.0) + std::pow(clamp01(dot(n, h)), 2.0);
+            const double visibility =
+                0.5 / ((n_dot_l * stretched_root(s, v, n_dot_v)) + (n_dot_v * stretched_root(s, l, n_dot_l)));
+            return visibility / (PI * a2 * squared * squared);
+        }
+        // The mean direction of what a surface facing +Z reflects toward `v` through an arc of blurred
+        // reflections (shared/anisotropy.slang), each summed from its own angle.
+        inline DColor arc_mean(const Stretch &s, DColor v)
+        {
+            v[2] = std::max(v[2], 1e-4);
+            v = unit(v);
+            const double extent = std::sqrt(std::max((s.along * s.along) - (s.across * s.across), 1e-8));
+            const double blur = std::max(std::sqrt(s.across), 0.2 * clamp01(50.0 * extent));
+            const double middle = 0.5 * std::atan2(v[0], v[2]);
+            const double low = std::max(middle - (PI / 4.0), -std::atan(2.5 * extent));
+            const double high = std::min(middle + (PI / 4.0), std::atan(2.5 * extent));
+            const double gap = 0.05 + (0.13 * clamp01((blur - 0.39) / 0.01)) + (0.17 * clamp01((blur - 0.52) / 0.08));
+            // The formula compares in float, where 0.2 is a little more.
+            const bool single = blur < 0.2 - 1e-9;
+            const int count = single ? 1 : std::min(static_cast<int>((high - low) / gap) + 1, 32);
+            DColor sum{};
+            double total = 0.0;
+            for (int i = 0; i < count; ++i)
+            {
+                const double angle = single ? 0.0 : low + ((high - low) * (i + 0.5) / count);
+                const DColor h = { std::sin(angle), 0.0, std::cos(angle) };
+                const double v_dot_h = dot(v, h);
+                const DColor l = { (2.0 * v_dot_h * h[0]) - v[0], -v[1], (2.0 * v_dot_h * h[2]) - v[2] };
+                const double n_dot_l = std::max(l[2], 1e-4);
+                // The integral of D across the streak is proportional to this power.
+                const double d = std::pow(1.0 + std::pow(std::tan(angle) / extent, 2.0), -1.5);
+                const double weight = d * v_dot_h / std::pow(h[2], 3.0) * n_dot_l /
+                                      ((n_dot_l * stretched_root(s, v, v[2])) + (v[2] * stretched_root(s, l, n_dot_l)));
+                total += weight;
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    sum.at(c) += weight * l.at(c);
+                }
+            }
+            return { sum[0] / total, sum[1] / total, sum[2] / total };
         }
         // What the specular lobes of a dielectric leave of the environment's light, in the channel
         // where they leave the least.
@@ -2918,6 +3144,23 @@ namespace shared_math_cases
             return reference::film_f0(x[0], x[1], x[2], x[3], x[4], { x[5], x[6], x[7] });
         case SharedFn::FilmDielectricF0:
             return reference::film_dielectric_f0(x[0], x[1], x[2], x[3], x[4], { x[5], x[6], x[7] }, x[8]);
+        case SharedFn::StretchOf:
+        {
+            const reference::Stretch s = reference::stretch_of(x[0], x[1], x[2]);
+            return { s.along, s.across, reference::stretched_roughness(s) };
+        }
+        case SharedFn::StretchTangent:
+            return reference::stretch_tangent(
+                reference::unit({ x[0], x[1], x[2] }), { x[3], x[4], x[5] }, { x[6], x[7], x[8] }, x[9], x[10], x[11]
+            );
+        case SharedFn::StretchedLobe:
+            return { reference::stretched_lobe(
+                         reference::stretch_of(x[0], x[1], x[2]), { 0.0, 0.0, 1.0 },
+                         reference::unit({ x[3], x[4], x[5] }), reference::unit({ x[6], x[7], x[8] })
+                     ),
+                     0.0, 0.0 };
+        case SharedFn::ArcMean:
+            return reference::arc_mean(reference::stretch_of(x[0], x[1], x[2]), reference::unit({ x[3], x[4], x[5] }));
         case SharedFn::EquirectLevel:
             return { x[3] - (1.5 * std::log2(std::hypot(x[0], x[1], x[2]))), 0.0, 0.0 };
         case SharedFn::EncodeUnorm8Dithered:

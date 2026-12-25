@@ -64,6 +64,8 @@ namespace render::cpu
         SpecularWeight,
         Iridescence,
         IridescenceThickness,
+        AnisotropyDirection, // before the strength, for the same reason
+        AnisotropyStrength,
         Transmission,
         Thickness,
         SheenColor, // before the roughness, for the same reason
@@ -94,7 +96,7 @@ namespace render::cpu
     enum class SlotKind : uint8_t
     {
         Color,     // three channels, decoded from sRGB
-        NormalMap, // three channels as they are, in the frame of the surface's tangents
+        Direction, // three channels as they are, in the frame of the surface's tangents
         Channel,   // the one that prep::TextureSlot names
     };
 
@@ -108,7 +110,7 @@ namespace render::cpu
         case CoreSlot::Specular:
             return SlotKind::Color;
         case CoreSlot::Normal:
-            return SlotKind::NormalMap;
+            return SlotKind::Direction;
         case CoreSlot::Metallic:
         case CoreSlot::Roughness:
         case CoreSlot::Occlusion:
@@ -127,11 +129,13 @@ namespace render::cpu
         case LayerSlot::SheenColor:
         case LayerSlot::Lightmap:
             return SlotKind::Color;
+        case LayerSlot::AnisotropyDirection:
         case LayerSlot::ClearcoatNormal:
-            return SlotKind::NormalMap;
+            return SlotKind::Direction;
         case LayerSlot::SpecularWeight:
         case LayerSlot::Iridescence:
         case LayerSlot::IridescenceThickness:
+        case LayerSlot::AnisotropyStrength:
         case LayerSlot::Transmission:
         case LayerSlot::Thickness:
         case LayerSlot::SheenRoughness:
@@ -152,6 +156,7 @@ namespace render::cpu
         IorScales,         // ior, normal scale, occlusion strength, opacity
         Specular,          // F0 of specular-glossiness or the specular layer, and the layer's weight
         Iridescence,       // factor, the film's ior, its least and largest thickness in nanometers
+        Anisotropy,        // strength, the direction's cosine and sine, scene::AnisotropyRule
         Attenuation,       // the volume's color and distance in world units, 0 for infinity
         Volume,            // thickness in mesh units, transmission factor
         Sheen,             // linear color, roughness

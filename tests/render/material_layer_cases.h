@@ -30,6 +30,8 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,6 +39,7 @@
 namespace material_layer_cases
 {
     namespace ref = shared_math_cases::reference;
+    using ref::PI;
     using refraction_cases::D3;
     using refraction_cases::HEIGHT;
     using refraction_cases::Pixels;
@@ -61,6 +64,14 @@ namespace material_layer_cases
         double thickness = 0.0; // nanometers
     };
 
+    // The anisotropy of a material at a point, its textures applied.
+    struct Brush
+    {
+        double strength = 0.0;
+        double rule = 0.0;           // a scene::AnisotropyRule
+        D3 axis = { 1.0, 0.0, 0.0 }; // in world space, before a normal map tilts the surface
+    };
+
     // The sheen of a material at a point, its textures applied.
     struct Sheen
     {
@@ -82,6 +93,7 @@ namespace material_layer_cases
         double transmission = 0.0;
         D3 n = { 0.0, 0.0, 1.0 };
         Film film; // over f0, specular_weight and the metal's base color
+        Brush brush;
         Sheen sheen;
         Coat coat;
         D3 lightmap = { 1.0, 1.0, 1.0 };
@@ -127,6 +139,40 @@ namespace material_layer_cases
         return ref::clamp01(ref::dot(a, b));
     }
 
+    // The base's specular lobe, round or stretched.
+    struct Lobe
+    {
+        double roughness = 0.0;
+        bool stretched = false;
+        ref::Stretch stretch;
+
+        explicit Lobe(const Shown &m) : roughness(m.roughness), stretched(m.brush.strength > 0.0)
+        {
+            if (stretched)
+            {
+                const double off = ref::dot(m.brush.axis, m.n);
+                stretch = ref::stretch_of(m.roughness, m.brush.strength, m.brush.rule);
+                stretch.tangent = unit({ m.brush.axis[0] - (off * m.n[0]), m.brush.axis[1] - (off * m.n[1]),
+                                         m.brush.axis[2] - (off * m.n[2]) });
+                stretch.bitangent = ref::cross(m.n, stretch.tangent);
+            }
+        }
+
+        [[nodiscard]] double along(const D3 &n, const D3 &v, const D3 &l, const D3 &h) const
+        {
+            return stretched ? ref::stretched_lobe(stretch, n, v, l)
+                             : ref::specular_lobe(
+                                   roughness, cosine(n, l), std::clamp(ref::dot(n, v), 1e-4, 1.0), cosine(n, h)
+                               );
+        }
+
+        // Where image light reads the BRDF table.
+        [[nodiscard]] double image_roughness() const
+        {
+            return stretched ? ref::stretched_roughness(stretch) : std::max(roughness, 0.03);
+        }
+    };
+
     // Of a surface facing +Z.
     inline Sent sent(Shown m, const Lights &lights, const D3 &v, const prep::PreparedImage &table)
     {
@@ -135,7 +181,8 @@ namespace material_layer_cases
         const D3 metal_f0 = ref::film_f0(film_ior, thickness, m.roughness, n_dot_v, factor, m.base_color);
         m.f0 = ref::film_dielectric_f0(film_ior, thickness, m.roughness, n_dot_v, factor, m.f0, m.specular_weight);
         m.specular_weight = std::lerp(m.specular_weight, 1.0, factor);
-        const double roughness = std::max(m.roughness, 0.03);
+        const Lobe lobe(m);
+        const double roughness = lobe.image_roughness();
         const std::array<double, 2> split = render_test::table_at(table, n_dot_v, roughness);
         const double coat_n_dot_v = std::clamp(ref::dot(m.coat.n, v), 1e-4, 1.0);
         Sent out;
@@ -150,8 +197,7 @@ namespace material_layer_cases
             const D3 reflected =
                 ref::brdf_of_lobe({ m.base_color[0], m.base_color[1], m.base_color[2], metal_f0[0], metal_f0[1],
                                     metal_f0[2], m.metallic, m.f0[0], m.f0[1], m.f0[2], m.specular_weight,
-                                    ref::specular_lobe(m.roughness, cosine(m.n, l), n_dot_v, cosine(m.n, h)),
-                                    cosine(m.n, l), cosine(v, h), 1.0 - m.transmission });
+                                    lobe.along(m.n, v, l, h), cosine(m.n, l), cosine(v, h), 1.0 - m.transmission });
             const D3 through = ref::transmission_btdf({ m.base_color[0],
                                                         m.base_color[1],
                                                         m.base_color[2],
@@ -260,6 +306,15 @@ namespace material_layer_cases
         {
             const double side = rows[2][2] < 0.0 ? -1.0 : 1.0;
             return { side * ref::dot(rows[0], n), side * ref::dot(rows[1], n), side * ref::dot(rows[2], n) };
+        }
+
+        // The world direction `rotation` radians on from the tangents, as a mesh normal's bitangent counts it.
+        [[nodiscard]] D3 direction(double rotation) const
+        {
+            const D3 b = unit(ref::cross(vertex_normal, { 1.0, 0.0, 0.0 }));
+            const D3 d = { std::cos(rotation) + (std::sin(rotation) * b[0]), std::sin(rotation) * b[1],
+                           std::sin(rotation) * b[2] };
+            return { ref::dot(rows[0], d), ref::dot(rows[1], d), ref::dot(rows[2], d) };
         }
 
         [[nodiscard]] prep::PreparedMesh mesh() const
@@ -575,6 +630,29 @@ namespace material_layer_cases
         return m;
     }
 
+    // `directed` where the texture holds a direction too.
+    inline prep::Material with_anisotropy(
+        prep::Material m,
+        const Brush &brush,
+        double rotation,
+        prep::PreparedScene &scene,
+        prep::TextureSlot texture = {},
+        bool directed = false
+    )
+    {
+        add_layer(
+            m, prep::Layer::Anisotropy,
+            prep::AnisotropyParams{ .texture = texture,
+                                    .strength = static_cast<float>(brush.strength),
+                                    .cosine = static_cast<float>(std::cos(rotation)),
+                                    .sine = static_cast<float>(std::sin(rotation)),
+                                    .rule = static_cast<uint32_t>(brush.rule),
+                                    .directed = directed ? 1U : 0U },
+            scene
+        );
+        return m;
+    }
+
     struct CoatMaps
     {
         prep::TextureSlot factor;
@@ -707,6 +785,352 @@ namespace material_layer_cases
         frame::Look look;
         look.textures = false;
         expect_cases(backend, scene, { { "no textures", both, shown } }, front_lights(), {}, look);
+    }
+
+    // KHR_materials_anisotropy on dielectric and metal: directions in the surface, each rule for the two
+    // roughnesses at the ends of the roughness, and between the other layers.
+    inline void anisotropy(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        std::vector<Case> cases;
+        const Plane plane;
+        const auto add = [&](const std::string &name, Shown shown, double strength, double rule, double rotation)
+        {
+            shown.brush = { .strength = strength, .rule = rule, .axis = plane.direction(rotation) };
+            cases.push_back({ name, with_anisotropy(material_of(shown), shown.brush, rotation, scene), shown });
+        };
+        const Shown metal = { .metallic = 1.0, .roughness = 0.4 };
+        for (const double rotation : { 0.0, 0.5, 1.6, -2.4 })
+        {
+            add("turned by " + std::to_string(rotation), metal, 0.7, 0.0, rotation);
+        }
+        add("on dielectric", {}, 0.8, 0.0, 0.8);
+        add("weak", metal, 0.05, 0.0, 0.8);
+        for (const double rule : { 0.0, 1.0, 2.0 })
+        {
+            for (const double roughness : { 0.0, 0.4, 1.0 })
+            {
+                add("rule " + std::to_string(rule) + " at roughness " + std::to_string(roughness),
+                    { .metallic = 1.0, .roughness = roughness }, 1.0, rule, 0.8);
+            }
+            add("rule " + std::to_string(rule) + " at strength 0.5", metal, 0.5, rule, 0.8);
+        }
+        Shown all;
+        all.metallic = 0.5;
+        all.f0 = { 0.4, 0.2, 0.1 };
+        all.specular_weight = 0.5;
+        all.film = { .factor = 0.8, .ior = 1.6, .thickness = 350.0 };
+        all.brush = { .strength = 0.6, .rule = 0.0, .axis = plane.direction(0.3) };
+        all.sheen = { { 0.2, 0.7, 0.5 }, 0.5 };
+        all.coat = { .factor = 0.8, .roughness = 0.4 };
+        prep::Material m = with_specular(material_of(all), all.f0, all.specular_weight, scene);
+        m = with_anisotropy(with_film(m, all.film, scene), all.brush, 0.3, scene);
+        cases.push_back({ "with every layer", with_clearcoat(with_sheen(m, all.sheen, scene), all.coat, scene), all });
+        // Off to one side too, where the turned lobes differ most.
+        Lights lights = front_lights();
+        lights.directional.push_back({ unit({ 0.8, 0.5, 0.5 }), { 0.3, 0.2, 0.4 } });
+        expect_cases(backend, std::move(scene), cases, lights);
+    }
+
+    // The direction lies in the surface the normal map tilts, turns with the instance and keeps its place on
+    // the surface's back and in a mirror. Without tangents the lobe is round, and a normal that faces away
+    // from the eye still reflects.
+    inline void anisotropy_directions(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const NormalMap map = normal_map(scene, { 0.4, -0.1, 0.8 });
+        constexpr double rotation = 0.6;
+        const auto cases_on = [&](const std::string &where, const Plane &plane, const D3 &unmapped)
+        {
+            std::vector<Case> cases;
+            for (const bool mapped : { false, true })
+            {
+                Shown shown = { .metallic = 0.5, .roughness = 0.4 };
+                shown.brush = { .strength = 0.8, .axis = plane.direction(rotation) };
+                prep::Material m = with_anisotropy(material_of(shown), shown.brush, rotation, scene);
+                m.normal_texture = mapped ? map.slot : prep::TextureSlot{};
+                shown.n = plane.normal(mapped && plane.tangents ? map.normal : unmapped);
+                shown.brush.strength = plane.tangents ? shown.brush.strength : 0.0;
+                cases.push_back({ where + (mapped ? ", normal map" : ""), m, shown });
+            }
+            return cases;
+        };
+        const auto expect = [&](const std::string &where, const Plane &plane, const D3 &unmapped)
+        {
+            const std::vector<Case> cases = cases_on(where, plane, unmapped);
+            expect_cases(backend, scene, cases, front_lights(), plane);
+        };
+        const D3 up = { 0.0, 0.0, 1.0 };
+        const double c = std::cos(0.7);
+        const double s = std::sin(0.7);
+        expect("front", {}, up);
+        expect("turned", { .rows = { D3{ c, -s, 0.0 }, D3{ s, c, 0.0 }, up } }, up);
+        expect("back", { .rows = { D3{ -1.0, 0.0, 0.0 }, D3{ 0.0, 1.0, 0.0 }, D3{ 0.0, 0.0, -1.0 } } }, up);
+        expect(
+            "mirror", { .rows = { D3{ -1.0, 0.0, 0.0 }, D3{ 0.0, 1.0, 0.0 }, D3{ 0.0, 0.0, 1.0 } }, .mirrored = true },
+            up
+        );
+        expect("no tangents", { .tangents = false }, up);
+        // A normal map adds its tilt to these normals, which the cases without one leave out.
+        for (const D3 &normal :
+             { unit({ 0.3, 0.2, 1.0 }), unit({ 1.0, 0.0, -0.1 }), unit({ 0.0, 1.0, -0.1 }), unit({ 1.0, 1.0, -0.4 }) })
+        {
+            const Plane smooth{ .vertex_normal = normal };
+            const std::vector<Case> cases = { cases_on("vertex normals", smooth, normal).front() };
+            expect_cases(backend, scene, cases, front_lights(), smooth);
+        }
+        frame::Look look;
+        look.flat_shading = true;
+        const Plane smooth{ .vertex_normal = unit({ 0.3, 0.2, 1.0 }) };
+        std::vector<Case> flat = cases_on("flat shading", {}, up);
+        expect_cases(backend, scene, flat, front_lights(), smooth, look);
+    }
+
+    // The background's weight takes what the stretched lobe leaves. The light from behind keeps the round lobe.
+    inline void anisotropy_over_transmission(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        Shown shown;
+        shown.roughness = 0.3;
+        shown.f0 = { 0.5, 0.3, 0.2 };
+        shown.transmission = 0.8;
+        shown.brush = { .strength = 0.9, .axis = Plane{}.direction(0.4) };
+        const prep::Material below = with_specular(material_of(shown), shown.f0, 1.0, scene);
+        const prep::Material stretched = with_anisotropy(below, shown.brush, 0.4, scene);
+        const prep::Material glass = render_test::transmissive(stretched, 0.8f, prep::AlphaClass::Opaque, scene);
+        Lights lights = front_lights();
+        lights.directional.push_back({ unit({ 0.2, 0.3, -1.0 }), { 0.3, 0.4, 0.5 } });
+        expect_cases(backend, std::move(scene), { { "brushed glass", glass, shown } }, lights);
+    }
+
+    // The direction is red and green and the strength blue, or any channel where it is alone. Without textures
+    // the strength and the rotation stay.
+    inline void anisotropy_textures(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const std::array<double, 4> texel = { 0.2, 0.9, 0.6, 0.4 };
+        prep::TextureSlot blue = mixed_scene::slot(add_texel(scene, texel, false));
+        blue.channel = static_cast<uint32_t>(prep::Channel::B);
+        prep::TextureSlot alpha = blue;
+        alpha.channel = static_cast<uint32_t>(prep::Channel::A);
+        constexpr double rotation = 0.5;
+        const double turned = rotation + std::atan2((2.0 * 230.0 / 255.0) - 1.0, (2.0 * 51.0 / 255.0) - 1.0);
+        const Plane plane;
+        const Brush factors = { .strength = 0.9, .axis = plane.direction(rotation) };
+        Shown shown = { .metallic = 1.0, .roughness = 0.4 };
+        const prep::Material directed = with_anisotropy(material_of(shown), factors, rotation, scene, blue, true);
+        const prep::Material strength = with_anisotropy(material_of(shown), factors, rotation, scene, alpha);
+        Shown by_texture = shown;
+        by_texture.brush = { .strength = 0.9 * 0.6, .axis = plane.direction(turned) };
+        Shown weaker = shown;
+        weaker.brush = { .strength = 0.9 * 0.4, .axis = factors.axis };
+        expect_cases(
+            backend, scene,
+            { { "direction and strength", directed, by_texture }, { "strength alone", strength, weaker } },
+            front_lights()
+        );
+        shown.brush = factors;
+        frame::Look look;
+        look.textures = false;
+        expect_cases(
+            backend, scene, { { "no textures", directed, shown }, { "no strength texture", strength, shown } },
+            front_lights(), {}, look
+        );
+    }
+
+    // What a small light in a dark environment makes of brushed metal, along the brushing or across it. The
+    // normals of a plane lean away from the light and the eye on both sides, evenly by the tangent of their
+    // angle.
+    struct Streak
+    {
+        std::vector<double> slopes; // the tangents, one for each pixel
+        std::vector<double> image;  // the light each shows, up to a factor
+        std::vector<double> exact;  // the same for a point light under the exact lobe
+    };
+
+    inline std::vector<Streak>
+    streaks(render::Backend &backend, const std::vector<Shown> &metals, bool along, double steepest)
+    {
+        constexpr uint32_t width = 512;
+        constexpr uint32_t height = 8;
+        constexpr double yfov = 0.005;
+        platform::ThreadPool pool(4);
+        prep::PreparedScene scene;
+        for (const Shown &m : metals)
+        {
+            scene.materials.push_back(with_anisotropy(material_of(m), m.brush, along ? 0.0 : PI / 2.0, scene));
+        }
+        frame::FrameDesc f = refraction_cases::frame_of();
+        frame::View &view = f.view;
+        view.projection = perspective_reverse_z(
+            static_cast<float>(yfov), static_cast<float>(width) / static_cast<float>(height), refraction_cases::ZNEAR
+        );
+        const std::optional<mat4> inverse_projection = inverse(view.projection);
+        ASSERT_TRUE(inverse_projection.has_value());
+        view.inverse_projection = *inverse_projection;
+        view.render_width = view.output_width = width;
+        view.render_height = view.output_height = height;
+        const double half = 2.0 * std::tan(yfov / 2.0) * width / height;
+        prep::PreparedMesh mesh = Plane{}.mesh();
+        prep::PreparedPrimitive &p = mesh.primitives[0];
+        const D3 lean = unit({ steepest * 10.0 / half, 0.0, 1.0 });
+        for (size_t i = 0; i < 4; ++i)
+        {
+            const double side = p.positions[i].x < 0.0f ? -1.0 : 1.0;
+            p.normals[i] = { static_cast<float>(side * lean[0]), 0.0f, static_cast<float>(lean[2]) };
+        }
+        scene.meshes = { std::move(mesh) };
+        scene.brdf_table = prep::brdf_table(&pool);
+        // Prepared once for both backends.
+        static const prep::Environment light = render_test::environment_of(
+            [](const render_test::Direction &d)
+            {
+                const double lit = d[2] > std::cos(0.02) ? 1.0 : 0.0;
+                return render_test::Radiance{ lit, lit, lit };
+            },
+            pool, 512
+        );
+        scene.environments = { light };
+        refraction_cases::upload(backend, scene);
+
+        std::vector<Streak> out;
+        for (uint32_t i = 0; i < metals.size(); ++i)
+        {
+            Streak streak;
+            const ref::Stretch stretch =
+                ref::stretch_of(metals[i].roughness, metals[i].brush.strength, metals[i].brush.rule);
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const double slope = steepest * ((2.0 * (x + 0.5) / width) - 1.0);
+                const D3 n = unit({ along ? slope : 0.0, along ? 0.0 : slope, 1.0 });
+                ref::Stretch s = stretch;
+                s.tangent = unit({ n[2], 0.0, -n[0] });
+                s.bitangent = ref::cross(n, s.tangent);
+                const D3 toward = { 0.0, 0.0, 1.0 };
+                streak.slopes.push_back(slope);
+                streak.exact.push_back(ref::stretched_lobe(s, n, toward, toward) * n[2]);
+            }
+            f.draws.clear();
+            f.instances.clear();
+            f.instance_nodes.clear();
+            refraction_cases::add_draw(f, 0, i, frame::DrawClass::Opaque);
+            f.instances[0] = Plane{}.transform();
+            // The light covers 4e-4 pi steradians, more than the smoothest lobes, which show less of it than
+            // this. Its brightest pixel should come out between a third and the whole of the codes.
+            const double exact_peak = *std::ranges::max_element(streak.exact);
+            double intensity = 0.5 / (exact_peak * 4e-4 * PI);
+            for (int attempt = 0; attempt < 6; ++attempt)
+            {
+                f.look.environment_intensity = static_cast<float>(intensity);
+                const Pixels image = refraction_cases::pixels_of(backend.render(f));
+                streak.image.clear();
+                for (uint32_t x = 0; x < width; ++x)
+                {
+                    streak.image.push_back(ref::srgb_decode(image.at(x, height / 2)[0] / 255.0));
+                }
+                const double peak = *std::ranges::max_element(streak.image);
+                if (peak > 0.33 && peak < 1.0)
+                {
+                    break;
+                }
+                intensity *= peak < 1.0 ? 0.6 / std::max(peak, 0.01) : 0.25;
+            }
+            out.push_back(std::move(streak));
+        }
+        return out;
+    }
+
+    // The width at half the height of `values`, over `slopes`.
+    inline double half_width(const std::vector<double> &slopes, const std::vector<double> &values)
+    {
+        const double half = *std::ranges::max_element(values) / 2.0;
+        const auto above = [half](double v) { return v >= half; };
+        const auto first = std::ranges::find_if(values, above) - values.begin();
+        const auto back = values | std::views::reverse;
+        const auto last = back.end() - std::ranges::find_if(back, above) - 1;
+        return std::atan(slopes.at(static_cast<size_t>(last))) - std::atan(slopes.at(static_cast<size_t>(first)));
+    }
+
+    // A small light on brushed metal is one streak: it fades to both sides without gaps and is about as long and
+    // as wide as the lobe.
+    inline void anisotropy_streak(render::Backend &backend)
+    {
+        const auto metal = [](double roughness, double strength, double rule = 0.0)
+        {
+            Shown m = { .base_color = { 1.0, 1.0, 1.0 }, .metallic = 1.0, .roughness = roughness };
+            m.brush = { .strength = strength, .rule = rule };
+            return m;
+        };
+        const auto name = [](const Shown &m)
+        {
+            return "roughness " + std::to_string(m.roughness) + ", strength " + std::to_string(m.brush.strength) +
+                   ", rule " + std::to_string(m.brush.rule);
+        };
+        std::vector<Shown> metals;
+        for (const double roughness : { 0.05, 0.1, 0.2, 0.3, 0.38, 0.39, 0.395, 0.45, 0.55, 0.6 })
+        {
+            for (const double strength : { 0.3, 0.5, 0.8, 1.0 })
+            {
+                metals.push_back(metal(roughness, strength));
+            }
+        }
+        for (const double roughness : { 0.03, 0.07, 0.1, 0.15 })
+        {
+            for (int strength = 5; strength <= 20; ++strength)
+            {
+                metals.push_back(metal(roughness, strength / 100.0));
+            }
+        }
+        const std::vector<Streak> lengths = streaks(backend, metals, true, 1.7);
+        for (size_t i = 0; i < metals.size(); ++i)
+        {
+            const std::vector<double> &image = lengths[i].image;
+            std::vector<double> after(image.size());
+            double most = 0.0;
+            for (size_t x = image.size(); x-- > 0;)
+            {
+                most = std::max(most, image[x]);
+                after[x] = most;
+            }
+            double before = 0.0;
+            for (size_t x = 0; x < image.size(); ++x)
+            {
+                before = std::max(before, image[x]);
+                const double around = std::min(before, after[x]);
+                // Below that the codes are too coarse.
+                if (around > 0.01 && image[x] < 0.75 * around)
+                {
+                    ASSERT_FAIL(
+                        name(metals[i]) + ": " + std::to_string(image[x]) + " between " + std::to_string(before) +
+                        " and " + std::to_string(after[x]) + " at slope " + std::to_string(lengths[i].slopes[x])
+                    );
+                }
+            }
+            ASSERT_TRUE(before > 0.33 && before < 1.0);
+            // The weakest stretches are a few pixels long.
+            if (metals[i].brush.strength >= 0.3)
+            {
+                const double ratio =
+                    half_width(lengths[i].slopes, image) / half_width(lengths[i].slopes, lengths[i].exact);
+                if (ratio < 0.7 || ratio > 1.5)
+                {
+                    ASSERT_FAIL(name(metals[i]) + ": " + std::to_string(ratio) + " times as long as the lobe");
+                }
+            }
+        }
+
+        metals = { metal(0.2, 0.5), metal(0.2, 1.0), metal(0.4, 0.5), metal(0.6, 0.8, 1.0), metal(0.6, 0.8, 2.0) };
+        const std::vector<Streak> widths = streaks(backend, metals, false, 0.7);
+        for (size_t i = 0; i < metals.size(); ++i)
+        {
+            const double ratio =
+                half_width(widths[i].slopes, widths[i].image) / half_width(widths[i].slopes, widths[i].exact);
+            // A blur between two of the cube's levels has the sharper one's peak, so half its height is close.
+            if (ratio < 0.5 || ratio > 1.5)
+            {
+                ASSERT_FAIL(name(metals[i]) + ": " + std::to_string(ratio) + " times as wide as the lobe");
+            }
+        }
     }
 
     // KHR_materials_clearcoat over every kind of light the surface sends: a whole and a half coat, a rough
@@ -1086,6 +1510,53 @@ namespace material_layer_cases
         }
     }
 
+    // The film and the brushed lobe of a metal under a point light, whose direction differs per pixel.
+    inline void film_and_anisotropy_under_a_point_light(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        Shown filmed;
+        filmed.film = { .factor = 1.0, .ior = 1.8, .thickness = 300.0 };
+        Shown brushed = { .base_color = { 0.9, 0.7, 0.5 }, .metallic = 1.0, .roughness = 0.4 };
+        brushed.brush = { .strength = 0.7 };
+        const std::array<Shown, 2> shown = { filmed, brushed };
+        scene.materials = { with_film(material_of(filmed), filmed.film, scene),
+                            with_anisotropy(material_of(brushed), brushed.brush, 0.0, scene) };
+        const Plane plane;
+        scene.meshes = { plane.mesh() };
+        platform::ThreadPool pool(1);
+        const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
+        scene.brdf_table = table;
+        refraction_cases::upload(backend, scene);
+        const refraction_cases::Eye eye = refraction_cases::perspective_eye(1);
+        for (uint32_t i = 0; i < shown.size(); ++i)
+        {
+            frame::FrameDesc f = refraction_cases::frame_of();
+            refraction_cases::add_draw(f, 0, i, frame::DrawClass::Opaque);
+            f.instances[0] = plane.transform();
+            frame::Light point;
+            point.type = frame::LightType::Point;
+            point.position = { 0.3f, 0.2f, -0.75f };
+            point.radiance = { 1.0f, 1.0f, 1.0f };
+            point.range = std::numeric_limits<float>::infinity();
+            f.lights.push_back(point);
+            const Pixels image = refraction_cases::pixels_of(backend.render(f));
+            for (uint32_t y = 1; y < HEIGHT; y += 5)
+            {
+                for (uint32_t x = 1; x < WIDTH; x += 5)
+                {
+                    const D3 r = eye.ray(x + 0.5, y + 0.5)[1];
+                    const D3 to_light = { 0.3 - (2.0 * r[0]), 0.2 - (2.0 * r[1]), 1.25 };
+                    const double level = 1.0 / ref::dot(to_light, to_light);
+                    const Lights here = { .directional = { { unit(to_light), { level, level, level } } } };
+                    refraction_cases::expect_codes(
+                        image.at(x, y), sent(shown.at(i), here, unit({ -r[0], -r[1], -r[2] }), *table).color, 1,
+                        (i == 0 ? "film at " : "brushed metal at ") + std::to_string(x) + "," + std::to_string(y)
+                    );
+                }
+            }
+        }
+    }
+
     // The smoothest coat reflects the environment and the lights as one of roughness 0.03, the least the
     // lobe takes.
     inline void clearcoat_roughness_floor(render::Backend &backend)
@@ -1287,7 +1758,7 @@ namespace material_layer_cases
     }
 
     // Points and lines have no tangents: a coat's normal map does nothing on them, and the coat faces the
-    // eye as the element does. The film and the sheen under it do too.
+    // eye as the element does. The film and the sheen under it do too, and the base's lobe stays round.
     inline void layers_on_points_and_lines(render::Backend &backend)
     {
         prep::PreparedScene scene;
@@ -1297,8 +1768,9 @@ namespace material_layer_cases
         shown.sheen = { { 0.8, 0.6, 0.4 }, 0.6 };
         shown.coat = { .factor = 1.0, .roughness = 0.4, .f0 = 0.3 };
         const prep::Material film = with_film(material_of(shown), shown.film, scene);
+        const prep::Material brushed = with_anisotropy(film, { .strength = 0.8 }, 0.0, scene);
         scene.materials = {
-            with_clearcoat(with_sheen(film, shown.sheen, scene), shown.coat, scene, { .normal = map.slot })
+            with_clearcoat(with_sheen(brushed, shown.sheen, scene), shown.coat, scene, { .normal = map.slot })
         };
         prep::PreparedPrimitive point;
         point.topology = scene::Topology::Points;

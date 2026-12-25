@@ -429,9 +429,9 @@ TEST(shared_math, sheen_albedo_is_the_lobes_integral)
         double sum = 0.0;
         for (size_t i = n * steps * steps; i < (n + 1) * steps * steps; ++i)
         {
-            sum += double{ lobe.channels[0][i] } * solid_angles[i];
+            sum += static_cast<double>(lobe.channels[0][i]) * solid_angles[i];
         }
-        const double error = std::abs(std::min(sum, 1.0) - double{ albedo.channels[0][n] });
+        const double error = std::abs(std::min(sum, 1.0) - static_cast<double>(albedo.channels[0][n]));
         if (error > views[n].bound)
         {
             ASSERT_FAIL(
@@ -484,11 +484,11 @@ TEST(shared_math, film_is_the_average_of_airys_sum)
         const auto ior = static_cast<double>(films[i][0]);
         const auto cosine = static_cast<double>(films[i][3]);
         const double inside = std::sqrt(1.0 - ((1.0 - (cosine * cosine)) / (ior * ior)));
-        const double path = 2e-3 * ior * double{ films[i][1] } * inside;
+        const double path = 2e-3 * ior * static_cast<double>(films[i][1]) * inside;
         const double upper = schlick(std::pow((ior - 1.0) / (ior + 1.0), 2.0), cosine);
         for (size_t c = 0; c < 3; ++c)
         {
-            const double root = std::sqrt(double{ f0.at(c) });
+            const double root = std::sqrt(static_cast<double>(f0.at(c)));
             const double base = (1.0 + root) / (1.0 - root);
             const double lower = schlick(std::pow((base - ior) / (base + ior), 2.0), inside);
             // Fresnel's amplitudes: each side's is negative where the light meets the denser medium.
@@ -524,7 +524,7 @@ TEST(shared_math, film_is_the_average_of_airys_sum)
             const double reflected = even + sum - (white * even);
             const double weight = std::pow(1.0 - cosine, 5.0);
             const double want = std::clamp((reflected - weight) / (1.0 - weight), 0.0, 1.0);
-            if (std::abs(double{ got.channels.at(c)[i] } - want) > bounds.at(c))
+            if (std::abs(static_cast<double>(got.channels.at(c)[i]) - want) > bounds.at(c))
             {
                 ASSERT_FAIL(
                     "ior " + std::to_string(ior) + ", " + std::to_string(films[i][1]) + " nm, N.V " +
@@ -571,6 +571,91 @@ TEST(shared_math, film_stays_in_range)
                         ASSERT_TRUE(v >= 0.0f && v <= 1.0f);
                     }
                 }
+            }
+        }
+    }
+}
+
+// Without a stretch every rule gives the round lobe of the same roughness.
+TEST(shared_math, unstretched_lobe_is_the_round_one)
+{
+    const auto unit = [](double x, double y, double z)
+    {
+        const double inverse = 1.0 / std::sqrt((x * x) + (y * y) + (z * z));
+        return std::array{ x * inverse, y * inverse, z * inverse };
+    };
+    std::vector<Input> stretched;
+    std::vector<Input> distribution;
+    std::vector<Input> visibility;
+    for (const float roughness : { 0.1f, 0.4f, 1.0f })
+    {
+        for (const float rule : { 0.0f, 1.0f, 2.0f })
+        {
+            for (const std::array<double, 3> &v : { unit(0.0, 0.0, 1.0), unit(0.7, -0.4, 0.5) })
+            {
+                for (const std::array<double, 3> &l : { unit(0.2, 0.1, 1.0), unit(-0.8, 0.3, 0.4) })
+                {
+                    const std::array<double, 3> h = unit(v[0] + l[0], v[1] + l[1], v[2] + l[2]);
+                    const float alpha = roughness * roughness;
+                    const auto f = [](double x) { return static_cast<float>(x); };
+                    stretched.push_back({ roughness, 0.0f, rule, f(v[0]), f(v[1]), f(v[2]), f(l[0]), f(l[1]), f(l[2]) }
+                    );
+                    distribution.push_back({ f(h[2]), alpha });
+                    visibility.push_back({ f(l[2]), f(v[2]), alpha });
+                }
+            }
+        }
+    }
+    for (const Kernels *k : render::cpu::available_kernels())
+    {
+        const std::vector<float> got = first_channel(*k, true, SharedFn::StretchedLobe, stretched);
+        const std::vector<float> d = first_channel(*k, true, SharedFn::GgxDistribution, distribution);
+        const std::vector<float> s = first_channel(*k, true, SharedFn::SmithVisibility, visibility);
+        for (size_t i = 0; i < got.size(); ++i)
+        {
+            const double want = static_cast<double>(d[i]) * static_cast<double>(s[i]);
+            ASSERT_NEAR(got[i], want, 1e-4 * want);
+        }
+    }
+}
+
+// Seen from anywhere, the back included, a stretched lobe is finite and its reflections lie on a sphere.
+TEST(shared_math, stretched_lobe_stays_in_range)
+{
+    std::vector<Input> in;
+    for (const float roughness : { 0.0f, 0.03f, 0.2f, 0.6f, 1.0f })
+    {
+        for (const float strength : { 0.0f, 1e-4f, 0.01f, 0.5f, 1.0f })
+        {
+            for (const float rule : { 0.0f, 1.0f, 2.0f })
+            {
+                for (const float z : { -1.0f, -0.3f, 0.0f, 1e-5f, 0.02f, 1.0f })
+                {
+                    for (const auto &[x, y] : { std::array{ 1.0f, 0.0f }, std::array{ -1.0f, 1e-3f },
+                                                std::array{ 0.0f, 1.0f }, std::array{ 1e-3f, 0.0f } })
+                    {
+                        // Light from the mirror direction, and from exactly behind the eye.
+                        in.push_back({ roughness, strength, rule, x, y, z, -x, -y, z });
+                        in.push_back({ roughness, strength, rule, x, y, z, -x, -y, -z });
+                    }
+                }
+            }
+        }
+    }
+    for (const Kernels *k : render::cpu::available_kernels())
+    {
+        for (const bool wide : { false, true })
+        {
+            for (const float lobe : first_channel(*k, wide, SharedFn::StretchedLobe, in))
+            {
+                ASSERT_TRUE(lobe >= 0.0f && std::isfinite(lobe));
+            }
+            for (const Color &mean : colors(*k, wide, SharedFn::ArcMean, in))
+            {
+                const double length = std::hypot(
+                    static_cast<double>(mean[0]), static_cast<double>(mean[1]), static_cast<double>(mean[2])
+                );
+                ASSERT_TRUE(length > 0.1 && length < 1.00001);
             }
         }
     }

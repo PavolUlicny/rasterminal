@@ -52,7 +52,7 @@ namespace shading
     // What the lanes send to the eye, as the light and the result hooks build it up.
     struct Sent
     {
-        real3 color;      // everything under the clearcoat; the whole after its result hook
+        real3 color;      // of the base; each result hook adds its layer to it
         real3 sheen;      // what the sheen reflects of the punctual lights, before its color
         real3 arriving;   // for the sheen: the light from everywhere, as the radiance of an even environment
         real3 coat;       // what the clearcoat reflects, before its weight
@@ -79,8 +79,9 @@ namespace shading
     struct SurfaceLayers
     {
         Dielectric dielectric;
-        real3 metal_f0;      // what the metal reflects at normal incidence
-        f32v diffuse_weight; // the share of the diffuse lobe the layers left
+        real3 metal_f0;        // what the metal reflects at normal incidence
+        wide::Stretch stretch; // the specular lobe of a program with the anisotropy layer, unset in others
+        f32v diffuse_weight;   // the share of the diffuse lobe the layers left
         f32v transmission;
         // The volume behind the surface: its thickness in mesh units, its attenuation distance (0
         // for infinity) and color, the refracted ray through it and that ray's length.
@@ -123,17 +124,21 @@ namespace shading
         return wide::clamp(wide::dot(normal, in.hit.toward_eye), 1e-4f, 1.0f);
     }
 
-    // The environment's radiance along the eye's reflection about unit `normal`, blurred for
-    // `roughness`, before its intensity.
-    SIMD_INLINE real3 environment_reflection(const LayerInputs &in, const real3 &normal, const f32v &roughness) noexcept
+    // The environment's radiance along unit `d`, blurred for `roughness`, before its intensity.
+    SIMD_INLINE real3 environment_along(const LayerInputs &in, const real3 &d, const f32v &roughness) noexcept
     {
         const LightPart &lights = in.frame.lights;
-        const real3 &v = in.hit.toward_eye;
-        const real3 reflected = (normal * (2.0f * wide::dot(normal, v))) - v;
         constexpr auto last_level = static_cast<float>(prep::SPECULAR_LEVELS - 1);
         return environment::sample_cube(
-            *lights.environment, environment::rotate(lights.environment_rows, reflected), roughness * last_level
+            *lights.environment, environment::rotate(lights.environment_rows, d), roughness * last_level
         );
+    }
+
+    // The same along the eye's reflection about unit `normal`.
+    SIMD_INLINE real3 environment_reflection(const LayerInputs &in, const real3 &normal, const f32v &roughness) noexcept
+    {
+        const real3 &v = in.hit.toward_eye;
+        return environment_along(in, (normal * (2.0f * wide::dot(normal, v))) - v, roughness);
     }
 
     // Replaces what the ior says the dielectric reflects (shared/brdf.slang). Metals ignore it.
@@ -169,6 +174,30 @@ namespace shading
             layers.dielectric = { wide::film_dielectric_f0(film, factor, d.f0, d.weight),
                                   wide::film_weight(factor, d.weight) };
             layers.metal_f0 = wide::film_f0(film, factor, layers.metal_f0);
+        }
+    };
+
+    // A specular lobe stretched along a direction in the surface (shared/anisotropy.slang).
+    struct AnisotropyHooks
+    {
+        static constexpr prep::Layer LAYER = prep::Layer::Anisotropy;
+        static constexpr prep::Hooks HOOKS{ .surface = true };
+
+        static void surface(const LayerInputs &in, const Surface &s, SurfaceLayers &layers) noexcept
+        {
+            const Evaluated &e = in.evaluated;
+            const real4 values = e.row(ValueRow::Anisotropy);
+            wide::real2 direction{ values.y, values.z };
+            if (e.has(LayerSlot::AnisotropyDirection))
+            {
+                const real3 texel = e.color(LayerSlot::AnisotropyDirection);
+                direction = wide::turned_direction(direction, texel.x, texel.y);
+            }
+            const TangentFrame &frame = in.tangents;
+            layers.stretch = wide::stretch_of(
+                s.roughness, e.scaled(values.x, LayerSlot::AnisotropyStrength), values.w, s.normal, in.hit.toward_eye,
+                n_dot_v_of(in, s.normal), wide::stretch_axis(frame.n, frame.t, frame.w, direction.x, direction.y)
+            );
         }
     };
 
@@ -452,6 +481,7 @@ namespace shading
     using LayerRows = LayerTable<
         SpecularHooks,
         IridescenceHooks,
+        AnisotropyHooks,
         TransmissionHooks,
         VolumeHooks,
         SheenHooks,
@@ -463,6 +493,7 @@ namespace shading
     // The layers that change what the dielectric and the metal reflect.
     inline constexpr uint32_t REFLECTANCE_LAYERS =
         (1U << static_cast<uint32_t>(prep::Layer::Specular)) | (1U << static_cast<uint32_t>(prep::Layer::Iridescence));
+    inline constexpr uint32_t ANISOTROPY_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Anisotropy);
     inline constexpr uint32_t TRANSMISSION_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
     inline constexpr uint32_t SHEEN_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Sheen);
     // The layers only transmissive materials have.

@@ -442,6 +442,7 @@ namespace prep
                 m_out.materials.reserve(count);
                 m_out.uv_reads.reserve(count);
                 m_out.normal_uvs.reserve(count);
+                m_out.anisotropy_uvs.reserve(count);
 
                 Material fallback;
                 const float grey = srgb_to_linear(0.8f);
@@ -452,6 +453,7 @@ namespace prep
                 m_out.materials.push_back(fallback);
                 m_out.uv_reads.emplace_back();
                 m_out.normal_uvs.emplace_back();
+                m_out.anisotropy_uvs.emplace_back();
 
                 for (uint32_t i = 0; i < m_scene->materials.size(); ++i)
                 {
@@ -680,6 +682,7 @@ namespace prep
                     const std::pair<bool, const char *> dropped[] = {
                         { material.specular.has_value(), "specular" },
                         { material.iridescence.has_value(), "iridescence" },
+                        { material.anisotropy.has_value(), "anisotropy" },
                         { material.transmission.has_value(), "transmission" },
                         { material.volume.has_value(), "volume" },
                         { material.sheen.has_value(), "sheen" },
@@ -704,6 +707,9 @@ namespace prep
                 }
 
                 m_out.normal_uvs.push_back(normal_uvs(out, m_out.layer_table, *sets.linked));
+                m_out.anisotropy_uvs.push_back(
+                    anisotropy_uvs(out, m_out.layer_table, *sets.linked, !m_out.normal_uvs.back().empty())
+                );
                 m_out.materials.push_back(out);
                 m_out.uv_reads.push_back(std::move(sets.reads));
             }
@@ -722,6 +728,25 @@ namespace prep
                     }
                 }
                 return uvs;
+            }
+
+            static std::optional<UvSet> anisotropy_uvs(
+                const Material &out,
+                std::span<const uint32_t> layer_table,
+                std::span<const UvSet> sets,
+                bool normal_mapped
+            )
+            {
+                if (!has_layer(out, Layer::Anisotropy))
+                {
+                    return std::nullopt;
+                }
+                const TextureSlot texture = layer_params<AnisotropyParams>(out, layer_table, Layer::Anisotropy).texture;
+                if (texture.present())
+                {
+                    return sets[texture.uv_set];
+                }
+                return normal_mapped ? std::nullopt : std::optional(UvSet{});
             }
 
             void metallic_roughness(const scene::Material &material, Material &out, UvNumbers &sets)
@@ -1004,12 +1029,12 @@ namespace prep
             {
                 specular(material, out, sets);
                 iridescence(material, out, sets);
+                anisotropy(material, out, sets);
                 transmission(material, out, sets);
                 sheen(material, out, sets);
                 clearcoat(material, out, sets);
                 const std::pair<bool, const char *> ignored[] = {
                     { material.volume_scatter.has_value(), "volume scatter" },
-                    { material.anisotropy.has_value(), "anisotropy" },
                     { material.diffuse_transmission.has_value(), "diffuse transmission" },
                     { material.subsurface.has_value(), "subsurface" },
                     { material.dispersion != 0.0f, "dispersion" },
@@ -1087,6 +1112,31 @@ namespace prep
                 params.factor_texture =
                     scene_slot(source.texture, resolve_channel(source.texture.channel, Channel::R), false, sets);
                 add_layer(out, Layer::Iridescence, params);
+            }
+
+            void anisotropy(const scene::Material &material, Material &out, UvNumbers &sets)
+            {
+                if (!material.anisotropy)
+                {
+                    return;
+                }
+                const scene::Anisotropy &source = *material.anisotropy;
+                const scene::Anisotropy defaults;
+                AnisotropyParams params;
+                params.strength = unit(source.strength, defaults.strength, "anisotropy");
+                if (params.strength <= 0.0f)
+                {
+                    return;
+                }
+                const float rotation = finite(source.rotation, defaults.rotation, "anisotropy rotation");
+                params.cosine = std::cos(rotation);
+                params.sine = std::sin(rotation);
+                params.rule = static_cast<uint32_t>(source.rule);
+                params.texture =
+                    scene_slot(source.texture, resolve_channel(source.texture.channel, Channel::B), false, sets);
+                const bool directed = source.texture.channel == scene::Channel::Default;
+                params.directed = params.texture.present() && directed ? 1 : 0;
+                add_layer(out, Layer::Anisotropy, params);
             }
 
             void transmission(const scene::Material &material, Material &out, UvNumbers &sets)

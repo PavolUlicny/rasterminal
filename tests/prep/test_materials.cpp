@@ -801,6 +801,7 @@ TEST(prep_materials, clearcoat)
     full.normal_texture = ref(packed);
     full.specular = scene::Specular{ .factor = 0.5f };
     full.iridescence = scene::Iridescence{ .factor = 1.0f };
+    full.anisotropy = scene::Anisotropy{ .strength = 1.0f };
     full.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
     full.volume = scene::Volume{ .thickness = 1.0f };
     full.sheen = scene::Sheen{ .color = { 1.0f, 1.0f, 1.0f } };
@@ -920,6 +921,85 @@ TEST(prep_materials, iridescence)
     expect_notes(result, expected);
 }
 
+// An anisotropy needs a strength above 0. It wants tangents along its texture's UV set, or along the first set
+// where no map asks for another.
+TEST(prep_materials, anisotropy)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t packed = add_texture(s, add_image(s, alpha_image({ 255 })));
+    const auto stretched = [](const char *name, const scene::Anisotropy &anisotropy)
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.anisotropy = anisotropy;
+        return m;
+    };
+    scene::TextureRef strengths = ref(packed);
+    strengths.channel = scene::Channel::G;
+    scene::Material bumpy = stretched("bumpy", { .strength = 0.5f });
+    bumpy.normal_texture = ref(packed, 2);
+    scene::Material both = stretched("both", { .strength = 0.5f, .texture = ref(packed, 1) });
+    both.normal_texture = ref(packed, 2);
+    scene::Material coated = stretched("coated", { .strength = 0.5f });
+    coated.clearcoat = scene::Clearcoat{ .factor = 1.0f, .normal_texture = ref(packed, 1) };
+    s.materials = {
+        stretched("off", { .rotation = 1.0f, .texture = ref(packed, 1) }),
+        stretched("plain", { .strength = 0.25f, .rotation = 0.5f }),
+        stretched("textured", { .strength = 1.0f, .texture = ref(packed, 1), .rule = scene::AnisotropyRule::OpenPbr }),
+        stretched(
+            "strength_only", { .strength = 1.0f, .texture = strengths, .rule = scene::AnisotropyRule::StandardSurface }
+        ),
+        stretched("strong", { .strength = 2.0f, .rotation = nan }),
+        stretched("unset", { .strength = nan }),
+        bumpy,
+        both,
+        coated,
+    };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto params = [&result](size_t i)
+    { return block_of<prep::AnisotropyParams>(result, i, prep::Layer::Anisotropy); };
+    ASSERT_EQ(result.materials[1].layer_mask, 0u);
+    ASSERT_EQ(result.materials[6].layer_mask, 0u);
+
+    ASSERT_EQ(params(2).strength, 0.25f);
+    ASSERT_NEAR(params(2).cosine, std::cos(0.5), 1e-7);
+    ASSERT_NEAR(params(2).sine, std::sin(0.5), 1e-7);
+    ASSERT_EQ(params(2).rule, static_cast<uint32_t>(scene::AnisotropyRule::Gltf));
+    ASSERT_FALSE(params(2).texture.present());
+    ASSERT_EQ(params(2).directed, 0u);
+
+    ASSERT_EQ(params(3).texture.channel, static_cast<uint32_t>(prep::Channel::B));
+    ASSERT_EQ(params(3).directed, 1u);
+    ASSERT_EQ(params(3).cosine, 1.0f);
+    ASSERT_EQ(params(3).sine, 0.0f);
+    ASSERT_EQ(params(3).rule, static_cast<uint32_t>(scene::AnisotropyRule::OpenPbr));
+    ASSERT_TRUE(result.textures[params(3).texture.texture].linear);
+
+    ASSERT_EQ(params(4).texture.channel, static_cast<uint32_t>(prep::Channel::G));
+    ASSERT_EQ(params(4).directed, 0u);
+    ASSERT_EQ(params(4).rule, static_cast<uint32_t>(scene::AnisotropyRule::StandardSurface));
+
+    ASSERT_EQ(params(5).strength, 1.0f);
+    ASSERT_EQ(params(5).cosine, 1.0f);
+    ASSERT_EQ(params(5).sine, 0.0f);
+
+    const std::optional<prep::UvSet> none;
+    const std::optional<prep::UvSet> first = prep::UvSet{ 0, "" };
+    const std::optional<prep::UvSet> second = prep::UvSet{ 1, "" };
+    const std::vector<std::optional<prep::UvSet>> uvs = { none,  none, first, second, first,
+                                                          first, none, none,  second, none };
+    ASSERT_TRUE(result.anisotropy_uvs == uvs);
+    const std::vector<std::string> expected = {
+        "material 'strong': anisotropy outside [0, 1], clamped",
+        "material 'strong': anisotropy rotation is not finite, default used",
+        "material 'unset': anisotropy is not finite, default used",
+    };
+    expect_notes(result, expected);
+}
+
 // A sheen needs a color that is not black. Its values stay in [0, 1].
 TEST(prep_materials, sheen)
 {
@@ -991,6 +1071,7 @@ TEST(prep_materials, metallic_roughness_layers)
     sg.volume = scene::Volume{ .thickness = 1.0f };
     sg.specular.emplace();
     sg.iridescence.emplace();
+    sg.anisotropy.emplace();
     sg.sheen.emplace();
     sg.clearcoat.emplace();
     s.materials = { unlit, sg };
@@ -1006,6 +1087,7 @@ TEST(prep_materials, metallic_roughness_layers)
         "materials 'unlit', 'sg': specular needs the metallic-roughness model, ignored",
         "material 'unlit': transmission needs the metallic-roughness model, ignored",
         "material 'sg': iridescence needs the metallic-roughness model, ignored",
+        "material 'sg': anisotropy needs the metallic-roughness model, ignored",
         "material 'sg': volume needs the metallic-roughness model, ignored",
         "material 'sg': sheen needs the metallic-roughness model, ignored",
         "material 'sg': clearcoat needs the metallic-roughness model, ignored",
@@ -1091,24 +1173,22 @@ TEST(prep_materials, unsupported_extension_notes)
 {
     scene::Scene s;
     s.source.format = "glTF";
-    scene::Material stretched = named("stretched");
-    stretched.alpha_mode = scene::AlphaMode::Opaque;
-    stretched.anisotropy.emplace();
+    scene::Material smoky = named("smoky");
+    smoky.alpha_mode = scene::AlphaMode::Opaque;
+    smoky.volume_scatter.emplace();
     scene::Material fancy;
     fancy.alpha_mode = scene::AlphaMode::Opaque;
     fancy.volume_scatter.emplace();
-    fancy.anisotropy.emplace();
     fancy.diffuse_transmission.emplace();
     fancy.subsurface.emplace();
     fancy.dispersion = 0.1f;
     fancy.diffuse_roughness = 0.2f;
     fancy.thin_walled = true;
-    s.materials = { stretched, fancy };
+    s.materials = { smoky, fancy };
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
     const std::vector<std::string> expected = {
-        "materials 'stretched', #1: anisotropy is not supported yet, ignored",
-        "material #1: volume scatter is not supported yet, ignored",
+        "materials 'smoky', #1: volume scatter is not supported yet, ignored",
         "material #1: diffuse transmission is not supported yet, ignored",
         "material #1: subsurface is not supported yet, ignored",
         "material #1: dispersion is not supported yet, ignored",

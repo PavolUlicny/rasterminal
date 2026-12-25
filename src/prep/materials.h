@@ -8,6 +8,7 @@
 #include "src/scene/types.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -74,9 +75,11 @@ namespace prep
         // Per prepared material, each entry once. Materials one primitive can switch between
         // number their sets together, so an entry is the same set in all of them.
         std::vector<std::vector<UvRead>> uv_reads;
-        // Per prepared material, the sets its normal maps read. Geometry builds tangents along the
-        // first the mesh has.
+        // Per prepared material, the sets its normal maps read, and the set its anisotropy wants tangents
+        // along: its texture's, or set 0 without any map. Geometry builds tangents along the first the mesh
+        // has, those of normal maps before the others.
         std::vector<std::vector<UvSet>> normal_uvs;
+        std::vector<std::optional<UvSet>> anisotropy_uvs;
         std::vector<std::string> notes; // load notes, in material order, one per kind
         TransmissionFacts transmission;
     };

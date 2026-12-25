@@ -141,6 +141,90 @@ namespace render::cpu::HWY_NAMESPACE
             return { simd::to_f32(simd::as_i32(word & 0xffffu)), simd::to_f32(simd::as_i32(word >> 16)), 0.0f };
         }
 
+        // The stretched lobe of a surface facing +Z with its tangent along +X, and the weighted mean of the
+        // directions its arc's reflections come from.
+        scalar::Stretch stretch_at(float roughness, float strength, float rule, const scalar::real3 &v) noexcept
+        {
+            return scalar::stretch_of(
+                roughness, strength, rule, scalar::real3(0.0f, 0.0f, 1.0f), v, scalar::clamp(v.z, 1e-4f, 1.0f),
+                scalar::real3(1.0f, 0.0f, 0.0f)
+            );
+        }
+        scalar::real3 stretch_alphas(float roughness, float strength, float rule) noexcept
+        {
+            const scalar::Stretch s = stretch_at(roughness, strength, rule, scalar::real3(0.0f, 0.0f, 1.0f));
+            return { s.along, s.across, scalar::stretched_roughness(s) };
+        }
+        scalar::real3 stretch_tangent(const scalar::real3 &normal, const scalar::real3 &axis) noexcept
+        {
+            const scalar::real3 n = scalar::normalize(normal);
+            return scalar::stretch_of(0.5f, 0.5f, 0.0f, n, n, 1.0f, axis).tangent;
+        }
+        float stretched_lobe(const scalar::Stretch &s, const scalar::real3 &v, const scalar::real3 &l) noexcept
+        {
+            const scalar::real3 h = scalar::normalize(l + v);
+            return scalar::stretched_lobe(s, l, h, scalar::saturate(l.z), scalar::saturate(h.z));
+        }
+        scalar::real3 arc_mean(const scalar::Stretch &s, const scalar::real3 &v) noexcept
+        {
+            const scalar::real3 n(0.0f, 0.0f, 1.0f);
+            scalar::Arc arc = scalar::arc_of(s, n, v);
+            scalar::real3 sum(0.0f, 0.0f, 0.0f);
+            float total = 0.0f;
+            for (int i = 0; i < 32; ++i)
+            {
+                const scalar::real3 h = scalar::arc_half(arc, s, n);
+                const scalar::real3 l = scalar::arc_light(arc, h);
+                const float weight =
+                    scalar::select(arc.count > static_cast<float>(i), scalar::arc_weight(arc, s, n, h, l), 0.0f);
+                sum = sum + (l * weight);
+                total = total + weight;
+                arc = scalar::arc_next(arc);
+            }
+            return sum / total;
+        }
+
+        wide::Stretch stretch_at(f32v roughness, f32v strength, f32v rule, const wide::real3 &v) noexcept
+        {
+            return wide::stretch_of(
+                roughness, strength, rule, wide::real3(0.0f, 0.0f, 1.0f), v, wide::clamp(v.z, 1e-4f, 1.0f),
+                wide::real3(1.0f, 0.0f, 0.0f)
+            );
+        }
+        wide::real3 stretch_alphas(f32v roughness, f32v strength, f32v rule) noexcept
+        {
+            const wide::Stretch s = stretch_at(roughness, strength, rule, wide::real3(0.0f, 0.0f, 1.0f));
+            return { s.along, s.across, wide::stretched_roughness(s) };
+        }
+        wide::real3 stretch_tangent(const wide::real3 &normal, const wide::real3 &axis) noexcept
+        {
+            const wide::real3 n = wide::normalize(normal);
+            return wide::stretch_of(0.5f, 0.5f, 0.0f, n, n, 1.0f, axis).tangent;
+        }
+        f32v stretched_lobe(const wide::Stretch &s, const wide::real3 &v, const wide::real3 &l) noexcept
+        {
+            const wide::real3 h = wide::normalize(l + v);
+            return wide::stretched_lobe(s, l, h, wide::saturate(l.z), wide::saturate(h.z));
+        }
+        wide::real3 arc_mean(const wide::Stretch &s, const wide::real3 &v) noexcept
+        {
+            const wide::real3 n(0.0f, 0.0f, 1.0f);
+            wide::Arc arc = wide::arc_of(s, n, v);
+            wide::real3 sum(0.0f, 0.0f, 0.0f);
+            f32v total = 0.0f;
+            for (int i = 0; i < 32; ++i)
+            {
+                const wide::real3 h = wide::arc_half(arc, s, n);
+                const wide::real3 l = wide::arc_light(arc, h);
+                const f32v weight =
+                    wide::select(arc.count > static_cast<float>(i), wide::arc_weight(arc, s, n, h, l), 0.0f);
+                sum = sum + (l * weight);
+                total = total + weight;
+                arc = wide::arc_next(arc);
+            }
+            return sum / total;
+        }
+
         void shared_scalar(SharedFn fn, const SharedArrays &a) noexcept
         {
             using scalar::real3;
@@ -550,6 +634,43 @@ namespace render::cpu::HWY_NAMESPACE
                         return scalar::film_dielectric_f0(
                             scalar::film_of(x[0], x[1], x[2], x[3]), x[4], vec3_at<real3>(x, 5), x[8]
                         );
+                    }
+                );
+                break;
+            case SharedFn::StretchOf:
+                scalar_n<3>(a, [](X x) { return stretch_alphas(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::StretchTangent:
+                scalar_n<12>(
+                    a,
+                    [](X x)
+                    {
+                        return stretch_tangent(
+                            vec3_at<real3>(x, 0),
+                            scalar::stretch_axis(vec3_at<real3>(x, 3), vec3_at<real3>(x, 6), x[9], x[10], x[11])
+                        );
+                    }
+                );
+                break;
+            case SharedFn::StretchedLobe:
+                scalar_n<9>(
+                    a,
+                    [](X x)
+                    {
+                        const real3 v = scalar::normalize(vec3_at<real3>(x, 3));
+                        return stretched_lobe(
+                            stretch_at(x[0], x[1], x[2], v), v, scalar::normalize(vec3_at<real3>(x, 6))
+                        );
+                    }
+                );
+                break;
+            case SharedFn::ArcMean:
+                scalar_n<6>(
+                    a,
+                    [](X x)
+                    {
+                        const real3 v = scalar::normalize(vec3_at<real3>(x, 3));
+                        return arc_mean(stretch_at(x[0], x[1], x[2], v), v);
                     }
                 );
                 break;
@@ -979,6 +1100,43 @@ namespace render::cpu::HWY_NAMESPACE
                         return wide::film_dielectric_f0(
                             wide::film_of(x[0], x[1], x[2], x[3]), x[4], vec3_at<real3>(x, 5), x[8]
                         );
+                    }
+                );
+                break;
+            case SharedFn::StretchOf:
+                wide_n<3>(a, [](X x) SIMD_LAMBDA { return stretch_alphas(x[0], x[1], x[2]); });
+                break;
+            case SharedFn::StretchTangent:
+                wide_n<12>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        return stretch_tangent(
+                            vec3_at<real3>(x, 0),
+                            wide::stretch_axis(vec3_at<real3>(x, 3), vec3_at<real3>(x, 6), x[9], x[10], x[11])
+                        );
+                    }
+                );
+                break;
+            case SharedFn::StretchedLobe:
+                wide_n<9>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        const real3 v = wide::normalize(vec3_at<real3>(x, 3));
+                        return stretched_lobe(
+                            stretch_at(x[0], x[1], x[2], v), v, wide::normalize(vec3_at<real3>(x, 6))
+                        );
+                    }
+                );
+                break;
+            case SharedFn::ArcMean:
+                wide_n<6>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        const real3 v = wide::normalize(vec3_at<real3>(x, 3));
+                        return arc_mean(stretch_at(x[0], x[1], x[2], v), v);
                     }
                 );
                 break;

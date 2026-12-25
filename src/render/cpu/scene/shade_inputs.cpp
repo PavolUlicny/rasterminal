@@ -277,6 +277,10 @@ namespace render::cpu
             const auto film = prep::layer_params<prep::IridescenceParams>(material, table, prep::Layer::Iridescence);
             set(LayerSlot::Iridescence, film.factor_texture);
             set(LayerSlot::IridescenceThickness, film.thickness_texture);
+            const auto anisotropy =
+                prep::layer_params<prep::AnisotropyParams>(material, table, prep::Layer::Anisotropy);
+            set(LayerSlot::AnisotropyDirection, anisotropy.directed != 0 ? anisotropy.texture : prep::TextureSlot{});
+            set(LayerSlot::AnisotropyStrength, anisotropy.texture);
             set(LayerSlot::Transmission,
                 prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission).texture);
             set(LayerSlot::Thickness,
@@ -767,6 +771,8 @@ namespace render::cpu
                 prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission);
             const auto volume = prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume);
             const auto film = prep::layer_params<prep::IridescenceParams>(material, table, prep::Layer::Iridescence);
+            const auto anisotropy =
+                prep::layer_params<prep::AnisotropyParams>(material, table, prep::Layer::Anisotropy);
             const auto sheen = prep::layer_params<prep::SheenParams>(material, table, prep::Layer::Sheen);
             const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
             const auto set = [&out](ValueRow row, const vec3 &xyz, float w)
@@ -783,6 +789,8 @@ namespace render::cpu
                 color.w);
             set(ValueRow::Specular, { specular.f0[0], specular.f0[1], specular.f0[2] }, specular.weight);
             set(ValueRow::Iridescence, { film.factor, film.ior, film.thickness_min }, film.thickness_max);
+            set(ValueRow::Anisotropy, { anisotropy.strength, anisotropy.cosine, anisotropy.sine },
+                static_cast<float>(anisotropy.rule));
             set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
             set(ValueRow::Volume, { volume.thickness, transmission.factor, 0.0f }, 0.0f);
             set(ValueRow::Sheen, { sheen.color[0], sheen.color[1], sheen.color[2] }, sheen.roughness);

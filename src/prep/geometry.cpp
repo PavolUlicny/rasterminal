@@ -71,8 +71,8 @@ namespace prep
 
         constexpr std::array<const char *, 4> NOTE_TEXT = {
             "a material reads a UV set the mesh does not have",
-            "normal maps read different UV sets, tangents follow the first",
-            "a normal map reads a UV set the mesh does not have, no tangents",
+            "normal maps and anisotropies need different UV sets, tangents follow the first",
+            "a normal map or an anisotropy needs a UV set the mesh does not have, no tangents",
             "morph targets move UVs or colors, which are not animated",
         };
 
@@ -159,7 +159,7 @@ namespace prep
             std::vector<uint32_t> sources; // per prepared UV index, the scene set; NONE leaves it empty
             uint32_t checker_uv = 0;       // the prepared UV index with the lowest scene set
             uint32_t tangent_set = NONE;   // the scene set MikkTSpace follows
-            bool normal_mapped = false;
+            bool needs_tangents = false;
             uint8_t notes = 0;
         };
 
@@ -202,23 +202,31 @@ namespace prep
 
             const bool builds_tangents =
                 primitive.topology == scene::Topology::Triangles && primitive.vertices.tangents.empty();
+            const auto follow = [&](const UvSet &set)
+            {
+                const uint32_t source = resolve_uv_set(primitive, set);
+                plan.needs_tangents = true;
+                if (plan.tangent_set == NONE)
+                {
+                    plan.tangent_set = source;
+                }
+                else if (source != NONE && source != plan.tangent_set && builds_tangents)
+                {
+                    plan.notes |= NOTE_TANGENT_UV;
+                }
+            };
             for (const uint32_t material : reachable)
             {
-                for (const UvSet &set : materials.normal_uvs[material])
+                std::ranges::for_each(materials.normal_uvs[material], follow);
+            }
+            for (const uint32_t material : reachable)
+            {
+                if (const auto &uvs = materials.anisotropy_uvs[material])
                 {
-                    const uint32_t source = resolve_uv_set(primitive, set);
-                    plan.normal_mapped = true;
-                    if (plan.tangent_set == NONE)
-                    {
-                        plan.tangent_set = source;
-                    }
-                    else if (source != NONE && source != plan.tangent_set && builds_tangents)
-                    {
-                        plan.notes |= NOTE_TANGENT_UV;
-                    }
+                    follow(*uvs);
                 }
             }
-            if (plan.normal_mapped && plan.tangent_set == NONE && builds_tangents)
+            if (plan.needs_tangents && plan.tangent_set == NONE && builds_tangents)
             {
                 plan.notes |= NOTE_TANGENT_NO_UV;
             }
@@ -1016,7 +1024,7 @@ namespace prep
             const FaceLayout *faces = nullptr;
             size_t corners_per_element = 3;
             std::span<const vec3> corner_normals;  // empty: the file's normals, if any
-            std::span<const vec4> corner_tangents; // empty: the file's tangents when normal mapped
+            std::span<const vec4> corner_tangents; // empty: the file's tangents, where shading needs them
             std::span<const Color16> face_colors;  // empty: vertex colors, if any
         };
 
@@ -1085,7 +1093,7 @@ namespace prep
         {
             const scene::VertexData &v = in.primitive->vertices;
             const size_t n = source.size();
-            const bool mapped = in.plan->normal_mapped && in.primitive->topology == scene::Topology::Triangles;
+            const bool mapped = in.plan->needs_tangents && in.primitive->topology == scene::Topology::Triangles;
             const bool morphs = !in.primitive->targets.empty();
             std::vector<float> normal_scales;
             std::vector<float> tangent_scales;
@@ -1321,7 +1329,7 @@ namespace prep
             );
 
             std::vector<vec4> corner_tangents;
-            if (triangles && plan.normal_mapped && vertices.tangents.empty() && plan.tangent_set != NONE)
+            if (triangles && plan.needs_tangents && vertices.tangents.empty() && plan.tangent_set != NONE)
             {
                 const Clock::time_point tangents_start = Clock::now();
                 std::vector<uint32_t> source(first_corner.size());

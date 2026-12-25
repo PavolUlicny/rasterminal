@@ -43,9 +43,12 @@ namespace render::cpu
             return out;
         }
         constexpr uint32_t COLOR_SLOTS = slots_of(SlotKind::Color);
-        constexpr uint32_t NORMAL_SLOTS = slots_of(SlotKind::NormalMap);
+        constexpr uint32_t DIRECTION_SLOTS = slots_of(SlotKind::Direction);
         // What a surface shown without light reads.
         constexpr uint32_t UNLIT_SLOTS = BASE_COLOR | bit(slot_index(LayerSlot::Transmission)) | OPACITY;
+
+        // Its direction needs the tangents without a texture too.
+        constexpr uint32_t ANISOTROPY_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Anisotropy);
 
         uint32_t slots_read(const prep::Material &material, Purpose purpose)
         {
@@ -94,7 +97,7 @@ namespace render::cpu
         {
             const auto first = static_cast<size_t>(std::countr_zero(group.slots));
             bool one = group.format == prep::TexelFormat::RGBA8 && group.count == 1 &&
-                       (group.slots & (COLOR_SLOTS | NORMAL_SLOTS)) == 0 && channel[first] <= prep::Channel::A;
+                       (group.slots & (COLOR_SLOTS | DIRECTION_SLOTS)) == 0 && channel[first] <= prep::Channel::A;
             for (size_t k = first; k < SHADE_SLOTS; ++k)
             {
                 one = one && ((group.slots & bit(k)) == 0 || channel[k] == channel[first]);
@@ -147,7 +150,7 @@ namespace render::cpu
                 }
                 group.slots |= bit(k);
                 const bool decode = (bit(k) & COLOR_SLOTS) != 0;
-                if ((bit(k) & (COLOR_SLOTS | NORMAL_SLOTS)) == 0)
+                if ((bit(k) & (COLOR_SLOTS | DIRECTION_SLOTS)) == 0)
                 {
                     p.channel[k] = static_cast<prep::Channel>(slot.channel);
                 }
@@ -196,8 +199,9 @@ namespace render::cpu
         uint32_t needs_of(const ShadeProgram &p, const prep::Material &material, Purpose purpose)
         {
             const bool solid = purpose == Purpose::Solid;
+            const bool lit = purpose == Purpose::Lit && !p.unlit;
             uint32_t needs = 0;
-            if (solid || (purpose == Purpose::Lit && !p.unlit))
+            if (solid || lit)
             {
                 needs |= NEEDS_NORMALS;
             }
@@ -207,9 +211,10 @@ namespace render::cpu
                 needs |= NEEDS_COLORS;
             }
             const bool mapped = std::any_of(
-                p.group, p.group + p.groups, [](const TexelGroup &g) { return (g.slots & NORMAL_SLOTS) != 0; }
+                p.group, p.group + p.groups, [](const TexelGroup &g) { return (g.slots & DIRECTION_SLOTS) != 0; }
             );
-            return needs | (mapped ? NEEDS_TANGENTS : 0U);
+            const bool stretched = lit && (p.layer_mask & ANISOTROPY_LAYER) != 0;
+            return needs | (mapped || stretched ? NEEDS_TANGENTS : 0U);
         }
 
         // Any function of the fields that equal programs share would do; these are the ones that
@@ -290,7 +295,7 @@ namespace render::cpu
         p.coverage = textured.coverage;
         // Without its texture the lightmap leaves the light as it is.
         p.layer_mask = textured.layer_mask & ~(1U << static_cast<uint32_t>(prep::Layer::Lightmap));
-        p.needs = textured.needs & ~NEEDS_TANGENTS;
+        p.needs = textured.needs & ~((p.layer_mask & ANISOTROPY_LAYER) != 0 ? 0U : NEEDS_TANGENTS);
         std::ranges::fill(p.texel_of, NO_TEXEL);
         return { .program = intern(p) };
     }

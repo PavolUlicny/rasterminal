@@ -102,6 +102,31 @@ TEST(cpu_material_layers, iridescence_textures)
     run(material_layer_cases::iridescence_textures);
 }
 
+TEST(cpu_material_layers, anisotropy)
+{
+    run(material_layer_cases::anisotropy);
+}
+
+TEST(cpu_material_layers, anisotropy_directions)
+{
+    run(material_layer_cases::anisotropy_directions);
+}
+
+TEST(cpu_material_layers, anisotropy_over_transmission)
+{
+    run(material_layer_cases::anisotropy_over_transmission);
+}
+
+TEST(cpu_material_layers, anisotropy_textures)
+{
+    run(material_layer_cases::anisotropy_textures);
+}
+
+TEST(cpu_material_layers, anisotropy_streak)
+{
+    run(material_layer_cases::anisotropy_streak);
+}
+
 TEST(cpu_material_layers, sheen)
 {
     run(material_layer_cases::sheen);
@@ -135,6 +160,11 @@ TEST(cpu_material_layers, layers_on_points_and_lines)
 TEST(cpu_material_layers, layers_over_volume)
 {
     run(material_layer_cases::layers_over_volume);
+}
+
+TEST(cpu_material_layers, film_and_anisotropy_under_a_point_light)
+{
+    run(material_layer_cases::film_and_anisotropy_under_a_point_light);
 }
 
 TEST(cpu_material_layers, clearcoat_roughness_floor)

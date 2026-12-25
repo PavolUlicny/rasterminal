@@ -35,8 +35,9 @@ namespace render::gpu
         static_assert(offsetof(prep::TextureSlot, transform) == 8 && offsetof(prep::TextureSlot, channel) == 32);
         // LAYER_WORDS in src/render/shaders/layers/layers.slang, and the hooks it calls, in
         // prep::Layer order.
-        constexpr std::array<uint32_t, 7> SHADER_LAYER_WORDS = { 24, 24, 11, 15, 24, 36, 10 };
-        constexpr std::array<prep::Hooks, 7> SHADER_LAYER_HOOKS = {
+        constexpr std::array<uint32_t, 8> SHADER_LAYER_WORDS = { 24, 24, 15, 11, 15, 24, 36, 10 };
+        constexpr std::array<prep::Hooks, 8> SHADER_LAYER_HOOKS = {
+            prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true, .lobe = true },
@@ -319,7 +320,9 @@ namespace render::gpu
                                                                        : 0U;
         }
         const auto coat = prep::layer_params<prep::ClearcoatParams>(m, scene.layer_table, prep::Layer::Clearcoat);
-        record.flags[0] |= m.normal_texture.present() || coat.normal_texture.present() ? MATERIAL_TANGENTS : 0U;
+        const bool tangents =
+            m.normal_texture.present() || coat.normal_texture.present() || prep::has_layer(m, prep::Layer::Anisotropy);
+        record.flags[0] |= tangents ? MATERIAL_TANGENTS : 0U;
         if (m.specular_glossiness)
         {
             record.flags[0] |= MATERIAL_SPECULAR_GLOSSINESS;
@@ -393,7 +396,8 @@ namespace render::gpu
         {
             *slot = MaterialSlot{};
         }
-        out.flags[0] &= ~(MATERIAL_GLOSSINESS_IN_SPECULAR | MATERIAL_TANGENTS);
+        const bool stretched = (record.flags[1] & (1U << static_cast<uint32_t>(prep::Layer::Anisotropy))) != 0;
+        out.flags[0] &= ~(MATERIAL_GLOSSINESS_IN_SPECULAR | (stretched ? 0U : MATERIAL_TANGENTS));
         return out;
     }
 

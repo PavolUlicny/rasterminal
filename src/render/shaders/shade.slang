@@ -27,6 +27,7 @@ typealias sreal = float;
 #include "shared/sheen.slang"
 #include "shared/angles.slang"
 #include "shared/iridescence.slang"
+#include "shared/anisotropy.slang"
 #include "shared/sh.slang"
 #include "shared/lights.slang"
 #include "shared/material.slang"
@@ -168,6 +169,9 @@ struct Surface
     float3 f0;
     float specular_weight;
     float3 metal_f0; // the same of the metal, the base color without a film over it
+    // Whether the specular lobe is `stretch`, not the round one of `roughness`.
+    bool stretched;
+    Stretch stretch;
     bool specular_glossiness;
     float occlusion; // the material's weight of indirect light
     float3 n;        // unit, on the eye's side
@@ -197,7 +201,7 @@ struct Surface
 // What the surface sends to the eye, as the light and the layers' result hooks build it up.
 struct Sent
 {
-    float3 color;      // everything under the clearcoat; the whole after its result hook
+    float3 color;      // of the base; each result hook adds its layer to it
     float3 sheen;      // what the sheen reflects of the punctual lights, before its color
     float3 arriving;   // for the sheen: the light from everywhere, as the radiance of an even environment
     float3 coat;       // what the clearcoat reflects, before its weight
@@ -213,10 +217,11 @@ struct LayerLight
     float3 either;  // and on the side it arrives at
 };
 
-// What tangent-space normal maps perturb at a pixel, whose material may have several.
+// What tangent-space normal maps perturb at a pixel, whose material may have several, and the frame of an
+// anisotropy's direction.
 struct TangentFrame
 {
-    bool usable;  // without tangents or a map there is no frame, only `plain`
+    bool usable;  // without tangents, or a material that needs them, there is no frame, only `plain`
     float3 plain; // unit, on the eye's side: the normal without a map
     float3 n;     // the interpolated normal and tangent, turned by the instance at their lengths in the mesh
     float3 t;
@@ -262,6 +267,12 @@ struct LayerInputs
 
 #include "layers/layers.slang"
 
+// False at compile time where no material of the scene stretches its lobe.
+bool is_stretched(Surface s)
+{
+    return (SCENE_LAYERS & (1u << LAYER_ANISOTROPY)) != 0 && s.stretched;
+}
+
 // The radiance reflected toward `v` from light arriving along unit `l` with radiance `incoming`.
 float3 reflected(Surface s, float3 l, float3 incoming)
 {
@@ -274,9 +285,17 @@ float3 reflected(Surface s, float3 l, float3 incoming)
     {
         return brdf_direct_specular(s.albedo, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h) * incoming;
     }
-    return brdf_direct(
-               s.albedo, s.metal_f0, s.metallic, s.f0, s.specular_weight,
-               specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h), n_dot_l, v_dot_h, s.diffuse_weight) *
+    float lobe = 0.0;
+    if (is_stretched(s))
+    {
+        lobe = stretched_lobe(s.stretch, l, h, n_dot_l, n_dot_h);
+    }
+    else
+    {
+        lobe = specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h);
+    }
+    return brdf_direct(s.albedo, s.metal_f0, s.metallic, s.f0, s.specular_weight, lobe, n_dot_l, v_dot_h,
+                       s.diffuse_weight) *
            incoming;
 }
 
@@ -285,14 +304,45 @@ float3 to_environment(Frame f, float3 d)
     return float3(dot(f.environment[0].xyz, d), dot(f.environment[1].xyz, d), dot(f.environment[2].xyz, d));
 }
 
-// The environment's radiance along the reflection of the eye, at unit `v`, about unit `n`, blurred for
-// `roughness`, before its intensity.
-float3 environment_reflection(Frame f, float3 v, float3 n, float roughness)
+// The environment's radiance along unit `d`, blurred for `roughness`, before its intensity.
+float3 environment_along(Frame f, float3 d, float roughness)
 {
     return bindless_cube(f.slots.x)
-        .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), to_environment(f, reflect(-v, n)),
+        .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), to_environment(f, d),
                      roughness * (SPECULAR_LEVELS - 1.0))
         .xyz;
+}
+
+// The same along the reflection of the eye, at unit `v`, about unit `n`.
+float3 environment_reflection(Frame f, float3 v, float3 n, float roughness)
+{
+    return environment_along(f, reflect(-v, n), roughness);
+}
+
+// The same through the surface's stretched lobe.
+float3 stretched_reflection(Frame f, Surface s)
+{
+    Arc arc = arc_of(s.stretch, s.n, s.v);
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float total = 0.0;
+    const uint count = uint(arc.count);
+    for (uint i = 0; i < count; ++i)
+    {
+        const float3 h = arc_half(arc, s.stretch, s.n);
+        const float3 l = arc_light(arc, h);
+        const float weight = arc_weight(arc, s.stretch, s.n, h, l);
+        sum += environment_along(f, l, arc.roughness) * weight;
+        total += weight;
+        arc = arc_next(arc);
+    }
+    return sum / total;
+}
+
+// The roughness at which image light reads the BRDF table and the specular cube.
+float image_roughness(Surface s)
+{
+    // The least alpha_of takes.
+    return is_stretched(s) ? stretched_roughness(s.stretch) : max(s.roughness, 0.03);
 }
 
 Sh9 sh_of(float4 c[9])
@@ -675,7 +725,7 @@ float4 base_color_at(Triangle t, Material m)
     return base_color;
 }
 
-// The frame of the material's normal maps at a triangle's pixel. `plain` is the facing normal.
+// The tangent frame at a triangle's pixel. `plain` is the facing normal.
 TangentFrame tangent_frame(Triangle t, Material m, VertexNormal normal, float3 plain)
 {
     TangentFrame frame = unmapped(plain);
@@ -815,6 +865,8 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     s.f0 = float3(f0, f0, f0);
     s.specular_weight = 1.0;
     s.metal_f0 = s.albedo;
+    s.stretched = false;
+    s.stretch = {};
     s.specular_glossiness = SCENE_SPECULAR_GLOSSINESS && (m.flags.x & MATERIAL_SPECULAR_GLOSSINESS) != 0;
     if (s.specular_glossiness)
     {
@@ -961,12 +1013,19 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
 
     if (f.counts.w != 0)
     {
-        // The roughness alpha_of clamps to, which the table and the cube are read at as well.
-        const float clamped = max(s.roughness, 0.03);
+        const float roughness = image_roughness(s);
         const float n_dot_v = clamp(dot(s.n, s.v), 1e-4, 1.0);
-        const float3 prefiltered = environment_reflection(f, s.v, s.n, clamped);
+        float3 prefiltered = float3(0.0, 0.0, 0.0);
+        if (is_stretched(s))
+        {
+            prefiltered = stretched_reflection(f, s);
+        }
+        else
+        {
+            prefiltered = environment_reflection(f, s.v, s.n, roughness);
+        }
         const float2 table = bindless_texture(f.slots.y)
-                                 .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, clamped), 0.0)
+                                 .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, roughness), 0.0)
                                  .xy;
         const float3 turned = to_environment(f, s.n);
         float3 irradiance = sh_irradiance(sh_of(f.irradiance), turned);
@@ -980,11 +1039,11 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         float3 image = float3(0.0, 0.0, 0.0);
         if (s.specular_glossiness)
         {
-            image = ibl_radiance_specular(s.albedo, s.f0, clamped, n_dot_v, table.x, table.y, prefiltered, irradiance);
+            image = ibl_radiance_specular(s.albedo, s.f0, roughness, n_dot_v, table.x, table.y, prefiltered, irradiance);
         }
         else
         {
-            image = ibl_radiance(s.albedo, s.metal_f0, s.metallic, clamped, s.f0, s.specular_weight, n_dot_v, table.x,
+            image = ibl_radiance(s.albedo, s.metal_f0, s.metallic, roughness, s.f0, s.specular_weight, n_dot_v, table.x,
                                  table.y, prefiltered, irradiance, s.diffuse_weight);
         }
         sent.color += image * f.scales.x * occlusion;
@@ -999,13 +1058,13 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     {
         // The background's weight through the surface, read from the BRDF table with or without
         // image light.
-        const float clamped = max(s.roughness, 0.03);
+        const float roughness = image_roughness(s);
         const float n_dot_v = clamp(dot(s.n, s.v), 1e-4, 1.0);
         const float2 table = bindless_texture(f.slots.y)
-                                 .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, clamped), 0.0)
+                                 .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, roughness), 0.0)
                                  .xy;
         const float3 tint = s.albedo * volume_attenuation(s.attenuation_color, s.attenuation_distance, s.path);
-        const float remainder = dielectric_remainder(clamped, s.f0, s.specular_weight, n_dot_v, table.x, table.y);
+        const float remainder = dielectric_remainder(roughness, s.f0, s.specular_weight, n_dot_v, table.x, table.y);
         sent.background = saturate(tint * ((1.0 - s.metallic) * s.transmission * remainder * occlusion));
         out.offset = refraction_offset(f, p, ray);
         out.blur = apply_ior_to_roughness(s.roughness, s.ior);

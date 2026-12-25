@@ -98,6 +98,36 @@ TEST(gpu_material_layers, iridescence_textures)
     material_layer_cases::iridescence_textures(*backend);
 }
 
+TEST(gpu_material_layers, anisotropy)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::anisotropy(*backend);
+}
+
+TEST(gpu_material_layers, anisotropy_directions)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::anisotropy_directions(*backend);
+}
+
+TEST(gpu_material_layers, anisotropy_over_transmission)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::anisotropy_over_transmission(*backend);
+}
+
+TEST(gpu_material_layers, anisotropy_textures)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::anisotropy_textures(*backend);
+}
+
+TEST(gpu_material_layers, anisotropy_streak)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::anisotropy_streak(*backend);
+}
+
 TEST(gpu_material_layers, sheen)
 {
     const gpu_test::GpuBackend backend;
@@ -138,6 +168,12 @@ TEST(gpu_material_layers, layers_over_volume)
 {
     const gpu_test::GpuBackend backend;
     material_layer_cases::layers_over_volume(*backend);
+}
+
+TEST(gpu_material_layers, film_and_anisotropy_under_a_point_light)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::film_and_anisotropy_under_a_point_light(*backend);
 }
 
 TEST(gpu_material_layers, clearcoat_roughness_floor)

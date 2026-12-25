@@ -473,8 +473,9 @@ namespace shading
         return { wide::select(smooth, interpolated * wide::rsqrt(squared), geometric), smooth };
     }
 
-    // What the program's normal maps perturb, as wide::normal_mapped takes it; `plain` is the shading
-    // normal without a map. Without tangents t and w are 0, and a map gives `plain`.
+    // What the program's normal maps perturb, as wide::normal_mapped takes it, and an anisotropy's direction is
+    // stated in; `plain` is the shading normal without a map. Without tangents t and w are 0, and a map gives
+    // `plain`.
     struct TangentFrame
     {
         real3 plain;

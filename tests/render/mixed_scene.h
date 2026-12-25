@@ -342,6 +342,16 @@ namespace mixed_scene
                                      .thickness_max = 700.0f },
             scene
         );
+        prep::Material brushed = lit({ 0.8f, 0.7f, 0.5f }, 0.4f, 1.0f);
+        render_test::add_layer(
+            brushed, prep::Layer::Anisotropy,
+            prep::AnisotropyParams{ .texture = slot(rough, prep::Channel::B),
+                                    .strength = 0.8f,
+                                    .cosine = 0.6f,
+                                    .sine = 0.8f,
+                                    .directed = 1 },
+            scene
+        );
         prep::Material plain = lit({ 0.6f, 0.6f, 0.6f }, 1.0f);
         plain.unlit = true;
         prep::Material textured_glass = blended({ 0.9f, 0.9f, 1.0f }, 0.8f, prep::BlendMode::Blend);
@@ -427,6 +437,7 @@ namespace mixed_scene
         put(ball, material(coated_glass), round, 0.2f, { 1.3f, 2.6f, -6.5f });
         put(ball, material(velvet), round, 0.2f, { 2.6f, 2.6f, -6.5f });
         put(ball, material(oily), round, 0.2f, { -2.6f, 2.6f, -6.5f });
+        put(ball, material(brushed), round, 0.2f, { -3.9f, 2.6f, -6.5f });
         scene.transmission.max_blur = 0.5f;
         scene.brdf_table = prep::brdf_table(&pool);
         // The same for every scene, so prepared once.

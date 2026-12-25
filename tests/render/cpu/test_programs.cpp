@@ -154,6 +154,8 @@ namespace
         1U << slot_index(LayerSlot::SpecularColor) | 1U << slot_index(LayerSlot::SpecularWeight);
     constexpr uint32_t IRIDESCENCE =
         1U << slot_index(LayerSlot::Iridescence) | 1U << slot_index(LayerSlot::IridescenceThickness);
+    constexpr uint32_t ANISOTROPY =
+        1U << slot_index(LayerSlot::AnisotropyDirection) | 1U << slot_index(LayerSlot::AnisotropyStrength);
     constexpr uint32_t TRANSMISSION = 1U << slot_index(LayerSlot::Transmission);
     constexpr uint32_t THICKNESS = 1U << slot_index(LayerSlot::Thickness);
     constexpr uint32_t SHEEN = 1U << slot_index(LayerSlot::SheenColor) | 1U << slot_index(LayerSlot::SheenRoughness);
@@ -253,8 +255,8 @@ TEST(cpu_programs, layers)
     prep::Material glass = factors(0.5f, 0.0f);
     glass.alpha_class = prep::AlphaClass::Blend;
     glass.blend_mode = prep::BlendMode::Transmission;
-    prep::PreparedScene scene =
-        scene_of({ glass, glass, glass, prep::Material{}, prep::Material{}, prep::Material{}, prep::Material{} });
+    prep::PreparedScene scene = scene_of({ glass, glass, glass, prep::Material{}, prep::Material{}, prep::Material{},
+                                           prep::Material{}, prep::Material{} });
     add_layer(scene, 0, prep::Layer::Transmission, prep::TransmissionParams{ .texture = {}, .factor = 0.25f });
     add_layer(scene, 1, prep::Layer::Transmission, prep::TransmissionParams{ .texture = {}, .factor = 0.5f });
     add_layer(scene, 2, prep::Layer::Transmission, prep::TransmissionParams{ .texture = {}, .factor = 0.5f });
@@ -282,6 +284,10 @@ TEST(cpu_programs, layers)
         scene, 6, prep::Layer::Iridescence,
         prep::IridescenceParams{ .factor = 0.5f, .ior = 1.7f, .thickness_min = 10.0f, .thickness_max = 20.0f }
     );
+    add_layer(
+        scene, 7, prep::Layer::Anisotropy,
+        prep::AnisotropyParams{ .strength = 0.5f, .cosine = 0.6f, .sine = 0.8f, .rule = 2 }
+    );
     const Uploaded u(std::move(scene));
     ASSERT_EQ(u.binding(0, Purpose::Lit).program, u.binding(1, Purpose::Lit).program);
     ASSERT_TRUE(u.binding(1, Purpose::Lit).program != u.binding(2, Purpose::Lit).program);
@@ -296,6 +302,7 @@ TEST(cpu_programs, layers)
     ASSERT_TRUE(row(4, render::cpu::ValueRow::ClearcoatColor) == (std::array{ 0.1f, 0.2f, 0.3f, 0.0f }));
     ASSERT_TRUE(row(5, render::cpu::ValueRow::Sheen) == (std::array{ 0.1f, 0.2f, 0.3f, 0.4f }));
     ASSERT_TRUE(row(6, render::cpu::ValueRow::Iridescence) == (std::array{ 0.5f, 1.7f, 10.0f, 20.0f }));
+    ASSERT_TRUE(row(7, render::cpu::ValueRow::Anisotropy) == (std::array{ 0.5f, 0.6f, 0.8f, 2.0f }));
 }
 
 TEST(cpu_programs, values_by_row)
@@ -362,6 +369,10 @@ TEST(cpu_programs, purposes_list_only_their_slots)
         prep::IridescenceParams{ .factor_texture = slot(COLOR), .thickness_texture = slot(COLOR, prep::Channel::G) }
     );
     add_layer(
+        scene, 0, prep::Layer::Anisotropy,
+        prep::AnisotropyParams{ .texture = slot(LIKE_IT, prep::Channel::B), .strength = 1.0f, .directed = 1 }
+    );
+    add_layer(
         scene, 0, prep::Layer::Sheen,
         prep::SheenParams{ .color_texture = slot(COLOR), .roughness_texture = slot(LIKE_IT, prep::Channel::A) }
     );
@@ -388,7 +399,7 @@ TEST(cpu_programs, purposes_list_only_their_slots)
                                  bit(CoreSlot::Normal) | bit(CoreSlot::Occlusion);
     constexpr uint32_t glossy_slots = bit(CoreSlot::Specular) | bit(CoreSlot::Glossiness);
     const std::array<std::array<uint32_t, 3>, 7> expected = { {
-        { surface | IRIDESCENCE | SHEEN | CLEARCOAT | LIGHTMAP, base, 0 },
+        { surface | IRIDESCENCE | ANISOTROPY | SHEEN | CLEARCOAT | LIGHTMAP, base, 0 },
         { surface, base, 0 },
         { surface | OPACITY, base | OPACITY, OPACITY },
         { surface | OPACITY, base | OPACITY, base | OPACITY },
@@ -425,18 +436,20 @@ TEST(cpu_programs, needs)
     multiply.blend_mode = prep::BlendMode::Multiply;
     prep::Material blend;
     blend.alpha_class = prep::AlphaClass::Blend;
-    prep::PreparedScene scene = scene_of({ plain, mapped, flat, multiply, blend, plain });
+    prep::PreparedScene scene = scene_of({ plain, mapped, flat, multiply, blend, plain, plain });
     add_layer(scene, 5, prep::Layer::Clearcoat, prep::ClearcoatParams{ .normal_texture = slot(COLOR) });
+    add_layer(scene, 6, prep::Layer::Anisotropy, prep::AnisotropyParams{ .strength = 1.0f });
     const Uploaded u(std::move(scene));
     constexpr uint32_t normals = render::cpu::NEEDS_NORMALS;
     constexpr uint32_t tangents = render::cpu::NEEDS_TANGENTS;
     constexpr uint32_t colors = render::cpu::NEEDS_COLORS;
     // Fragments read the colors' alpha for their opacity.
-    const std::array<std::array<uint32_t, 3>, 6> expected = { { { normals | colors, colors, normals },
+    const std::array<std::array<uint32_t, 3>, 7> expected = { { { normals | colors, colors, normals },
                                                                 { normals | colors | tangents, colors, normals },
                                                                 { colors, colors, normals },
                                                                 { normals | colors, colors, normals | colors },
                                                                 { normals | colors, colors, normals | colors },
+                                                                { normals | colors | tangents, colors, normals },
                                                                 { normals | colors | tangents, colors, normals } } };
     for (size_t m = 0; m < expected.size(); ++m)
     {
@@ -444,6 +457,34 @@ TEST(cpu_programs, needs)
         {
             ASSERT_EQ(u.program(m, PURPOSES.at(p)).needs, expected.at(m).at(p));
         }
+    }
+}
+
+// The anisotropy's direction and strength come from one texel, unless the texture holds the strength alone.
+// Without textures its direction still needs the tangents.
+TEST(cpu_programs, anisotropy_textures)
+{
+    prep::PreparedScene scene = scene_of({ prep::Material{}, prep::Material{}, prep::Material{} });
+    const prep::TextureSlot blue = slot(COLOR, prep::Channel::B);
+    add_layer(
+        scene, 0, prep::Layer::Anisotropy, prep::AnisotropyParams{ .texture = blue, .strength = 1.0f, .directed = 1 }
+    );
+    add_layer(scene, 1, prep::Layer::Anisotropy, prep::AnisotropyParams{ .texture = blue, .strength = 1.0f });
+    add_layer(scene, 2, prep::Layer::Anisotropy, prep::AnisotropyParams{ .strength = 1.0f });
+    Uploaded u(std::move(scene));
+    const ShadeProgram &directed = u.program(0, Purpose::Lit);
+    ASSERT_EQ(slots_of(directed), ANISOTROPY);
+    ASSERT_EQ(uint32_t{ directed.texels }, 1U);
+    const size_t strength = slot_index(LayerSlot::AnisotropyStrength);
+    ASSERT_TRUE(directed.channel[strength] == prep::Channel::B);
+    ASSERT_EQ(slots_of(u.program(1, Purpose::Lit)), 1U << strength);
+    u.shade.build_untextured();
+    const auto lit = static_cast<size_t>(Purpose::Lit);
+    for (const size_t m : { 0U, 1U })
+    {
+        ASSERT_EQ(
+            u.shade.untextured_materials().at(m).binding[lit].program, u.shade.materials().at(2).binding[lit].program
+        );
     }
 }
 

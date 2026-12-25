@@ -630,7 +630,9 @@ TEST(prep_geometry, tangents_follow_the_first_normal_map)
         s.meshes = { scene::Mesh{ .primitives = { p } } };
         return prepare(s);
     };
-    const std::vector<std::string> split = { "mesh #0: normal maps read different UV sets, tangents follow the first" };
+    const std::vector<std::string> split = {
+        "mesh #0: normal maps and anisotropies need different UV sets, tangents follow the first"
+    };
     const vec3 x = { 1.0f, 0.0f, 0.0f };
     const vec3 y = { 0.0f, 1.0f, 0.0f };
     struct Expected
@@ -653,6 +655,102 @@ TEST(prep_geometry, tangents_follow_the_first_normal_map)
         lacking.notes == (std::vector<std::string>{ "mesh #0: a material reads a UV set the mesh does not have" })
     );
     ASSERT_TRUE(only(prepared(5, false)).tangents.empty());
+}
+
+// An anisotropy follows a normal map of any material the primitive can use, else its texture, else the first
+// set. Tangents the file has stay, and a mesh without UVs gets none.
+TEST(prep_geometry, tangents_for_anisotropy)
+{
+    scene::Scene s;
+    const uint32_t tex = add_texture(s);
+    scene::Material plain;
+    plain.anisotropy = scene::Anisotropy{ .strength = 0.5f };
+    scene::Material textured = plain;
+    textured.anisotropy->texture = ref(tex, 1);
+    scene::Material lacking = plain;
+    lacking.anisotropy->texture = ref(tex, 2);
+    scene::Material mapped;
+    mapped.normal_texture = ref(tex, 0);
+    scene::Material both = textured;
+    both.normal_texture = ref(tex, 0);
+    s.materials = { plain, textured, lacking, mapped, both };
+    s.variants = { "mapped" };
+    constexpr uint32_t PLAIN = 0;
+    constexpr uint32_t TEXTURED = 1;
+    constexpr uint32_t LACKING = 2;
+    constexpr uint32_t MAPPED = 3;
+    constexpr uint32_t BOTH = 4;
+
+    scene::Primitive quad;
+    add_quad(quad, 0.0f, false);
+    // The second set's u runs along +y.
+    scene::UvSet turned = quad.vertices.uvs.at(0);
+    for (vec2 &uv : turned.values)
+    {
+        uv = { uv.y, -uv.x };
+    }
+    quad.vertices.uvs.push_back(turned);
+    const auto prepared = [&s](scene::Primitive p, uint32_t with)
+    {
+        p.material = with;
+        s.meshes = { scene::Mesh{ .primitives = { std::move(p) } } };
+        return prepare(s);
+    };
+    const vec3 x = { 1.0f, 0.0f, 0.0f };
+    const vec3 y = { 0.0f, 1.0f, 0.0f };
+    const std::vector<std::string> silent;
+    const std::vector<std::string> split = {
+        "mesh #0: normal maps and anisotropies need different UV sets, tangents follow the first"
+    };
+
+    const prep::GeometryResult first = prepared(quad, PLAIN);
+    expect_near(only(first).tangents.at(0).xyz(), x);
+    ASSERT_TRUE(first.notes == silent);
+    const prep::GeometryResult second = prepared(quad, TEXTURED);
+    expect_near(only(second).tangents.at(0).xyz(), y);
+    ASSERT_TRUE(second.notes == silent);
+    const prep::GeometryResult normals_first = prepared(quad, BOTH);
+    expect_near(only(normals_first).tangents.at(0).xyz(), x);
+    ASSERT_TRUE(normals_first.notes == split);
+    scene::Primitive switched = quad;
+    switched.variants.push_back({ MAPPED, { 0 } });
+    const prep::GeometryResult variant = prepared(switched, TEXTURED);
+    expect_near(only(variant).tangents.at(0).xyz(), x);
+    ASSERT_TRUE(variant.notes == split);
+
+    scene::Primitive authored = quad;
+    authored.vertices.tangents.assign(4, vec4{ 0.6f, 0.8f, 0.0f, 1.0f });
+    const prep::GeometryResult kept = prepared(authored, BOTH);
+    expect_near(only(kept).tangents.at(0).xyz(), { 0.6f, 0.8f, 0.0f });
+    ASSERT_TRUE(kept.notes == silent);
+
+    const prep::GeometryResult no_set = prepared(quad, LACKING);
+    ASSERT_TRUE(only(no_set).tangents.empty());
+    ASSERT_TRUE(
+        no_set.notes ==
+        (std::vector<std::string>{
+            "mesh #0: a material reads a UV set the mesh does not have",
+            "mesh #0: a normal map or an anisotropy needs a UV set the mesh does not have, no tangents" })
+    );
+    scene::Primitive bare = quad;
+    bare.vertices.uvs.clear();
+    const prep::GeometryResult round = prepared(bare, PLAIN);
+    ASSERT_TRUE(only(round).tangents.empty());
+    ASSERT_TRUE(
+        round.notes ==
+        (std::vector<std::string>{
+            "mesh #0: a normal map or an anisotropy needs a UV set the mesh does not have, no tangents" })
+    );
+    for (const scene::Topology topology : { scene::Topology::Points, scene::Topology::Lines })
+    {
+        scene::Primitive thin = bare;
+        thin.topology = topology;
+        thin.vertices.normals.clear();
+        thin.indices = { 0, 1 };
+        const prep::GeometryResult result = prepared(thin, PLAIN);
+        ASSERT_TRUE(only(result).tangents.empty());
+        ASSERT_TRUE(result.notes == silent);
+    }
 }
 
 TEST(prep_geometry, uv_sets_by_name_and_index)
