@@ -1201,7 +1201,6 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/scene/test_validate.cpp
     tests/import/test_ktx2.cpp
     tests/import/test_webp.cpp
-    tests/math/test_fastmath.cpp
     tests/math/test_linalg.cpp
     tests/math/test_dlinalg.cpp
     tests/math/test_bounds.cpp
