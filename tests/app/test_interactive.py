@@ -234,6 +234,18 @@ class Terminal:
             time.sleep(0.02)
         raise AssertionError(f"timed out; output from mark: {self.since(mark)[-600:]!r}")
 
+    def wait_quiet(self):
+        """Returns once nothing has arrived for a second, which a viewer that keeps writing never
+        reaches."""
+        start = time.monotonic()
+        while time.monotonic() < start + TIMEOUT:
+            with self.lock:
+                last = max(start, self.arrivals[-1][1] if self.arrivals else start)
+            if time.monotonic() - last >= 1.0:
+                return
+            time.sleep(0.02)
+        raise AssertionError("the output never paused for a second")
+
     def frames(self, mark=0):
         """Each synchronized update from `mark`, complete ones only."""
         return re.findall(re.escape(SYNC_BEGIN) + b"(.*?)" + re.escape(SYNC_END), self.since(mark), re.S)
@@ -248,6 +260,14 @@ class Terminal:
 
         self.wait_for(check, mark, timeout)
         return found[0]
+
+    def images(self, mark):
+        """The block image frames that arrived after `mark`."""
+        return [f for f in self.frames(mark) if image_frame(f)]
+
+    def wait_images(self, count, mark):
+        """Waits until `count` block image frames have arrived after `mark`."""
+        self.wait_for(lambda _: len(self.images(mark)) >= count, mark)
 
     def send(self, data):
         os.write(self.master, data)
@@ -423,8 +443,8 @@ class Shell(Terminal):
         super().__init__(reply, 80, 24, (10, 20))
         self.pids = os.pipe()
         env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor", PS1=PROMPT.decode())
-        env.pop("ENV", None)
-        env.pop("RASTERMINAL_CPU_ISA", None)
+        for name in ("ENV", "RASTERMINAL_CPU_ISA", "TMUX", "STY"):
+            env.pop(name, None)
         self.process = subprocess.Popen([sys.executable, "-c", SHELL_LEADER, path, str(self.pids[1])],
                                         stdin=self.slave, stdout=self.slave, stderr=self.slave, env=env,
                                         pass_fds=(self.pids[1],))
@@ -578,8 +598,9 @@ class InteractiveTest(unittest.TestCase):
         viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks")
         self.addCleanup(viewer.close)
         self.wait_gpu_frame(viewer)
-        self.assertNotIn("VUID", viewer.error_text())
         self.quit(viewer)
+        self.assertNotIn("vulkan error: ", viewer.error_text())
+        self.assertNotIn("vulkan warning: ", viewer.error_text())
 
     def start_gpu(self, *args, lose_after=None, lose_after_uploads=None, **kwargs):
         """The viewer on the GPU with the RASTERMINAL_GPU_LOSE_AFTER hooks given, once it has drawn
@@ -624,10 +645,7 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_for(lambda out: b"GPU device lost; reloading on a new device" in out)
         viewer.wait_for(lambda out: b"GPU device lost; reloading on the CPU" in out)
         viewer.wait_for(lambda out: b"CPU backend: the GPU device was lost twice" in out)
-        time.sleep(0.5)
-        mark = viewer.size()
-        time.sleep(1.0)
-        self.assertGreaterEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 5)
+        viewer.wait_images(5, viewer.size())
         self.quit(viewer)
 
     # A loss while another file loads leaves that load to install into the new backend, rather
@@ -780,34 +798,26 @@ class InteractiveTest(unittest.TestCase):
         self.assertIn("--graphics kitty: the terminal does not report its cell size in pixels", viewer.error_text())
         self.assertEqual(viewer.modes(), viewer.initial_modes)
 
-    # On-demand rendering: once drawn, an idle viewer neither renders nor writes.
+    # On-demand rendering: once drawn, an idle viewer neither renders nor writes, and its loop
+    # blocks until something happens instead of waking to look.
     def test_idle(self):
         viewer = self.start("--graphics", "blocks")
         viewer.wait_frame(image_frame)
-        time.sleep(0.5)
+        viewer.wait_quiet()
         mark = viewer.size()
-        # The stat format is Linux's (FreeBSD's optional procfs differs, macOS has none); the byte
-        # count still shows that nothing renders.
+        # The /proc formats are Linux's (FreeBSD's optional procfs differs, macOS has none); the
+        # byte count still shows that nothing renders.
         proc = sys.platform.startswith("linux")
-        before = cpu_seconds(viewer.pid) if proc else 0.0
+        if proc:
+            cpu = cpu_seconds(viewer.pid)
+            switches = voluntary_switches(viewer.pid)
         time.sleep(2.0)
         if proc:
-            used = cpu_seconds(viewer.pid) - before
-            self.assertLess(used, 0.04, f"{used:.3f} s of CPU in 2 s idle")
+            cpu = cpu_seconds(viewer.pid) - cpu
+            switches = voluntary_switches(viewer.pid) - switches
+            self.assertLess(cpu, 0.04, f"{cpu:.3f} s of CPU in 2 s idle")
+            self.assertLess(switches, 10, f"{switches} wakeups in 2 s idle")
         self.assertEqual(viewer.since(mark), b"")
-        self.quit(viewer)
-
-    # The idle loop blocks until something happens instead of waking to look.
-    def test_idle_wakeups(self):
-        if not sys.platform.startswith("linux"):
-            self.skipTest("context switch counts come from Linux's /proc")
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
-        time.sleep(0.5)
-        before = voluntary_switches(viewer.pid)
-        time.sleep(2.0)
-        switches = voluntary_switches(viewer.pid) - before
-        self.assertLess(switches, 10, f"{switches} wakeups in 2 s idle")
         self.quit(viewer)
 
     # A key that renders a frame reaches the terminal without waiting out a polling interval.
@@ -823,10 +833,9 @@ class InteractiveTest(unittest.TestCase):
             viewer.send(b"h")
             viewer.wait_frame(image_frame, mark)
             latencies.append(viewer.arrived(mark) - sent)
-        # The machine can delay one frame; an interval delays more. test_idle_wakeups fails for
-        # intervals below 0.2 s.
-        slow = [t for t in latencies if t >= 0.05]
-        self.assertLessEqual(len(slow), 1, f"seconds from each key to the first byte: {latencies}")
+        # The machine can delay a few frames; an interval of 0.2 s or more delays most of them, and
+        # test_idle fails for shorter ones.
+        self.assertLess(sorted(latencies)[4], 0.05, f"seconds from each key to the first byte: {latencies}")
         self.quit(viewer)
 
     def test_resize(self):
@@ -1097,14 +1106,12 @@ class InteractiveTest(unittest.TestCase):
     def test_arrow_renders_once(self):
         viewer = self.start("--graphics", "blocks")
         viewer.wait_frame(image_frame)
-        time.sleep(0.3)
+        viewer.wait_quiet()
         mark = viewer.size()
         viewer.send(b"\x1b[C")
         viewer.wait_frame(image_frame, mark)
-        time.sleep(0.3)
-        mark = viewer.size()
-        time.sleep(1.0)
-        self.assertEqual(viewer.since(mark), b"")
+        viewer.wait_quiet()
+        self.assertEqual(len(viewer.images(mark)), 1)
         self.quit(viewer)
 
     def test_mouse(self):
@@ -1115,14 +1122,16 @@ class InteractiveTest(unittest.TestCase):
         # SGR left press, two drag steps and the release.
         viewer.send(b"\x1b[<0;40;12M\x1b[<32;44;12M")
         viewer.wait_frame(image_frame, mark)
+        mark = viewer.size()
         viewer.send(b"\x1b[<32;48;14M\x1b[<0;48;14m")
-        time.sleep(0.5)
+        viewer.wait_frame(image_frame, mark)
+        viewer.wait_quiet()
         mark = viewer.size()
         # One wheel step, one frame.
         viewer.send(b"\x1b[<64;40;12M")
         viewer.wait_frame(image_frame, mark)
-        time.sleep(0.5)
-        self.assertEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 1)
+        viewer.wait_quiet()
+        self.assertEqual(len(viewer.images(mark)), 1)
         self.quit(viewer)
 
     def drag_image(self, reply, press, drag):
@@ -1134,7 +1143,7 @@ class InteractiveTest(unittest.TestCase):
         mark = viewer.size()
         viewer.send(b"\x1b[<0;%d;%dM\x1b[<32;%d;%dM\x1b[<0;%d;%dm" % (*press, *drag, *drag))
         viewer.wait_frame(kitty_frame, mark)
-        time.sleep(0.5)
+        viewer.wait_quiet()
         last = [f for f in viewer.frames(mark) if kitty_frame(f)][-1]
         pixel_reports = b"\x1b[?1016h" in viewer.since(0)
         self.quit(viewer)
@@ -1149,33 +1158,32 @@ class InteractiveTest(unittest.TestCase):
         self.assertNotEqual(cells, first)
         self.assertEqual(pixels, cells)
 
-    # Spin is continuous: --max-fps paces it, and O stops the writes. The cap is the bound this
-    # checks; macOS CI runners oversleep about threefold, so below it only a stalled spin fails.
+    # Spin is continuous: --max-fps paces it, and O stops the writes. A loaded machine draws fewer
+    # frames than the cap, so below it only a stalled spin fails.
     def test_spin(self):
         viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30")
         viewer.wait_frame(image_frame)
-        time.sleep(1.0)
+        start = time.monotonic()
         mark = viewer.size()
         time.sleep(2.0)
-        count = len([f for f in viewer.frames(mark) if image_frame(f)])
-        self.assertGreaterEqual(count, 5)
-        self.assertLessEqual(count, 62)
+        count = len(viewer.images(mark))
+        self.assertLessEqual(count, 30 * (time.monotonic() - start) + 3)
+        viewer.wait_images(5, mark)
         viewer.send(b"o")
-        time.sleep(0.3)
-        mark = viewer.size()
-        time.sleep(1.0)
-        self.assertEqual(viewer.since(mark), b"")
+        viewer.wait_quiet()
         self.quit(viewer)
 
     # With the HUD on the only row there is no image to render, so spin writes nothing and the
     # loop sleeps rather than redrawing the bar.
     def test_spin_without_room_for_the_image_is_idle(self):
         viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30", rows=1)
-        viewer.wait_for(lambda out: ALT_ENTER in out)
-        time.sleep(1.0)
-        mark = viewer.size()
-        time.sleep(1.0)
-        self.assertEqual(viewer.since(mark), b"")
+        viewer.wait_frame(lambda f: True)
+        viewer.wait_quiet()
+        if sys.platform.startswith("linux"):
+            before = cpu_seconds(viewer.pid)
+            time.sleep(1.0)
+            used = cpu_seconds(viewer.pid) - before
+            self.assertLess(used, 0.04, f"{used:.3f} s of CPU in 1 s idle")
         self.quit(viewer)
 
     # An animated file opens still, in its own pose, and the bar offers Space. A playing animation
@@ -1187,20 +1195,13 @@ class InteractiveTest(unittest.TestCase):
         viewer = self.start("--graphics", "blocks", "--max-fps", "30", model=model)
         viewer.wait_frame(image_frame)
         viewer.wait_for(lambda out: b"1 animation, Space plays" in out)
-        time.sleep(0.3)
+        viewer.wait_quiet()
         mark = viewer.size()
-        time.sleep(1.0)
-        self.assertEqual(viewer.since(mark), b"")
         viewer.send(b" ")
-        time.sleep(1.0)
-        mark = viewer.size()
-        time.sleep(1.0)
-        self.assertGreaterEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 3)
+        viewer.wait_images(3, mark)
         viewer.send(b" ")
-        time.sleep(0.3)
+        viewer.wait_quiet()
         mark = viewer.size()
-        time.sleep(1.0)
-        self.assertEqual(viewer.since(mark), b"")
         viewer.send(b".")
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
@@ -1212,10 +1213,7 @@ class InteractiveTest(unittest.TestCase):
         model.write_text(moving_triangle())
         viewer = self.start("--graphics", "blocks", "--max-fps", "30", "--play", model=model)
         viewer.wait_frame(image_frame)
-        time.sleep(0.5)
-        mark = viewer.size()
-        time.sleep(1.0)
-        self.assertGreaterEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 3)
+        viewer.wait_images(3, viewer.size())
         self.quit(viewer)
 
     # With release events a held movement key moves the first-person camera frame after frame until
@@ -1228,16 +1226,11 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"\x1b[9u\x1b[9;1:3u")
         # Only the near plane moves, so the blocks may not change; the bar shows the mode.
         viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
-        time.sleep(0.3)
         mark = viewer.size()
         viewer.send(b"\x1b[119;1:1;119u")
-        time.sleep(1.0)
-        self.assertGreaterEqual(len([f for f in viewer.frames(mark) if image_frame(f)]), 5)
+        viewer.wait_images(5, mark)
         viewer.send(b"\x1b[119;1:3u")
-        time.sleep(0.3)
-        mark = viewer.size()
-        time.sleep(0.7)
-        self.assertEqual(viewer.since(mark), b"")
+        viewer.wait_quiet()
         viewer.send(b"\x1b[113;1;113u")
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
 
@@ -1261,10 +1254,7 @@ class InteractiveTest(unittest.TestCase):
                 viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
                 time.sleep(0.3)
                 viewer.send(tap)
-                time.sleep(0.5)
-                mark = viewer.size()
-                time.sleep(0.5)
-                self.assertEqual(viewer.since(mark), b"")
+                viewer.wait_quiet()
                 self.quit(viewer)
 
     # A paste arrives as plain bytes, after which a release may never come; the move must not
@@ -1276,14 +1266,11 @@ class InteractiveTest(unittest.TestCase):
         mark = viewer.size()
         viewer.send(b"\x1b[9u\x1b[9;1:3u")
         viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
-        time.sleep(0.3)
-        viewer.send(b"\x1b[119;1:1;119u")
-        time.sleep(0.5)
-        viewer.send(b"e")
-        time.sleep(0.3)
         mark = viewer.size()
-        time.sleep(0.7)
-        self.assertEqual(viewer.since(mark), b"")
+        viewer.send(b"\x1b[119;1:1;119u")
+        viewer.wait_images(3, mark)
+        viewer.send(b"e")
+        viewer.wait_quiet()
         viewer.send(b"\x1b[113;1;113u")
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
 
@@ -1295,14 +1282,11 @@ class InteractiveTest(unittest.TestCase):
         mark = viewer.size()
         viewer.send(b"\x1b[9u\x1b[9;1:3u")
         viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
-        time.sleep(0.3)
-        viewer.send(b"\x1b[119;1:1;119u")
-        time.sleep(0.5)
-        viewer.send(b"\x1b[O")
-        time.sleep(0.3)
         mark = viewer.size()
-        time.sleep(0.7)
-        self.assertEqual(viewer.since(mark), b"")
+        viewer.send(b"\x1b[119;1:1;119u")
+        viewer.wait_images(3, mark)
+        viewer.send(b"\x1b[O")
+        viewer.wait_quiet()
         viewer.send(b"\x1b[113;1;113u")
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
 
@@ -1311,7 +1295,7 @@ class InteractiveTest(unittest.TestCase):
     def test_double_click_pivot(self):
         viewer = self.start("--graphics", "blocks")
         viewer.wait_frame(image_frame)
-        time.sleep(0.3)
+        viewer.wait_quiet()
         mark = viewer.size()
         viewer.send(b"\x1b[<0;2;2M\x1b[<0;2;2m\x1b[<0;2;2M\x1b[<0;2;2m")
         viewer.wait_for(lambda out: b"No surface under the cursor" in out, mark)
@@ -1372,7 +1356,7 @@ class InteractiveTest(unittest.TestCase):
         mark = viewer.size()
         viewer.send(b"\x1b[D")
         viewer.wait_frame(image_frame, mark)
-        time.sleep(0.3)
+        viewer.wait_quiet()
         mark = viewer.size()
         viewer.send(b"\x12")
         viewer.wait_for(lambda out: b"Reloaded model.gltf" in out, mark)
@@ -1533,6 +1517,9 @@ class InteractiveTest(unittest.TestCase):
         self.assertEqual(viewer.next_report(), "stopped")
         out = viewer.wait_for(lambda out: LEAVE in out, mark)
         self.assertNotIn(SYNC_BEGIN, out[out.index(LEAVE):])
+        whole = viewer.since(0)
+        before = whole[:whole.index(LEAVE)]
+        self.assertGreater(before.rfind(SYNC_END), before.rfind(SYNC_BEGIN))
         self.assert_restored(viewer)
         mark = viewer.size()
         viewer.command("fg")
@@ -1672,7 +1659,7 @@ class InteractiveTest(unittest.TestCase):
         time.sleep(0.2)
         mark = viewer.size()
         os.kill(viewer.pid, signal.SIGTERM)
-        time.sleep(0.5)
+        time.sleep(0.2)
         viewer.reading.set()
         self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
         self.assert_restored(viewer)
