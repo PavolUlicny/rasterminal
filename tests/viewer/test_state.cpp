@@ -308,8 +308,10 @@ TEST(viewer_state, replace_scene_keeps_the_view_only_on_reload)
     frame::FrameInput input;
     input.animation = scene::NONE;
     input.variant = scene::NONE;
+    // Two compiled copies of one computation can round apart where the build fuses multiplies and adds.
+    constexpr double rounding = 1e-12;
     state.replace_scene(scene, relaunched, input, true);
-    assert_vec_near(camera_of(state).position, eye, 0.0);
+    assert_vec_near(camera_of(state).position, eye, rounding);
     ASSERT_EQ(state.frame_input().animation, animation);
     ASSERT_EQ(state.frame_input().variant, 1U);
     ASSERT_TRUE(state.frame_input().up == scene::Axis::PosZ);
@@ -323,7 +325,7 @@ TEST(viewer_state, replace_scene_keeps_the_view_only_on_reload)
     ASSERT_EQ(state.frame_input().animation, scene::NONE);
     ASSERT_TRUE(state.frame_input().up == scene::Axis::PosY);
     ASSERT_FALSE(state.hud(std::nullopt).variant.has_value());
-    assert_vec_near(camera_of(state).position, viewer::free_camera(relaunched).position, 0.0);
+    assert_vec_near(camera_of(state).position, viewer::free_camera(relaunched).position, rounding);
 }
 
 // Every action does something, so none does nothing silently.
