@@ -1495,7 +1495,7 @@ if(RASTERMINAL_BUILD_TESTS)
   # $<CONFIG> makes the check target work with single-config and multi-config generators.
   cmake_host_system_information(RESULT cores QUERY NUMBER_OF_LOGICAL_CORES)
   add_custom_target(check
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -C $<CONFIG> -j${cores}
+    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -C $<CONFIG> -j${cores} --timeout 3600
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     USES_TERMINAL)
   add_dependencies(check rasterminal_tests)
