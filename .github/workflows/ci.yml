@@ -12,45 +12,9 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
-  # A fast-forward merge pushes a commit that its branch already tested. A pull request from a branch of
-  # this repository has the push's run, which tests the same files unless the base has commits that the
-  # branch lacks. Every other job runs only when neither is the case. Runs of pull requests do not count
-  # as tests of a commit, because one that skipped its jobs still ends as a success. The default branch
-  # always runs them, since new branches start from the compiler caches it saves.
-  untested:
-    name: untested commit
-    runs-on: ubuntu-latest
-    outputs:
-      run: ${{ steps.runs.outputs.run }}
-    steps:
-      - id: runs
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: refs/heads/${{ github.event.repository.default_branch }}
-          PR_FROM: ${{ github.event.pull_request.head.repo.full_name }}
-          PR_BASE: ${{ github.event.pull_request.base.ref }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          run=true
-          if [ "$PR_FROM" = "$GITHUB_REPOSITORY" ]; then
-            missing=$(gh api "repos/$GITHUB_REPOSITORY/compare/$PR_BASE...$PR_HEAD" --jq .behind_by) || missing=unknown
-            echo "commits of $PR_BASE that the branch lacks: $missing"
-            if [ "$missing" = 0 ]; then run=false; fi
-          elif [ "$GITHUB_REF" != "$DEFAULT_BRANCH" ]; then
-            passed=$(gh api --jq .total_count \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success") \
-              || passed=unknown
-            echo "pushes of this commit whose run passed: $passed"
-            if [[ "$passed" =~ ^[1-9][0-9]*$ ]]; then run=false; fi
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: ${{ matrix.os }} ${{ matrix.label }} ${{ matrix.build_type }}
       portable=${{ matrix.portable }}
     runs-on: ${{ matrix.os }}
@@ -190,23 +154,19 @@ jobs:
               build_type: Release,
               portable: ON,
             }
-          # Ninja, because Visual Studio's generator ignores ccache. The static CRT and Win32 jobs cover that
-          # generator, though not on arm64.
           - {
               os: windows-latest,
               label: clang-cl,
-              cc: clang-cl,
-              cxx: clang-cl,
               build_type: Release,
               portable: OFF,
+              toolset: ClangCL,
             }
           - {
               os: windows-latest,
               label: clang-cl,
-              cc: clang-cl,
-              cxx: clang-cl,
               build_type: Debug,
               portable: OFF,
+              toolset: ClangCL,
             }
           # Windows release artifacts link the static CRT so the executable needs no VC++
           # redistributable. Nothing else configures that runtime, and release.yml runs only
@@ -223,10 +183,9 @@ jobs:
           - {
               os: windows-11-arm,
               label: clang-cl,
-              cc: clang-cl,
-              cxx: clang-cl,
               build_type: Release,
               portable: OFF,
+              toolset: ClangCL,
             }
 
     steps:
@@ -234,14 +193,10 @@ jobs:
 
       - uses: ./.github/actions/slangc
 
-      - uses: ./.github/actions/vcvars
-        if: matrix.cxx == 'clang-cl'
-
       - uses: ./.github/actions/ccache
-        if: '!matrix.toolset'
+        if: matrix.portable == 'ON' && runner.os != 'Windows'
         with:
-          key: ${{ matrix.os }}-${{ matrix.label }}-${{ matrix.build_type }}-${{ matrix.portable }}
-          native: ${{ matrix.portable == 'OFF' }}
+          key: ${{ matrix.os }}-${{ matrix.label }}
 
       # Makefiles finish one target's objects before the next target starts, so a slow file or an LTO
       # link at a target's end leaves the other cores idle. The documented workflows job keeps them.
@@ -318,17 +273,14 @@ jobs:
           ${{ matrix.cc  && format('-DCMAKE_C_COMPILER={0}',   matrix.cc)  || '' }} ${{ matrix.cxx
           && format('-DCMAKE_CXX_COMPILER={0}', matrix.cxx) || '' }} ${{ matrix.msvc_runtime
           && format('-DCMAKE_MSVC_RUNTIME_LIBRARY={0}', matrix.msvc_runtime) || '' }} ${{ matrix.toolset
-          && format('-T {0}', matrix.toolset) || '' }} ${{ (runner.os != 'Windows'
-          || matrix.cxx == 'clang-cl') && '-G Ninja' || '' }}
+          && format('-T {0}', matrix.toolset) || '' }} ${{ runner.os != 'Windows'
+          && '-G Ninja' || '' }}
 
       # The test target is EXCLUDE_FROM_ALL. Limit parallelism for smaller macOS runners.
       - name: Build
         run: >
           cmake --build build --config ${{ matrix.build_type }} -j4
           --target rasterminal rasterminal_tests
-
-      - uses: ./.github/actions/ccache-save
-        if: '!matrix.toolset'
 
       # The long_paths tests skip without this machine policy, so set it here instead of
       # depending on the runner image.
@@ -485,8 +437,6 @@ jobs:
   # -static leaves out the MinGW runtime DLLs. The GPU tests skip here: lavapipe runs them in the
   # clang-cl jobs.
   mingw:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: windows-latest mingw-w64 Release portable=ON
     runs-on: windows-latest
     timeout-minutes: 90
@@ -525,8 +475,6 @@ jobs:
           MAKE: mingw32-make
         run: cmake --build build -j4 --target rasterminal rasterminal_tests
 
-      - uses: ./.github/actions/ccache-save
-
       - name: Enable long paths
         run: reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f
 
@@ -538,15 +486,11 @@ jobs:
   # one. The suite would take hours, so it runs the tests that compare CPU levels and operations, and
   # parity against the references, which are AVX2 images.
   emulated:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
-    name: emulated ${{ matrix.cpu.label }} ${{ matrix.part }}
+    name: emulated ${{ matrix.cpu.label }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # Parity takes most of the time, so each CPU gets two jobs that render half of the images each.
-        part: [0, 1]
         # model is what QEMU emulates and level what the program must choose on it.
         cpu:
           # Levels PPC8, PPC9 and PPC10 in one binary, which the tests compare on Power10. Ubuntu's own
@@ -588,10 +532,7 @@ jobs:
       - name: Build
         run: cmake --build build -j4 --target rasterminal rasterminal_tests rasterminal_compare
 
-      - uses: ./.github/actions/ccache-save
-
       - name: Test the CPU level
-        if: matrix.part == 0
         env:
           QEMU_CPU: ${{ matrix.cpu.model }}
         run: |
@@ -606,20 +547,18 @@ jobs:
         run: |
           python3 tools/fetch_scenes.py --set ci > /dev/null
           python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
-            --set ci --backends cpu --out parity -j 4 --shard ${{ matrix.part }}/2
+            --set ci --backends cpu --out parity -j 4
 
       - name: Upload the parity report
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: parity-report-${{ matrix.cpu.label }}-${{ matrix.part }}
+          name: parity-report-${{ matrix.cpu.label }}
           path: parity/
           if-no-files-found: ignore
 
   # The Linux release build of release.yml, on every push, so a tag is never the first to run it.
   release-linux:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: release / linux ${{ matrix.arch }} manylinux_2_28
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -691,8 +630,6 @@ jobs:
 
   # Run 32-bit binaries on 64-bit hosts through multilib or WOW64.
   cross32:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: 32-bit / ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -727,9 +664,6 @@ jobs:
             -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
           cmake --build build -j"$(nproc)" --target rasterminal rasterminal_tests
 
-      - uses: ./.github/actions/ccache-save
-        if: runner.os == 'Linux'
-
       - name: Test (i686)
         if: matrix.kind == 'linux'
         run: ctest -j4 --timeout 3600 --test-dir build --output-on-failure
@@ -748,16 +682,9 @@ jobs:
           cmake --build build --config Release -j --target rasterminal rasterminal_tests
           ctest -j4 --timeout 3600 --test-dir build -C Release --output-on-failure
 
-      # The only Debug build with this generator, which passes its own flags to clang-cl.
-      - name: Build Debug (Win32)
-        if: matrix.kind == 'win32'
-        run: cmake --build build --config Debug -j --target rasterminal
-
   # musl gives threads a 128 KiB stack by default, where glibc gives 8 MiB. The glibc slangc runs
   # through gcompat.
   musl:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: linux musl (alpine)
     runs-on: ubuntu-latest
     container: alpine:3.22
@@ -800,8 +727,6 @@ jobs:
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRASTERMINAL_PORTABLE=ON
           cmake --build build -j4 --target rasterminal rasterminal_tests
 
-      - uses: ./.github/actions/ccache-save
-
       - name: Test
         run: ctest -j4 --timeout 3600 --test-dir build --output-on-failure
 
@@ -830,8 +755,6 @@ jobs:
   # The only other POSIX terminal and libc++ on a BSD besides macOS. slang ships no FreeBSD build,
   # so the GPU backend is left out.
   freebsd:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: freebsd 15
     runs-on: ubuntu-latest
     steps:
@@ -866,8 +789,6 @@ jobs:
 
   # Exercise commands documented for users and packagers.
   workflows:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: documented workflows
     runs-on: ubuntu-latest
     steps:
@@ -952,8 +873,6 @@ jobs:
 
   # One job for all the quick checks, because GitHub runs 40 jobs at once and starts the rest late.
   source-checks:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: source checks
     runs-on: ubuntu-latest
     steps:
@@ -997,8 +916,6 @@ jobs:
           | xargs -0 npx --yes markdownlint-cli@0.50.0
 
   clang-tidy:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: clang-tidy ${{ matrix.part }}
     runs-on: ubuntu-latest
     strategy:
@@ -1034,8 +951,6 @@ jobs:
           clang-tidy-22 --warnings-as-errors='*' -p build --header-filter='(src|tests)/.*'
 
   cppcheck:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: cppcheck
     runs-on: ubuntu-latest
     # Findings differ between cppcheck releases; this image pins the apt package to 2.13.
@@ -1074,8 +989,6 @@ jobs:
           $(find src -name '*.cpp')
 
   sanitizers:
-    needs: untested
-    if: needs.untested.outputs.run == 'true'
     name: sanitizer / ${{ matrix.label }}
     runs-on: ubuntu-latest
     strategy:
@@ -1143,8 +1056,6 @@ jobs:
 
       - name: Build
         run: cmake --build build --config Debug -j"$(nproc)" --target rasterminal rasterminal_tests rasterminal_compare
-
-      - uses: ./.github/actions/ccache-save
 
       # Pinned to commits and checked, so an upstream change cannot turn the job red.
       - name: Download models

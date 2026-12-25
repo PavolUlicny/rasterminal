@@ -1,36 +1,18 @@
 name: Set up ccache
 description: >-
-  Reuse compiler output between runs of a job, which also needs ccache-save after its build. A branch
-  reads its own cache and the default branch's.
+  Reuse compiler output between runs of a job. A branch reads its own cache and the default branch's.
+  Only for portable builds: ccache does not see which CPU -march=native stands for.
 inputs:
   key:
     description: What sets this build apart from the other jobs' builds.
     required: true
-  native:
-    description: Whether the build is tuned to the runner's CPU, which differs between runs.
-    default: 'false'
 runs:
   using: composite
   steps:
     - shell: bash
       run: |
         set -euo pipefail
-        if [ "$RUNNER_OS" = Windows ]; then
-          # Later versions refuse /clang: options, since they cannot tell which ones read or write files.
-          # Ours choose instructions and arithmetic, and their text is part of the hash.
-          if [ "$RUNNER_ARCH" = ARM64 ]; then
-            name=ccache-4.14-windows-aarch64 sum=baa07085f68f75ea033d6f8d8fe6b53b7f353050bd191e299ff27e131cc3d787
-          else
-            name=ccache-4.14-windows-x86_64 sum=2568347a697e103ca1b073981c704ad76fb2507d066c38dba038dd73399d968f
-          fi
-          tmp=$(cygpath -u "$RUNNER_TEMP")
-          curl -fsSL --retry 5 --retry-all-errors -o "$tmp/ccache.zip" \
-            "https://github.com/ccache/ccache/releases/download/v4.14/$name.zip"
-          echo "$sum  $tmp/ccache.zip" | sha256sum -c
-          # Git's bash has no unzip on arm64. The system's tar reads zip files, unlike Git's.
-          "$SYSTEMROOT/System32/tar.exe" -xf "$RUNNER_TEMP/ccache.zip" -C "$RUNNER_TEMP"
-          cygpath -w "$tmp/$name" >> "$GITHUB_PATH"
-        elif command -v ccache >/dev/null; then :
+        if command -v ccache >/dev/null; then :
         elif [ "$RUNNER_OS" = macOS ]; then
           # Homebrew compiles ccache from source on Intel Macs, for longer than the job's build.
           name=ccache-4.14.4-darwin
@@ -47,30 +29,15 @@ runs:
         if command -v cygpath >/dev/null; then dir=$(cygpath -m "$dir"); fi
         {
           echo "CCACHE_DIR=$dir"
-          echo "CCACHE_SAVE_KEY=ccache-${{ inputs.key }}-$GITHUB_SHA"
-          echo "CCACHE_MAXSIZE=600M"
-          echo "CCACHE_COMPRESSLEVEL=6"
+          echo "CCACHE_MAXSIZE=300M"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
           echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
         } >> "$GITHUB_ENV"
 
-    # ccache hashes the text -march=native, not the CPU it stands for.
-    - if: inputs.native == 'true'
-      shell: bash
-      run: |
-        { sysctl -n machdep.cpu.brand_string hw.optional 2>/dev/null \
-          || grep -m2 -E '^(model name|flags|Features|CPU part)' /proc/cpuinfo; } > "$RUNNER_TEMP/cpu.txt" || true
-        echo "CCACHE_EXTRAFILES=$RUNNER_TEMP/cpu.txt" >> "$GITHUB_ENV"
-
-    - uses: actions/cache/restore@v6
+    # Saves the cache when the job succeeds.
+    - uses: actions/cache@v6
       with:
         path: ${{ env.CCACHE_DIR }}
-        key: ${{ env.CCACHE_SAVE_KEY }}
+        key: ccache-${{ inputs.key }}-${{ github.sha }}
         restore-keys: ccache-${{ inputs.key }}-
-
-    # ccache-save keeps what this run used. A native build also keeps a day of other CPUs' output.
-    - shell: bash
-      run: |
-        ccache -z
-        echo "CCACHE_KEEP_SINCE=$(($(date +%s) - ${{ inputs.native == 'true' && 86400 || 0 }}))" >> "$GITHUB_ENV"

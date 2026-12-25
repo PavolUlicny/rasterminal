@@ -124,27 +124,6 @@ class ParityRunnerTest(unittest.TestCase):
         # Two renders of each set and the GPU's strips probe.
         self.assertEqual(len(calls), 5)
 
-    def test_shards_split_the_comparisons_and_renders(self):
-        self.pend("scene bump_dome 4.2 bump map", "scene points 5.4 points", "scene spot_wide 4.2 spot")
-        run = ("--scene", "bump_dome", "--scene", "points", "--scene", "spot_wide", "--backends", "cpu,gpu:0")
-        proc, whole, whole_calls = self.run_parity({}, *run)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        rows, calls = [], []
-        for index in range(2):
-            proc, report, shard_calls = self.run_parity({}, *run, "--shard", f"{index}/2")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertLess(len(report["rows"]), len(whole["rows"]))
-            rows += self.summary(report)
-            calls += [c["args"] for c in shard_calls]
-        self.assertEqual(sorted(rows), sorted(self.summary(whole)))
-        self.assertEqual(sorted(calls), sorted(c["args"] for c in whole_calls))
-
-    def test_bad_shard_is_a_usage_error(self):
-        for shard in ("2/2", "0/0", "1", "-1/2"):
-            proc, _, _ = self.run_parity({}, f"--shard={shard}")
-            self.assertEqual(proc.returncode, 2, shard)
-            self.assertIn("--shard", proc.stderr)
-
     def test_failed_render_fails_its_rows_and_the_run_continues(self):
         # Pending, so a failed render still fails the reference row.
         self.pend("scene bump_dome 4.2 bump map", "scene points 5.4 points")

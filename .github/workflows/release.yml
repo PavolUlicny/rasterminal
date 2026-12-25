@@ -23,8 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # ci.yml skips tag pushes, so the tagged commit must already have passed on a branch. A PR run
-      # can skip its jobs and still succeed.
+      # ci.yml skips tag pushes, so the tagged commit must already have passed a branch or PR run.
       # Pushing the commit and its tag together fails here; rerun this workflow once CI passes.
       - name: CI passed on the tagged commit
         env:
@@ -32,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" \
-            --event push --status success --json databaseId --jq length)
+            --status success --json databaseId --jq length)
           if [ "$passed" -eq 0 ]; then
             echo "ERROR: no successful ci.yml run for $GITHUB_SHA"
             exit 1
