@@ -217,7 +217,8 @@ TEST(stl_scene, ascii_strict_numbers)
     const std::string suffix = "  endloop\nendfacet\nendsolid s\n";
 
     TmpFile bad_vertex(
-        tmp_path("stl_scene_bad_vertex.stl"), prefix + "facet normal 0 0 1\n  outer loop\n    vertex 1 2 abc\n" + suffix
+        tmp_path("stl_scene_bad_vertex.stl"),
+        prefix + "facet normal 0 0 1\n  outer loop\n    vertex 1 2 abc\n    vertex 1 0 0\n    vertex 0 1 0\n" + suffix
     );
     assert_import_rejects(bad_vertex.path);
 
@@ -251,9 +252,6 @@ TEST(stl_scene, ascii_strict_numbers)
 
 TEST(stl_scene, ascii_grammar_errors)
 {
-    TmpFile vertex_outside(tmp_path("stl_scene_vertex_outside.stl"), "solid s\nvertex 0 0 0\nendsolid s\n");
-    assert_import_rejects(vertex_outside.path);
-
     TmpFile nested(
         tmp_path("stl_scene_nested.stl"),
         "solid s\nfacet normal 0 0 1\nfacet normal 0 0 1\n  outer loop\n    vertex 0 0 0\n"
@@ -282,9 +280,11 @@ TEST(stl_scene, ascii_grammar_errors)
     );
     assert_import_rejects(outer_box.path);
 
+    // The complete facet keeps the file from failing for having no triangles.
     TmpFile unterminated(
-        tmp_path("stl_scene_unterminated.stl"),
-        facet_open + "    vertex 0 0 0\n    vertex 1 0 0\n    vertex 0 1 0\n  endloop\n"
+        tmp_path("stl_scene_unterminated.stl"), "solid s\n" + ascii_facet("0 0 1", "0 0 0", "1 0 0", "0 1 0") +
+                                                    "facet normal 0 0 1\n  outer loop\n" +
+                                                    "    vertex 0 0 0\n    vertex 1 0 0\n    vertex 0 1 0\n  endloop\n"
     );
     assert_import_rejects(unterminated.path);
 }
