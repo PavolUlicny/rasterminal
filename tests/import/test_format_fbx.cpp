@@ -20,6 +20,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -2445,6 +2446,8 @@ TEST(fbx_scene, physical_material)
     ASSERT_NEAR(physical.roughness, 0.3, 1e-6);
     ASSERT_TRUE(physical.clearcoat.has_value());
     ASSERT_NEAR(physical.clearcoat->factor, 0.7, 1e-6);
+    // ufbx has the sheen feature on for every Physical material, which has no such parameter.
+    ASSERT_FALSE(physical.sheen.has_value());
     ASSERT_FALSE(physical.phong.has_value());
 }
 
@@ -2764,23 +2767,223 @@ TEST(fbx_scene, physical_material_specular)
     ASSERT_FALSE(model.materials[3].specular.has_value());
 }
 
-// A grayscale map on a scalar Physical parameter: the anisotropy block exists although its
-// weight is unset, and both slots read the map's intensity instead of their packed channels.
+// A grayscale map on a scalar Physical parameter: the slot reads the map's intensity instead of its
+// packed channel.
 TEST(fbx_scene, scalar_maps_read_luminance)
 {
-    const std::string connections = std::string(kMaterialConnections) +
-                                    "\tC: \"OP\",400,301, \"3dsMax|Parameters|anisotropy_map\"\n"
-                                    "\tC: \"OP\",400,301, \"3dsMax|Parameters|coat_roughness_map\"\n";
+    const std::string connections =
+        std::string(kMaterialConnections) + "\tC: \"OP\",400,301, \"3dsMax|Parameters|coat_roughness_map\"\n";
     const scene::Scene model = import_fbx_ok("scalar_maps", material_objects(kPlainTextureProperties, ""), connections);
     const scene::Material &physical = model.materials[1];
-    ASSERT_TRUE(physical.anisotropy.has_value());
-    ASSERT_TRUE(physical.anisotropy->texture.valid());
-    ASSERT_TRUE(physical.anisotropy->texture.channel == scene::Channel::Luminance);
-    ASSERT_NEAR(physical.anisotropy->strength, 1.0, 1e-6);
     ASSERT_TRUE(physical.clearcoat.has_value());
     ASSERT_TRUE(physical.clearcoat->roughness_texture.valid());
     ASSERT_TRUE(physical.clearcoat->roughness_texture.channel == scene::Channel::Luminance);
     ASSERT_NEAR(physical.clearcoat->roughness, 1.0, 1e-6);
+}
+
+namespace
+{
+    constexpr float kTurn = 6.2831853f;
+
+    // A material with Float properties `values`, one "name", value pair per line. `kind` holds the class ID
+    // properties of a 3ds Max material, or nothing for one that `shader` describes.
+    std::string float_material(
+        const std::string &id, const std::string &kind, const std::vector<std::pair<std::string, std::string>> &values
+    )
+    {
+        std::ostringstream out;
+        out << "\tMaterial: " << id << R"(, "Material::M)" << id << R"(", "" {
+		Version: 102
+		ShadingModel: "unknown"
+		Properties70:  {
+)" << kind;
+        for (const auto &[name, value] : values)
+        {
+            out << "\t\t\tP: \"" << name << R"(", "Float", "", "A",)" << value << '\n';
+        }
+        out << "\t\t}\n\t}\n";
+        return out.str();
+    }
+
+    constexpr const char *kPhysicalClass = "\t\t\tP: \"3dsMax|ClassIDa\", \"int\", \"Integer\", \"\",1030429932\n"
+                                           "\t\t\tP: \"3dsMax|ClassIDb\", \"int\", \"Integer\", \"\",-559038463\n";
+    // 0xf1551e33 and 0x37fb1337.
+    constexpr const char *kOpenPbrClass = "\t\t\tP: \"3dsMax|ClassIDa\", \"int\", \"Integer\", \"\",-246079949\n"
+                                          "\t\t\tP: \"3dsMax|ClassIDb\", \"int\", \"Integer\", \"\",939201335\n";
+
+    // The shader that makes the materials connected to it Standard Surface.
+    std::string standard_surface_shader(const std::string &id, const std::string &api)
+    {
+        return "\tImplementation: " + id +
+               ", \"Implementation::Shader\", \"\" {\n\t\tVersion: 100\n\t\tProperties70:  {\n"
+               "\t\t\tP: \"RenderAPI\", \"KString\", \"\", \"\", \"" +
+               api + "\"\n\t\t}\n\t}\n";
+    }
+} // namespace
+
+// 3ds Max states the ratio of the roughness along U to the one along V, so 1 means none, and a material
+// that leaves it at the default has no anisotropy.
+TEST(fbx_scene, physical_material_anisotropy_is_a_roughness_ratio)
+{
+    const std::string anisotropy = "3dsMax|Parameters|anisotropy";
+    const std::string angle = "3dsMax|Parameters|anisoangle";
+    const std::string objects = float_material("304", kPhysicalClass, { { anisotropy, "1" }, { angle, "0.3" } }) +
+                                float_material("305", kPhysicalClass, { { anisotropy, "0" }, { angle, "0.5" } }) +
+                                float_material("306", kPhysicalClass, { { anisotropy, "0.5" } }) +
+                                float_material("307", kPhysicalClass, { { anisotropy, "2" }, { angle, "0.125" } });
+    const std::string connections = std::string(kMaterialConnections) +
+                                    "\tC: \"OO\",304,200\n\tC: \"OO\",305,200\n\tC: \"OO\",306,200\n"
+                                    "\tC: \"OO\",307,200\n"
+                                    "\tC: \"OP\",400,304, \"3dsMax|Parameters|anisotropy_map\"\n";
+    const importer::ImportResult result =
+        import_fbx("physical_anisotropy", material_objects(kPlainTextureProperties, objects), connections);
+    ASSERT_TRUE(result.ok);
+    const std::vector<scene::Material> &materials = result.scene.materials;
+    ASSERT_FALSE(materials[2].anisotropy.has_value());
+    ASSERT_TRUE(has_note(result, "material 'M304': anisotropy texture is not supported, dropped"));
+
+    const std::pair<float, float> expected[] = { { 1.0f, 0.75f }, { 0.5f, 0.25f }, { 0.5f, 0.125f } };
+    for (size_t i = 0; i < std::size(expected); i++)
+    {
+        const std::optional<scene::Anisotropy> &block = materials[3 + i].anisotropy;
+        ASSERT_TRUE(block.has_value());
+        ASSERT_NEAR(block->strength, expected[i].first, 1e-6);
+        ASSERT_NEAR(block->rotation, expected[i].second * kTurn, 1e-5);
+        ASSERT_TRUE(block->rule == scene::AnisotropyRule::StandardSurface);
+        ASSERT_FALSE(block->texture.valid());
+    }
+}
+
+TEST(fbx_scene, openpbr_units)
+{
+    const std::string prefix = "3dsMax|Parameters|";
+    const std::string objects = float_material(
+                                    "304", kOpenPbrClass,
+                                    { { prefix + "thin_film_weight", "0.75" },
+                                      { prefix + "thin_film_thickness", "0.4" },
+                                      { prefix + "thin_film_ior", "1.6" },
+                                      { prefix + "specular_roughness_anisotropy", "0.6" },
+                                      { prefix + "fuzz_weight", "0.5" },
+                                      { prefix + "fuzz_roughness", "0.36" } }
+                                ) +
+                                float_material("305", kOpenPbrClass, { { prefix + "thin_film_weight", "1" } });
+    const std::string plain = std::string(kMaterialConnections) + "\tC: \"OO\",304,200\n\tC: \"OO\",305,200\n";
+    const std::string maps = "\tC: \"OP\",400,304, \"" + prefix + "thin_film_thickness_map\"\n\tC: \"OP\",400,304, \"" +
+                             prefix + "specular_roughness_anisotropy_map\"\n\tC: \"OP\",400,304, \"" + prefix +
+                             "fuzz_roughness_map\"\n";
+    {
+        const importer::ImportResult result =
+            import_fbx("openpbr", material_objects(kPlainTextureProperties, objects), plain);
+        ASSERT_TRUE(result.ok);
+        const scene::Material &m = result.scene.materials[2];
+        ASSERT_TRUE(m.iridescence.has_value() && m.anisotropy.has_value() && m.sheen.has_value());
+        ASSERT_NEAR(m.iridescence->factor, 0.75, 1e-6);
+        ASSERT_NEAR(m.iridescence->ior, 1.6, 1e-6);
+        ASSERT_NEAR(m.iridescence->thickness_min, 400.0, 1e-3);
+        ASSERT_NEAR(m.iridescence->thickness_max, 400.0, 1e-3);
+        ASSERT_NEAR(m.anisotropy->strength, 0.6, 1e-6);
+        ASSERT_NEAR(m.anisotropy->rotation, 0.0, 0.0);
+        ASSERT_TRUE(m.anisotropy->rule == scene::AnisotropyRule::OpenPbr);
+        ASSERT_NEAR(m.sheen->roughness, 0.6, 1e-6);
+        const std::optional<scene::Iridescence> &unset = result.scene.materials[3].iridescence;
+        ASSERT_TRUE(unset.has_value());
+        ASSERT_NEAR(unset->ior, 1.4, 1e-6);
+        ASSERT_NEAR(unset->thickness_max, 500.0, 1e-3);
+        ASSERT_FALSE(result.scene.materials[3].sheen.has_value());
+    }
+    {
+        const importer::ImportResult result =
+            import_fbx("openpbr_maps", material_objects(kPlainTextureProperties, objects), plain + maps);
+        ASSERT_TRUE(result.ok);
+        const scene::Material &m = result.scene.materials[2];
+        ASSERT_TRUE(m.iridescence.has_value() && m.anisotropy.has_value() && m.sheen.has_value());
+        ASSERT_TRUE(m.iridescence->thickness_texture.valid());
+        ASSERT_NEAR(m.iridescence->thickness_min, 0.0, 0.0);
+        ASSERT_NEAR(m.iridescence->thickness_max, 1000.0, 1e-3);
+        ASSERT_TRUE(m.anisotropy->texture.channel == scene::Channel::Luminance);
+        ASSERT_NEAR(m.anisotropy->strength, 1.0, 1e-6);
+        // The map holds the lobe's alpha, whose square root no slot can state.
+        ASSERT_FALSE(m.sheen->roughness_texture.valid());
+        ASSERT_NEAR(m.sheen->roughness, 0.6, 1e-6);
+        ASSERT_TRUE(has_note(result, "material 'M304': sheen roughness texture is not supported, dropped"));
+    }
+    {
+        // The image is missing, so the authored values come back, in the scene's units.
+        std::string missing = material_objects(kPlainTextureProperties, objects);
+        const size_t content = missing.find("\t\tContent: ");
+        ASSERT_TRUE(content != std::string::npos);
+        missing.erase(content, missing.find('\n', content) + 1 - content);
+        const importer::ImportResult result = import_fbx("openpbr_missing_map", missing, plain + maps);
+        ASSERT_TRUE(result.ok);
+        const scene::Material &m = result.scene.materials[2];
+        ASSERT_TRUE(m.iridescence.has_value() && m.anisotropy.has_value());
+        ASSERT_NEAR(m.iridescence->thickness_min, 400.0, 1e-3);
+        ASSERT_NEAR(m.iridescence->thickness_max, 400.0, 1e-3);
+        ASSERT_NEAR(m.anisotropy->strength, 0.6, 1e-6);
+    }
+}
+
+// Standard Surface has no film weight, so a thickness alone switches the film on, in nanometers. A map of
+// it holds at most 1 nm.
+TEST(fbx_scene, standard_surface_units)
+{
+    const std::string objects =
+        float_material(
+            "304", "",
+            { { "thinFilmThickness", "550" },
+              { "specularAnisotropy", "0.4" },
+              { "specularRotation", "0.25" },
+              { "sheen", "0.5" },
+              { "sheenRoughness", "0.25" } }
+        ) +
+        float_material("305", "", { { "thin_film_thickness", "300" }, { "thin_film_IOR", "1.8" }, { "sheen", "1" } }) +
+        float_material("306", "", { { "thinFilmThickness", "0" }, { "specularAnisotropy", "0" }, { "sheen", "0" } }) +
+        float_material("307", "", { { "sheenRoughness", "0.25" } }) +
+        float_material("308", "", { { "sheen", "0.5" }, { "sheenRoughness", "-0.5" } }) +
+        standard_surface_shader("600", "ARNOLD_SHADER_ID") + standard_surface_shader("601", "OSL");
+    const std::string connections = std::string(kMaterialConnections) +
+                                    "\tC: \"OO\",304,200\n\tC: \"OO\",305,200\n\tC: \"OO\",306,200\n"
+                                    "\tC: \"OO\",304,600\n\tC: \"OO\",305,601\n\tC: \"OO\",306,600\n"
+                                    "\tC: \"OO\",307,200\n\tC: \"OO\",308,200\n"
+                                    "\tC: \"OO\",307,600\n\tC: \"OO\",308,600\n"
+                                    "\tC: \"OP\",400,304, \"sheen\"\n"
+                                    "\tC: \"OP\",400,304, \"thinFilmThickness\"\n"
+                                    "\tC: \"OP\",400,304, \"specularRotation\"\n";
+    const importer::ImportResult result =
+        import_fbx("standard_surface", material_objects(kPlainTextureProperties, objects), connections);
+    ASSERT_TRUE(result.ok);
+    const scene::Material &arnold = result.scene.materials[2];
+    ASSERT_TRUE(arnold.iridescence.has_value() && arnold.anisotropy.has_value() && arnold.sheen.has_value());
+    ASSERT_NEAR(arnold.iridescence->factor, 1.0, 0.0);
+    ASSERT_NEAR(arnold.iridescence->ior, 1.5, 0.0);
+    ASSERT_NEAR(arnold.iridescence->thickness_min, 550.0, 0.0);
+    ASSERT_NEAR(arnold.iridescence->thickness_max, 550.0, 0.0);
+    ASSERT_FALSE(arnold.iridescence->thickness_texture.valid());
+    ASSERT_NEAR(arnold.anisotropy->strength, 0.4, 1e-6);
+    ASSERT_NEAR(arnold.anisotropy->rotation, 0.25f * kTurn, 1e-5);
+    ASSERT_TRUE(arnold.anisotropy->rule == scene::AnisotropyRule::StandardSurface);
+    ASSERT_NEAR(arnold.sheen->color.x, 0.5, 1e-6);
+    ASSERT_NEAR(arnold.sheen->roughness, 0.5, 1e-6);
+    ASSERT_TRUE(has_note(result, "material 'M304': sheen weight texture is not supported, dropped"));
+    ASSERT_TRUE(has_note(result, "material 'M304': thin film thickness texture is not supported, dropped"));
+    ASSERT_TRUE(has_note(result, "material 'M304': anisotropy rotation texture is not supported, dropped"));
+
+    const scene::Material &osl = result.scene.materials[3];
+    ASSERT_TRUE(osl.iridescence.has_value() && osl.sheen.has_value());
+    ASSERT_NEAR(osl.iridescence->thickness_max, 300.0, 0.0);
+    ASSERT_NEAR(osl.iridescence->ior, 1.8, 1e-6);
+    ASSERT_NEAR(osl.sheen->roughness, std::sqrt(0.3f), 1e-6);
+
+    const scene::Material &off = result.scene.materials[4];
+    ASSERT_FALSE(off.iridescence.has_value());
+    ASSERT_FALSE(off.anisotropy.has_value());
+    ASSERT_FALSE(off.sheen.has_value());
+
+    ASSERT_FALSE(result.scene.materials[5].sheen.has_value());
+    // Preparation clamps it with a note.
+    const std::optional<scene::Sheen> &negative = result.scene.materials[6].sheen;
+    ASSERT_TRUE(negative.has_value());
+    ASSERT_NEAR(negative->roughness, -0.5, 1e-6);
 }
 
 // Opacity maps on both models land in the one opacity slot. The classic map sits on

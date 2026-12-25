@@ -152,6 +152,15 @@ namespace scene
         TextureRef thickness_texture; // G
     };
 
+    // How a strength stretches the lobe, as its GGX alpha along and across the direction. `alpha` is the
+    // material's roughness squared, and q is 1 - strength.
+    enum class AnisotropyRule : uint8_t
+    {
+        Gltf,            // along mix(alpha, 1, strength^2), across alpha
+        StandardSurface, // along alpha / sqrt(q), across alpha * sqrt(q); MTL and 3ds Max's Physical Material too
+        OpenPbr,         // along alpha * sqrt(2 / (1 + q^2)), across q times that
+    };
+
     struct Anisotropy
     {
         float strength = 0.0f;
@@ -159,6 +168,7 @@ namespace scene
         // RG direction, B strength. With a channel set, the map holds strength alone in that
         // channel and the direction is `rotation`.
         TextureRef texture;
+        AnisotropyRule rule = AnisotropyRule::Gltf;
     };
 
     struct DiffuseTransmission

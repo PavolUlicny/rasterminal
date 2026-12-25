@@ -396,11 +396,13 @@ TEST(obj_scene, extension_blocks)
     ASSERT_NEAR(ext.sheen->color.y, 0.4f, 1e-6f);
     ASSERT_NEAR(ext.sheen->color.z, 0.4f, 1e-6f);
     ASSERT_TRUE(image_uri(scene, ext.sheen->color_texture) == "s.png");
+    ASSERT_NEAR(ext.sheen->roughness, 0.5f, 1e-6f);
     ASSERT_TRUE(ext.clearcoat.has_value());
     ASSERT_NEAR(ext.clearcoat->factor, 0.6f, 1e-6f);
     ASSERT_NEAR(ext.clearcoat->roughness, 0.25f, 1e-6f);
     ASSERT_TRUE(ext.anisotropy.has_value());
-    ASSERT_NEAR(ext.anisotropy->strength, 0.5f, 1e-6f);
+    ASSERT_NEAR(ext.anisotropy->strength, 0.45f, 1e-6f);
+    ASSERT_TRUE(ext.anisotropy->rule == scene::AnisotropyRule::StandardSurface);
     bool found_anisor = false;
     for (const scene::Property &property : ext.extras.properties)
     {

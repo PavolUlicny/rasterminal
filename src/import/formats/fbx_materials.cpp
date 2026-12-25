@@ -106,6 +106,13 @@ namespace importer::fbx
             return { 1.0f, 1.0f, 1.0f };
         }
 
+        // The Standard Surface materials, whose parameters ufbx lists under two names.
+        bool standard_surface(const ufbx_material &m) noexcept
+        {
+            return m.shader_type == UFBX_SHADER_OSL_STANDARD_SURFACE ||
+                   m.shader_type == UFBX_SHADER_ARNOLD_STANDARD_SURFACE;
+        }
+
         // A feature weight is in use when it is positive or a map drives it.
         bool used(const ufbx_material_map &map) noexcept
         {
@@ -517,9 +524,9 @@ namespace importer::fbx
 
         void read_sheen(const ufbx_material &m, TextureRefs &refs, ImportContext &ctx, scene::Material &out)
         {
-            // The 3ds Max glTF material has no sheen weight, as glTF has none: enableSheen
-            // alone switches it on, at full weight.
-            const bool weightless = m.features.sheen.enabled && !m.pbr.sheen_factor.has_value;
+            // The 3ds Max glTF material has no sheen weight, as glTF has none: enableSheen alone switches it
+            // on, at full weight. For the others ufbx has the feature on by default, which says nothing.
+            const bool weightless = m.shader_type == UFBX_SHADER_GLTF_MATERIAL && m.features.sheen.enabled;
             if (!weightless && !used(m.pbr.sheen_factor))
             {
                 return;
@@ -528,7 +535,7 @@ namespace importer::fbx
             {
                 ctx.diagnostics.note("material '" + text(m.name) + "': sheen weight texture is not supported, dropped");
             }
-            const float weight = weightless ? 1.0f : factor(m.pbr.sheen_factor, 0.0f);
+            const float weight = weightless ? 1.0f : map_value(m.pbr.sheen_factor, 0.0f);
             scene::Sheen block;
             block.color_texture = refs.read(m.pbr.sheen_color);
             const vec3 color = map_value(m.pbr.sheen_color, { 1.0f, 1.0f, 1.0f });
@@ -536,20 +543,33 @@ namespace importer::fbx
             if (block.color_texture.valid())
             {
                 block.color = vec3{ 1.0f, 1.0f, 1.0f } * weight;
-                // The weight's map is dropped. When it is the color map, a failed image takes the
-                // weight's value back as well.
-                const bool shared = !weightless && m.pbr.sheen_factor.texture == m.pbr.sheen_color.texture;
-                const vec3 authored = color * (shared ? map_value(m.pbr.sheen_factor, 0.0f) : weight);
+                const vec3 authored = color * weight;
                 refs.replaced(
                     block.color_texture,
                     [authored](scene::Material &material) { material.sheen.value().color = authored; }
                 );
             }
-            block.roughness_texture = refs.read_scalar(m.pbr.sheen_roughness);
-            block.roughness = refs.factor(
-                block.roughness_texture, map_value(m.pbr.sheen_roughness, 0.0f),
-                [](scene::Material &material, float value) { material.sheen.value().roughness = value; }
-            );
+            if (m.shader_type == UFBX_SHADER_GLTF_MATERIAL)
+            {
+                block.roughness_texture = refs.read_scalar(m.pbr.sheen_roughness);
+                block.roughness = refs.factor(
+                    block.roughness_texture, map_value(m.pbr.sheen_roughness, 0.0f),
+                    [](scene::Material &material, float value) { material.sheen.value().roughness = value; }
+                );
+            }
+            else
+            {
+                // Standard Surface and OpenPBR state the lobe's alpha, which glTF squares its roughness
+                // for. No TextureRef states a square root, so a map is dropped.
+                const float alpha = map_value(m.pbr.sheen_roughness, 0.3f);
+                block.roughness = alpha > 0.0f ? std::sqrt(alpha) : alpha;
+                if (connected(m.pbr.sheen_roughness))
+                {
+                    ctx.diagnostics.note(
+                        "material '" + text(m.name) + "': sheen roughness texture is not supported, dropped"
+                    );
+                }
+            }
             out.sheen = std::move(block);
         }
 
@@ -600,8 +620,31 @@ namespace importer::fbx
             out.subsurface = std::move(block);
         }
 
-        void read_iridescence(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        void read_iridescence(const ufbx_material &m, TextureRefs &refs, ImportContext &ctx, scene::Material &out)
         {
+            if (standard_surface(m))
+            {
+                // Standard Surface has no film weight: the thickness alone, in nanometers, switches the
+                // film on. A map replaces it with texels of at most 1 nm, a film too thin to see, so it is
+                // dropped.
+                if (connected(m.pbr.thin_film_thickness))
+                {
+                    ctx.diagnostics.note(
+                        "material '" + text(m.name) + "': thin film thickness texture is not supported, dropped"
+                    );
+                }
+                const float thickness = map_value(m.pbr.thin_film_thickness, 0.0f);
+                if (thickness > 0.0f)
+                {
+                    scene::Iridescence block;
+                    block.factor = 1.0f;
+                    block.ior = ior_value(m.pbr.thin_film_ior, 1.5f);
+                    block.thickness_min = thickness;
+                    block.thickness_max = thickness;
+                    out.iridescence = std::move(block);
+                }
+                return;
+            }
             if (!used(m.pbr.thin_film_factor))
             {
                 return;
@@ -612,14 +655,15 @@ namespace importer::fbx
                 block.texture, map_value(m.pbr.thin_film_factor, 0.0f),
                 [](scene::Material &material, float value) { material.iridescence.value().factor = value; }
             );
-            block.ior = ior_value(m.pbr.thin_film_ior, 1.3f);
-            // Standard Surface states one thickness, in nanometres; glTF's min and max collapse
+            block.ior = ior_value(m.pbr.thin_film_ior, 1.4f);
+            // OpenPBR states one thickness, in micrometers; glTF's min and max, in nanometers, collapse
             // onto it. A map replaces the value, so its texels are the thickness itself, which
-            // glTF's mix(min, max, texel) gives with min 0 and max 1.
+            // glTF's mix(min, max, texel) gives with min 0 and max one micrometer.
+            constexpr float kMicrometer = 1000.0f;
             block.thickness_texture = refs.read_scalar(m.pbr.thin_film_thickness);
-            const float thickness = map_value(m.pbr.thin_film_thickness, 400.0f);
+            const float thickness = map_value(m.pbr.thin_film_thickness, 0.5f) * kMicrometer;
             block.thickness_min = block.thickness_texture.valid() ? 0.0f : thickness;
-            block.thickness_max = block.thickness_texture.valid() ? 1.0f : thickness;
+            block.thickness_max = block.thickness_texture.valid() ? kMicrometer : thickness;
             if (block.thickness_texture.valid())
             {
                 refs.replaced(
@@ -635,21 +679,52 @@ namespace importer::fbx
             out.iridescence = std::move(block);
         }
 
-        void read_anisotropy(const ufbx_material &m, TextureRefs &refs, scene::Material &out)
+        void read_anisotropy(const ufbx_material &m, TextureRefs &refs, ImportContext &ctx, scene::Material &out)
         {
-            if (!used(m.pbr.specular_anisotropy))
-            {
-                return;
-            }
+            const ufbx_material_map &map = m.pbr.specular_anisotropy;
             scene::Anisotropy block;
-            block.texture = refs.read_scalar(m.pbr.specular_anisotropy);
-            block.strength = refs.factor(
-                block.texture, map_value(m.pbr.specular_anisotropy, 0.0f),
-                [](scene::Material &material, float value) { material.anisotropy.value().strength = value; }
-            );
-            // Standard Surface states the rotation in turns; the scene wants radians.
+            // Rotations are in turns; the scene wants radians.
+            float turns = map_value(m.pbr.specular_rotation, 0.0f);
+            if (m.shader_type == UFBX_SHADER_3DS_MAX_PHYSICAL_MATERIAL)
+            {
+                // The ratio of the roughness along U to the one along V, where 1 is none. The lobe
+                // stretches along the rougher axis, so below 1 along V. A map would need inverting.
+                if (connected(map))
+                {
+                    ctx.diagnostics.note(
+                        "material '" + text(m.name) + "': anisotropy texture is not supported, dropped"
+                    );
+                }
+                const float ratio = map_value(map, 1.0f);
+                if (ratio == 1.0f)
+                {
+                    return;
+                }
+                block.strength = ratio < 1.0f ? 1.0f - ratio : 1.0f - (1.0f / ratio);
+                turns += ratio < 1.0f ? 0.25f : 0.0f;
+            }
+            else
+            {
+                if (!used(map))
+                {
+                    return;
+                }
+                block.texture = refs.read_scalar(map);
+                block.strength = refs.factor(
+                    block.texture, map_value(map, 0.0f),
+                    [](scene::Material &material, float value) { material.anisotropy.value().strength = value; }
+                );
+            }
+            if (connected(m.pbr.specular_rotation))
+            {
+                ctx.diagnostics.note(
+                    "material '" + text(m.name) + "': anisotropy rotation texture is not supported, dropped"
+                );
+            }
             constexpr float kTurnRadians = 6.283185307179586476925286766559f;
-            block.rotation = map_value(m.pbr.specular_rotation, 0.0f) * kTurnRadians;
+            block.rotation = turns * kTurnRadians;
+            block.rule = m.shader_type == UFBX_SHADER_OPENPBR_MATERIAL ? scene::AnisotropyRule::OpenPbr
+                                                                       : scene::AnisotropyRule::StandardSurface;
             out.anisotropy = std::move(block);
         }
 
@@ -838,8 +913,8 @@ namespace importer::fbx
             read_sheen(m, refs, ctx, out);
             read_transmission(m, refs, out);
             read_subsurface(m, refs, out);
-            read_iridescence(m, refs, out);
-            read_anisotropy(m, refs, out);
+            read_iridescence(m, refs, ctx, out);
+            read_anisotropy(m, refs, ctx, out);
         }
     } // namespace
 

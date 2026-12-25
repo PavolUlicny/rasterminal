@@ -388,6 +388,8 @@ namespace importer
                     const float value = source.ps.value_or(1.0f);
                     sheen.color = { value, value, value };
                     sheen.color_texture = sheen_map.value_or(scene::TextureRef{});
+                    // MTL states no roughness. This is close to the broad sheen of the Disney model Ps comes from.
+                    sheen.roughness = 0.5f;
                     material.sheen = sheen;
                 }
                 if (source.pc || source.pcr || clearcoat_map || clearcoat_roughness_map)
@@ -402,7 +404,9 @@ namespace importer
                 if (source.aniso)
                 {
                     scene::Anisotropy anisotropy;
-                    anisotropy.strength = *source.aniso;
+                    // The Disney model's aspect is sqrt(1 - 0.9 * aniso).
+                    anisotropy.strength = *source.aniso * 0.9f;
+                    anisotropy.rule = scene::AnisotropyRule::StandardSurface;
                     material.anisotropy = anisotropy;
                 }
                 // Statements without a field, anisor among them (MTL gives it no unit), then the
