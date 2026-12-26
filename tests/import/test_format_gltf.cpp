@@ -1459,16 +1459,16 @@ TEST(gltf_scene, draco_cube)
         ASSERT_TRUE(moved[i].x == original[i].x && moved[i].y == original[i].y && moved[i].z == original[i].z);
     }
 
-    // The index accessor describes the decoded indices, so a count that disagrees fails.
+    // Exporters leave the index accessor's count as it was before encoding.
     std::string miscounted = json;
     const std::string index_count = R"({"componentType":5125,"count":36,)";
     miscounted.replace(miscounted.find(index_count), index_count.size(), R"({"componentType":5125,"count":0,)");
     const importer::ImportResult miscounted_result = import_glb("draco_cube_miscounted", miscounted, bin);
-    ASSERT_FALSE(miscounted_result.ok);
-    ASSERT_TRUE(miscounted_result.error == "mesh 0 primitive 0: Draco decoded 36 indices, the index accessor holds 0");
+    ASSERT_TRUE(miscounted_result.ok);
+    ASSERT_EQ(miscounted_result.scene.meshes[0].primitives[0].indices.size(), size_t{ 36 });
 
     // A triangle strip's index accessor counts strip corners; Draco hands back the strip's
-    // triangles as a list, so the counts differ and the triangles are kept as decoded.
+    // triangles as a list, which are kept as decoded.
     std::string strip = json;
     strip.replace(strip.find(R"("mode":4)"), 8, R"("mode":5)");
     strip.replace(strip.find(index_count), index_count.size(), R"({"componentType":5125,"count":14,)");
@@ -1532,8 +1532,21 @@ TEST(gltf_scene, draco_cube)
         std::to_string(draco_cube_drc_len) + R"(}],)" + R"("buffers":[{"byteLength":)" +
         std::to_string(draco_cube_drc_len) + R"(}]})";
     const importer::ImportResult mismatch = import_glb("draco_cube_count", wrong_count, bin);
-    ASSERT_FALSE(mismatch.ok);
-    ASSERT_TRUE(mismatch.error == "mesh 0 primitive 0: Draco decoded 24 points, the accessors hold 23");
+    ASSERT_TRUE(mismatch.ok);
+    ASSERT_EQ(mismatch.scene.meshes[0].primitives[0].vertices.positions.size(), size_t{ 24 });
+    ASSERT_EQ(mismatch.scene.meshes[0].primitives[0].vertices.normals.size(), size_t{ 24 });
+
+    // A morph target's accessor holds the accessors' vertices, not the decoded ones.
+    std::string morphed = wrong_count;
+    morphed.replace(morphed.find(R"("mode":4,)"), 9, R"("mode":4,"targets":[{"POSITION":4}],)");
+    const std::string accessors_end = R"({"componentType":5125,"count":36,"type":"SCALAR"}],)";
+    morphed.replace(
+        morphed.find(accessors_end), accessors_end.size(),
+        R"({"componentType":5125,"count":36,"type":"SCALAR"},{"componentType":5126,"count":23,"type":"VEC3"}],)"
+    );
+    const importer::ImportResult morphed_result = import_glb("draco_cube_count_morphed", morphed, bin);
+    ASSERT_FALSE(morphed_result.ok);
+    ASSERT_TRUE(morphed_result.error == "mesh 0 primitive 0: Draco decoded 24 points, the accessors hold 23");
 }
 
 TEST(gltf_scene, big_endian_neutral_fixture)

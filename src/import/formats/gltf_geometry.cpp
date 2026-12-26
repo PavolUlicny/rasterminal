@@ -545,23 +545,14 @@ namespace importer::gltf
                 ctx.fail(path + ": " + error);
                 return false;
             }
-            if (geometry.points != vertex_count)
+            // Writers leave the accessors' counts as they were before encoding; the bitstream's
+            // hold. An attribute or morph target outside it needs the accessors' vertices.
+            const bool all_decoded = requests.size() == primitive.attributes_count && primitive.targets_count == 0;
+            if (geometry.points != vertex_count && !all_decoded)
             {
                 ctx.fail(
                     path + ": Draco decoded " + std::to_string(geometry.points) + " points, the accessors hold " +
                     std::to_string(vertex_count)
-                );
-                return false;
-            }
-            // For a triangle list the accessor describes the decoded indices, so their counts must
-            // agree, as the point count does above. A strip's accessor counts strip corners,
-            // while Draco decodes the strip's triangles as a list.
-            if (primitive.type == cgltf_primitive_type_triangles && primitive.indices != nullptr &&
-                primitive.indices->count != geometry.indices.size())
-            {
-                ctx.fail(
-                    path + ": Draco decoded " + std::to_string(geometry.indices.size()) +
-                    " indices, the index accessor holds " + std::to_string(primitive.indices->count)
                 );
                 return false;
             }
