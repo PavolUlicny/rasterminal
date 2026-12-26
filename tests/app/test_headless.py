@@ -308,12 +308,12 @@ class HeadlessTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="headless-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
-    def run_binary(self, *args, env=None, stdin=subprocess.DEVNULL):
+    def run_binary(self, *args, env=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE):
         merged = dict(os.environ)
         merged.pop("RASTERMINAL_CPU_ISA", None)
         merged.update(env or {})
         return subprocess.run([str(RASTERMINAL), "--no-config", *map(str, args)], env=merged, stdin=stdin,
-                              capture_output=True, timeout=TIMEOUT)
+                              stdout=stdout, stderr=subprocess.PIPE, timeout=TIMEOUT)
 
     def output(self, name, *args, env=None):
         """Renders FIXTURE to a PNG in the temporary directory; returns (process, path)."""
@@ -717,6 +717,25 @@ class HeadlessTest(unittest.TestCase):
         proc = self.run_binary("--output", self.tmp / "none.png", empty)
         self.assertEqual(proc.returncode, 2)
         self.assertIn("no file in this directory", proc.stderr.decode(errors="replace"))
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "needs /dev/full")
+    def test_a_full_stdout_fails(self):
+        bench = ("--bench", "1", "--bench-warmup", "0", "--bench-size", "16x8", "--backend", "cpu", "--bench-json")
+        for args in (("--help",), ("--version",), ("--formats",), ("--info", FIXTURE), (*bench, FIXTURE)):
+            with self.subTest(args=args), open("/dev/full", "wb") as full:
+                proc = self.run_binary(*args, stdout=full)
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(b"cannot write to standard output", proc.stderr)
+
+    # An unpacked archive can hold names that are terminal control sequences.
+    @unittest.skipIf(os.name == "nt", "Windows file names hold no control characters")
+    def test_info_prints_no_control_characters_of_a_file_name(self):
+        for name in ("a.gltf", "b\x1b[31m.gltf"):
+            (self.tmp / name).write_text(moving_triangle())
+        proc = self.run_binary("--info", self.tmp)
+        self.assert_ok(proc)
+        self.assertNotIn(b"\x1b", proc.stdout)
+        self.assertIn(b"b?[31m.gltf", proc.stdout)
 
     def test_png_to_stdout(self):
         proc = self.run_binary("--output", "-", "--backend", "cpu", "--size", "16x8", FIXTURE)

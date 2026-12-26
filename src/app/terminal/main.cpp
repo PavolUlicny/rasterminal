@@ -34,6 +34,17 @@ namespace
         return USAGE_ERROR;
     }
 
+    // `status`, or a failure when what a mode printed did not reach stdout, as on a full disk.
+    int flush_stdout(int status)
+    {
+        if (std::fflush(stdout) != 0 || std::ferror(stdout) != 0)
+        {
+            std::fputs("rasterminal: cannot write to standard output\n", stderr);
+            return status == 0 ? 1 : status;
+        }
+        return status;
+    }
+
     // Metal has no validation switch of its own: its layers read the environment when the first
     // device is created, and Metal's messages go to stderr. Only here, before any thread starts,
     // since setenv races getenv on other threads. A variable already set wins.
@@ -79,17 +90,17 @@ int main(int argc, char *argv[])
         if (line->help)
         {
             std::fputs(app::help_text().c_str(), stdout);
-            return 0;
+            return flush_stdout(0);
         }
         if (line->version)
         {
             std::printf("rasterminal %s\n", RASTERMINAL_VERSION);
-            return 0;
+            return flush_stdout(0);
         }
         if (line->formats)
         {
             std::fputs(viewer::formats_text().c_str(), stdout);
-            return 0;
+            return flush_stdout(0);
         }
         const auto config = viewer::load_config(*line);
         if (!config)
@@ -119,7 +130,7 @@ int main(int argc, char *argv[])
         }
         if (line->info)
         {
-            return viewer::print_info(*files, *settings, stdout, stderr);
+            return flush_stdout(viewer::print_info(*files, *settings, stdout, stderr));
         }
         if ((settings->bench || settings->output) && files->size() > 1)
         {
@@ -134,7 +145,7 @@ int main(int argc, char *argv[])
         }
         if (const std::optional<uint32_t> frames = settings->bench)
         {
-            return app::run_bench(*settings, *frames, files->front());
+            return flush_stdout(app::run_bench(*settings, *frames, files->front()));
         }
         return app::run_interactive(*settings, *files, *bindings);
     }
