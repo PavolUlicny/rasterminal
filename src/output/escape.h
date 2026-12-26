@@ -24,6 +24,12 @@ namespace output::detail
         return n;
     }
 
+    inline void append_uint(std::string &out, uint32_t v)
+    {
+        char buf[10];
+        out.append(buf, write_uint(buf, v));
+    }
+
     // CUP: moves the cursor to a 1-based row and column.
     inline void append_cursor_position(std::string &out, uint32_t row, uint32_t col)
     {

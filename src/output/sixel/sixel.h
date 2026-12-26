@@ -43,9 +43,6 @@ namespace sixel
         return { range.min < max ? range.min : max, max };
     }
 
-    // The longest register block: MAX_REGISTERS definitions of up to 18 bytes (`#255;2;100;100;100`).
-    inline constexpr std::size_t MAX_REGISTER_BLOCK_BYTES = std::size_t{ MAX_REGISTERS } * 18u;
-
     // Sixel register channels are 0..100; round-to-nearest keeps 0 and 255 exact.
     [[nodiscard]] constexpr unsigned int channel_pct(uint8_t v) noexcept
     {

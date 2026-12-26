@@ -1,5 +1,6 @@
 #include "src/output/kitty/kitty.h"
 
+#include "src/output/escape.h"
 #include "src/terminal/kitty_query.h"
 
 #include <algorithm>
@@ -9,14 +10,10 @@
 
 namespace
 {
+    using output::detail::append_uint;
 
     // 3072 input bytes encode to kitty's 4096-character chunk limit without padding.
     constexpr size_t BYTES_PER_CHUNK = 3072;
-
-    void append_uint(std::string &out, unsigned int v)
-    {
-        out += std::to_string(v);
-    }
 
     // Suppress frame replies and keep full-height placements from advancing the cursor.
     void append_transmit_keys(
@@ -64,12 +61,7 @@ namespace kitty
     )
     {
         const size_t chunks = std::max<size_t>(1, (data_len + BYTES_PER_CHUNK - 1) / BYTES_PER_CHUNK);
-        // Reserve the full chunk run once. Guard it because pre-C++20 reserve may shrink.
-        const size_t need = out.size() + (((data_len + 2) / 3) * 4) + (chunks * 32) + 128;
-        if (need > out.capacity())
-        {
-            out.reserve(need);
-        }
+        out.reserve(out.size() + (((data_len + 2) / 3) * 4) + (chunks * 32) + 128);
         // Kitty forbids interleaving graphics commands within a chunk run.
         for (size_t c = 0; c < chunks; c++)
         {

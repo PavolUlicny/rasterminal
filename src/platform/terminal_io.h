@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string_view>
 
 #ifndef _WIN32
@@ -502,15 +503,11 @@ namespace platform
         {
             return TermColor::TrueColor;
         }
-        // std::any_of is not constexpr until C++20.
-        for (const char *name : detail::TRUECOLOR_TERMS)
-        {
-            if (detail::icontains(term, name))
-            {
-                return TermColor::TrueColor;
-            }
-        }
-        return TermColor::Palette256;
+        const bool truecolor = std::any_of(
+            std::begin(detail::TRUECOLOR_TERMS), std::end(detail::TRUECOLOR_TERMS),
+            [term](const char *name) { return detail::icontains(term, name); }
+        );
+        return truecolor ? TermColor::TrueColor : TermColor::Palette256;
     }
 
     enum class Multiplexer : std::uint8_t

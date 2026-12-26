@@ -1,5 +1,6 @@
 #include "src/output/sixel/sixel.h"
 
+#include "src/output/escape.h"
 #include "src/terminal/color.h"
 
 #include <array>
@@ -9,6 +10,7 @@
 
 namespace
 {
+    using output::detail::append_uint;
 
     // A painting run stops before this many columns without its own pixels and skips them.
     // Painting across saves a few bytes, but xterm's decode time follows pixel writes rather
@@ -27,27 +29,6 @@ namespace
         v |= v >> 16u;
         v |= v >> 8u;
         return static_cast<unsigned int>(v & 0xFFu);
-    }
-
-    // Avoid std::to_string allocations in hot RLE output.
-    void append_uint(std::string &out, unsigned int v)
-    {
-        if (v == 0)
-        {
-            out += '0';
-            return;
-        }
-        char buf[10]; // UINT_MAX is 10 digits
-        int n = 0;
-        while (v != 0)
-        {
-            buf[n++] = static_cast<char>('0' + (v % 10));
-            v /= 10;
-        }
-        while (n > 0)
-        {
-            out += buf[--n];
-        }
     }
 
     // Counted RLE costs at least three bytes, so spell out runs of three or fewer.
@@ -97,12 +78,7 @@ namespace sixel
             return;
         }
 
-        // Reserve the fixed header and palette. Guard because pre-C++20 reserve may shrink.
-        const size_t need = out.size() + register_block.size() + 64u;
-        if (need > out.capacity())
-        {
-            out.reserve(need);
-        }
+        out.reserve(out.size() + register_block.size() + 64u);
 
         // P2=1 leaves zero bits untouched. Every pixel is painted, last by its own register's pass.
         out += "\033P0;1;0q\"1;1;";

@@ -23,7 +23,7 @@ constexpr bool operator!=(Color a, Color b) noexcept
     return !(a == b);
 }
 
-// Text output depth used by present().
+// The colors the blocks output may write.
 enum class ColorMode : uint8_t
 {
     TrueColor,
