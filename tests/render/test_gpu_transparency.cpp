@@ -833,6 +833,28 @@ TEST(gpu_transparency, transmission_composite)
     expect_codes(through.at(CX, CY), want_through, 1, "transmission over the background");
 }
 
+// Each channel of a node keeps its own precision: a dim one beside a bright one stays what it is.
+TEST(gpu_transparency, transmission_keeps_dim_channels)
+{
+    const GpuBackend owned;
+    render::Backend &gpu = *owned;
+    for (const D3 &color : { D3{ 16.0, 0.011, 0.02 }, D3{ 0.02, 16.0, 0.011 }, D3{ 0.011, 0.02, 16.0 } })
+    {
+        prep::PreparedScene scene;
+        scene.meshes = { square(-2.0) };
+        scene.materials.push_back(transmissive(unlit(color), 0.5, prep::AlphaClass::Opaque, scene));
+        upload(gpu, scene);
+        const D3 background = { 0.9, 0.9, 0.9 };
+        frame::FrameDesc f = frame_of(background);
+        f.look.style = frame::Style::Unlit;
+        add_draw(f, 0, 0, class_of(scene.materials[0]));
+        const D3 want = display(
+            composite({ unlit_transmission(color, 0.5, 1.0) }, { 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0 }), background
+        );
+        expect_codes(pixels_of(gpu.render(f)).at(CX, CY), want, 1, "transmission of a dim channel");
+    }
+}
+
 // A masked transmissive surface below its cutoff appends nothing; above it, it covers fully
 // whatever its opacity.
 TEST(gpu_transparency, transmission_mask_coverage)

@@ -1,6 +1,5 @@
 // The per-pixel fragment lists: transparent.slang's append fills them and post.slang sorts and
 // composites them. Bindings and layouts match src/render/gpu/transparency.h and transparency.cpp.
-// Needs shared/backdrop.slang before it, for transmission nodes' packed radiance.
 
 // prep::BlendMode.
 static const uint MODE_BLEND = 0;
@@ -41,12 +40,12 @@ struct State
 [[vk::binding(21, 0)]] RWStructuredBuffer<uint> heads;
 [[vk::binding(22, 0)]] RWStructuredBuffer<State> states;
 // gpu::NODE_EXTRAS_BINDING, in scenes with transmission: per node, what a transmission node keeps
-// beyond the node. Its color_rg holds the surface radiance S as RGB9E5 and color_ba the
-// background weight's red and green as halves; x here holds the weight's blue as a half in the low
-// bits, the blur's unorm8 code in bits 16 to 23 and the coverage's in bits 24 to 31, and y the
-// screen offset in render pixels as halves. In scenes with dispersion as many entries again follow
-// the pool's, which hold how far red light's offset (x) and blue light's (y) lie from that one, as
-// halves too: whole offsets of red and blue would round away most of their distance.
+// beyond the node. The node's two color words and the low half of x here hold the surface radiance S
+// and the background weight as six small floats (pack_transmission); x holds the blur's unorm8 code
+// in bits 16 to 23 and the coverage's in bits 24 to 31, and y the screen offset in render pixels as
+// halves. In scenes with dispersion as many entries again follow the pool's, which hold how far red
+// light's offset (x) and blue light's (y) lie from that one, as halves too: whole offsets of red and
+// blue would round away most of their distance.
 [[vk::binding(28, 0)]] RWStructuredBuffer<uint2> node_extras;
 
 // A transmission node's radiance, background weight and coverage.
@@ -57,11 +56,40 @@ struct TransmissionLayer
     float a;
 };
 
+// Values that `stored` clamped as 13-bit floats, two in the low bits of the result: halves without
+// the sign and, rounded, the last two bits. Each channel keeps its own exponent, since a dim channel
+// beside a bright one would show the steps of a shared one.
+uint small_floats(float2 v)
+{
+    const uint halves = packHalf2x16(v);
+    // The largest half would round up to infinity.
+    const uint x = min((halves & 0xFFFF) + 2, 0x7BFF) >> 2;
+    const uint y = min((halves >> 16) + 2, 0x7BFF) >> 2;
+    return x | (y << 13);
+}
+
+float2 small_floats_of(uint codes)
+{
+    return unpackHalf2x16ToFloat(((codes & 0x1FFF) << 2) | (((codes >> 13) & 0x1FFF) << 18));
+}
+
+// The radiance and the weight in two words and the low half of a third. The weight's blue lies in the
+// bits the other five leave.
+uint3 pack_transmission(float3 s, float3 w)
+{
+    const uint blue = small_floats(float2(w.z, 0.0));
+    return uint3(
+        small_floats(s.xy) | (blue << 26), small_floats(float2(s.z, w.x)) | ((blue >> 6) << 26),
+        small_floats(float2(w.y, 0.0)) | ((blue >> 12) << 13));
+}
+
 TransmissionLayer transmission_layer(Node node, uint2 extras)
 {
     TransmissionLayer layer;
-    layer.s = rgb9e5_unpack(node.color_rg);
-    layer.w = float3(unpackHalf2x16ToFloat(node.color_ba), unpackHalf2x16ToFloat(extras.x & 0xFFFF).x);
+    const float2 mixed = small_floats_of(node.color_ba);
+    const uint blue = (node.color_rg >> 26) | ((node.color_ba >> 26) << 6) | (((extras.x >> 13) & 1) << 12);
+    layer.s = float3(small_floats_of(node.color_rg), mixed.x);
+    layer.w = float3(mixed.y, small_floats_of((extras.x & 0x1FFF) | (blue << 13)));
     layer.a = float(extras.x >> 24) * (1.0 / 255.0);
     return layer;
 }

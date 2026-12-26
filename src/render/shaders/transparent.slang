@@ -49,15 +49,14 @@ void append_transmission(Frame f, Material m, float4 position, uint instance, ui
     Node node;
     node.depth = asuint(position.z);
     node.next = next;
-    node.color_rg = rgb9e5_pack(shaded.color);
-    node.color_ba = packHalf2x16(shaded.weight.xy);
+    const uint3 packed = pack_transmission(stored(shaded.color), stored(shaded.weight));
+    node.color_rg = packed.x;
+    node.color_ba = packed.y;
     node.instance = instance;
     node.primitive = primitive | (MODE_TRANSMISSION << MODE_SHIFT);
     nodes[index] = node;
-    // packHalf2x16 rather than f32tof16, which needs the Float16 capability.
-    const uint weight_b = packHalf2x16(float2(shaded.weight.z, 0.0));
     node_extras[index] =
-        uint2(weight_b | (unorm8_of(shaded.blur) << 16) | (unorm8_of(a) << 24), packHalf2x16(shaded.offset));
+        uint2(packed.z | (unorm8_of(shaded.blur) << 16) | (unorm8_of(a) << 24), packHalf2x16(shaded.offset));
     if ((SCENE_LAYERS & (1u << LAYER_DISPERSION)) != 0)
     {
         node_extras[states[0].capacity + index] = uint2(packHalf2x16(shaded.red), packHalf2x16(shaded.blue));
@@ -88,7 +87,7 @@ void append_node(float4 position, uint instance, uint primitive)
     const Shaded shaded = shade_triangle(f, instance, primitive, pixel, mode != MODE_MULTIPLY, true);
     uint next = LIST_END;
     InterlockedExchange(heads[(pixel.y * states[0].stride) + pixel.x], index, next);
-    const float3 color = min(shaded.color, HALF_MAX);
+    const float3 color = stored(shaded.color);
     Node node;
     node.depth = asuint(position.z);
     node.next = next;

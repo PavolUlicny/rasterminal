@@ -781,6 +781,36 @@ TEST(gpu_shading, directional_light)
     }
 }
 
+// Colors below 0 and NaN leave black, opaque and blended, as on the CPU.
+TEST(gpu_shading, colors_no_display_shows_are_black)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr uint32_t width = 32;
+    constexpr uint32_t height = 32;
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
+    scene.materials.push_back(lit_material({ 0.8, 0.6, 0.4 }, 0.0, 1.0));
+    scene.materials.push_back(lit_material({ 0.8, 0.6, 0.4 }, 0.0, 1.0));
+    scene.materials.back().emissive = { std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f };
+    for (size_t i = 0; i < 2; ++i)
+    {
+        scene.materials.push_back(scene.materials[i]);
+        scene.materials.back().alpha_class = prep::AlphaClass::Blend;
+    }
+    upload(gpu, scene);
+    for (uint32_t material = 0; material < 4; ++material)
+    {
+        frame::FrameDesc f = frame_of(width, height);
+        add_draw(f, 0);
+        f.draws[0].material = material;
+        f.draws[0].draw_class = material < 2 ? frame::DrawClass::Opaque : frame::DrawClass::Blend;
+        f.lights.push_back(directional({ 0.0, 0.0, -1.0 }, { -5.0, -5.0, -5.0 }));
+        const Pixels image = pixels_of(gpu.render(f));
+        expect_codes(image, 16, 16, { 0.0, 0.0, 0.0 }, 0, "material " + std::to_string(material));
+    }
+}
+
 // Point lights with a range window, with the decay kinds and with an attenuation triple, and a spot
 // whose cone edge crosses the image.
 TEST(gpu_shading, point_and_spot)

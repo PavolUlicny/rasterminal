@@ -97,6 +97,13 @@ static const uint SHADOW_MAP_SAMPLER = 3;
 // The largest half float: HDR values are clamped to it before any store.
 static const float HALF_MAX = 65504.0;
 
+// Radiance as a half target or a fragment list holds it: NaN and negative values become 0, and the rest
+// clamps to the half range.
+float3 stored(float3 radiance)
+{
+    return min(select(radiance > 0.0, radiance, 0.0), HALF_MAX);
+}
+
 struct Frame
 {
     float4 clip[3];        // rows x, y and w of projection times view
@@ -1324,7 +1331,7 @@ void shade(uint3 id: SV_DispatchThreadID)
     if (!writes_overlay())
     {
         const Shaded shaded = shade_surface(f, t, hit.x, true, false, ao);
-        radiance[id.xy] = float4(min(shaded.color, HALF_MAX), 0.0);
+        radiance[id.xy] = float4(stored(shaded.color), 0.0);
         return;
     }
     const bool tinted = FRAME_BACK_FACES && !t.impostor && back_facing(t);
@@ -1349,5 +1356,5 @@ void shade(uint3 id: SV_DispatchThreadID)
     const float q = floor((e * 1023.0) + 0.5);
     const float b = tinted ? 1.0 : 0.0;
     const float code = q + b > 0.0 ? -(1.0 + q + (1024.0 * b)) : 0.0;
-    radiance[id.xy] = float4(min(shaded.color, HALF_MAX), code);
+    radiance[id.xy] = float4(stored(shaded.color), code);
 }
