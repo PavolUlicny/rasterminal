@@ -910,6 +910,27 @@ TEST(shared_math, range_window_and_spot_cone_meet_their_edges_exactly)
     }
 }
 
+// An HDR specular texture gives an F0 above 1, which must not turn the diffuse light negative.
+TEST(shared_math, specular_glossiness_with_an_f0_above_1_has_no_diffuse_light)
+{
+    const std::vector<Input> lit = { { 0.9f, 0.8f, 0.7f, 3.0f, 0.2f, 0.1f, 0.8f, 0.5f, 0.6f, 0.9f, 0.7f } };
+    std::vector<Input> black = lit;
+    black[0][0] = black[0][1] = black[0][2] = 0.0f;
+    for (const Kernels *k : render::cpu::available_kernels())
+    {
+        for (const bool wide : { false, true })
+        {
+            const auto entry = entry_of(*k, wide);
+            const Outputs got = evaluate(entry, SharedFn::BrdfDirectSpecular, lit);
+            const Outputs want = evaluate(entry, SharedFn::BrdfDirectSpecular, black);
+            for (size_t ch = 0; ch < 3; ++ch)
+            {
+                ASSERT_NEAR(got.channels[ch][0], want.channels[ch][0], 0.0);
+            }
+        }
+    }
+}
+
 TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_at_metallic_0)
 {
     // Material evaluation maps specular-glossiness onto the dielectric half of the

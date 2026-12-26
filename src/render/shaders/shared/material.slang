@@ -13,11 +13,13 @@ inline mask normal_usable(real squared)
 }
 
 // KHR_materials_pbrSpecularGlossiness: F0 is the specular color and the diffuse color loses
-// what the strongest specular channel reflects, c_diff = diffuse (1 - max(F0)). The glTF Sample
-// Viewer applied the same c_diff to direct and image lighting.
+// what the strongest specular channel reflects, c_diff = diffuse (1 - max(F0)), nothing below 0 where
+// an HDR texture gives an F0 above 1. The glTF Sample Viewer applied the same c_diff to direct and
+// image lighting.
 inline real3 specular_glossiness_diffuse(real3 diffuse, real3 f0)
 {
-    return diffuse * (1.0f - max(f0.x, max(f0.y, f0.z)));
+    const real zero = 0.0f;
+    return diffuse * max(zero, 1.0f - max(f0.x, max(f0.y, f0.z)));
 }
 
 // Appendix B's BRDF on the extension's inputs: diffuse (1 - F) c_diff / pi with the per-channel
