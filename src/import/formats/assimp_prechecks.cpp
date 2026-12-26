@@ -654,24 +654,10 @@ namespace importer::assimp
             return entry(archive_key(name));
         }
 
-        // The error of `hierarchy` on the document, which it reads as UTF-8.
         std::string
         document_hierarchy_error(HierarchyExtent (*hierarchy)(std::istream &), const char *format, Document &document)
         {
-            std::istream &in = document.text();
-            std::string head(4, '\0');
-            in.read(head.data(), static_cast<std::streamsize>(head.size()));
-            head.resize(static_cast<size_t>(in.gcount()));
-            if (!is_wide_xml(head))
-            {
-                return hierarchy_error(hierarchy(document.text()), format, document.path());
-            }
-            std::ostringstream bytes;
-            bytes << document.text().rdbuf();
-            std::string text = std::move(bytes).str();
-            make_utf8(text);
-            std::istringstream utf8(std::move(text));
-            return hierarchy_error(hierarchy(utf8), format, document.path());
+            return hierarchy_error(document_hierarchy(hierarchy, document), format, document.path());
         }
     } // namespace
 

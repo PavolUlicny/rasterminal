@@ -2048,6 +2048,41 @@ TEST(assimp_scene, x3d_reads_quoted_urls)
     ASSERT_TRUE(texture("\"rasterminal_assimp_x3d_paint 2.bmp\" \"b.bmp\"") == spaced.path());
 }
 
+// Assimp opens an inlined file while it reads the one that names it, without a limit.
+TEST(assimp_scene, x3d_inlines_are_bounded)
+{
+    const std::string shape = "<Shape><Box/></Shape>";
+    const auto inlined = [](const std::string &name) { return "<Inline url='\"" + name + "\"'/>"; };
+    const auto scene_of = [](const std::string &body) { return "<X3D><Scene>" + body + "</Scene></X3D>"; };
+
+    const TempModel part("rasterminal_assimp_inline_part.x3d", scene_of(shape));
+    const std::string part_name = inlined("rasterminal_assimp_inline_part.x3d");
+    const TempModel whole("rasterminal_assimp_inline_whole.x3d", scene_of(part_name + part_name + shape));
+    const importer::ImportResult result = import_path(whole.path());
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.meshes.size(), size_t{ 3 });
+
+    const TempModel itself(
+        "rasterminal_assimp_inline_itself.x3d", scene_of(shape + inlined("./rasterminal_assimp_inline_itself.x3d"))
+    );
+    ASSERT_TRUE(import_path(itself.path()).error.find("inline each other more than 64 deep") != std::string::npos);
+
+    // Every level holds the next one 64 times.
+    std::vector<std::unique_ptr<TempModel>> levels;
+    std::string body = shape;
+    for (int level = 0; level < 5; ++level)
+    {
+        const std::string name = "rasterminal_assimp_inline_" + std::to_string(level) + ".x3d";
+        levels.push_back(std::make_unique<TempModel>(name, scene_of(body)));
+        body.clear();
+        for (int copy = 0; copy < 64; ++copy)
+        {
+            body += inlined("./" + name);
+        }
+    }
+    ASSERT_TRUE(import_path(levels.back()->path()).error.find("copies of nodes") != std::string::npos);
+}
+
 TEST(assimp_scene, amf_raw_embedded_texture)
 {
     scene::Scene scene = import_scene_ok("rasterminal_assimp_amf_texture", kAmfTexturedTriangle, ".amf");

@@ -1,7 +1,10 @@
 #include "src/import/formats/assimp_io.h"
 
+#include "src/import/formats/assimp_hierarchy.h"
 #include "src/import/formats/assimp_scan.h"
 
+#include <assimp/DefaultIOSystem.h>
+#include <assimp/Exceptional.h>
 #include <assimp/IOStream.hpp>
 #include <assimp/IOSystem.hpp>
 #include <assimp/types.h>
@@ -11,6 +14,7 @@
 #include <ios>
 #include <istream>
 #include <memory>
+#include <string>
 
 namespace importer::assimp
 {
@@ -85,7 +89,55 @@ namespace importer::assimp
           private:
             Document *document_;
         };
+
+        // The X3D reader enters the directory of each file it opens and leaves it when done.
+        class X3dIo final : public Assimp::IOSystem
+        {
+          public:
+            bool Exists(const char *file) const override { return files_.Exists(file); }
+            [[nodiscard]] char getOsSeparator() const override { return files_.getOsSeparator(); }
+
+            Assimp::IOStream *Open(const char *file, const char *mode) override
+            {
+                if (inlines_.inside())
+                {
+                    if (const std::string reason = inlines_.open(file); !reason.empty())
+                    {
+                        throw DeadlyImportError(reason);
+                    }
+                }
+                return files_.Open(file, mode);
+            }
+
+            void Close(Assimp::IOStream *stream) override { files_.Close(stream); }
+
+            bool ComparePaths(const char *one, const char *second) const override
+            {
+                return files_.ComparePaths(one, second);
+            }
+
+            bool PushDirectory(const std::string &path) override
+            {
+                inlines_.enter();
+                return IOSystem::PushDirectory(path);
+            }
+
+            bool PopDirectory() override
+            {
+                inlines_.leave();
+                return IOSystem::PopDirectory();
+            }
+
+          private:
+            Assimp::DefaultIOSystem files_;
+            X3dInlines inlines_;
+        };
     } // namespace
+
+    std::unique_ptr<Assimp::IOSystem> x3d_io()
+    {
+        return std::make_unique<X3dIo>();
+    }
 
     std::unique_ptr<Assimp::IOSystem> document_io(Document &document)
     {

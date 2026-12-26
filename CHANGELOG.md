@@ -157,7 +157,7 @@ Removed options are unknown-option errors. Where a replacement exists:
 - AMF files in a zip archive, as slicers write them, load.
 - X3D files find textures and `Inline` files whose `url` is a quoted string or a list of them, as nearly all exporters write it. Such files failed to load or lost their textures.
 - Blender files with nested collections no longer crash rasterminal.
-- Collada, 3MF, AMF and X3D files whose nodes contain themselves, nest deeper than 2048 levels or multiply into more than 524288 copies fail with an error. They crashed rasterminal or filled the memory.
+- Collada, 3MF, AMF and X3D files whose nodes contain themselves, nest deeper than 2048 levels or multiply into more than 524288 copies fail with an error, also when X3D `Inline` nodes do it across files. They crashed rasterminal or filled the memory.
 - Binary PGM and PPM textures with 16-bit samples, or with a maxval below the format's maximum, decode correctly. 16-bit samples were read in the wrong byte order, and a lower maxval was not scaled up.
 - 3MF colors are read as sRGB, as the format defines, and 3MF textures apply their `wrap`, `mirror` and `clamp` tile styles.
 - On POSIX, quitting while the terminal or SSH link has stopped reading output no longer leaves the terminal on the alternate screen with the cursor hidden and mouse tracking or synchronized output still on. Exit discards the unsent frame and waits up to a second for each cleanup write.

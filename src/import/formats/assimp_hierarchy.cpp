@@ -1,16 +1,20 @@
 #include "src/import/formats/assimp_hierarchy.h"
 
 #include "src/import/formats/assimp_scan.h"
+#include "src/platform/path.h"
 #include "src/platform/stack_thread.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
+#include <ios>
 #include <istream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -33,6 +37,10 @@ namespace importer::assimp
         // A copy of a node with a small mesh takes about 3 KB until the scene is drawn, so this
         // many take 1.5 GB.
         constexpr uint64_t MAX_COPIES = uint64_t{ 1 } << 19U;
+
+        // Each X3D file that inlines another stays open while Assimp reads that one, and Windows
+        // allows 512 open files.
+        constexpr size_t MAX_INLINES = 64;
 
         constexpr uint32_t NO_VERTEX = std::numeric_limits<uint32_t>::max();
 
@@ -237,6 +245,7 @@ namespace importer::assimp
         std::vector<uint64_t> built(vertices, 0);       // nodes Assimp makes for the vertex
         std::vector<std::pair<uint32_t, size_t>> stack; // vertex, next edge
         HierarchyExtent out;
+        out.stated = stated_;
         for (uint32_t root = 0; root < vertices; ++root)
         {
             if (state[root] != State::New)
@@ -253,7 +262,7 @@ namespace importer::assimp
                     const uint32_t next = targets[edge++];
                     if (state[next] == State::Open)
                     {
-                        return { .levels = 0, .copies = 0, .cycle = true };
+                        return { .levels = 0, .copies = 0, .stated = 0, .cycle = true };
                     }
                     if (state[next] == State::New)
                     {
@@ -300,6 +309,24 @@ namespace importer::assimp
         return {};
     }
 
+    HierarchyExtent document_hierarchy(HierarchyExtent (*hierarchy)(std::istream &), Document &document)
+    {
+        std::istream &in = document.text();
+        std::string head(4, '\0');
+        in.read(head.data(), static_cast<std::streamsize>(head.size()));
+        head.resize(static_cast<size_t>(in.gcount()));
+        if (!is_wide_xml(head))
+        {
+            return hierarchy(document.text());
+        }
+        std::ostringstream bytes;
+        bytes << document.text().rdbuf();
+        std::string text = std::move(bytes).str();
+        make_utf8(text);
+        std::istringstream utf8(std::move(text));
+        return hierarchy(utf8);
+    }
+
     HierarchyExtent collada_hierarchy(std::istream &in)
     {
         std::set<std::string> referenced;
@@ -317,7 +344,7 @@ namespace importer::assimp
         );
         if (!read || referenced.empty())
         {
-            return { .levels = read ? nesting : 0, .copies = 0, .cycle = false };
+            return { .levels = read ? nesting : 0, .copies = 0, .stated = 0, .cycle = false };
         }
         in.clear();
         in.seekg(0);
@@ -414,6 +441,27 @@ namespace importer::assimp
                 open.push_back(element);
             }
         }
+    }
+
+    std::string X3dInlines::open(const std::string &path)
+    {
+        if (levels_.size() > MAX_INLINES)
+        {
+            return "X3D files inline each other more than " + std::to_string(MAX_INLINES) + " deep, ending at '" +
+                   path + "'";
+        }
+        const auto [file, first] = files_.try_emplace(platform::utf8_path(path).lexically_normal());
+        if (first)
+        {
+            Document document(path);
+            file->second = document_hierarchy(x3d_hierarchy, document);
+        }
+        HierarchyExtent extent = file->second;
+        copies_ = saturating_add(copies_, saturating_add(extent.copies, first ? 0 : extent.stated));
+        levels_.back() = extent.levels;
+        extent.levels = std::accumulate(levels_.begin(), levels_.end(), size_t{ 0 });
+        extent.copies = copies_;
+        return hierarchy_error(extent, "X3D", path);
     }
 
     void AmfHierarchy::read_tag(const std::string &tag)

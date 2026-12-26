@@ -1022,6 +1022,10 @@ namespace importer
         {
             importer.SetIOHandler(assimp::document_io(*document).release());
         }
+        else if (extension == ".x3d" || extension == ".x3db")
+        {
+            importer.SetIOHandler(assimp::x3d_io().release());
+        }
         const aiScene *source = importer.ReadFile(ctx.path, flags);
         for (const std::string &assertion : assertions)
         {
