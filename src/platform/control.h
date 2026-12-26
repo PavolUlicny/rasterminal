@@ -1031,24 +1031,27 @@ namespace platform
 #endif
     }
 
+    // Ctrl+C and Ctrl+Break end the process again. finish_termination does this for signals.
+    inline void remove_interrupt_handler() noexcept
+    {
+#ifdef _WIN32
+        SetConsoleCtrlHandler(detail::console_interrupt_handler, FALSE);
+        while (detail::console_input_wake_handlers.load() != 0)
+        {
+            Sleep(0);
+        }
+        HANDLE input_thread = detail::console_input_thread.exchange(nullptr);
+        if (input_thread != nullptr)
+        {
+            CloseHandle(input_thread);
+        }
+#endif
+    }
+
     class InterruptHandlerGuard
     {
       public:
-        ~InterruptHandlerGuard() noexcept
-        {
-#ifdef _WIN32
-            SetConsoleCtrlHandler(detail::console_interrupt_handler, FALSE);
-            while (detail::console_input_wake_handlers.load() != 0)
-            {
-                Sleep(0);
-            }
-            HANDLE input_thread = detail::console_input_thread.exchange(nullptr);
-            if (input_thread != nullptr)
-            {
-                CloseHandle(input_thread);
-            }
-#endif
-        }
+        ~InterruptHandlerGuard() noexcept { remove_interrupt_handler(); }
 
         InterruptHandlerGuard() noexcept = default;
         InterruptHandlerGuard(const InterruptHandlerGuard &) = delete;

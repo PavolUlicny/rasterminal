@@ -1447,6 +1447,25 @@ class InteractiveTest(unittest.TestCase):
         self.end_fifo_read(model)
         self.quit(viewer)
 
+    # Quitting gives the terminal back at once but waits for a load to notice; a signal ends that
+    # wait. A FIFO nobody writes to never lets the load notice.
+    def test_signals_end_the_wait_for_a_load_after_quitting(self):
+        directory = self.model_directory(["a.gltf", "b.gltf"])
+        viewer = self.start("--graphics", "blocks", "--animation", "none", model=directory)
+        viewer.wait_frame(image_frame)
+        # The directory's list takes regular files only, so the FIFO comes after it.
+        os.mkfifo(directory / "fifo")
+        os.replace(directory / "fifo", directory / "b.gltf")
+        mark = viewer.size()
+        viewer.send(b"]")
+        viewer.wait_for(lambda out: b"Loading b.gltf" in out, mark)
+        viewer.send(b"q")
+        viewer.wait_for(lambda out: ALT_LEAVE in out, mark)
+        time.sleep(0.2)
+        self.assert_restored(viewer)
+        os.kill(viewer.pid, signal.SIGINT)
+        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
+
     # Ctrl+P renders the view at --screenshot-size and names the file in the bar. The directory is
     # longer than the bar, as macOS temporary directories are, and the name must still show.
     def test_screenshot(self):

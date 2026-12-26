@@ -25,6 +25,7 @@
 #include "src/platform/expected.h"
 #include "src/platform/path.h"
 #include "src/platform/progress.h"
+#include "src/platform/shared_memory.h"
 #include "src/platform/stack_thread.h"
 #include "src/platform/terminal_io.h"
 #include "src/platform/thread_pool.h"
@@ -1487,6 +1488,19 @@ namespace app
             return 1;
         }
 
+        // After the session has given the terminal back. Destroying the loop waits for a load still
+        // running, which only sees its cancel between stages; from here a signal ends the process
+        // meanwhile, and one that came earlier does now.
+        int end_terminal_use(int status)
+        {
+#ifndef _WIN32
+            // Nothing is left to do it once a signal's default action ends the process.
+            platform::unlink_remembered_shm();
+#endif
+            platform::remove_interrupt_handler();
+            return platform::finish_termination(status);
+        }
+
         // The terminal part of startup and the loop; the session is gone when this returns.
         int run_session(
             const viewer::Settings &settings,
@@ -1590,10 +1604,9 @@ namespace app
                 session->enter(true);
                 const int status = loop.run();
                 loop.finish();
-                // The terminal comes back before the loop waits for a load still running.
                 session.reset();
                 held.release();
-                return status;
+                return end_terminal_use(status);
             }
             catch (const std::exception &e)
             {
@@ -1602,7 +1615,7 @@ namespace app
             loop.finish();
             session.reset();
             held.release();
-            return fail(error);
+            return end_terminal_use(fail(error));
         }
     } // namespace
 
