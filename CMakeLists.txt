@@ -200,6 +200,10 @@ set_source_files_properties(
   vendor/basisu/basisu_impl.cpp
   vendor/tinyexr/tinyexr_impl.cpp
   PROPERTIES COMPILE_OPTIONS "$<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>")
+# basisu's headers ask for it: the transcoder reads blocks through pointers to other types. clang-cl
+# never assumes strict aliasing.
+set_property(SOURCE vendor/basisu/basisu_impl.cpp APPEND PROPERTY
+  COMPILE_OPTIONS "$<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-strict-aliasing>")
 
 # Compiles sources to IEEE rules whatever the build's math flags, and outside LTO with NO_LTO.
 # Setting a property of a path that names no source does nothing, so a wrong path stops here.
@@ -951,6 +955,10 @@ if(RASTERMINAL_GPU)
   endif()
   # VMA's implementation is vendored code: its warnings are not ours.
   set_source_files_properties(src/render/gpu/vulkan/vma.cpp
+# basisu's headers ask for it: the transcoder reads blocks through pointers to other types. clang-cl
+# never assumes strict aliasing.
+set_property(SOURCE vendor/basisu/basisu_impl.cpp APPEND PROPERTY
+  COMPILE_OPTIONS "$<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-strict-aliasing>")
     PROPERTIES COMPILE_OPTIONS "$<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>")
   # Without it, create_gpu_backend reports that the build has no GPU backend.
   set_property(SOURCE src/render/gpu/gpu_backend.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASTERMINAL_GPU)
