@@ -533,6 +533,27 @@ class InteractiveTest(unittest.TestCase):
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
         viewer.wait_for(lambda out: b"a=d,d=I,i=1" in out, mark)
 
+    # Ctrl+Z and a termination signal remove it too, before they leave the alternate screen: some
+    # terminals would keep it over the shell.
+    def test_kitty_image_goes_with_every_exit(self):
+        def removed(viewer, mark):
+            out = viewer.wait_for(lambda out: ALT_LEAVE in out, mark)
+            self.assertIn(b"a=d,d=I,i=1", out[:out.index(ALT_LEAVE)])
+
+        viewer = self.start(reply=KITTY_REPLY)
+        viewer.wait_frame(kitty_frame)
+        mark = viewer.size()
+        viewer.send(b"\x1a")
+        self.assertEqual(viewer.next_report(), "stopped")
+        removed(viewer, mark)
+        mark = viewer.size()
+        viewer.command("fg")
+        viewer.wait_frame(kitty_frame, mark)
+        mark = viewer.size()
+        os.kill(viewer.pid, signal.SIGTERM)
+        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        removed(viewer, mark)
+
     # Without kitty in the reply, auto takes sixel.
     def test_sixel(self):
         viewer = self.start(reply=SIXEL_REPLY)

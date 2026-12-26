@@ -13,6 +13,8 @@ namespace kitty
 
     inline constexpr char FINISH_TRANSMISSION[] = "\033_Gq=2,m=0;\033\\";
     inline constexpr char DELETE_IMAGE[] = "\033_Gq=2,a=d,d=I,i=1\033\\";
+    // FINISH_TRANSMISSION, then DELETE_IMAGE.
+    inline constexpr char CUT_AND_DELETE_IMAGE[] = "\033_Gq=2,m=0;\033\\\033_Gq=2,a=d,d=I,i=1\033\\";
     static_assert(IMAGE_ID == 1, "DELETE_IMAGE must name IMAGE_ID");
 
     // A fixed placement ID prevents Ghostty from accumulating anonymous placements each frame.

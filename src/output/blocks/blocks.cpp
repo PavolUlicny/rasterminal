@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace output
@@ -124,6 +125,7 @@ namespace output
 
             // A screen clear erases the cells.
             void withdraw(std::string & /*out*/) override {}
+            [[nodiscard]] std::string_view emergency_removal() const override { return {}; }
 
             [[nodiscard]] Traits traits() const override { return {}; }
 

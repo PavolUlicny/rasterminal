@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace output
 {
@@ -72,6 +73,10 @@ namespace output
         // Appends the bytes that remove what a screen clear leaves of the shown image, such as a
         // kitty image, which sits above the text. The next encode shows the image again.
         virtual void withdraw(std::string &out) = 0;
+
+        // The bytes that do the same at any moment, even inside an image's transmission, for a
+        // signal handler that ends the program; empty when leaving the screen removes the image.
+        [[nodiscard]] virtual std::string_view emergency_removal() const = 0;
 
         // The largest image the terminal takes (XTSMGRAPHICS), as asked again after a resize:
         // WezTerm and iTerm2 answer with the window's size. Only sixel has such a limit. True

@@ -899,7 +899,7 @@ TEST(session, suspend_restores_the_terminal_while_stopped_and_enters_again)
             terminal::Session session(pty.slave.fd, pty.slave.fd);
             session.enter(true);
             send_signal(ready_write.fd, 'r');
-            session.suspend();
+            session.suspend({});
             send_signal(ready_write.fd, 'c');
             session.leave();
         }

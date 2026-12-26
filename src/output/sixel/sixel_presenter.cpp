@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace output
@@ -119,6 +120,7 @@ namespace output
 
             // A screen clear erases sixel pixels.
             void withdraw(std::string & /*out*/) override {}
+            [[nodiscard]] std::string_view emergency_removal() const override { return {}; }
 
             // An image touching the bottom row scrolls the screen.
             [[nodiscard]] Traits traits() const override

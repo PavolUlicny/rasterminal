@@ -273,12 +273,7 @@ namespace app
             // terminals, as kitty's, after finishing a transmission a cut write left open.
             void finish()
             {
-                m_out.clear();
-                if (m_need.cut)
-                {
-                    m_presenter.forget(true);
-                }
-                m_presenter.withdraw(m_out);
+                withdraw_image();
                 m_session.leave(m_out);
             }
 
@@ -1158,13 +1153,27 @@ namespace app
                 }
             }
 
+            // Leaves m_out with the bytes that remove the image, which some terminals keep past the
+            // alternate screen.
+            void withdraw_image()
+            {
+                m_out.clear();
+                if (m_need.cut)
+                {
+                    m_presenter.forget(true);
+                    m_need.cut = false;
+                }
+                m_presenter.withdraw(m_out);
+            }
+
             void suspend()
             {
                 m_state.pause_clock();
                 // Releases that arrive while suspended are lost.
                 m_state.release_all();
                 m_mapper.release_all();
-                m_session.suspend();
+                withdraw_image();
+                m_session.suspend(m_out);
                 // The terminal dropped its queued input with the mode changes, so a sequence the
                 // reader holds the start of has lost its end; the next byte must not extend it.
                 m_reader = m_session.input_reader();
@@ -1577,6 +1586,7 @@ namespace app
                 // Mouse reporting stays on with --no-input, so the wheel does not scroll the
                 // terminal or turn into arrow keys.
                 held.hold();
+                session->set_emergency_removal(presenter->emergency_removal());
                 session->enter(true);
                 const int status = loop.run();
                 loop.finish();

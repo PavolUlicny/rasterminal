@@ -285,7 +285,10 @@ namespace terminal
         }
 
         // A signal can arrive in the middle of any write.
-        void arm() const { restore.arm(console, console_title, terminal.fds.out, leave_bytes(true)); }
+        void arm() const
+        {
+            restore.arm(console, console_title, terminal.fds.out, leave_bytes(true, emergency_removal));
+        }
 
         // Appends the title escapes, or sets the console title where the console keeps one.
         void append_title(std::string &bytes, const std::string &text)
@@ -492,11 +495,11 @@ namespace terminal
             }
         }
 
-        void suspend()
+        void suspend(std::string_view first)
         {
             const bool was_entered = entered;
             const bool with_mouse = mouse;
-            leave({});
+            leave(first);
             platform::stop_for_job_control(terminal.fds.in);
             // A termination request that ended the stop ends the program, which leaves the
             // terminal to the shell instead of taking it back, from the background perhaps.
@@ -532,6 +535,7 @@ namespace terminal
         CellMetrics answered;        // the latest cell-size reply
         CellMetrics answered_window; // the window's pixels per cell when it came
         std::string frame_reset;
+        std::string emergency_removal;
         std::optional<std::string> title;
         // Undo escapes for what was sent since enter(), oldest first.
         std::array<const char *, 8> undo = {};
@@ -588,6 +592,11 @@ namespace terminal
         m_state->enter(mouse);
     }
 
+    void Session::set_emergency_removal(std::string_view bytes)
+    {
+        m_state->emergency_removal = bytes;
+    }
+
     void Session::leave(std::string_view first)
     {
         m_state->leave(first);
@@ -598,9 +607,9 @@ namespace terminal
         return m_state->write(bytes);
     }
 
-    void Session::suspend()
+    void Session::suspend(std::string_view first)
     {
-        m_state->suspend();
+        m_state->suspend(first);
     }
 
     void Session::set_title(std::string_view title)

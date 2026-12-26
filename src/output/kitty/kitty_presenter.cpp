@@ -22,6 +22,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace output
@@ -127,6 +128,7 @@ namespace output
             bool set_pixel_limit(PixelSize /*limit*/) override { return false; }
 
             void withdraw(std::string &out) override { remove_image(out); }
+            [[nodiscard]] std::string_view emergency_removal() const override { return kitty::CUT_AND_DELETE_IMAGE; }
 
             // Shared memory sends RGBA as the image holds it, so dithering costs nothing there.
             // Direct transmission deflates it, and blue-noise dithering about doubled those bytes
