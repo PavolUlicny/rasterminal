@@ -17,6 +17,13 @@
 #include <system_error>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
+
 namespace
 {
     // Per-pixel colors and alpha that differ in every channel, on rows with padding.
@@ -168,6 +175,62 @@ TEST(png, write_replaces_the_target)
     }
     ASSERT_EQ(entries, size_t{ 1 });
 }
+
+#if !defined(_WIN32)
+TEST(png, write_through_a_symlink_replaces_the_file_it_names)
+{
+    const TempDir dir("symlink");
+    std::filesystem::create_directory(dir.path() / "real");
+    const std::filesystem::path real = dir.path() / "real" / "out.png";
+    // A relative link counts from its own directory, and the chain ends at a file that does not exist yet.
+    std::filesystem::create_symlink("out.png", dir.path() / "real" / "second.png");
+    const std::filesystem::path link = dir.path() / "first.png";
+    std::filesystem::create_symlink("real/second.png", link);
+    const TestImage img = pattern(true);
+    for (int run = 0; run < 2; run++)
+    {
+        std::string error;
+        ASSERT_TRUE(output::write_png(img.view(), platform::path_utf8(link), error));
+        ASSERT_TRUE(std::filesystem::is_symlink(link));
+        ASSERT_TRUE(std::filesystem::is_symlink(dir.path() / "real" / "second.png"));
+        ASSERT_FALSE(std::filesystem::is_symlink(real));
+        ASSERT_TRUE(read_file(real) == output::encode_png(img.view()));
+    }
+}
+
+TEST(png, write_through_a_symlink_cycle_is_an_error)
+{
+    const TempDir dir("cycle");
+    std::filesystem::create_symlink("b.png", dir.path() / "a.png");
+    std::filesystem::create_symlink("a.png", dir.path() / "b.png");
+    std::string error;
+    ASSERT_FALSE(output::write_png(pattern(false).view(), platform::path_utf8(dir.path() / "a.png"), error));
+    ASSERT_FALSE(error.empty());
+    ASSERT_TRUE(std::filesystem::is_symlink(dir.path() / "a.png"));
+    ASSERT_TRUE(std::filesystem::is_symlink(dir.path() / "b.png"));
+}
+
+TEST(png, write_into_a_fifo_keeps_the_fifo)
+{
+    const TempDir dir("fifo");
+    const std::filesystem::path fifo = dir.path() / "out.png";
+    ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+    // Open for both directions, so neither side waits for the other; the PNG fits in the pipe's buffer.
+    const int fd = ::open(fifo.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    ASSERT_TRUE(fd >= 0);
+    const TestImage img = pattern(true);
+    std::string error;
+    const bool written = output::write_png(img.view(), platform::path_utf8(fifo), error);
+    std::vector<uint8_t> got(65536);
+    const ssize_t count = ::read(fd, got.data(), got.size());
+    ::close(fd);
+    ASSERT_TRUE(written);
+    ASSERT_TRUE(count > 0);
+    got.resize(static_cast<size_t>(count));
+    ASSERT_TRUE(got == output::encode_png(img.view()));
+    ASSERT_TRUE(std::filesystem::is_fifo(fifo));
+}
+#endif
 
 TEST(png, failed_write_leaves_no_partial_file)
 {
