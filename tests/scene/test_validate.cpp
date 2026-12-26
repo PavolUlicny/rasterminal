@@ -1213,6 +1213,13 @@ TEST(validate, joint_indices_fit_every_binding_skin)
     s.skins[0].inverse_bind_matrices.resize(2);
     ASSERT_TRUE(scene::validate(s).empty());
 
+    // A joint without weight moves nothing, and exporters leave any number there.
+    s = valid_scene();
+    s.meshes[0].primitives[0].vertices.joints[0].joints[2][3] = 9;
+    ASSERT_TRUE(scene::validate(s).empty());
+    s.meshes[0].primitives[0].vertices.joints[0].weights[2].w = 0.5f;
+    expect_error(s, P + ".vertices.joints[0].joints[2]");
+
     s = valid_scene();
     s.meshes[0].primitives[0].vertices.joints[0].joints[2][0] = 1;
     s.nodes[0].skin = scene::NONE;

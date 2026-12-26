@@ -74,6 +74,23 @@ namespace scene
             return is_finite(trs.translation) && is_finite(trs.rotation) && is_finite(trs.scale);
         }
 
+        // One more than the highest joint that moves the vertex. Files leave joints the skin does
+        // not have where the weight is zero.
+        uint32_t joint_extent(const JointSet &set, size_t vertex)
+        {
+            const vec4 &w = set.weights[vertex];
+            const std::array<float, 4> weights = { w.x, w.y, w.z, w.w };
+            uint32_t extent = 0;
+            for (size_t c = 0; c < weights.size(); ++c)
+            {
+                if (weights[c] != 0.0f)
+                {
+                    extent = std::max(extent, uint32_t{ set.joints[vertex][c] } + 1);
+                }
+            }
+            return extent;
+        }
+
         struct TexelLayout
         {
             uint64_t bytes;
@@ -686,10 +703,9 @@ namespace scene
                 {
                     return false;
                 }
-                for (const std::array<uint16_t, 4> &joints : set.joints)
+                for (size_t v = 0; v < n; ++v)
                 {
-                    const uint32_t extent = uint32_t{ std::max({ joints[0], joints[1], joints[2], joints[3] }) } + 1;
-                    mesh_joint_extent_[mesh] = std::max(mesh_joint_extent_[mesh], extent);
+                    mesh_joint_extent_[mesh] = std::max(mesh_joint_extent_[mesh], joint_extent(set, v));
                 }
             }
             for (size_t k = 0; k < vertices.custom.size(); ++k)
@@ -1181,18 +1197,15 @@ namespace scene
                     {
                         for (size_t v = 0; v < sets[k].joints.size(); ++v)
                         {
-                            for (size_t c = 0; c < sets[k].joints[v].size(); ++c)
+                            const uint32_t extent = joint_extent(sets[k], v);
+                            if (extent > joint_count)
                             {
-                                const uint16_t joint = sets[k].joints[v][c];
-                                if (joint >= joint_count)
-                                {
-                                    return fail(
-                                        at(at(sets_path, k) + ".joints", v),
-                                        "joint " + std::to_string(joint) + " out of range, skins[" +
-                                            std::to_string(node.skin) + "] has " + std::to_string(joint_count) +
-                                            " joints (bound by nodes[" + std::to_string(i) + "])"
-                                    );
-                                }
+                                return fail(
+                                    at(at(sets_path, k) + ".joints", v),
+                                    "joint " + std::to_string(extent - 1) + " out of range, skins[" +
+                                        std::to_string(node.skin) + "] has " + std::to_string(joint_count) +
+                                        " joints (bound by nodes[" + std::to_string(i) + "])"
+                                );
                             }
                         }
                     }
