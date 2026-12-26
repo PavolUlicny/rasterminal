@@ -16,6 +16,11 @@ static const sreal FXAA_STEP_2 = 2.0f;
 static const sreal FXAA_STEP_3 = 4.0f;
 static const sreal FXAA_STEP_4 = 12.0f;
 
+// Lumas closer than this count as equal. An image of a few flat colors is full of exact ties: three
+// texels of one color and one of another average to just the search's threshold. The backends round
+// differently and would each take another side.
+static const sreal FXAA_TIE = 1e-5f;
+
 // Rec. 601 luma of encoded color, as FXAA 3.11 expects it.
 inline real fxaa_luma(real r, real g, real b)
 {
@@ -34,8 +39,8 @@ inline real fxaa_range(real m, real n, real s, real e, real w)
     return select(range < max(floor_threshold, high * FXAA_EDGE_THRESHOLD), zero, range);
 }
 
-// Which way the edge through the center runs: at least 0 for a horizontal edge (a span along x
-// whose pair neighbor is north or south), below 0 for a vertical one. Each is the 3x3 block's
+// Which way the edge through the center runs: at least -FXAA_TIE for a horizontal edge (a span along
+// x whose pair neighbor is north or south), below it for a vertical one. Each is the 3x3 block's
 // second differences across that direction, the center row's counted twice.
 inline real fxaa_orientation(real m, real n, real s, real e, real w, real nw, real ne, real sw, real se)
 {
@@ -67,8 +72,8 @@ inline real fxaa_offset(real dist_n, real dist_p, real end_n, real end_p, real c
     const real one = 1.0f;
     const real zero = 0.0f;
     const real center_sign = select(center < 0.0f, one, zero);
-    const real good_n = select(select(end_n < 0.0f, one, zero) != center_sign, one, zero);
-    const real good_p = select(select(end_p < 0.0f, one, zero) != center_sign, one, zero);
+    const real good_n = select(select(end_n < -FXAA_TIE, one, zero) != center_sign, one, zero);
+    const real good_p = select(select(end_p < -FXAA_TIE, one, zero) != center_sign, one, zero);
     const real good = select(dist_n < dist_p, good_n, good_p);
     const real offset = (min(dist_n, dist_p) * (-1.0f / (dist_n + dist_p))) + 0.5f;
     return max(select(good > 0.5f, offset, zero), subpixel);

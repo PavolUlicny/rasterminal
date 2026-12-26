@@ -389,18 +389,18 @@ namespace render::cpu::HWY_NAMESPACE
             const f32v &sw = l[6];
             const f32v &s = l[7];
             const f32v &se = l[8];
-            const m32v horizontal = wide::fxaa_orientation(m, n, s, e, w, nw, ne, sw, se) >= 0.0f;
+            const m32v horizontal = wide::fxaa_orientation(m, n, s, e, w, nw, ne, sw, se) >= -wide::FXAA_TIE;
             const f32v subpixel = wide::fxaa_subpixel(m, n, s, e, w, nw, ne, sw, se, range);
             const f32v pn = simd::select(horizontal, n, w);
             const f32v ps = simd::select(horizontal, s, e);
             const f32v gradient_n = pn - m;
             const f32v gradient_s = ps - m;
-            const m32v pair_n = simd::abs(gradient_n) >= simd::abs(gradient_s);
+            const m32v pair_n = simd::abs(gradient_n) >= simd::abs(gradient_s) - wide::FXAA_TIE;
             const f32v gradient = simd::max(simd::abs(gradient_n), simd::abs(gradient_s));
             const f32v pair = simd::select(pair_n, pn, ps);
             const i32v side = simd::select(pair_n, i32v(-1), i32v(1));
             const f32v half = (m + pair) * 0.5f;
-            const f32v threshold = gradient * 0.25f;
+            const f32v threshold = (gradient * 0.25f) - wide::FXAA_TIE;
             const f32v center_luma = m - half;
 
             // The luma FXAA fetches for each lane at `reach` texels along the edge from the center,

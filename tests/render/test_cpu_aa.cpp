@@ -363,6 +363,8 @@ namespace
 
     // The backends' FXAA written out a pixel at a time, with the shared functions of the best
     // level's scalar compilation, and what each pixel's evaluation took.
+    constexpr float FXAA_TIE = 1e-5f;
+
     struct FxaaReference
     {
         uint32_t width;
@@ -435,18 +437,18 @@ namespace
                 return out;
             }
             out.filtered = true;
-            out.horizontal = shared(SharedFn::FxaaOrientation, { m, n, s, e, w, nw, ne, sw, se }) >= 0.0f;
+            out.horizontal = shared(SharedFn::FxaaOrientation, { m, n, s, e, w, nw, ne, sw, se }) >= -FXAA_TIE;
             const float subpixel = shared(SharedFn::FxaaSubpixel, { m, n, s, e, w, nw, ne, sw, se, range });
             const float pn = out.horizontal ? n : w;
             const float ps = out.horizontal ? s : e;
             const float gradient_n = pn - m;
             const float gradient_s = ps - m;
-            out.pair_n = std::abs(gradient_n) >= std::abs(gradient_s);
+            out.pair_n = std::abs(gradient_n) >= std::abs(gradient_s) - FXAA_TIE;
             const float gradient = std::max(std::abs(gradient_n), std::abs(gradient_s));
             const float pair = out.pair_n ? pn : ps;
             const int32_t side = out.pair_n ? -1 : 1;
             const float half = (m + pair) * 0.5f;
-            const float threshold = gradient * 0.25f;
+            const float threshold = (gradient * 0.25f) - FXAA_TIE;
             const float center = m - half;
             const auto end_at = [&](float u)
             {
@@ -998,6 +1000,59 @@ TEST(cpu_aa, fxaa_edge)
         }
     }
     ASSERT_TRUE(early_exit && horizontal && vertical && pair_n && all_steps);
+}
+
+// Thin lines of one color on another are full of exact ties, which rounding must not decide: the
+// share of the neighbor in each pixel depends on the lines and not on the two colors.
+TEST(cpu_aa, fxaa_ties)
+{
+    constexpr uint32_t width = 96;
+    constexpr uint32_t height = 72;
+    std::vector<uint8_t> line(size_t{ width } * height, 0);
+    for (const double slope : { -1.3, -0.7, -0.21, 0.0, 0.13, 0.4, 0.9, 1.7 })
+    {
+        for (uint32_t x = 0; x < width; ++x)
+        {
+            const double y = 36.0 + (slope * (static_cast<double>(x) - 48.0));
+            if (y >= 0.0 && y < height)
+            {
+                line[(size_t{ static_cast<uint32_t>(y) } * width) + x] = 1;
+            }
+        }
+    }
+    using Color = std::array<float, 3>;
+    const auto filtered = [&](const Color &on, const Color &off)
+    {
+        std::vector<int32_t> plane;
+        for (const uint8_t in : line)
+        {
+            const Color &c = in != 0 ? on : off;
+            plane.push_back(encoded_word(c[0], c[1], c[2]));
+        }
+        return fxaa_image(plane, width, height);
+    };
+    const std::vector<uint8_t> share = filtered({ 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, 0.0f });
+    const std::array<std::pair<Color, Color>, 5> colors = { {
+        { { 0.854f, 0.484f, 0.247f }, { 0.0f, 0.0f, 0.0f } },
+        { { 0.854f, 0.484f, 0.247f }, { 0.149f, 0.157f, 0.173f } },
+        { { 0.627f, 0.722f, 0.729f }, { 0.784f, 0.118f, 0.353f } },
+        { { 0.735f, 0.735f, 0.735f }, { 0.149f, 0.157f, 0.173f } },
+        { { 1.0f, 0.9f, 0.3f }, { 0.1f, 0.3f, 0.2f } },
+    } };
+    for (const auto &[on, off] : colors)
+    {
+        const std::vector<uint8_t> image = filtered(on, off);
+        for (size_t i = 0; i < line.size(); ++i)
+        {
+            const float t = static_cast<float>(share[i * 4]) / 255.0f;
+            for (size_t c = 0; c < 3; ++c)
+            {
+                ASSERT_NEAR(
+                    static_cast<float>(image[(i * 4) + c]), (off.at(c) + ((on.at(c) - off.at(c)) * t)) * 255.0f, 1.5f
+                );
+            }
+        }
+    }
 }
 
 // An edge whose luma range is under FXAA_EDGE_THRESHOLD_MIN keeps its codes; the colors sit at

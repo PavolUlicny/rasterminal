@@ -248,6 +248,7 @@ namespace
     namespace fxaa
     {
         constexpr std::array<float, 5> STEPS = { 1.0f, 1.5f, 2.0f, 4.0f, 12.0f };
+        constexpr float TIE = 1e-5f;
 
         struct Image
         {
@@ -321,7 +322,7 @@ namespace
                             ((std::abs((-2.0f * m) + (n + s)) * 2.0f) + std::abs((-2.0f * e) + (ne + se)));
             const float v = std::abs((-2.0f * s) + (sw + se)) +
                             ((std::abs((-2.0f * m) + (w + e)) * 2.0f) + std::abs((-2.0f * n) + (nw + ne)));
-            r.horizontal = h - v >= 0.0f;
+            r.horizontal = h - v >= -TIE;
             const float mean = ((((n + s) + (w + e)) * 2.0f) + ((nw + sw) + (ne + se))) * (1.0f / 12.0f);
             const float c = std::clamp(std::abs(mean - m) / range, 0.0f, 1.0f);
             const float f = ((-2.0f * c) + 3.0f) * (c * c);
@@ -330,12 +331,12 @@ namespace
             const float ps = r.horizontal ? s : e;
             const float gradient_n = pn - m;
             const float gradient_s = ps - m;
-            r.pair_n = std::abs(gradient_n) >= std::abs(gradient_s);
+            r.pair_n = std::abs(gradient_n) >= std::abs(gradient_s) - TIE;
             const float gradient = std::max(std::abs(gradient_n), std::abs(gradient_s));
             const float pair = r.pair_n ? pn : ps;
             const int side = r.pair_n ? -1 : 1;
             const float half = (m + pair) * 0.5f;
-            const float threshold = gradient * 0.25f;
+            const float threshold = (gradient * 0.25f) - TIE;
             const float center = m - half;
             const auto luma_at = [&](float u)
             {
@@ -382,7 +383,7 @@ namespace
             const float dist_n = -u_n;
             const float dist_p = u_p;
             const bool center_low = center < 0.0f;
-            const bool good = dist_n < dist_p ? (end_n < 0.0f) != center_low : (end_p < 0.0f) != center_low;
+            const bool good = dist_n < dist_p ? (end_n < -TIE) != center_low : (end_p < -TIE) != center_low;
             const float shift = (std::min(dist_n, dist_p) * (-1.0f / (dist_n + dist_p))) + 0.5f;
             const float offset = std::max(good ? shift : 0.0f, subpixel);
             const F3 other = r.horizontal ? image.at(x, y + side) : image.at(x + side, y);

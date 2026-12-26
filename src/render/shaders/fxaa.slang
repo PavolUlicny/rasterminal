@@ -93,18 +93,18 @@ float3 filtered(int2 p, float3 cm)
     const float ne = luma_at(p + int2(1, -1));
     const float sw = luma_at(p + int2(-1, 1));
     const float se = luma_at(p + int2(1, 1));
-    const bool horizontal = fxaa_orientation(m, n, s, e, w, nw, ne, sw, se) >= 0.0;
+    const bool horizontal = fxaa_orientation(m, n, s, e, w, nw, ne, sw, se) >= -FXAA_TIE;
     const float subpixel = fxaa_subpixel(m, n, s, e, w, nw, ne, sw, se, range);
     const float pn = horizontal ? n : w;
     const float ps = horizontal ? s : e;
     const float gradient_n = pn - m;
     const float gradient_s = ps - m;
-    const bool pair_n = abs(gradient_n) >= abs(gradient_s);
+    const bool pair_n = abs(gradient_n) >= abs(gradient_s) - FXAA_TIE;
     const float gradient = max(abs(gradient_n), abs(gradient_s));
     const float pair = pair_n ? pn : ps;
     const int side = pair_n ? -1 : 1;
     const float half_luma = (m + pair) * 0.5;
-    const float threshold = gradient * 0.25;
+    const float threshold = (gradient * 0.25) - FXAA_TIE;
     const float center = m - half_luma;
 
     // Fetches sit half a texel across the edge toward the pair, at u texels along it.
