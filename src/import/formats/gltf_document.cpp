@@ -346,13 +346,12 @@ namespace importer::gltf
         template <size_t count>
         std::optional<std::array<double, count>> numbers(const JsonValue &document, int node, const char *key)
         {
-            const int array = document.member(node, key);
-            if (document.size(array) != count)
+            const std::vector<int> elements = document.elements(document.member(node, key));
+            if (elements.size() != count)
             {
                 return std::nullopt;
             }
             std::array<double, count> out{};
-            const std::vector<int> elements = document.elements(array);
             for (size_t i = 0; i < count; ++i)
             {
                 if (!document.number(elements[i], out[i]))

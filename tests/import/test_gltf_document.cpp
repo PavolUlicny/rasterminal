@@ -324,3 +324,19 @@ TEST(gltf_document, missing_buffer_fails)
     ASSERT_FALSE(document.load(ctx));
     ASSERT_TRUE(ctx.error == "buffer 0 'missing.bin' not found");
 }
+
+// The original text is searched for exact transforms, and an object of three or four members is as
+// long as a translation or a rotation.
+TEST(gltf_document, transform_of_the_wrong_type_fails)
+{
+    TempDir dir("transform_of_the_wrong_type_fails");
+    for (const char *node : { R"("translation":{"a":1,"b":2,"c":3})", R"("scale":{"a":1,"b":2,"c":3})",
+                              R"("rotation":{"a":0,"b":0,"c":0,"d":1})", R"("translation":3)", R"("rotation":"0001")" })
+    {
+        dir.write("model.gltf", std::string(R"({"asset":{"version":"2.0"},"nodes":[{)") + node + "}]}");
+        importer::ImportContext ctx = make_context(dir.path("model.gltf"));
+        importer::gltf::Document document;
+        ASSERT_FALSE(document.load(ctx));
+        ASSERT_TRUE(ctx.error == "the glTF JSON did not parse: the JSON is not a glTF document");
+    }
+}
