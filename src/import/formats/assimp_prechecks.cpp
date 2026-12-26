@@ -1,5 +1,6 @@
 #include "src/import/formats/assimp_prechecks.h"
 
+#include "src/import/formats/assimp_amf_scan.h"
 #include "src/import/formats/assimp_scan.h"
 #include "src/platform/path.h"
 #include "src/platform/stack_thread.h"
@@ -19,6 +20,7 @@
 #include <istream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -366,9 +368,8 @@ namespace importer::assimp
         }
 
         // The AMF checks below read bytes and would see no tags in a wide file.
-        bool amf_is_wide(const std::string &path)
+        bool amf_is_wide(std::istream &in)
         {
-            std::ifstream in(platform::utf8_path(path), std::ios::binary);
             std::string head(4, '\0');
             if (!in.read(head.data(), static_cast<std::streamsize>(head.size())))
             {
@@ -378,29 +379,27 @@ namespace importer::assimp
         }
 
         // AMF multiplies texture dimensions in 32 bits and infers a missing depth by division.
-        bool amf_declared_textures_fit_file(const std::string &path)
+        // Says what is wrong with the file at `path`, whose XML `in` holds, or nothing.
+        std::string amf_texture_problem(std::istream &in, const std::string &path)
         {
-            std::ifstream in(platform::utf8_path(path), std::ios::binary);
+            in.seekg(0, std::ios::end);
+            const std::streamoff size = in.tellg();
+            in.seekg(0);
             if (!in)
             {
-                return true;
+                return {};
             }
-            const uintmax_t size = file_bytes(path);
             std::string tag;
             for (;;)
             {
                 const int result = next_xml_tag(in, tag);
                 if (result <= 0)
                 {
-                    return result == 0;
+                    return result == 0 ? std::string() : "'" + path + "' is not an AMF file: its XML is malformed";
                 }
-                if (!opens_element(tag, "texture"))
+                if (opens_element(tag, "texture") && !amf_texture_dimensions_fit(tag, static_cast<uintmax_t>(size)))
                 {
-                    continue;
-                }
-                if (!amf_texture_dimensions_fit(tag, size))
-                {
-                    return false;
+                    return "declared texture size in '" + path + "' exceeds the file size";
                 }
             }
         }
@@ -1025,15 +1024,20 @@ namespace importer::assimp
         {
             return "MD5 animation and camera files hold no model geometry";
         }
-        // XML allows UTF-16 and UTF-32, but AMF exporters write UTF-8 and the texture check
-        // reads bytes.
-        if (extension == ".amf" && amf_is_wide(path))
+        if (extension == ".amf")
         {
-            return "'" + path + "' is AMF in UTF-16 or UTF-32, which is unsupported; save it as UTF-8";
-        }
-        if (extension == ".amf" && !amf_declared_textures_fit_file(path))
-        {
-            return "declared texture size in '" + path + "' exceeds the file size";
+            const std::unique_ptr<std::istream> in = open_amf(path);
+            // XML allows UTF-16 and UTF-32, but AMF exporters write UTF-8 and the texture check
+            // reads bytes.
+            if (amf_is_wide(*in))
+            {
+                return "'" + path + "' is AMF in UTF-16 or UTF-32, which is unsupported; save it as UTF-8";
+            }
+            const std::string problem = amf_texture_problem(*in, path);
+            if (!problem.empty())
+            {
+                return problem;
+            }
         }
         if (extension == ".ter" && !terragen_grid_fits_file(path))
         {

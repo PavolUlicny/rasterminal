@@ -153,6 +153,7 @@ Removed options are unknown-option errors. Where a replacement exists:
 - In formats read through Assimp, such as LightWave, NFF and X3D, textures mapped by a sphere or cylinder projection no longer smear across the seam. Box projections used to leave the texture coordinates unset, and a projection over a flat model failed the load.
 - PLY files with face colors keep their authored vertex normals and the face colors' alpha. The normals were replaced with computed ones, and the alpha was dropped.
 - PLY files that mix face sizes load. They failed before.
+- AMF files in a zip archive, as slicers write them, load.
 - Binary PGM and PPM textures with 16-bit samples, or with a maxval below the format's maximum, decode correctly. 16-bit samples were read in the wrong byte order, and a lower maxval was not scaled up.
 - 3MF colors are read as sRGB, as the format defines, and 3MF textures apply their `wrap`, `mirror` and `clamp` tile styles.
 - On POSIX, quitting while the terminal or SSH link has stopped reading output no longer leaves the terminal on the alternate screen with the cursor hidden and mouse tracking or synchronized output still on. Exit discards the unsent frame and waits up to a second for each cleanup write.

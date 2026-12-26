@@ -1002,7 +1002,10 @@ namespace importer
 
         std::vector<std::string> &assertions = assertion_log();
         assertions.clear();
-        const aiScene *source = importer.ReadFile(ctx.path, flags);
+        const std::string unzipped = extension == ".amf" ? assimp::unzipped_amf(ctx.path) : std::string();
+        const aiScene *source = unzipped.empty()
+                                    ? importer.ReadFile(ctx.path, flags)
+                                    : importer.ReadFileFromMemory(unzipped.data(), unzipped.size(), flags, "amf");
         for (const std::string &assertion : assertions)
         {
             ctx.diagnostics.note(assertion);

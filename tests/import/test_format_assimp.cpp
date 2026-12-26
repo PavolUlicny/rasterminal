@@ -1931,6 +1931,29 @@ TEST(assimp_scene, collada_bump_to_bump_slot)
     ASSERT_TRUE(scene.images[texture.image].path == image.path());
 }
 
+// Slicers write AMF inside a zip archive with the same extension, beside other entries.
+TEST(assimp_scene, amf_in_a_zip_archive)
+{
+    std::string amf = kAmfTexturedTriangle;
+    amf.replace(amf.find("millimeter"), std::string("millimeter").size(), "inch");
+    for (const bool deflate : { false, true })
+    {
+        const scene::Scene scene = import_scene_ok(
+            "rasterminal_assimp_amf_zipped",
+            zip_archive({ { "notes.txt", "none" }, { "model.zip.AMF", amf } }, deflate), ".amf"
+        );
+        ASSERT_EQ(only_primitive(scene).indices.size(), size_t{ 3 });
+        ASSERT_NEAR(scene.source.meters_per_unit, 0.0254, 0.0);
+        ASSERT_EQ(scene.images.size(), size_t{ 1 });
+    }
+
+    amf.replace(amf.find("width=\"1\""), std::string("width=\"1\"").size(), "width=\"65536\"");
+    const TempModel oversized("rasterminal_assimp_amf_zipped_big.amf", zip_archive({ { "a.amf", amf } }, true));
+    ASSERT_TRUE(import_path(oversized.path()).error.find("declared texture size") != std::string::npos);
+    const TempModel other("rasterminal_assimp_amf_zipped_other.amf", zip_archive({ { "a.txt", amf } }, true));
+    ASSERT_FALSE(import_path(other.path()).ok);
+}
+
 TEST(assimp_scene, amf_raw_embedded_texture)
 {
     scene::Scene scene = import_scene_ok("rasterminal_assimp_amf_texture", kAmfTexturedTriangle, ".amf");
