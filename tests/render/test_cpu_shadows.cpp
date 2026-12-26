@@ -53,6 +53,13 @@ TEST(cpu_shadows, umbra)
     ASSERT_TRUE(gpu_test::names_passes(*cpu));
 }
 
+TEST(cpu_shadows, maps_count_against_the_budget)
+{
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    shadow_cases::memory(*cpu);
+}
+
 TEST(cpu_shadows, acne)
 {
     platform::ThreadPool pool(4);

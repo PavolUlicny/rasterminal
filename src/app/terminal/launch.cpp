@@ -84,10 +84,12 @@ namespace app
         uint32_t width,
         uint32_t height,
         const render::Backend &backend,
+        const frame::Look &look,
         std::FILE *err
     )
     {
-        const auto supersample = choose_supersample(settings.supersample, auto_budget, width, height, backend.limits());
+        const auto supersample =
+            choose_supersample(settings.supersample, auto_budget, width, height, backend.limits(look));
         if (!supersample)
         {
             return platform::Unexpected{ supersample.error() };
@@ -126,7 +128,8 @@ namespace app
         {
             return platform::Unexpected{ std::move(input.error()) };
         }
-        const auto supersample = fit_supersample(settings, auto_budget, width, height, *loaded.backend, err);
+        const auto supersample =
+            fit_supersample(settings, auto_budget, width, height, *loaded.backend, input->look, err);
         if (!supersample)
         {
             return platform::Unexpected{ supersample.error() };

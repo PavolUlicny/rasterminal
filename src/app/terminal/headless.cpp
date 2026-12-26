@@ -171,8 +171,9 @@ namespace app
                     losses = loaded->losses;
                     reloaded = true;
                     print_backend_notes(*loaded, stderr);
-                    const auto supersample =
-                        fit_supersample(settings, PNG_SAMPLE_BUDGET, size.width, size.height, *loaded->backend, stderr);
+                    const auto supersample = fit_supersample(
+                        settings, PNG_SAMPLE_BUDGET, size.width, size.height, *loaded->backend, input.look, stderr
+                    );
                     if (!supersample)
                     {
                         return fail(supersample.error());

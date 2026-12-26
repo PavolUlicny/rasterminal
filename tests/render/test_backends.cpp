@@ -881,17 +881,17 @@ TEST(backends, release_targets_returns_the_memory)
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     const frame::Look gradient = look_of(frame::Background::Gradient);
-    const uint64_t budget = gpu->limits().target_budget;
+    const uint64_t none = gpu->limits(gradient).target_bytes;
     (void)gpu->render(frame_of(512, 256, gradient));
     (void)cpu->render(frame_of(512, 256, gradient));
-    ASSERT_TRUE(gpu->limits().target_budget < budget);
+    ASSERT_EQ(gpu->limits(gradient).target_bytes, none + (uint64_t{ 512 } * 256 * 28));
     gpu->release_targets();
     cpu->release_targets();
-    ASSERT_EQ(gpu->limits().target_budget, budget);
+    ASSERT_EQ(gpu->limits(gradient).target_bytes, none);
     const frame::FrameDesc frame = frame_of(40, 30, gradient);
     const std::vector<uint8_t> expected = bytes_of(cpu->render(frame));
     ASSERT_TRUE(bytes_of(gpu->render(frame)) == expected);
-    ASSERT_EQ(budget - gpu->limits().target_budget, uint64_t{ 40 } * 30 * 28);
+    ASSERT_EQ(gpu->limits(gradient).target_bytes, none + (uint64_t{ 40 } * 30 * 28));
 }
 
 TEST(backends, cpu_isa_env_rejected)
@@ -971,7 +971,7 @@ TEST(backends, limits_and_info)
 {
     platform::ThreadPool pool(3);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-    const render::Limits cpu_limits = cpu->limits();
+    const render::Limits cpu_limits = cpu->limits({});
     ASSERT_EQ(cpu_limits.max_dimension, 16384u);
     const uint64_t memory = platform::memory_limit();
     ASSERT_TRUE(memory > 0);
@@ -993,14 +993,15 @@ TEST(backends, limits_and_info)
     ASSERT_TRUE(gpu_info.kind == render::BackendKind::Gpu);
     ASSERT_FALSE(gpu_info.device.empty());
     ASSERT_EQ(gpu_info.threads, 0u);
-    const render::Limits before = gpu->limits();
+    const render::Limits before = gpu->limits({});
     ASSERT_TRUE(before.max_dimension >= 4096);
     ASSERT_TRUE(before.target_budget > 0);
     ASSERT_EQ(before.target_bytes_per_pixel, 28u);
-    // The budget shrinks by exactly what the targets of a frame take.
+    // The targets take what the limits say, and stay in the budget: the next frame reuses them.
     (void)gpu->render(frame_of(512, 256, look_of(frame::Background::Color)));
-    const render::Limits after = gpu->limits();
-    ASSERT_EQ(before.target_budget - after.target_budget, uint64_t{ 512 } * 256 * 28);
+    const render::Limits after = gpu->limits({});
+    ASSERT_EQ(after.target_bytes - before.target_bytes, uint64_t{ 512 } * 256 * after.target_bytes_per_pixel);
+    ASSERT_EQ(after.target_budget, before.target_budget);
     ASSERT_FALSE(gpu->id_at(1, 1).has_value());
     ASSERT_TRUE(std::isinf(gpu->depth_at(1, 1)));
     ASSERT_TRUE(gpu->stats().render_ms > 0.0);

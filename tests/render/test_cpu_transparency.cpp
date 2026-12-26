@@ -1461,7 +1461,7 @@ TEST(cpu_transparency, refraction_cost)
         Measured m;
         const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
         refraction_cases::upload(*cpu, scene);
-        m.limits = cpu->limits();
+        m.limits = cpu->limits({});
         const size_t uploaded = allocations::live_bytes();
         for (size_t &bytes : m.frames)
         {

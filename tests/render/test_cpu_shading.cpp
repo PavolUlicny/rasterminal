@@ -2091,10 +2091,10 @@ TEST(cpu_shading, upload_checks_textures_and_budget)
 {
     platform::ThreadPool pool(2);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
-    const uint64_t before = cpu->limits().target_budget;
+    const uint64_t before = cpu->limits({}).target_budget;
     prep::PreparedScene scene = busy_scene();
     upload(*cpu, scene);
-    ASSERT_TRUE(cpu->limits().target_budget < before);
+    ASSERT_TRUE(cpu->limits({}).target_budget < before);
     scene.materials[1].emissive_texture.texture = 5;
     platform::Progress progress;
     bool threw = false;

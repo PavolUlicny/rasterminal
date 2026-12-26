@@ -1152,4 +1152,40 @@ namespace shadow_cases
             return f;
         }
     };
+
+    // A frame without maps frees them; a map of another kind or size replaces the storage. The memory
+    // the maps hold is what the backend's target budget loses to them.
+    inline void memory(render::Backend &backend)
+    {
+        const FloorBox world;
+        render_test::upload(backend, world.scene);
+        const Shot shot{ { 0.0, 5.0, 4.0 }, { 0.0, 0.0, 0.0 } };
+        frame::FrameDesc f = world.frame(shot);
+        f.lights.push_back(directional({ 0.0, -1.0, 0.0 }, 1.0f));
+        f.lights.push_back(point(f, { 0.0, 3.0, 0.0 }, 1.0f));
+        f.lights.push_back(spot(f, { 0.0, 3.0, 0.0 }, { 0.0, -1.0, 0.0 }, 0.6f, 1.0f));
+        const auto with_map = [&](uint32_t light)
+        {
+            frame::FrameDesc g = f;
+            g.look.shadows = true;
+            add_map(g, light, world.bounds);
+            return g;
+        };
+        const frame::FrameDesc orthographic = with_map(0);
+        const frame::FrameDesc cube = with_map(1);
+        const frame::FrameDesc perspective = with_map(2);
+        const auto held = [&](const frame::FrameDesc &frame)
+        {
+            static_cast<void>(backend.render(frame));
+            return backend.limits(frame.look).target_budget;
+        };
+
+        const uint64_t none = held(f);
+        ASSERT_EQ(none - held(orthographic), uint64_t{ 2048 } * 2048 * 4);
+        ASSERT_EQ(held(f), none);
+        ASSERT_EQ(none - held(orthographic), uint64_t{ 2048 } * 2048 * 4);
+        ASSERT_EQ(none - held(cube), uint64_t{ 6 } * 512 * 512 * 4);
+        ASSERT_EQ(none - held(perspective), uint64_t{ 1024 } * 1024 * 4);
+        ASSERT_EQ(held(f), none);
+    }
 } // namespace shadow_cases

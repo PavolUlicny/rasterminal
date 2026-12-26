@@ -424,26 +424,24 @@ namespace app
                 m_supersample.auto_budget = sample_budget(m_protocol, m_backend->info());
             }
 
-            // Uploads `scene`, making a backend first when there is none; true when it made one.
+            // Uploads `scene`, making a backend first when there is none.
             // A loss during the upload counts as the next loss, and `lost` gets its message. A GPU
             // that cannot hold the scene gives way to the CPU as at startup: with --backend auto,
             // or after a loss. Upload only reads the scene, so the CPU backend takes the same one.
             // Other errors end the loop, since the backend may have dropped the old scene already.
-            bool upload(const prep::PreparedScene &scene, std::vector<std::string> &lost)
+            void upload(const prep::PreparedScene &scene, std::vector<std::string> &lost)
             {
-                bool made = false;
                 for (;;)
                 {
                     if (!m_backend)
                     {
                         make_backend();
-                        made = true;
                     }
                     platform::Progress progress;
                     try
                     {
                         m_backend->upload(scene, progress);
-                        return made;
+                        return;
                     }
                     catch (const render::DeviceLost &)
                     {
@@ -991,7 +989,7 @@ namespace app
                     return;
                 }
                 std::vector<std::string> lost;
-                const bool new_backend = upload(*scene, lost);
+                upload(*scene, lost);
                 m_backend->release_uploaded(*scene);
                 // The messages below start their time once the upload is done.
                 now = Clock::now();
@@ -1041,11 +1039,6 @@ namespace app
                     m_state.queue_message({ "CPU backend: " + *m_cpu_reason, viewer::MessageKind::Warning }, now);
                     m_cpu_reason.reset();
                 }
-                if (new_backend)
-                {
-                    // The backend's limits and budget may allow another factor.
-                    refit_supersample();
-                }
                 if (const std::optional<std::string> &note = launched->note)
                 {
                     m_state.queue_message({ *note, viewer::MessageKind::Warning }, now);
@@ -1077,19 +1070,9 @@ namespace app
                 {
                     size.width = std::max(1U, static_cast<uint32_t>(std::lround(aspect() * SCREENSHOT_HEIGHT)));
                 }
-                const auto supersample = choose_supersample(
-                    m_settings.supersample, PNG_SAMPLE_BUDGET, size.width, size.height, m_backend->limits()
-                );
-                if (!supersample)
-                {
-                    m_state.show_message({ "Screenshot: " + supersample.error(), viewer::MessageKind::Error }, now);
-                    m_need.hud = true;
-                    return;
-                }
                 frame::FrameInput input = m_state.frame_input();
                 input.output_width = size.width;
                 input.output_height = size.height;
-                input.supersample = supersample->factor;
                 // The look --output renders with, rather than the presenter's.
                 input.look.dither = true;
                 input.look.fxaa = m_settings.fxaa.value_or(viewer::PNG_DEFAULTS.fxaa);
@@ -1097,6 +1080,16 @@ namespace app
                 input.look.background_colors = viewer::background_colors(
                     m_settings.background_color, input.look.background, viewer::PNG_DEFAULTS.backgrounds
                 );
+                const auto supersample = choose_supersample(
+                    m_settings.supersample, PNG_SAMPLE_BUDGET, size.width, size.height, m_backend->limits(input.look)
+                );
+                if (!supersample)
+                {
+                    m_state.show_message({ "Screenshot: " + supersample.error(), viewer::MessageKind::Error }, now);
+                    m_need.hud = true;
+                    return;
+                }
+                input.supersample = supersample->factor;
                 // The runtime tracks changes against the description it filled last, so the
                 // screenshot reuses the screen's, which the next frame fills again.
                 m_image = nullptr;
@@ -1192,22 +1185,18 @@ namespace app
                     m_render = {};
                 }
                 m_state.set_output_size(m_render.width, m_render.height);
-                refit_supersample();
                 // A wider or taller screen shows more of the help, so its top line can pass the last page.
                 scroll_help(0);
             }
 
             // Auto's factor follows the size through its sample budget, and any factor can pass the
-            // backend's limits at a larger size, so each size chooses it again. A reduction's note
-            // shows when it differs from the last one.
+            // backend's limits with another size, look or backend, so each frame chooses it again. A
+            // reduction's note shows when it differs from the last one.
             void refit_supersample()
             {
-                if (m_render.width == 0 || !m_backend)
-                {
-                    return;
-                }
                 auto choice = choose_supersample(
-                    m_supersample.asked, m_supersample.auto_budget, m_render.width, m_render.height, m_backend->limits()
+                    m_supersample.asked, m_supersample.auto_budget, m_render.width, m_render.height,
+                    m_backend->limits(m_state.frame_input().look)
                 );
                 if (!choice)
                 {
@@ -1324,6 +1313,7 @@ namespace app
                 }
                 m_fps.frame(now);
                 m_pacer.started(now);
+                refit_supersample();
                 update();
                 m_image = &m_backend->render(m_desc);
                 note_truncation(now);

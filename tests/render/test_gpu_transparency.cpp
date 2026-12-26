@@ -755,7 +755,7 @@ TEST(gpu_transparency, no_blend_draws)
     scene.meshes = { square(-3.0, 10.0, -10.0) };
     scene.materials = { unlit(OPAQUE_COLOR) };
     upload(gpu, scene);
-    ASSERT_EQ(gpu.limits().target_bytes_per_pixel, 28U);
+    ASSERT_EQ(gpu.limits({}).target_bytes_per_pixel, 28U);
     frame::FrameDesc f = frame_of(BACKGROUND);
     add_draw(f, 0, 0, frame::DrawClass::Opaque);
     const Pixels base = pixels_of(gpu.render(f));
@@ -767,7 +767,7 @@ TEST(gpu_transparency, no_blend_draws)
 
     scene.materials.push_back(glass({ 1.0, 0.0, 0.0 }, 0.5, BlendMode::Blend));
     upload(gpu, scene);
-    ASSERT_EQ(gpu.limits().target_bytes_per_pixel, 28U + render::gpu::transparency_bytes_per_pixel({}));
+    ASSERT_EQ(gpu.limits({}).target_bytes_per_pixel, 28U + render::gpu::transparency_bytes_per_pixel({}));
     ASSERT_TRUE(pixels_of(gpu.render(f)) == base);
     ASSERT_EQ(report.capacity, uint64_t{ 0 });
 }
@@ -970,7 +970,7 @@ TEST(gpu_transparency, transmission_extras)
     const auto bytes = [&gpu, &scene]
     {
         upload(gpu, scene);
-        return gpu.limits().target_bytes_per_pixel;
+        return gpu.limits({}).target_bytes_per_pixel;
     };
     const uint32_t without = bytes();
     prep::Material splitting = with_volume(unlit({ 0.5, 0.5, 0.5 }), 1.0, scene);
@@ -1099,7 +1099,7 @@ TEST(gpu_transparency, refraction_cost)
     scene.materials.push_back(transmissive(dielectric(WHITE), 1.0, prep::AlphaClass::Opaque, scene));
     scene.brdf_table = prep::brdf_table(&pool);
     upload(gpu, scene);
-    const render::Limits thin = gpu.limits();
+    const render::Limits thin = gpu.limits({});
     frame::FrameDesc f = frame_of(BACKGROUND);
     add_all(f, scene);
     static_cast<void>(gpu.render(f));
@@ -1110,17 +1110,17 @@ TEST(gpu_transparency, refraction_cost)
     deep.materials.push_back(with_volume(dielectric(WHITE), 1.0, deep));
     deep.brdf_table = scene.brdf_table;
     upload(gpu, deep);
-    const render::Limits limits = gpu.limits();
+    const render::Limits limits = gpu.limits({});
     ASSERT_EQ(limits.target_bytes_per_pixel, thin.target_bytes_per_pixel + render::BACKDROP_BYTES_PER_PIXEL);
     ASSERT_TRUE(limits.max_render_pixels < thin.max_render_pixels);
     gpu.release_targets();
-    const uint64_t budget = gpu.limits().target_budget;
+    const uint64_t released = gpu.limits({}).target_bytes;
     static_cast<void>(gpu.render(f));
     ASSERT_TRUE(ran(gpu, "backdrop"));
     ASSERT_FALSE(has_pass(gpu, "backdrop mips"));
-    ASSERT_TRUE(gpu.limits().target_budget < budget);
+    ASSERT_TRUE(gpu.limits({}).target_bytes > released);
     gpu.release_targets();
-    ASSERT_EQ(gpu.limits().target_budget, budget);
+    ASSERT_EQ(gpu.limits({}).target_bytes, released);
 
     for (const frame::Style style : { frame::Style::Solid, frame::Style::Unlit })
     {

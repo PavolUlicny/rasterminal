@@ -714,7 +714,7 @@ TEST(gpu_overlay, overlay_lifetime)
     frame::FrameDesc plain = ortho_frame();
     add_draw(plain, 0, 0);
     const Pixels before = pixels_of(gpu.render(plain));
-    const render::Limits without = gpu.limits();
+    const render::Limits without = gpu.limits(plain.look);
     for (const int which : { 0, 1, 2 })
     {
         frame::FrameDesc f = plain;
@@ -722,8 +722,8 @@ TEST(gpu_overlay, overlay_lifetime)
         f.look.back_faces = which == 1 ? frame::BackFaces::Highlighted : frame::BackFaces::Culled;
         f.look.inspect = which == 2 ? frame::Inspect::Normals : frame::Inspect::None;
         static_cast<void>(gpu.render(f));
-        ASSERT_EQ(gpu.limits().target_bytes_per_pixel, without.target_bytes_per_pixel);
-        ASSERT_EQ(gpu.limits().target_budget, without.target_budget);
+        ASSERT_EQ(gpu.limits(f.look).target_bytes_per_pixel, without.target_bytes_per_pixel);
+        ASSERT_EQ(gpu.limits(f.look).target_bytes, without.target_bytes);
         ASSERT_TRUE(pixels_of(gpu.render(plain)).rgba == before.rgba);
     }
 }

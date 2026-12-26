@@ -328,16 +328,16 @@ namespace render
                 return m_queries.distance(sample_of(x), sample_of(y), m_query.depth.at(*at));
             }
 
-            // The memory budget less what the uploaded scene's converted textures and
-            // environments take.
-            [[nodiscard]] Limits limits() const override
+            // The memory budget less what the shadow maps and the uploaded scene's converted
+            // textures and environments take.
+            [[nodiscard]] Limits limits(const frame::Look &look) const override
             {
                 const uint64_t budget = cpu::memory_budget(platform::memory_limit());
-                const uint64_t used = std::min(budget, m_shade.bytes());
+                const uint64_t used = std::min(budget, m_shade.bytes() + m_shadows.bytes());
                 return { .max_dimension = MAX_DIMENSION,
                          .target_budget = budget - used,
                          .target_bytes_per_pixel =
-                             TARGET_BYTES_PER_PIXEL + (m_ao.capacity_bytes() > 0 ? AO_BYTES_PER_PIXEL : 0) +
+                             TARGET_BYTES_PER_PIXEL + (look.ao ? AO_BYTES_PER_PIXEL : 0) +
                              (m_can_refract ? BACKDROP_BYTES_PER_PIXEL + REFRACTING_DEPTH_BYTES : 0),
                          .max_supersample = cpu::MAX_SUPERSAMPLE };
             }

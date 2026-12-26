@@ -761,7 +761,7 @@ TEST(gpu_aa, limits)
 {
     const GpuBackend owned;
     render::Backend &gpu = *owned;
-    const render::Limits limits = gpu.limits();
+    const render::Limits limits = gpu.limits({});
     ASSERT_EQ(limits.max_supersample, 4U);
     const uint32_t wide = (limits.max_dimension / 4) + 1;
     const auto by_dimension = app::choose_supersample(4, 0, wide, 2, limits);
@@ -825,8 +825,8 @@ TEST(gpu_aa, picks)
     ASSERT_TRUE(std::isinf(gpu.depth_at(6, H)));
 }
 
-// The FXAA planes exist only while FXAA is on, at the output size: the target budget the backend
-// states drops by their bytes and comes back once FXAA is off.
+// The FXAA planes exist only while FXAA is on, at the output size: the targets' bytes grow by
+// theirs and shrink back once FXAA is off.
 TEST(gpu_aa, plane_freed)
 {
     const GpuBackend owned;
@@ -838,21 +838,21 @@ TEST(gpu_aa, plane_freed)
     upload(gpu, scene.prepared);
     frame::FrameDesc f = frame_of(W, H, 2);
     static_cast<void>(draw_frame(gpu, scene, f));
-    const uint64_t without = gpu.limits().target_budget;
+    const uint64_t without = gpu.limits({}).target_bytes;
     f.look.fxaa = true;
     static_cast<void>(draw_frame(gpu, scene, f));
-    ASSERT_EQ(gpu.limits().target_budget, without - (uint64_t{ W } * H * 4));
+    ASSERT_EQ(gpu.limits({}).target_bytes, without + (uint64_t{ W } * H * 4));
     f.look.transparent_background = true;
     static_cast<void>(draw_frame(gpu, scene, f));
-    ASSERT_EQ(gpu.limits().target_budget, without - (uint64_t{ W } * H * 5));
+    ASSERT_EQ(gpu.limits({}).target_bytes, without + (uint64_t{ W } * H * 5));
     // A smaller output gets planes of its own size.
     frame::FrameDesc smaller = frame_of(W / 2, H / 2, 2);
     smaller.look.fxaa = true;
     static_cast<void>(draw_frame(gpu, scene, smaller));
-    ASSERT_EQ(gpu.limits().target_budget, without - (uint64_t{ W / 2 } * (H / 2) * 4));
+    ASSERT_EQ(gpu.limits({}).target_bytes, without + (uint64_t{ W / 2 } * (H / 2) * 4));
     f.look.fxaa = false;
     static_cast<void>(draw_frame(gpu, scene, f));
-    ASSERT_EQ(gpu.limits().target_budget, without);
+    ASSERT_EQ(gpu.limits({}).target_bytes, without);
 }
 
 namespace

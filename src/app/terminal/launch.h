@@ -55,7 +55,7 @@ namespace app
     // runs, unless it runs because two devices were lost, and the upload's own notes.
     void print_backend_notes(const Loaded &loaded, std::FILE *err);
 
-    // The supersample factor for a width x height output on `backend` (`auto_budget` for
+    // The supersample factor for a width x height output with `look` on `backend` (`auto_budget` for
     // --supersample auto), printing its note to `err` when the factor is reduced.
     [[nodiscard]] platform::Expected<uint32_t, std::string> fit_supersample(
         const viewer::Settings &settings,
@@ -63,6 +63,7 @@ namespace app
         uint32_t width,
         uint32_t height,
         const render::Backend &backend,
+        const frame::Look &look,
         std::FILE *err
     );
 

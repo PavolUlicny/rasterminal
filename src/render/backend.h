@@ -55,10 +55,13 @@ namespace render
     struct Limits
     {
         uint32_t max_dimension = 0; // largest render width or height
-        // Bytes the render targets may use, and what they take per render pixel with the current
-        // look. The app picks the largest supersample factor that fits both.
+        // Bytes all render targets of a frame may use together, and what they take per render pixel
+        // with the look asked about. The app picks the largest supersample factor that fits both.
         uint64_t target_budget = 0;
         uint32_t target_bytes_per_pixel = 0;
+        // What the GPU backend's targets take now, which target_budget does not leave out, since the
+        // next frame reuses or replaces them; 0 on the CPU backend.
+        uint64_t target_bytes = 0;
         uint32_t max_supersample = 1; // the largest FrameDesc::view supersample factor
         // Largest render width times height, from buffers that hold a word or more per render
         // pixel and must fit one device buffer.
@@ -144,7 +147,8 @@ namespace render
         [[nodiscard]] virtual std::optional<Hit> id_at(uint32_t x, uint32_t y) const = 0;
         [[nodiscard]] virtual float depth_at(uint32_t x, uint32_t y) const = 0;
 
-        [[nodiscard]] virtual Limits limits() const = 0;
+        // Shadow maps and the scene count against the budget as they are now, so ask before each frame.
+        [[nodiscard]] virtual Limits limits(const frame::Look &look) const = 0;
         [[nodiscard]] virtual Info info() const = 0;
         [[nodiscard]] virtual const FrameStats &stats() const = 0;
         // What the last upload changed to fit the device, such as textures at a smaller size.

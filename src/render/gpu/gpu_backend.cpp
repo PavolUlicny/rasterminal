@@ -259,18 +259,19 @@ namespace render
                 );
             }
 
-            [[nodiscard]] Limits limits() const override
+            [[nodiscard]] Limits limits(const frame::Look &look) const override
             {
                 const gpu::DeviceInfo &device = m_device->info();
-                const uint64_t used = target_bytes() + m_geometry.bytes() + m_materials.bytes() +
-                                      m_environments.bytes() + m_shadows.bytes();
+                const uint64_t used =
+                    m_geometry.bytes() + m_materials.bytes() + m_environments.bytes() + m_shadows.bytes();
                 return { .max_dimension = device.max_texture_size,
                          .target_budget = device.memory_budget > used ? device.memory_budget - used : 0,
                          .target_bytes_per_pixel =
                              TARGET_BYTES_PER_PIXEL + (m_blend_scene ? m_transparency.bytes_per_pixel() : 0) +
-                             m_refraction.bytes_per_pixel() + (m_ao.bytes() > 0 ? gpu::AO_BYTES_PER_PIXEL : 0) +
-                             (m_wire.bytes() > 0 ? gpu::WIRE_BYTES_PER_PIXEL : 0) +
-                             (m_post.bytes() > 0 ? gpu::FXAA_BYTES_PER_PIXEL : 0),
+                             m_refraction.bytes_per_pixel() + (look.ao ? gpu::AO_BYTES_PER_PIXEL : 0) +
+                             (look.style == frame::Style::Wireframe ? gpu::WIRE_BYTES_PER_PIXEL : 0) +
+                             (look.fxaa ? gpu::FXAA_BYTES_PER_PIXEL : 0),
+                         .target_bytes = target_bytes(),
                          .max_supersample = gpu::MAX_SUPERSAMPLE,
                          .max_render_pixels = max_render_pixels() };
             }
@@ -356,6 +357,7 @@ namespace render
                     return;
                 }
                 m_supersample = n;
+                drop_oversized_targets(frame);
                 grow_targets(width, height);
                 m_render_capacity_width = std::max(m_render_capacity_width, view.render_width);
                 m_render_capacity_height = std::max(m_render_capacity_height, view.render_height);
@@ -820,6 +822,21 @@ namespace render
                     // The same fragments as the first sweep's, so a strip overflows again only
                     // where a truncated one keeps a different subset.
                     report.truncated = report.truncated || m_transparency.counted() > capacity;
+                }
+            }
+
+            // The targets' sides grow apart, so a tall frame after a wide one would make them far larger
+            // than either. Past the budget they start again at the frame's size.
+            void drop_oversized_targets(const frame::FrameDesc &frame)
+            {
+                const frame::View &view = frame.view;
+                const uint64_t grown = uint64_t{ std::max(m_render_capacity_width, view.render_width) } *
+                                       std::max(m_render_capacity_height, view.render_height);
+                const Limits fits = limits(frame.look);
+                if (grown > uint64_t{ view.render_width } * view.render_height &&
+                    grown * fits.target_bytes_per_pixel > fits.target_budget)
+                {
+                    release_targets();
                 }
             }
 

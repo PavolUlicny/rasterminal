@@ -1182,7 +1182,7 @@ TEST(cpu_aa, limits)
     platform::ThreadPool pool(4);
     const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
     upload(*cpu, scene);
-    const render::Limits limits = cpu->limits();
+    const render::Limits limits = cpu->limits({});
     ASSERT_EQ(limits.max_supersample, 4u);
     ASSERT_EQ(limits.max_dimension, 16384u);
 

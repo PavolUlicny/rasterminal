@@ -1,5 +1,6 @@
 #include "tests/test.h"
 
+#include "src/app/terminal/supersample.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/shadows.h"
@@ -61,11 +62,10 @@ namespace
         return {};
     }
 
-    // Device bytes of everything but the render targets, from a backend made with a budget of
-    // `budget` before its first frame, which has none.
+    // Device bytes of everything but the render targets, from a backend made with a budget of `budget`.
     uint64_t used_bytes(const render::Backend &backend, uint64_t budget)
     {
-        return budget - backend.limits().target_budget;
+        return budget - backend.limits({}).target_budget;
     }
 
     std::vector<uint8_t> pixels_of(const render::Image &image)
@@ -203,14 +203,14 @@ namespace
     }
 
     // What the unconstrained backend needs for `scene` with its textures whole: the used bytes
-    // and the reserve, read from a backend made with a budget of a gibibyte. Before its first
-    // frame its bytes per pixel count no look's targets.
+    // and the reserve, read from a backend made with a budget of a gibibyte. The default look's
+    // bytes per pixel count none of the targets a look can add.
     uint64_t whole_need(const prep::PreparedScene &scene)
     {
         const gpu_test::GpuBackend probe = budget_backend(GIBIBYTE);
         upload(*probe, scene);
         ASSERT_TRUE(probe->upload_notes().empty());
-        const render::Limits limits = probe->limits();
+        const render::Limits limits = probe->limits({});
         return used_bytes(*probe, GIBIBYTE) +
                (RESERVE_PIXELS * (limits.target_bytes_per_pixel + LOOK_BYTES_PER_PIXEL)) + SHADOW_RESERVE;
     }
@@ -310,6 +310,69 @@ TEST(gpu_memory, fits)
     ASSERT_TRUE(pixels_of(gpu->render(textured_frame())) == whole);
 }
 
+// Without a frame between two uploads, the first scene's texels and vertices still wait to be copied
+// when the second scene takes its handles.
+TEST(gpu_memory, a_scene_replaces_one_no_frame_has_drawn)
+{
+    const prep::PreparedScene large = textured(level_colored(512, 512));
+    const prep::PreparedScene small = textured(level_colored(8, 8));
+    const auto draw = [](const prep::PreparedScene *first, const prep::PreparedScene &second)
+    {
+        const gpu_test::GpuBackend gpu;
+        if (first != nullptr)
+        {
+            upload(*gpu, *first);
+        }
+        upload(*gpu, second);
+        return pixels_of(gpu->render(textured_frame()));
+    };
+    ASSERT_TRUE(draw(&large, small) == draw(nullptr, small));
+    ASSERT_TRUE(draw(&small, large) == draw(nullptr, large));
+}
+
+// The next frame reuses the targets, so a size that fit fits again.
+TEST(gpu_memory, a_drawn_size_still_fits)
+{
+    const prep::PreparedScene scene = textured(level_colored(64, 64));
+    const gpu_test::GpuBackend gpu = budget_backend(whole_need(scene));
+    upload(*gpu, scene);
+    const render::Limits limits = gpu->limits({});
+    const auto height = static_cast<uint32_t>(limits.target_budget / limits.target_bytes_per_pixel / 1024);
+    ASSERT_TRUE(height > 0);
+    frame::FrameDesc f = frame_of();
+    f.view.render_width = 1024;
+    f.view.render_height = height;
+    f.view.output_width = 1024;
+    f.view.output_height = height;
+    for (int run = 0; run < 2; ++run)
+    {
+        ASSERT_TRUE(app::fit_supersample(1, 1024, height, gpu->limits({})).has_value());
+        static_cast<void>(gpu->render(f));
+    }
+}
+
+// A tall frame after a wide one would grow the targets to a square past the budget.
+TEST(gpu_memory, targets_stay_in_the_budget)
+{
+    const gpu_test::GpuBackend gpu = budget_backend(32 * MEBIBYTE);
+    const auto bytes_after = [&gpu](uint32_t width, uint32_t height)
+    {
+        frame::FrameDesc f = frame_of();
+        f.view.render_width = width;
+        f.view.render_height = height;
+        f.view.output_width = width;
+        f.view.output_height = height;
+        static_cast<void>(gpu->render(f));
+        return gpu->limits({}).target_bytes;
+    };
+    const uint64_t none = gpu->limits({}).target_bytes;
+    const uint64_t per_pixel = gpu->limits({}).target_bytes_per_pixel;
+    ASSERT_EQ(bytes_after(1920, 200), none + (1920 * 200 * per_pixel));
+    ASSERT_EQ(bytes_after(200, 1920), none + (1920 * 200 * per_pixel));
+    // Within the budget they keep the larger size.
+    ASSERT_EQ(bytes_after(400, 200), none + (400 * 1920 * per_pixel));
+}
+
 // Below what the geometry, the reserve and 1 by 1 textures need, the upload fails and says how
 // much each part needs.
 TEST(gpu_memory, floor)
@@ -342,7 +405,7 @@ TEST(gpu_memory, oversized)
     uint32_t limit = 0;
     {
         const gpu_test::GpuBackend gpu;
-        limit = gpu->limits().max_dimension;
+        limit = gpu->limits({}).max_dimension;
     }
     const prep::PreparedScene wide = textured(level_colored(limit * 2, 1));
     prep::PreparedScene fitting = textured(level_colored(limit, 1));

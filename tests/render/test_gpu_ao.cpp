@@ -713,7 +713,7 @@ TEST(gpu_ao, empty)
     frame::FrameDesc off = f;
     off.look.ao = false;
     const std::vector<uint8_t> without = bytes_of(gpu.render(off));
-    const uint64_t budget = gpu.limits().target_budget;
+    const uint64_t targets = gpu.limits({}).target_bytes;
     const std::vector<uint8_t> with = bytes_of(gpu.render(f));
     if (gpu_test::names_passes(gpu))
     {
@@ -739,7 +739,7 @@ TEST(gpu_ao, empty)
     nothing.instance_nodes.clear();
     const std::vector<uint8_t> blank = bytes_of(gpu.render(nothing));
     ASSERT_FALSE(ran_ao(gpu));
-    ASSERT_EQ(gpu.limits().target_budget, budget);
+    ASSERT_EQ(gpu.limits({}).target_bytes, targets);
     ASSERT_TRUE(report.raw.empty() && report.final.empty());
     for (size_t i = 0; i < blank.size(); i += 4)
     {
@@ -974,17 +974,15 @@ TEST(gpu_ao, memory)
     frame::FrameDesc off = f;
     off.look.ao = false;
     (void)gpu.render(off);
-    const render::Limits before = gpu.limits();
+    const render::Limits before = gpu.limits(off.look);
     (void)gpu.render(f);
-    const render::Limits on = gpu.limits();
-    ASSERT_TRUE(
-        before.target_budget - on.target_budget >= uint64_t{ WIDTH } * HEIGHT * render::gpu::AO_BYTES_PER_PIXEL
-    );
+    const render::Limits on = gpu.limits(f.look);
+    ASSERT_TRUE(on.target_bytes - before.target_bytes >= uint64_t{ WIDTH } * HEIGHT * render::gpu::AO_BYTES_PER_PIXEL);
     ASSERT_EQ(on.target_bytes_per_pixel, before.target_bytes_per_pixel + render::gpu::AO_BYTES_PER_PIXEL);
     ASSERT_FALSE(report.final.empty());
     (void)gpu.render(off);
-    const render::Limits after = gpu.limits();
-    ASSERT_EQ(after.target_budget, before.target_budget);
+    const render::Limits after = gpu.limits(off.look);
+    ASSERT_EQ(after.target_bytes, before.target_bytes);
     ASSERT_EQ(after.target_bytes_per_pixel, before.target_bytes_per_pixel);
     ASSERT_TRUE(report.final.empty());
 }
