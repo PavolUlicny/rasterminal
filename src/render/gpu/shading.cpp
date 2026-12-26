@@ -109,7 +109,7 @@ namespace render::gpu
 
     std::array<SpecConstant, SHADE_CONSTANTS> shade_constants(const ShadeVariant &variant)
     {
-        // The constant_id values of shade.slang's constants; The opaque pass adds
+        // The constant_id values of shade.slang's constants. The opaque pass adds
         // FRAME_AO (7), FRAME_INSPECT, FRAME_EDGES and FRAME_BACK_FACES (12 to 14) and FRAME_IMPOSTORS (15).
         const ShadeFeatures &features = variant.features;
         return { {

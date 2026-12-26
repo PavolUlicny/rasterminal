@@ -37,9 +37,9 @@ namespace render::gpu
     // transparent.slang's Node: depth bits, next, color as four halves in two words, draw-instance
     // index, primitive index with the blend mode in its top two bits.
     inline constexpr uint64_t NODE_BYTES = 24;
-    // What transparent_lists.slang's node_extras holds per node: in scenes with transmission a node's third
-    // background weight, blur and coverage, and its screen offset, and with dispersion the offsets of red and
-    // blue light too.
+    // What transparent_lists.slang's node_extras holds per node: in scenes with transmission the part of
+    // pack_transmission that does not fit the node, and its screen offset, and with dispersion the offsets of
+    // red and blue light too.
     [[nodiscard]] constexpr uint64_t node_extras_bytes(const prep::TransmissionFacts &facts)
     {
         return (facts.present ? 8U : 0U) + (facts.dispersion ? 8U : 0U);
