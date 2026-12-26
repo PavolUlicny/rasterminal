@@ -403,9 +403,20 @@ namespace importer::gltf
                 channels.push_back(std::move(channel));
             }
 
+            std::vector<uint8_t> used(source.samplers_count, 0);
+            for (const scene::AnimationChannel &channel : channels)
+            {
+                used[channel.sampler] = 1;
+            }
+            // A sampler that only skipped channels name stays empty, so the channel indices hold:
+            // how many values its keys have is not known, and nothing plays it.
             out.samplers.resize(source.samplers_count);
             for (size_t k = 0; k < source.samplers_count; ++k)
             {
+                if (used[k] == 0)
+                {
+                    continue;
+                }
                 const cgltf_animation_sampler &source_sampler = source.samplers[k];
                 const std::string sampler_path = "sampler " + std::to_string(k);
                 if (source_sampler.input == nullptr || source_sampler.output == nullptr)

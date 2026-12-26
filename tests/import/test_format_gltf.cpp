@@ -2607,7 +2607,7 @@ TEST(gltf_scene, matrix_node_transform_channels_are_skipped)
     ASSERT_EQ(result.scene.animations.size(), size_t{ 1 });
     const scene::Animation &animation = result.scene.animations[0];
     ASSERT_EQ(animation.samplers.size(), size_t{ 2 });
-    ASSERT_EQ(animation.samplers[0].components, uint32_t{ 3 });
+    ASSERT_TRUE(animation.samplers[0].times.empty());
     ASSERT_EQ(animation.samplers[1].components, uint32_t{ 3 });
     ASSERT_EQ(animation.channels.size(), size_t{ 1 });
     ASSERT_EQ(animation.channels[0].sampler, uint32_t{ 1 });
@@ -2642,6 +2642,35 @@ TEST(gltf_scene, matrix_node_pointer_channels_are_skipped)
     ASSERT_EQ(result.scene.animations.size(), size_t{ 1 });
     ASSERT_TRUE(result.scene.animations[0].channels.empty());
     ASSERT_TRUE(has_note(result, "animation 0 channel 0: node 0 has a matrix, channel skipped"));
+}
+
+// glTF ignores a channel without a target node. Only its target would say that this sampler
+// holds two values per key.
+TEST(gltf_scene, skipped_channels_leave_the_animation_playing)
+{
+    std::vector<uint8_t> bin;
+    put_floats(bin, { 0.0f, 1.0f });
+    put_floats(bin, { 0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 3.0f });
+    const importer::ImportResult result = import_glb(
+        "skipped_channel",
+        R"({"asset":{"version":"2.0"},"nodes":[{}],"animations":[{)"
+        R"("samplers":[{"input":0,"output":2},{"input":0,"output":1}],"channels":[)"
+        R"({"sampler":0,"target":{"path":"weights"}},)"
+        R"({"sampler":1,"target":{"node":0,"path":"translation"}}]}],)"
+        R"("accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
+        R"({"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"},)"
+        R"({"bufferView":1,"componentType":5126,"count":4,"type":"SCALAR"}],)"
+        R"("bufferViews":[{"buffer":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24}],)"
+        R"("buffers":[{"byteLength":32}]})",
+        bin
+    );
+    ASSERT_TRUE(result.ok);
+    const scene::Animation &animation = result.scene.animations[0];
+    ASSERT_EQ(animation.channels.size(), size_t{ 1 });
+    ASSERT_EQ(animation.channels[0].sampler, uint32_t{ 1 });
+    ASSERT_EQ(animation.samplers.size(), size_t{ 2 });
+    ASSERT_TRUE(animation.samplers[0].times.empty());
+    ASSERT_EQ(animation.samplers[1].times.size(), size_t{ 2 });
 }
 
 TEST(gltf_scene, animation_channel_and_sampler_extras)
