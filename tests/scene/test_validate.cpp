@@ -752,6 +752,8 @@ TEST(validate, cameras_are_checked)
     s.cameras[0].projection = scene::Projection::Orthographic;
     s.cameras[0].znear = 0.0;
     s.cameras[0].xmag = -2.0;
+    expect_error(s, "cameras[0]");
+    s.cameras[0].xmag = 2.0;
     ASSERT_TRUE(scene::validate(s).empty());
     s.cameras[0].ymag = 0.0;
     expect_error(s, "cameras[0]");

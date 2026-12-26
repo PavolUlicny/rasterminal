@@ -2262,6 +2262,19 @@ TEST(gltf_scene, cameras)
     ASSERT_EQ(scene.nodes[2].camera, uint32_t{ 2 });
 }
 
+TEST(gltf_scene, negative_magnifications_read_as_positive_with_a_note)
+{
+    const importer::ImportResult result = import_json(
+        "camera_negative_magnification",
+        R"({"asset":{"version":"2.0"},"cameras":[)"
+        R"({"type":"orthographic","orthographic":{"xmag":-2,"ymag":-3,"znear":0,"zfar":1}}]})"
+    );
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.cameras[0].xmag, 2.0);
+    ASSERT_EQ(result.scene.cameras[0].ymag, 3.0);
+    ASSERT_TRUE(has_note(result, "camera 0: negative magnification read as positive"));
+}
+
 TEST(gltf_scene, cameras_without_their_required_values_fail)
 {
     const struct

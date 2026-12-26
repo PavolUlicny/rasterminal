@@ -1393,11 +1393,10 @@ namespace scene
                         return fail(path + ".aspect_ratio", "negative or not finite");
                     }
                 }
-                // A negative magnification mirrors the view, which glTF allows.
-                else if (!std::isfinite(camera.xmag) || !std::isfinite(camera.ymag) || camera.xmag == 0.0 ||
-                         camera.ymag == 0.0)
+                else if (!std::isfinite(camera.xmag) || !std::isfinite(camera.ymag) || camera.xmag <= 0.0 ||
+                         camera.ymag <= 0.0)
                 {
-                    return fail(path, "orthographic magnification zero or not finite");
+                    return fail(path, "orthographic magnification not positive or not finite");
                 }
                 // zfar may be infinite, but not NaN.
                 if (!std::isfinite(camera.znear) || camera.znear < 0.0 || std::isnan(camera.zfar) ||

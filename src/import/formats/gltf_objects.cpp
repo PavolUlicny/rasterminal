@@ -6,6 +6,7 @@
 #include "src/import/formats/gltf_extensions.h"
 #include "src/scene/scene.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -129,8 +130,13 @@ namespace importer::gltf
                 // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access) cgltf selects it via the type check
                 const cgltf_camera_orthographic &orthographic = source.data.orthographic;
                 out.projection = scene::Projection::Orthographic;
-                out.xmag = static_cast<double>(orthographic.xmag);
-                out.ymag = static_cast<double>(orthographic.ymag);
+                out.xmag = std::abs(static_cast<double>(orthographic.xmag));
+                out.ymag = std::abs(static_cast<double>(orthographic.ymag));
+                if (orthographic.xmag < 0.0f || orthographic.ymag < 0.0f)
+                {
+                    // The specification says they should not be negative, and not what it means if they are.
+                    ctx.diagnostics.note(indexed_path("camera", index) + ": negative magnification read as positive");
+                }
                 out.znear = authored_or(&CameraValues::znear, orthographic.znear);
                 out.zfar = authored_or(&CameraValues::zfar, orthographic.zfar);
                 // As above, for the four values glTF requires. znear may be 0, so only the JSON
