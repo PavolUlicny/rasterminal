@@ -291,14 +291,16 @@ layer is:
 Static checks on both sides compare their tables with `prep::LAYERS`. Pick the place in the order by
 what the result hook must cover: a coat goes over everything before it, and the lightmap comes last
 to darken the coat's reflections too. A layer that adds light over the rest keeps its own sum next
-to the coat's in `Sent`, in `shade.slang` and in `src/render/cpu/shade/layers.h`, and its result hook
-puts that over the color. A layer that changes the base's specular lobe or its reflectance, as
-anisotropy and iridescence do, needs only a surface hook: it writes the changed values into `Surface`
-(`SurfaceLayers` on the CPU), and all lighting reads them from there. Preparation drops a layer whose
-values change nothing. A layer with its own normal map also joins `normal_uvs` in
-`src/prep/materials.cpp`, which builds its tangents, and the test for `MATERIAL_TANGENTS` in
-`src/render/gpu/scene_materials.cpp`. A layer that needs tangents without a normal map follows
-`anisotropy_uvs` there, and keeps them where textures are off.
+to the coat's in `Sent`, in `shade.slang` and in `src/render/cpu/shade/layers.h`, and its result
+hook puts that over the color. Light from behind the surface, as diffuse transmission lets it
+through, has such a sum too. A layer that changes the base's specular lobe or its reflectance, as
+anisotropy and iridescence do, needs only a surface hook: it writes the changed values into
+`Surface` (`LayerState` on the CPU), and all lighting reads them from there. On the CPU, a layer
+that few materials have joins `RARE_LAYERS`, which keeps it out of the programs of the others.
+Preparation drops a layer whose values change nothing. A layer with its own normal map also joins
+`normal_uvs` in `src/prep/materials.cpp`, which builds its tangents, and the test for
+`MATERIAL_TANGENTS` in `src/render/gpu/scene_materials.cpp`. A layer that needs tangents without a
+normal map follows `anisotropy_uvs` there, and keeps them where textures are off.
 
 ### Parity and reference images
 
