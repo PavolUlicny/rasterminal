@@ -452,6 +452,9 @@ namespace terminal
                 unsent.assign(span.data, span.size);
                 if (caps.kitty_keyboard && unsent.empty())
                 {
+                    // A second set of undo bytes would pop what another program pushed, so a signal
+                    // during the wait restores the input mode alone.
+                    restore.arm(console, console_title, terminal.fds.out, unsent);
                     discard_late_input();
                 }
             }
@@ -473,12 +476,13 @@ namespace terminal
 
         // Until the terminal has read the undo bytes it reports key releases, and the release of
         // the key that quit would reach the shell as text. The reply to a status request comes
-        // after the last report, so everything up to it is dropped.
+        // after the last report, so everything up to it is dropped. A terminal that takes longer than
+        // the timeout leaves both to the shell.
         void discard_late_input() const
         {
             constexpr std::string_view REQUEST = "\033[5n";
             constexpr std::string_view REPLY = "\033[0n";
-            constexpr std::chrono::milliseconds TIMEOUT{ 500 };
+            constexpr std::chrono::milliseconds TIMEOUT{ 2000 };
             platform::OutputSpan span = { REQUEST.data(), REQUEST.size() };
             if (platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50) != platform::OutputStatus::Written)
             {

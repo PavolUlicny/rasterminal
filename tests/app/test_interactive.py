@@ -987,11 +987,32 @@ class InteractiveTest(unittest.TestCase):
         viewer.send(b"\x1b[113;1:1u")
         viewer.wait_for(lambda out: DSR in out[out.find(ALT_LEAVE) + 1:] if ALT_LEAVE in out else False, mark)
         self.assertTrue(viewer.raw())
-        viewer.send(b"\x1b[113;1:3u" + b"\x1b[0n")
+        viewer.send(b"\x1b[113;1:3u")
+        time.sleep(0.05)
+        viewer.send(b"\x1b[0n")
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+        # In canonical mode Linux counts complete lines only.
+        mode = termios.tcgetattr(viewer.slave)
+        raw = list(mode)
+        raw[3] &= ~termios.ICANON
+        termios.tcsetattr(viewer.slave, termios.TCSANOW, raw)
         waiting = struct.unpack("i", fcntl.ioctl(viewer.slave, termios.FIONREAD, struct.pack("i", 0)))[0]
+        termios.tcsetattr(viewer.slave, termios.TCSANOW, mode)
         self.assertEqual(waiting, 0)
         self.assert_restored(viewer)
+
+    # The undo bytes pop one entry of the terminal's keyboard and title stacks; popping again would take
+    # what another program pushed.
+    def test_signal_while_waiting_for_late_releases_restores_once(self):
+        viewer = self.start("--graphics", "blocks", reply=KITTY_KEYS_REPLY)
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.send(b"q")
+        viewer.wait_for(lambda out: DSR in out[out.find(ALT_LEAVE) + 1:] if ALT_LEAVE in out else False, mark)
+        os.killpg(viewer.pid, signal.SIGTERM)
+        viewer.finish()
+        self.assertEqual(viewer.since(mark).count(ALT_LEAVE), 1)
+        self.assertFalse(viewer.raw())
 
     def test_hide_hud(self):
         viewer = self.start("--graphics", "blocks")
