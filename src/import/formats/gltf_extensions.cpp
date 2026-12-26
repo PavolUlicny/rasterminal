@@ -570,6 +570,14 @@ namespace importer::gltf
         }
     }
 
+    bool extension_used(const cgltf_data &data, std::string_view name)
+    {
+        return std::any_of(
+            data.extensions_used, data.extensions_used + data.extensions_used_count,
+            [&](const char *used) { return json_text(used) == name; }
+        );
+    }
+
     bool extension_required(const cgltf_data &data, std::string_view name)
     {
         return std::any_of(

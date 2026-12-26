@@ -3056,7 +3056,7 @@ TEST(gltf_scene, animation_array_and_element_targets_conflict)
     const std::string json =
         R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_animation_pointer"],"materials":[{}],)"
         R"("animations":[{"samplers":[{"input":0,"output":1}],"channels":[)" +
-        channel(base + "/1") + "," + channel(base) +
+        channel(base + "/1") + "," + channel(base + "-other") + "," + channel(base) +
         R"(]}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
         R"({"componentType":5126,"count":2,"type":"SCALAR"}],)"
         R"("bufferViews":[{"buffer":0,"byteLength":8}],"buffers":[{"byteLength":8}]})";

@@ -31,6 +31,7 @@ namespace importer::gltf
     // read. cgltf parses those it reads and lists the others.
     void note_unread_material_extensions(const cgltf_data &data, ImportContext &ctx);
 
+    [[nodiscard]] bool extension_used(const cgltf_data &data, std::string_view name);
     [[nodiscard]] bool extension_required(const cgltf_data &data, std::string_view name);
 
     // For a use of `extension` the import cannot carry: true with `message` as a note, or

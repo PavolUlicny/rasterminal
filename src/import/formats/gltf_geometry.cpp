@@ -126,20 +126,8 @@ namespace importer::gltf
             return slots;
         }
 
-        // KHR_mesh_quantization widens the component types POSITION, NORMAL, TANGENT and
-        // TEXCOORD may use beyond the core table.
-        bool quantization_used(const cgltf_data &data)
-        {
-            for (size_t i = 0; i < data.extensions_used_count; ++i)
-            {
-                if (json_text(data.extensions_used[i]) == "KHR_mesh_quantization")
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
+        // `quantized`: KHR_mesh_quantization widens the types POSITION, NORMAL, TANGENT and TEXCOORD
+        // may use beyond the core table.
         bool component_type_allowed(const cgltf_attribute &attribute, bool quantized) noexcept
         {
             const cgltf_component_type type = attribute.data->component_type;
@@ -236,15 +224,14 @@ namespace importer::gltf
         }
 
         bool classify_attributes(
-            const cgltf_data &data,
             const cgltf_primitive &primitive,
+            bool quantized,
             const GaussianSplat &splat,
             PrimitiveAttributes &out,
             const std::string &path,
             ImportContext &ctx
         )
         {
-            const bool quantized = quantization_used(data);
             const bool splat_primitive = splat.present && splat.reason.empty();
             for (size_t i = 0; i < primitive.attributes_count; ++i)
             {
@@ -1330,6 +1317,7 @@ namespace importer::gltf
 
         bool read_primitive(
             const cgltf_data &data,
+            bool quantized,
             size_t mesh_targets,
             const std::vector<uint32_t> *draco_ids,
             size_t mesh_index,
@@ -1356,7 +1344,7 @@ namespace importer::gltf
             }
 
             PrimitiveAttributes attributes;
-            if (!classify_attributes(data, primitive, splat, attributes, path, ctx))
+            if (!classify_attributes(primitive, quantized, splat, attributes, path, ctx))
             {
                 return false;
             }
@@ -1435,6 +1423,7 @@ namespace importer::gltf
 
     bool read_mesh(
         const cgltf_data &data,
+        bool quantized,
         const DracoIds &draco_ids,
         size_t index,
         scene::Mesh &out,
@@ -1461,7 +1450,7 @@ namespace importer::gltf
             bool keep = true;
             const std::vector<uint32_t> *ids =
                 index < draco_ids.size() && p < draco_ids[index].size() ? &draco_ids[index][p] : nullptr;
-            if (!read_primitive(data, mesh_targets, ids, index, p, primitive, keep, ctx, budget))
+            if (!read_primitive(data, quantized, mesh_targets, ids, index, p, primitive, keep, ctx, budget))
             {
                 return false;
             }

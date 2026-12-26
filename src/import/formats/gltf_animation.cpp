@@ -12,7 +12,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -250,6 +249,14 @@ namespace importer::gltf
                 out.properties.push_back(scene::Property{ "target.extensions." + extension.name,
                                                           std::move(extension.value) });
             }
+        }
+
+        // Orders '/' before every other character, so the targets within another one directly
+        // follow it.
+        bool target_less(const std::string &a, const std::string &b)
+        {
+            const auto rank = [](char c) { return c == '/' ? 0 : static_cast<int>(static_cast<unsigned char>(c)) + 1; };
+            return std::ranges::lexicographical_compare(a, b, {}, rank, rank);
         }
 
         // Fills `out` with the scene animation, or returns the reason it is malformed. On
@@ -523,29 +530,36 @@ namespace importer::gltf
             // glTF lets each property be animated by one channel per animation; a node path and a
             // pointer naming the same property count as the same target, and KHR_animation_pointer
             // forbids an array beside one of its elements (/nodes/0/weights and /nodes/0/weights/1).
-            std::set<std::string> targets;
+            std::vector<std::string> targets;
+            targets.reserve(channels.size());
             for (const scene::AnimationChannel &channel : channels)
             {
-                std::string target = channel.pointer;
-                if (channel.path != scene::AnimationPath::Pointer)
+                if (channel.path == scene::AnimationPath::Pointer)
                 {
-                    constexpr const char *kNames[] = { "translation", "rotation", "scale", "weights" };
-                    target = "/nodes/" + std::to_string(channel.node) + "/" + kNames[static_cast<size_t>(channel.path)];
+                    targets.push_back(channel.pointer);
+                    continue;
                 }
-                if (!targets.insert(target).second)
-                {
-                    return "two channels target " + target;
-                }
+                constexpr const char *kNames[] = { "translation", "rotation", "scale", "weights" };
+                targets.push_back(
+                    "/nodes/" + std::to_string(channel.node) + "/" + kNames[static_cast<size_t>(channel.path)]
+                );
             }
-            for (const std::string &target : targets)
+            std::ranges::sort(targets, target_less);
+            for (size_t t = 1; t < targets.size(); ++t)
             {
-                for (size_t slash = target.find('/', 1); slash != std::string::npos;
-                     slash = target.find('/', slash + 1))
+                const std::string &outer = targets[t - 1];
+                const std::string &inner = targets[t];
+                if (inner == outer)
                 {
-                    if (targets.contains(target.substr(0, slash)))
-                    {
-                        return "channels target both " + target.substr(0, slash) + " and " + target + " within it";
-                    }
+                    return "two channels target " + inner;
+                }
+                if (inner.starts_with(outer) && inner[outer.size()] == '/')
+                {
+                    return std::string("channels target both ")
+                        .append(outer)
+                        .append(" and ")
+                        .append(inner)
+                        .append(" within it");
                 }
             }
             out.channels = std::move(channels);

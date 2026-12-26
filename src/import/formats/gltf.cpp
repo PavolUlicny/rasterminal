@@ -440,11 +440,12 @@ namespace importer
             return false;
         }
 
+        const bool quantized = gltf::extension_used(*data, "KHR_mesh_quantization");
         out.meshes.reserve(data->meshes_count);
         for (size_t i = 0; i < data->meshes_count; ++i)
         {
             scene::Mesh mesh;
-            if (!gltf::read_mesh(*data, document.draco_ids(), i, mesh, ctx, budget))
+            if (!gltf::read_mesh(*data, quantized, document.draco_ids(), i, mesh, ctx, budget))
             {
                 return false;
             }
