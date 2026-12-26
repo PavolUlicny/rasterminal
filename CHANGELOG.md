@@ -71,6 +71,7 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
 #### Loading
 
 - A native FBX loader built on ufbx replaces Assimp's FBX importer. More files open, including FBX 6 ASCII files, and FBX files load about three times faster. Hidden nodes are not drawn, faces marked as holes are left out, and LOD groups draw their most detailed level.
+- A native OFF loader replaces Assimp's OFF importer. Face colors, texture coordinates, point clouds without faces and faces with many corners draw, and vertex colors after normals have the right values. Files with comments between their vertices or faces made rasterminal hang.
 - KTX2, WebP and DDS textures load in every model format, chosen by file content rather than extension. DDS support covers 2D textures with BC1 to BC7 block compression or uncompressed formats.
 - glTF files draw `EXT_mesh_gpu_instancing` instances, `KHR_materials_pbrSpecularGlossiness` materials and `MSFT_texture_dds` textures, hide nodes that `KHR_node_visibility` marks hidden, and draw the most detailed `MSFT_lod` level.
 - Normal maps without stored tangents get MikkTSpace tangents, the convention most bakers use.
@@ -150,7 +151,6 @@ Removed options are unknown-option errors. Where a replacement exists:
 - Collada materials that older exporters marked with a transparency of 0 to mean opaque no longer load invisible.
 - X3D `TextureTransform` nodes apply to their textures, shapes with `solid="false"` draw both sides, and shininess uses X3D's scale. Box, Cone, Cylinder, Sphere and face-set geometry without texture coordinates gets X3D's default mapping, and a shape without an `Appearance` draws unlit in white.
 - In formats read through Assimp, such as LightWave, NFF and X3D, textures mapped by a sphere or cylinder projection no longer smear across the seam. Box projections used to leave the texture coordinates unset, and a projection over a flat model failed the load.
-- OFF files with both vertex normals and vertex colors draw the right colors. Assimp read each color one value early.
 - PLY files with face colors keep their authored vertex normals and the face colors' alpha. The normals were replaced with computed ones, and the alpha was dropped.
 - PLY files that mix face sizes load. They failed before.
 - Binary PGM and PPM textures with 16-bit samples, or with a maxval below the format's maximum, decode correctly. 16-bit samples were read in the wrong byte order, and a lower maxval was not scaled up.

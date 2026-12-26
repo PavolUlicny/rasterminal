@@ -198,118 +198,6 @@ namespace importer::assimp
             return true;
         }
 
-        // Bound OFF's unchecked allocations by the minimum bytes each declared item needs.
-        bool off_declared_counts_fit_file(const std::string &path)
-        {
-            std::ifstream in(platform::utf8_path(path), std::ios::binary);
-            if (!in)
-            {
-                return true;
-            }
-            auto next_token = [&](std::string &token)
-            {
-                token.clear();
-                for (;;)
-                {
-                    const int next = in.peek();
-                    if (next == std::char_traits<char>::eof())
-                    {
-                        return false;
-                    }
-                    if (std::isspace(static_cast<unsigned char>(next)) != 0)
-                    {
-                        in.get();
-                        continue;
-                    }
-                    if (next != '#')
-                    {
-                        break;
-                    }
-                    char c = 0;
-                    while (in.get(c) && c != '\n' && c != '\r')
-                    {
-                    }
-                }
-                while (token.size() <= 64)
-                {
-                    const int next = in.peek();
-                    if (next == std::char_traits<char>::eof() || std::isspace(static_cast<unsigned char>(next)) != 0 ||
-                        next == '#')
-                    {
-                        return !token.empty();
-                    }
-                    token.push_back(static_cast<char>(in.get()));
-                }
-                return false;
-            };
-
-            std::string token;
-            if (!next_token(token))
-            {
-                return false;
-            }
-            const bool has_header = token.find_first_not_of("0123456789") != std::string::npos;
-            const bool has_dimension = token.size() >= 4 && token.ends_with("nOFF");
-            if (has_header && !next_token(token))
-            {
-                return false;
-            }
-            // Assimp reads `coordinates` numbers from each vertex line: the nOFF dimension, its
-            // leading digits as strtoul10 reads them, or 3.
-            uint64_t coordinates = 3;
-            if (has_dimension)
-            {
-                if (!next_token(token))
-                {
-                    return false;
-                }
-                coordinates = 0;
-                for (size_t i = 0;
-                     i < token.size() && coordinates <= 3 && std::isdigit(static_cast<unsigned char>(token[i])) != 0;
-                     i++)
-                {
-                    coordinates = (coordinates * 10u) + static_cast<uint64_t>(token[i] - '0');
-                }
-                // Assimp refuses the file before it allocates anything.
-                if (coordinates > 3)
-                {
-                    return true;
-                }
-                if (!next_token(token))
-                {
-                    return false;
-                }
-            }
-            uint64_t counts[3]{};
-            for (size_t i = 0; i < 3; i++)
-            {
-                if (token.empty() || token.find_first_not_of("0123456789") != std::string::npos)
-                {
-                    return false;
-                }
-                errno = 0;
-                counts[i] = std::strtoull(token.c_str(), nullptr, 10);
-                if (errno == ERANGE)
-                {
-                    return false;
-                }
-                if (i + 1 < 3 && !next_token(token))
-                {
-                    return false;
-                }
-            }
-            // A vertex line holds a digit and a separator per coordinate, and is a line of at least
-            // two bytes even with none; a face line is at least two bytes.
-            const uint64_t bytes_per_vertex = std::max<uint64_t>(2u, 2u * coordinates);
-            const uintmax_t size = file_bytes(path);
-            if (counts[0] > size / bytes_per_vertex)
-            {
-                return false;
-            }
-            const uintmax_t vertex_bytes = counts[0] * bytes_per_vertex;
-            return counts[1] <= (size - vertex_bytes) / 2u;
-        }
-
         bool parse_xml_uint(std::string_view value, uint64_t &out)
         {
             std::string decoded;
@@ -1158,10 +1046,6 @@ namespace importer::assimp
         if ((extension == ".nff" || extension == ".enff") && !nff_tessellation_within_bounds(path))
         {
             return "tessellation level in '" + path + "' exceeds the supported maximum of 8";
-        }
-        if (extension == ".off" && !off_declared_counts_fit_file(path))
-        {
-            return "declared vertex or face count in '" + path + "' exceeds the file size";
         }
         if ((extension == ".ac" || extension == ".acc" || extension == ".ac3d") && !ac_subdivision_within_bounds(path))
         {

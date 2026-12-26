@@ -55,8 +55,8 @@ namespace
 
     const importer::FormatHandler ASSIMP_TABLE[] = {
         { "Assimp test",
-          { ".dae", ".zae", ".off", ".ac", ".acc", ".ac3d", ".x", ".amf", ".nff", ".enff", ".ogex", ".3mf", ".xml",
-            ".x3d", ".ifc" },
+          { ".dae", ".zae", ".ac", ".acc", ".ac3d", ".x", ".amf", ".nff", ".enff", ".ogex", ".3mf", ".xml", ".x3d",
+            ".ifc" },
           importer::load_assimp },
     };
 
@@ -207,46 +207,6 @@ namespace
                                              "1 0 0\n"
                                              "2 0 0\n"
                                              "kids 0\n";
-
-    constexpr const char *kOffByteColors = "COFF\n"
-                                           "3 1 0\n"
-                                           "0 0 0 255 0 0 255\n"
-                                           "1 0 0 0 255 0 255\n"
-                                           "0 1 0 0 0 255 255\n"
-                                           "3 0 1 2 0 0 0 255\n";
-
-    constexpr const char *kOffByteAlpha = "COFF\n"
-                                          "3 1 0\n"
-                                          "0 0 0 255 0 0 128\n"
-                                          "1 0 0 0 255 0 128\n"
-                                          "0 1 0 0 0 255 128\n"
-                                          "3 0 1 2 0 0 0 128\n";
-
-    // Three integer components state no alpha at all. Assimp throws on a colour list shorter
-    // than four that reaches the line's end, so each line ends with a comment, which the OFF
-    // format allows to close the list.
-    constexpr const char *kOffThreeByteColors = "COFF\n"
-                                                "3 1 0\n"
-                                                "0 0 0 255 0 0#\n"
-                                                "1 0 0 0 255 0#\n"
-                                                "0 1 0 0 0 255#\n"
-                                                "3 0 1 2 0 0 0 255\n";
-
-    // The byte alpha of 1 is nearly transparent, not the opaque 1 that Assimp fills in.
-    constexpr const char *kOffByteAlphaOne = "COFF\n"
-                                             "3 1 0\n"
-                                             "0 0 0 255 0 0 1\n"
-                                             "1 0 0 0 255 0 1\n"
-                                             "0 1 0 0 0 255 1\n"
-                                             "3 0 1 2 0 0 0 255\n";
-
-    // Float components are already 0..1, alpha included.
-    constexpr const char *kOffFloatColors = "COFF\n"
-                                            "3 1 0\n"
-                                            "0 0 0 1.0 0.0 0.0 0.5\n"
-                                            "1 0 0 0.0 1.0 0.0 0.5\n"
-                                            "0 1 0 0.0 0.0 1.0 0.5\n"
-                                            "3 0 1 2 0.0 0.0 0.0 1.0\n";
 
     // The middle normal is zero, so the whole primitive keeps no normals.
     constexpr const char *kXZeroNormal = R"(xof 0303txt 0032
@@ -1346,173 +1306,6 @@ TEST(assimp_scene, ac3d_root_is_not_rotated)
     ASSERT_EQ(scene.source.up, scene::Axis::PosY);
 }
 
-TEST(assimp_scene, off_byte_colors)
-{
-    const scene::Scene bytes = import_scene_ok("rasterminal_assimp_off_bytes", kOffByteColors, ".off");
-    const scene::Primitive &byte_primitive = only_primitive(bytes);
-    ASSERT_EQ(byte_primitive.vertices.colors.size(), size_t{ 1 });
-    const scene::ColorSet &byte_colors = byte_primitive.vertices.colors[0];
-    ASSERT_EQ(byte_colors.values.size(), size_t{ 3 });
-    ASSERT_FALSE(byte_colors.has_alpha);
-    for (const vec4 &color : byte_colors.values)
-    {
-        ASSERT_TRUE(color.x >= 0.0f && color.x <= 1.0f);
-        ASSERT_TRUE(color.y >= 0.0f && color.y <= 1.0f);
-        ASSERT_TRUE(color.z >= 0.0f && color.z <= 1.0f);
-    }
-    ASSERT_NEAR(byte_colors.values[0].x, 1.0f, 1e-6f);
-    ASSERT_NEAR(byte_colors.values[0].y, 0.0f, 0.0f);
-    ASSERT_NEAR(byte_colors.values[0].z, 0.0f, 0.0f);
-    ASSERT_NEAR(byte_colors.values[0].w, 1.0f, 0.0f);
-
-    const scene::Scene alpha = import_scene_ok("rasterminal_assimp_off_alpha", kOffByteAlpha, ".off");
-    const scene::Primitive &alpha_primitive = only_primitive(alpha);
-    ASSERT_EQ(alpha_primitive.vertices.colors.size(), size_t{ 1 });
-    const scene::ColorSet &alpha_colors = alpha_primitive.vertices.colors[0];
-    ASSERT_EQ(alpha_colors.values.size(), size_t{ 3 });
-    ASSERT_TRUE(alpha_colors.has_alpha);
-    ASSERT_NEAR(alpha_colors.values[0].w, 128.0f / 255.0f, 1e-6f);
-}
-
-// OFF writes a vertex's colours as integers 0..255 or floats 0..1, three or four of them,
-// and only a fourth is an alpha. Assimp stores the numbers as written and fills a missing
-// alpha with 1, so the form and the alpha's presence have to be read from the file.
-TEST(assimp_scene, off_color_forms)
-{
-    const scene::Scene one = import_scene_ok("rasterminal_assimp_off_byte_alpha_one", kOffByteAlphaOne, ".off");
-    const scene::Primitive &one_primitive = only_primitive(one);
-    ASSERT_EQ(one_primitive.vertices.colors.size(), size_t{ 1 });
-    const scene::ColorSet &one_colors = one_primitive.vertices.colors[0];
-    ASSERT_EQ(one_colors.values.size(), size_t{ 3 });
-    ASSERT_TRUE(one_colors.has_alpha);
-    ASSERT_NEAR(one_colors.values[0].x, 1.0f, 1e-6f);
-    ASSERT_NEAR(one_colors.values[0].w, 1.0f / 255.0f, 1e-6f);
-
-    const scene::Scene three = import_scene_ok("rasterminal_assimp_off_three_bytes", kOffThreeByteColors, ".off");
-    const scene::Primitive &three_primitive = only_primitive(three);
-    ASSERT_EQ(three_primitive.vertices.colors.size(), size_t{ 1 });
-    const scene::ColorSet &three_colors = three_primitive.vertices.colors[0];
-    ASSERT_EQ(three_colors.values.size(), size_t{ 3 });
-    ASSERT_FALSE(three_colors.has_alpha);
-    ASSERT_NEAR(three_colors.values[0].x, 1.0f, 1e-6f);
-    ASSERT_NEAR(three_colors.values[0].w, 1.0f, 0.0f);
-
-    const scene::Scene floats = import_scene_ok("rasterminal_assimp_off_floats", kOffFloatColors, ".off");
-    const scene::Primitive &float_primitive = only_primitive(floats);
-    ASSERT_EQ(float_primitive.vertices.colors.size(), size_t{ 1 });
-    const scene::ColorSet &float_colors = float_primitive.vertices.colors[0];
-    ASSERT_EQ(float_colors.values.size(), size_t{ 3 });
-    ASSERT_TRUE(float_colors.has_alpha);
-    ASSERT_NEAR(float_colors.values[0].x, 1.0f, 1e-6f);
-    ASSERT_NEAR(float_colors.values[0].w, 0.5f, 1e-6f);
-}
-
-// Each vertex line states its own form, and after normals Assimp reads the colours one
-// component early, so they come from the file. Lines of one or two colour components end in
-// '#' because Assimp throws on a short colour list that reaches the end of its line.
-TEST(assimp_scene, off_colors_per_line_after_normals)
-{
-    const scene::Scene mixed = import_scene_ok(
-        "rasterminal_assimp_off_mixed_forms",
-        "CNOFF\n3 1 0\n"
-        "0 0 0 0 0 1 255 0 0 255\n"
-        "1 0 0 0 0 1 0 255 0 1\n"
-        "0 1 0 0 0 1 0.0 0.0 1.0 0.5\n"
-        "3 0 1 2\n",
-        ".off"
-    );
-    const scene::ColorSet &colors = only_primitive(mixed).vertices.colors.at(0);
-    ASSERT_TRUE(colors.has_alpha);
-    ASSERT_NEAR(colors.values[0].x, 1.0f, 0.0f);
-    ASSERT_NEAR(colors.values[0].w, 1.0f, 0.0f);
-    ASSERT_NEAR(colors.values[1].y, 1.0f, 0.0f);
-    ASSERT_NEAR(colors.values[1].w, 1.0f / 255.0f, 1e-6f);
-    ASSERT_NEAR(colors.values[2].z, 1.0f, 0.0f);
-    ASSERT_NEAR(colors.values[2].w, 0.5f, 0.0f);
-
-    // A single integer indexes a colormap, which the scene cannot hold.
-    const scene::Scene indexed = import_scene_ok(
-        "rasterminal_assimp_off_colormap", "COFF\n3 1 0\n0 0 0 3#\n1 0 0 4#\n0 1 0 5#\n3 0 1 2\n", ".off"
-    );
-    ASSERT_TRUE(only_primitive(indexed).vertices.colors.empty());
-
-    for (const char *line : { "0 0 0 255 0#\n", "0 0 0 255 0 0.5#\n", "0 0 0 256 0 0#\n" })
-    {
-        const TempModel file(
-            "rasterminal_assimp_off_bad_color.off",
-            std::string("COFF\n3 1 0\n") + line + "1 0 0 0 255 0 255\n0 1 0 0 0 255 255\n3 0 1 2\n"
-        );
-        const importer::ImportResult result = import_path(file.path());
-        ASSERT_FALSE(result.ok);
-        ASSERT_TRUE(result.error == "OFF vertex 0: a colour is 3 or 4 integers 0..255 or 3 or 4 floats 0..1");
-    }
-}
-
-// Assimp skips a UTF-8 byte order mark before the keyword, so the colour checks see past it too.
-TEST(assimp_scene, off_colors_after_byte_order_mark)
-{
-    const scene::Scene indexed = import_scene_ok(
-        "rasterminal_assimp_off_bom_colormap",
-        "\xEF\xBB\xBF"
-        "COFF\n3 1 0\n0 0 0 3#\n1 0 0 4#\n0 1 0 5#\n3 0 1 2\n",
-        ".off"
-    );
-    ASSERT_TRUE(only_primitive(indexed).vertices.colors.empty());
-
-    const TempModel file(
-        "rasterminal_assimp_off_bom_bad_color.off",
-        "\xEF\xBB\xBF"
-        "COFF\n3 1 0\n0 0 0 255 0 0 300\n1 0 0 0 255 0 255\n0 1 0 0 0 255 255\n3 0 1 2\n"
-    );
-    ASSERT_FALSE(import_path(file.path()).ok);
-}
-
-// SortByPType splits a mesh that mixes lines with polygons and renumbers its vertices, so the
-// file's colours go in before it runs and each vertex keeps its own. Assimp gives three
-// colour components an alpha of 1, which next to bytes would read as 1/255; the '#' keeps it
-// from reading on past the line for a fourth.
-TEST(assimp_scene, off_colors_survive_mixed_lines_and_polygons)
-{
-    const scene::Scene scene = import_scene_ok(
-        "rasterminal_assimp_off_mixed_topology",
-        "COFF\n4 2 0\n"
-        "0 0 0 255 0 0#\n"
-        "1 0 0 0 255 0#\n"
-        "0 1 0 0 0 255#\n"
-        "1 1 0 255 255 255 128\n"
-        "3 0 1 2\n"
-        "2 2 3\n",
-        ".off"
-    );
-    ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
-    const std::vector<scene::Primitive> &primitives = scene.meshes[0].primitives;
-    ASSERT_EQ(primitives.size(), size_t{ 2 });
-    const std::map<std::pair<float, float>, vec4> expected = {
-        { { 0.0f, 0.0f }, vec4(1.0f, 0.0f, 0.0f, 1.0f) },
-        { { 1.0f, 0.0f }, vec4(0.0f, 1.0f, 0.0f, 1.0f) },
-        { { 0.0f, 1.0f }, vec4(0.0f, 0.0f, 1.0f, 1.0f) },
-        { { 1.0f, 1.0f }, vec4(1.0f, 1.0f, 1.0f, 128.0f / 255.0f) },
-    };
-    size_t checked = 0;
-    for (const scene::Primitive &primitive : primitives)
-    {
-        ASSERT_EQ(primitive.vertices.colors.size(), size_t{ 1 });
-        const scene::ColorSet &colors = primitive.vertices.colors[0];
-        ASSERT_EQ(colors.has_alpha, primitive.topology == scene::Topology::Lines);
-        for (size_t v = 0; v < primitive.vertices.count(); v++)
-        {
-            const vec3 &p = primitive.vertices.positions[v];
-            const vec4 &want = expected.at({ p.x, p.y });
-            ASSERT_NEAR(colors.values[v].x, want.x, 1e-6f);
-            ASSERT_NEAR(colors.values[v].y, want.y, 1e-6f);
-            ASSERT_NEAR(colors.values[v].z, want.z, 1e-6f);
-            ASSERT_NEAR(colors.values[v].w, want.w, 1e-6f);
-            checked++;
-        }
-    }
-    ASSERT_EQ(checked, size_t{ 5 });
-}
-
 // Assimp adds loc to the vertices of an object's polygons but copies its line surfaces as
 // authored, so the lines take loc too before the mesh origin cancels it for both.
 TEST(assimp_scene, ac3d_loc_moves_lines_with_polygons)
@@ -2187,17 +1980,6 @@ TEST(assimp_scene, no_uvs_no_textures)
     ASSERT_FALSE(scene.materials[0].base_color_texture.valid());
     ASSERT_TRUE(scene.textures.empty());
     ASSERT_TRUE(scene.images.empty());
-}
-
-// The OFF importer's single unnamed material is a template: the mesh has no material and
-// the template itself is not emitted.
-TEST(assimp_scene, off_template_material_is_not_emitted)
-{
-    const scene::Scene scene =
-        import_scene_ok("rasterminal_assimp_off_template", "OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n", ".off");
-    ASSERT_TRUE(scene.materials.empty());
-    const scene::Primitive &primitive = only_primitive(scene);
-    ASSERT_EQ(primitive.material, scene::NONE);
 }
 
 // The ScenePreprocessor's material is recognized by its exact contents and maps to NONE; a
@@ -5197,13 +4979,6 @@ TEST(assimp_scene, an_assert_violation_reports_instead_of_aborting)
 #ifdef ASSIMP_BUILD_DEBUG
     Assimp::aiAssertViolation("rasterminal test violation", __FILE__, __LINE__);
 #endif
-}
-
-TEST(assimp_scene, uppercase_off_quad_is_triangulated)
-{
-    const scene::Scene scene =
-        import_default_ok("rasterminal_assimp_quad.OFF", "OFF\n4 1 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n4 0 1 2 3\n");
-    ASSERT_EQ(world_triangles(scene).size(), size_t{ 2 });
 }
 
 TEST(assimp_scene, motion_only_files_are_rejected)

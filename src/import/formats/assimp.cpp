@@ -10,7 +10,6 @@
 #include "src/import/formats/assimp_ifc_scan.h"
 #include "src/import/formats/assimp_materials.h"
 #include "src/import/formats/assimp_objects.h"
-#include "src/import/formats/assimp_off_scan.h"
 #include "src/import/formats/assimp_ogex_scan.h"
 #include "src/import/formats/assimp_prechecks.h"
 #include "src/import/formats/assimp_scan.h"
@@ -606,57 +605,6 @@ namespace importer
             }
         }
 
-        // Writes the colours an OFF file's vertex lines state into its one mesh, in place of
-        // Assimp's, which lose their form and shift by one component after normals. Assimp's
-        // reader keeps the vertices in file order until SortByPType splits points or lines from
-        // polygons. A colormap index or a line without colours drops the mesh's colours. A file
-        // whose lines do not match the mesh keeps Assimp's (GeometryFixes::off_byte_colors).
-        // False with ctx.fail(reason) on a malformed colour.
-        bool use_off_colors(aiScene &source, ImportContext &ctx)
-        {
-            const std::vector<assimp::OffColors::Line> lines = assimp::off_vertex_colors(ctx.path).lines;
-            if (lines.empty() || source.mNumMeshes != 1 || source.mMeshes[0]->mNumVertices != lines.size())
-            {
-                return true;
-            }
-            aiMesh &mesh = *source.mMeshes[0];
-            const std::vector<char> used = assimp::referenced_vertices(mesh);
-            bool rgba = true;
-            for (unsigned int v = 0; v < mesh.mNumVertices; v++)
-            {
-                if (used[v] == 0)
-                {
-                    continue;
-                }
-                if (lines[v].form == assimp::OffColors::Form::Malformed)
-                {
-                    ctx.fail(
-                        "OFF vertex " + std::to_string(v) + ": a colour is 3 or 4 integers 0..255 or 3 or 4 floats 0..1"
-                    );
-                    return false;
-                }
-                rgba = rgba && lines[v].form == assimp::OffColors::Form::Rgba;
-            }
-            // aiMesh owns its colour sets and frees them with delete[].
-            for (aiColor4D *&set : mesh.mColors)
-            {
-                delete[] set; // NOLINT(cppcoreguidelines-owning-memory)
-                set = nullptr;
-            }
-            if (!rgba)
-            {
-                ctx.diagnostics.note("OFF: colormap-indexed or missing vertex colours dropped");
-                return true;
-            }
-            mesh.mColors[0] = new aiColor4D[mesh.mNumVertices]; // NOLINT(cppcoreguidelines-owning-memory)
-            for (unsigned int v = 0; v < mesh.mNumVertices; v++)
-            {
-                const float *rgba_values = lines[v].rgba;
-                mesh.mColors[0][v] = aiColor4D(rgba_values[0], rgba_values[1], rgba_values[2], rgba_values[3]);
-            }
-            return true;
-        }
-
         assimp::GeometryFixes
         geometry_fixes(const aiScene &source, const std::string &extension, bool three_mf_zero_alpha_opaque)
         {
@@ -669,7 +617,7 @@ namespace importer
             fixes.zero_alpha_opaque =
                 extension == ".irr" || extension == ".irrmesh" || (extension == ".3mf" && three_mf_zero_alpha_opaque);
             fixes.synthetic_alpha = extension == ".dxf";
-            if (extension != ".blend" && extension != ".off")
+            if (extension != ".blend")
             {
                 return fixes;
             }
@@ -690,13 +638,8 @@ namespace importer
                             continue;
                         }
                         const aiColor4D &color = mesh->mColors[k][v];
-                        fixes.drop_colors = fixes.drop_colors ||
-                                            (extension == ".blend" &&
-                                             (color.r < 0.0f || color.g < 0.0f || color.b < 0.0f || color.a < 0.0f));
-                        // Alpha alone does not select 0..255: COFF writes 255 for opaque in both ranges.
-                        fixes.off_byte_colors =
-                            fixes.off_byte_colors ||
-                            (extension == ".off" && (color.r > 1.0f || color.g > 1.0f || color.b > 1.0f));
+                        fixes.drop_colors =
+                            fixes.drop_colors || color.r < 0.0f || color.g < 0.0f || color.b < 0.0f || color.a < 0.0f;
                     }
                 }
             }
@@ -1056,30 +999,15 @@ namespace importer
         // project_uvs turns texture projections into UV sets (Assimp's GenUVCoords leaves box
         // projections uninitialized) and join_identical_vertices joins vertices.
         const unsigned int flags = aiProcess_Triangulate | aiProcess_SortByPType | aiProcess_ValidateDataStructure;
-        // OFF vertex colours go into the mesh before SortByPType renumbers its vertices.
-        const bool off = extension == ".off";
 
         std::vector<std::string> &assertions = assertion_log();
         assertions.clear();
-        const aiScene *source = importer.ReadFile(ctx.path, off ? aiProcess_ValidateDataStructure : flags);
-        bool off_colors_read = true;
-        if (off && source != nullptr && source->mRootNode != nullptr)
-        {
-            // The importer owns the scene, which it hands out const and post-processes in place.
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-            off_colors_read = use_off_colors(*const_cast<aiScene *>(source), ctx);
-            source = off_colors_read ? importer.ApplyPostProcessing(flags) : nullptr;
-        }
+        const aiScene *source = importer.ReadFile(ctx.path, flags);
         for (const std::string &assertion : assertions)
         {
             ctx.diagnostics.note(assertion);
         }
         assertions.clear();
-        if (!off_colors_read)
-        {
-            return false;
-        }
-
         if (source == nullptr || source->mRootNode == nullptr)
         {
             const char *error = importer.GetErrorString();

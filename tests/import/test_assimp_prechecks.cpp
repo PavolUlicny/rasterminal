@@ -170,31 +170,6 @@ TEST(assimp_prechecks, unreal_out_of_range_triangle_index_fails_the_prescreen)
     }
 }
 
-TEST(assimp_prechecks, off_oversized_declared_counts_fail_the_prescreen)
-{
-    TmpFile file(tmp_path("rast_precheck_counts.off"), "OFF\n999999999 1 0\n");
-    expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
-
-    TmpFile sane(
-        tmp_path("rast_precheck_counts_sane.off"),
-        "COFF\n3 1 0\n0 0 0 255 0 0 255\n1 0 0 255 0 0 255\n0 1 0 255 0 0 255\n3 0 1 2 0 0 0 255\n"
-    );
-    expect_accepted(".off", sane.path);
-}
-
-// One coordinate per vertex: eight vertices fit in sixteen bytes, below three coordinates' bound.
-TEST(assimp_prechecks, noff_low_dimension_counts_fit)
-{
-    TmpFile file(tmp_path("rast_precheck_noff_dim1.off"), "nOFF\n1\n8 1 0\n0\n1\n2\n3\n4\n5\n6\n7\n3 0 1 2\n");
-    expect_accepted(".off", file.path);
-}
-
-TEST(assimp_prechecks, off_comment_does_not_hide_declared_counts)
-{
-    TmpFile file(tmp_path("rast_precheck_counts_comment.off"), "OFF\n# generated model\n999999999 1 0\n");
-    expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
-}
-
 // pugixml reads UTF-16 and UTF-32, with or without a byte order mark, where the texture check
 // reads bytes; this texture would make Assimp divide by its 32-bit area, which wraps to 0.
 TEST(assimp_prechecks, amf_in_utf16_or_utf32_is_rejected)
@@ -364,43 +339,12 @@ TEST(assimp_prechecks, ac_oversized_subdivision_fails_the_prescreen)
     expect_accepted(".ac", largest.path);
 }
 
-TEST(assimp_prechecks, missing_off_file_is_accepted)
-{
-    const std::string absent = tmp_path("rast_precheck_absent.off");
-    std::remove(absent.c_str());
-    expect_accepted(".off", absent);
-}
-
 // An unreadable file is Assimp's own open error to report, not a grid mismatch.
 TEST(assimp_prechecks, missing_terragen_file_is_accepted)
 {
     const std::string absent = tmp_path("rast_precheck_absent.ter");
     std::remove(absent.c_str());
     expect_accepted(".ter", absent);
-}
-
-TEST(assimp_prechecks, off_cr_comment_does_not_hide_declared_counts)
-{
-    TmpFile file(tmp_path("rast_precheck_counts_cr_comment.off"), "OFF\r# generated model\r999999999 1 0\r");
-    expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
-}
-
-// nOFF puts the dimension on its own line before the counts.
-TEST(assimp_prechecks, noff_dimension_precedes_declared_counts)
-{
-    TmpFile file(tmp_path("rast_precheck_counts_noff.off"), "nOFF\n3\n3 999999999 0\n");
-    expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
-
-    TmpFile combined(tmp_path("rast_precheck_counts_cnoff.off"), "CnOFF\n3\n3 999999999 0\n");
-    expect_reason(
-        ".off", combined.path, "declared vertex or face count in '" + combined.path + "' exceeds the file size"
-    );
-}
-
-TEST(assimp_prechecks, off_count_arithmetic_cannot_wrap)
-{
-    TmpFile file(tmp_path("rast_precheck_counts_wrap.off"), "OFF\n3074457345618258603 1 0\n");
-    expect_reason(".off", file.path, "declared vertex or face count in '" + file.path + "' exceeds the file size");
 }
 
 TEST(assimp_prechecks, amf_scans_texture_after_a_long_prefix)

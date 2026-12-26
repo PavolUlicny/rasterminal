@@ -50,18 +50,6 @@ namespace importer::assimp
             return finite(value.r) && finite(value.g) && finite(value.b) && finite(value.a);
         }
 
-        // Whether a vertex alpha is authored rather than an importer's fill value. OFF reaches
-        // this only when the reader could not recover its vertex lines, where the alpha is
-        // tested on the value before 0..255 channels are scaled.
-        bool alpha_authored(const std::string &extension, double alpha)
-        {
-            if (extension == ".off")
-            {
-                return alpha != 1.0 && alpha != 255.0;
-            }
-            return alpha < 1.0;
-        }
-
         bool read_indices(
             const aiMesh &mesh, size_t corners, bool reverse_winding, ImportContext &ctx, scene::Primitive &out
         )
@@ -1094,14 +1082,12 @@ namespace importer::assimp
                     {
                         a = 1.0;
                     }
-                    if (!fixes.synthetic_alpha && alpha_authored(fixes.extension, a))
+                    if (!fixes.synthetic_alpha && a < 1.0)
                     {
                         set.has_alpha = true;
                     }
-                    const double scale = fixes.off_byte_colors ? 1.0 / 255.0 : 1.0;
                     set.values.emplace_back(
-                        static_cast<float>(r * scale), static_cast<float>(g * scale), static_cast<float>(b * scale),
-                        static_cast<float>(a * scale)
+                        static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), static_cast<float>(a)
                     );
                 }
                 out.vertices.colors.push_back(std::move(set));

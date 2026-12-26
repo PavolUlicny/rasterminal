@@ -144,26 +144,17 @@ namespace importer::assimp
 
     namespace
     {
-        bool is_gray_diffuse(const aiMaterial &material, float value)
-        {
-            aiColor3D color;
-            return material.Get(AI_MATKEY_COLOR_DIFFUSE, color) == AI_SUCCESS && color.r == value && color.g == value &&
-                   color.b == value;
-        }
-
-        // True for the two materials Assimp invents for meshes that have none, recognized by
-        // their exact contents so that an authored material of the same name stays: the
-        // ScenePreprocessor's only material, "DefaultMaterial" with a 0.6 gray diffuse and
-        // nothing else, and the OFF importer's unnamed 0.6 gray, two-sided material.
-        bool is_template_material(const aiScene &scene, const aiMaterial &material, const std::string &extension)
+        // True for the material Assimp's ScenePreprocessor invents for meshes that have none,
+        // recognized by its exact contents so that an authored material of the same name stays.
+        bool is_template_material(const aiScene &scene, const aiMaterial &material)
         {
             aiString name;
-            if (material.Get(AI_MATKEY_NAME, name) != AI_SUCCESS)
-            {
-                return extension == ".off" && material.mNumProperties == 2 && is_gray_diffuse(material, 0.6f);
-            }
+            aiColor3D color;
             return scene.mNumMaterials == 1 && material.mNumProperties == 2 &&
-                   std::strcmp(name.C_Str(), AI_DEFAULT_MATERIAL_NAME) == 0 && is_gray_diffuse(material, 0.6f);
+                   material.Get(AI_MATKEY_NAME, name) == AI_SUCCESS &&
+                   std::strcmp(name.C_Str(), AI_DEFAULT_MATERIAL_NAME) == 0 &&
+                   material.Get(AI_MATKEY_COLOR_DIFFUSE, color) == AI_SUCCESS && color.r == 0.6f && color.g == 0.6f &&
+                   color.b == 0.6f;
         }
 
         scene::Wrap to_wrap(aiTextureMapMode mode)
@@ -1118,7 +1109,7 @@ namespace importer::assimp
         std::vector<uint32_t> material_map(scene.mNumMaterials, scene::NONE);
         for (unsigned int i = 0; i < scene.mNumMaterials; i++)
         {
-            if (!is_template_material(scene, *scene.mMaterials[i], extension))
+            if (!is_template_material(scene, *scene.mMaterials[i]))
             {
                 material_map[i] = static_cast<uint32_t>(out.materials.size());
                 out.materials.emplace_back();

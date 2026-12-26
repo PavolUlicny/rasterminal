@@ -72,14 +72,14 @@ Recheck every `ASSIMP_*` option because a rename can restore disabled code or de
 Keep tools, samples, tests, Draco, USD and VRML disabled; they depend on pruned or downloaded sources.
 
 Assimp builds as a static, import-only library. Exporters, tools, samples, tests,
-documentation, installation, Draco, M3D, USD, VRML and C4D are disabled. OBJ, PLY,
-STL, glTF and FBX remain native. A clean configure must report:
+documentation, installation, Draco, M3D, USD, VRML and C4D are disabled. OBJ, OFF,
+PLY, STL, glTF and FBX remain native. A clean configure must report:
 
 ```text
 Enabled:  AMF 3DS AC ASE ASSBIN B3D BVH COLLADA DXF CSM HMP IRRMESH IQM IRR LWO LWS
-          MD2 MD3 MD5 MDC MDL NFF NDO OFF OGRE OPENGEX MS3D COB BLEND IFC XGL
+          MD2 MD3 MD5 MDC MDL NFF NDO OGRE OPENGEX MS3D COB BLEND IFC XGL
           Q3D Q3BSP RAW SIB SMD TERRAGEN 3D X X3D 3MF MMD
-Disabled: OBJ PLY FBX STL USD GLTF
+Disabled: OBJ OFF PLY FBX STL USD GLTF
 ```
 
 Project code also uses two dependencies directly. The Assimp scans in `src/import/formats/`

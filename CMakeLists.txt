@@ -255,6 +255,7 @@ function(rasterminal_add_assimp)
   set(ASSIMP_BUILD_STL_IMPORTER OFF)
   set(ASSIMP_BUILD_GLTF_IMPORTER OFF)
   set(ASSIMP_BUILD_FBX_IMPORTER OFF)
+  set(ASSIMP_BUILD_OFF_IMPORTER OFF)
   add_subdirectory(vendor/assimp EXCLUDE_FROM_ALL)
   # Assimp asks for this Clang warning by the C++ compiler alone, and zlib may build with a C
   # compiler that rejects it.
@@ -819,6 +820,7 @@ rasterminal_module(import
     src/import/formats/obj_text.cpp
     src/import/formats/mtl_reader.cpp
     src/import/formats/ply.cpp
+    src/import/formats/off.cpp
     src/import/formats/stl.cpp
     src/import/formats/ply_reader.cpp
     src/import/formats/gltf_document.cpp
@@ -846,7 +848,6 @@ rasterminal_module(import
     src/import/formats/assimp_amf_scan.cpp
     src/import/formats/assimp_collada_scan.cpp
     src/import/formats/assimp_ifc_scan.cpp
-    src/import/formats/assimp_off_scan.cpp
     src/import/formats/assimp_ogex_scan.cpp
     src/import/formats/assimp_x3d_scan.cpp
     src/import/formats/assimp.cpp
@@ -1191,6 +1192,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_exr.cpp
     tests/import/test_fixtures.cpp
     tests/import/test_model_paths.cpp
+    tests/import/test_format_off.cpp
     tests/import/test_format_stl.cpp
     tests/import/test_ply_reader.cpp
     tests/import/test_format_ply.cpp
