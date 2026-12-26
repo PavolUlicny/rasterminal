@@ -50,6 +50,14 @@ namespace prep
     // stores the primitive index in 30 bits beside a 2-bit blend mode.
     inline constexpr uint32_t MAX_PRIMITIVE_ELEMENTS = 1u << 30u;
 
+    // Whether a triangle mesh encloses a volume.
+    enum class Closure : uint8_t
+    {
+        Open,
+        Closed,
+        InsideOut, // closed, with the triangles' fronts on the inside
+    };
+
     // Separate arrays per stream. Positions are relative to the source scene::Mesh::origin, as
     // the scene stores them.
     struct PreparedPrimitive
@@ -79,6 +87,9 @@ namespace prep
         // or a seam splits it.
         std::vector<uint8_t> edge_masks;
         Bounds bounds;
+        // Of the whole source primitive in its rest pose, whatever morphs and skins make of it. Worked out
+        // where a material the primitive can use transmits diffuse light, Open elsewhere.
+        Closure closure = Closure::Open;
         uint32_t material = 0; // index into PreparedScene::materials; 0 is the default material
         // Material per scene variant index, NONE where the variant does not remap this primitive.
         std::vector<uint32_t> variant_materials;

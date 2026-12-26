@@ -3,6 +3,8 @@
 #include "src/math/linalg.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/closure.h"
+#include "src/prep/material.h"
 #include "src/prep/materials.h"
 #include "src/prep/prepared_scene.h"
 #include "src/scene/attributes.h"
@@ -1206,7 +1208,8 @@ namespace prep
                     }
                 }
             }
-            const UvPlan plan = plan_uvs(primitive, reachable_materials(primitive), materials);
+            const std::vector<uint32_t> reachable = reachable_materials(primitive);
+            const UvPlan plan = plan_uvs(primitive, reachable, materials);
             common.checker_uv = plan.checker_uv;
             result.notes = plan.notes;
             const auto moves_uvs_or_colors = [](const scene::MorphShape &shape)
@@ -1289,6 +1292,13 @@ namespace prep
                 masks = edge_masks(source_corners, faces, pool);
                 const Clock::time_point normals_start = Clock::now();
                 welded = weld(vertices);
+                if (std::ranges::any_of(
+                        reachable,
+                        [&](uint32_t m) { return has_layer(materials.materials[m], Layer::DiffuseTransmission); }
+                    ))
+                {
+                    common.closure = closure_of(vertices.positions, welded, source_corners);
+                }
                 if (generate)
                 {
                     NormalInput in;

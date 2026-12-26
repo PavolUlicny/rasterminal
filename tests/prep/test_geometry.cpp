@@ -277,7 +277,7 @@ namespace
         return a.topology == b.topology && same_bits(a.positions, b.positions) && same_bits(a.normals, b.normals) &&
                same_bits(a.tangents, b.tangents) && same_bits(a.colors, b.colors) && a.indices == b.indices &&
                a.edge_masks == b.edge_masks && a.material == b.material && a.variant_materials == b.variant_materials &&
-               a.source_primitive == b.source_primitive && a.checker_uv == b.checker_uv &&
+               a.source_primitive == b.source_primitive && a.closure == b.closure && a.checker_uv == b.checker_uv &&
                same_bits(
                    std::vector<vec3>{ a.bounds.min, a.bounds.max, a.bounds.center },
                    std::vector<vec3>{ b.bounds.min, b.bounds.max, b.bounds.center }
