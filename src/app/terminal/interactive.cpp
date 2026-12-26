@@ -219,13 +219,13 @@ namespace app
                   ),
                   m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())), m_state(state),
                   m_settings(settings), m_runtime(std::make_unique<frame::Runtime>(loaded.scene, &pool)),
-                  m_pacer(settings.max_fps), m_help(help_entries(bindings)),
+                  m_pacer(settings.max_fps), m_help(help_entries(bindings)), m_help_key(first_key(bindings, "help")),
                   m_supersample{ .asked = settings.supersample,
                                  .auto_budget = sample_budget(protocol, m_backend->info()),
                                  .note = {} }
             {
                 m_mapper.set_first_person(state.first_person());
-                m_state.set_hint_keys(first_key(bindings, "help"), first_key(bindings, "toggle-play"));
+                m_state.set_hint_keys(m_help_key, first_key(bindings, "toggle-play"));
             }
 
             // The size and layout the first frame renders at.
@@ -1258,7 +1258,8 @@ namespace app
                     }
                     // An image above the text, as kitty's, comes back with the next encode.
                     m_presenter.withdraw(m_out);
-                    const ui::CellLayout help = ui::layout_help(m_help, m_size.cols, m_size.rows, m_help_first);
+                    const ui::CellLayout help =
+                        ui::layout_help(m_help, m_help_key, m_size.cols, m_size.rows, m_help_first);
                     m_cells.draw(help, 0, 0, m_out);
                     // A render asked for while the help is open happens when it closes.
                     m_need = { .render = m_need.render };
@@ -1441,6 +1442,7 @@ namespace app
             FpsCounter m_fps;
             FramePacer m_pacer;
             std::vector<ui::HelpEntry> m_help;
+            std::string m_help_key;    // empty when unbound
             uint32_t m_help_first = 0; // the help screen's top line
 
             terminal::Size m_size;

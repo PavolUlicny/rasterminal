@@ -22,8 +22,7 @@ namespace ui
         // Below this width each entry gets one line. From it up the text column keeps at least ten
         // cells, so a split word always keeps a code point per row.
         constexpr uint32_t NARROW = 20;
-        constexpr std::string_view CLOSE = "? or Esc closes";
-        constexpr std::string_view CLOSE_AND_SCROLL = "? or Esc closes, arrows and Page Up/Down scroll";
+        constexpr std::string_view SCROLL = ", arrows and Page Up/Down scroll";
 
         using cell_text::cells;
         using cell_text::cut;
@@ -154,7 +153,9 @@ namespace ui
         return static_cast<uint32_t>(help_lines(entries, cols).size());
     }
 
-    CellLayout layout_help(std::span<const HelpEntry> entries, uint32_t cols, uint32_t rows, uint32_t first_row)
+    CellLayout layout_help(
+        std::span<const HelpEntry> entries, std::string_view help_key, uint32_t cols, uint32_t rows, uint32_t first_row
+    )
     {
         CellLayout layout{ cols, rows, {} };
         if (cols == 0 || rows == 0)
@@ -185,8 +186,12 @@ namespace ui
             range = std::to_string(first + 1) + '-' + std::to_string(first + shown) + " of " + std::to_string(total);
         }
         const uint32_t range_width = range.empty() ? 0 : GAP + cells(range);
-        const bool scroll_fits = !range.empty() && cells(CLOSE_AND_SCROLL) + range_width <= cols;
-        std::string close = cut(scroll_fits ? CLOSE_AND_SCROLL : CLOSE, cols);
+        std::string close = help_key.empty() ? "Esc closes" : std::string(help_key) + " or Esc closes";
+        if (!range.empty() && cells(close) + cells(SCROLL) + range_width <= cols)
+        {
+            close += SCROLL;
+        }
+        close = cut(close, cols);
         const uint32_t close_width = cells(close);
         layout.spans.push_back({ footer, 0, std::move(close), Role::Dim });
         if (!range.empty() && close_width + range_width <= cols)

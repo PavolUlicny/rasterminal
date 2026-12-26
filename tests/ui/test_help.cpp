@@ -137,7 +137,7 @@ TEST(ui_help, options_table_at_80_by_24)
     std::vector<std::vector<ui::Span>> lines(total);
     for (uint32_t first = 0; first < total; first += PAGE)
     {
-        const ui::CellLayout layout = ui::layout_help(entries, COLS, ROWS, first);
+        const ui::CellLayout layout = ui::layout_help(entries, "?", COLS, ROWS, first);
         check_layout(layout);
         const uint32_t start = std::min(first, total - PAGE);
         for (const ui::Span &span : layout.spans)
@@ -203,8 +203,8 @@ TEST(ui_help, options_table_at_80_by_24)
     ASSERT_EQ(at, lines.size());
 
     // Past the end the view stays on the full last page.
-    const ui::CellLayout last = ui::layout_help(entries, COLS, ROWS, total - PAGE);
-    const ui::CellLayout past = ui::layout_help(entries, COLS, ROWS, total + 100);
+    const ui::CellLayout last = ui::layout_help(entries, "?", COLS, ROWS, total - PAGE);
+    const ui::CellLayout past = ui::layout_help(entries, "?", COLS, ROWS, total + 100);
     ASSERT_EQ(last.spans.size(), past.spans.size());
     for (size_t i = 0; i < last.spans.size(); ++i)
     {
@@ -219,12 +219,20 @@ TEST(ui_help, options_table_at_80_by_24)
 TEST(ui_help, footer_names_the_scroll_keys_when_they_fit)
 {
     const std::vector<ui::HelpEntry> entries = option_entries();
-    const ui::CellLayout tall = ui::layout_help(entries, 80, ui::help_line_count(entries, 80) + 1, 0);
+    const ui::CellLayout tall = ui::layout_help(entries, "?", 80, ui::help_line_count(entries, 80) + 1, 0);
     ASSERT_EQ(row_spans(tall, tall.rows - 1)[0]->text, "? or Esc closes");
-    const ui::CellLayout narrow = ui::layout_help(entries, 50, 10, 0);
+    const ui::CellLayout narrow = ui::layout_help(entries, "?", 50, 10, 0);
     const std::vector<const ui::Span *> footer = row_spans(narrow, 9);
     ASSERT_EQ(footer.size(), size_t{ 2 });
     ASSERT_EQ(footer[0]->text, "? or Esc closes");
+}
+
+// The footer names the key that is bound, or Esc alone.
+TEST(ui_help, footer_names_the_bound_help_key)
+{
+    const std::vector<ui::HelpEntry> entries = option_entries();
+    ASSERT_EQ(ui::layout_help(entries, "F1", 80, 1, 0).spans[0].text, "F1 or Esc closes");
+    ASSERT_EQ(ui::layout_help(entries, "", 80, 1, 0).spans[0].text, "Esc closes");
 }
 
 TEST(ui_help, degenerate_sizes)
@@ -232,7 +240,7 @@ TEST(ui_help, degenerate_sizes)
     const std::vector<ui::HelpEntry> entries = option_entries();
 
     // One row leaves the footer alone, without a range: no lines show.
-    const ui::CellLayout footer_only = ui::layout_help(entries, 80, 1, 0);
+    const ui::CellLayout footer_only = ui::layout_help(entries, "?", 80, 1, 0);
     check_layout(footer_only);
     ASSERT_EQ(footer_only.spans.size(), size_t{ 1 });
     ASSERT_EQ(footer_only.spans[0].text, "? or Esc closes");
@@ -240,12 +248,12 @@ TEST(ui_help, degenerate_sizes)
     // Under 20 columns each entry is one line, keys first, both cut to the width.
     constexpr uint32_t COLS = 12;
     ASSERT_EQ(ui::help_line_count(entries, COLS), static_cast<uint32_t>(entries.size()));
-    const ui::CellLayout narrow = ui::layout_help(entries, COLS, 1, 0);
+    const ui::CellLayout narrow = ui::layout_help(entries, "?", COLS, 1, 0);
     check_layout(narrow);
     ASSERT_EQ(narrow.spans.size(), size_t{ 1 });
     ASSERT_EQ(narrow.spans[0].text, "? or Esc ...");
 
-    const ui::CellLayout page = ui::layout_help(entries, COLS, 4, 0);
+    const ui::CellLayout page = ui::layout_help(entries, "?", COLS, 4, 0);
     check_layout(page);
     for (uint32_t row = 0; row < 3; ++row)
     {

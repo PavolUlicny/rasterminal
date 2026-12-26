@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace ui
 {
@@ -43,9 +44,10 @@ namespace ui
     // Lines the help screen has above its footer at this width, for clamping the scroll position.
     [[nodiscard]] uint32_t help_line_count(std::span<const HelpEntry> entries, uint32_t cols);
 
-    // The help screen (`?`), from the options and bindings tables: `rows - 1` lines from
-    // `first_row`, clamped so the last page is full, above a footer with the close keys and the
-    // shown range.
-    [[nodiscard]] CellLayout
-    layout_help(std::span<const HelpEntry> entries, uint32_t cols, uint32_t rows, uint32_t first_row);
+    // The help screen, from the options and bindings tables: `rows - 1` lines from `first_row`,
+    // clamped so the last page is full, above a footer with the close keys and the shown range.
+    // `help_key` is the key bound to help, empty when none is.
+    [[nodiscard]] CellLayout layout_help(
+        std::span<const HelpEntry> entries, std::string_view help_key, uint32_t cols, uint32_t rows, uint32_t first_row
+    );
 } // namespace ui

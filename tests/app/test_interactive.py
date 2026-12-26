@@ -1013,7 +1013,7 @@ class InteractiveTest(unittest.TestCase):
         directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
         self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
         config = directory / "config"
-        config.write_text("key.toggle-hud = z\n")
+        config.write_text("key.toggle-hud = z\nkey.help = f1\n")
         viewer = self.start("--graphics", "blocks", config=config)
         viewer.wait_frame(image_frame)
         mark = viewer.size()
@@ -1025,8 +1025,9 @@ class InteractiveTest(unittest.TestCase):
         self.assertNotIn(b"? help", frame)
         mark = viewer.size()
         # The Interface section is on the last page.
-        viewer.send(b"?\x1b[F")
+        viewer.send(b"\x1bOP\x1b[F")
         help_screen = viewer.wait_frame(lambda f: b"Hide or show the HUD" in f, mark)
+        self.assertIn(b"F1 or Esc closes", help_screen)
         self.assertRegex(help_screen, rb"Z(\x1b\[[0-9;]*m| )*Hide or show the HUD")
         viewer.send(b"\x1b")
         self.quit(viewer)
