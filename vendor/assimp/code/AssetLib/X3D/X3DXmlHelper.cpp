@@ -130,34 +130,19 @@ bool X3DXmlHelper::getInt32ArrayAttribute(XmlNode &node, const char *attributeNa
 bool X3DXmlHelper::getStringListAttribute(XmlNode &node, const char *attributeName, std::list<std::string> &stringList) {
     std::string val;
     if (XmlParser::getStdStrAttribute(node, attributeName, val)) {
-        std::vector<std::string> values;
-        tokenize<std::string>(val, values, " ");
-        auto it = values.begin();
-        std::string currentConcat = "";
-        bool inQuotes = false;
-        while (it != values.end()) {
-            auto s = *it++;
-            if (!s.empty()) {
-                if (inQuotes) {
-                    if (*(s.rbegin()) == '"') {
-                        stringList.push_back(currentConcat + s.substr(0, s.length() - 1));
-                        currentConcat = "";
-                        inQuotes = false;
-                    } else {
-                        currentConcat += " " + s;
-                    }
-                } else {
-                    if (s[0] == '"') {
-                        currentConcat = s.substr(1);
-                        inQuotes = true;
-                    } else {
-                        stringList.push_back(s);
-                    }
-                }
-            } else if (!inQuotes)
+        // Each string is quoted and may hold spaces. An unquoted one ends at the next space.
+        static const char *const spaces = " \t\r\n";
+        std::string::size_type pos = val.find_first_not_of(" \t\r\n,");
+        while (pos != std::string::npos) {
+            const bool quoted = val[pos] == '"';
+            const std::string::size_type begin = quoted ? pos + 1 : pos;
+            const std::string::size_type end = quoted ? val.find('"', begin) : val.find_first_of(spaces, begin);
+            if (quoted && end == std::string::npos) {
                 Throw_ConvertFail_Str2ArrI(node.name(), attributeName);
+            }
+            stringList.push_back(val.substr(begin, end - begin));
+            pos = end == std::string::npos ? end : val.find_first_not_of(" \t\r\n,", quoted ? end + 1 : end);
         }
-        if (inQuotes) Throw_ConvertFail_Str2ArrI(node.name(), attributeName);
         return true;
     }
     return false;

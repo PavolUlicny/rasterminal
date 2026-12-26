@@ -2026,6 +2026,28 @@ TEST(assimp_scene, reference_cycles_are_rejected)
     }
 }
 
+// Assimp's own reader joins the strings of a list and refuses a single quoted one.
+TEST(assimp_scene, x3d_reads_quoted_urls)
+{
+    const TempModel paint("rasterminal_assimp_x3d_paint.bmp", "x");
+    const TempModel spaced("rasterminal_assimp_x3d_paint 2.bmp", "x");
+    const auto texture = [](const std::string &url)
+    {
+        const scene::Scene scene = import_scene_ok(
+            "rasterminal_assimp_x3d_url",
+            "<X3D><Scene><Shape><Appearance><ImageTexture url='" + url + "'/></Appearance><Box/></Shape></Scene></X3D>",
+            ".x3d"
+        );
+        return scene.images.size() == 1 ? scene.images[0].path : std::string();
+    };
+    const std::string name = "rasterminal_assimp_x3d_paint.bmp";
+    ASSERT_TRUE(texture(name) == paint.path());
+    ASSERT_TRUE(texture("\"" + name + "\"") == paint.path());
+    ASSERT_TRUE(texture(" \"" + name + "\"\n \"https://example.com/" + name + "\" ") == paint.path());
+    ASSERT_TRUE(texture("\"" + name + "\",\"b.bmp\"") == paint.path());
+    ASSERT_TRUE(texture("\"rasterminal_assimp_x3d_paint 2.bmp\" \"b.bmp\"") == spaced.path());
+}
+
 TEST(assimp_scene, amf_raw_embedded_texture)
 {
     scene::Scene scene = import_scene_ok("rasterminal_assimp_amf_texture", kAmfTexturedTriangle, ".amf");
