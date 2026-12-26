@@ -103,7 +103,7 @@ namespace render::gpu
     bool Refraction::prepare(const frame::FrameDesc &frame, uint32_t capacity_width, uint32_t capacity_height)
     {
         const frame::View &view = frame.view;
-        const BackdropPlan plan = plan_backdrop(m_facts, view.render_width, view.render_height);
+        const BackdropPlan plan = plan_backdrop(m_facts, frame.look.textures, view.render_width, view.render_height);
         if (!plan.refract)
         {
             return false;

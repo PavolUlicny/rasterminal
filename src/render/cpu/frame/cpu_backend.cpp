@@ -258,7 +258,8 @@ namespace render
                 const size_t tiles = size_t{ tiles_x } * m_front_end.tiles_y();
                 inputs.output = fit_output(frame, background, tiles_x, m_front_end.tiles_y());
                 const BackdropPlan backdrop =
-                    m_scene != nullptr ? plan_backdrop(m_scene->transmission, width, height) : BackdropPlan{};
+                    m_scene != nullptr ? plan_backdrop(m_scene->transmission, frame.look.textures, width, height)
+                                       : BackdropPlan{};
                 const cpu::FramePlan plan = cpu::plan_frame(
                     inputs, frame.look, frame.ao_radius,
                     { .any = binned_any(m_front_end.chunks(), tiles), .blended = !m_front_end.blend_chunks().empty() },

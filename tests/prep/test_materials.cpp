@@ -1329,8 +1329,10 @@ TEST(prep_materials, max_blur_over_transmissive_materials)
     ASSERT_NEAR(prep::prepare_materials(s, nullptr).transmission.max_blur, 0.2, 1e-6);
     platform::ThreadPool pool(8);
     ASSERT_NEAR(prep::prepare_materials(s, &pool).transmission.max_blur, 0.2, 1e-6);
+    ASSERT_NEAR(prep::prepare_materials(s, nullptr).transmission.max_untextured_blur, 0.5, 1e-6);
     s.materials = { remapped, opaque };
     ASSERT_NEAR(prep::prepare_materials(s, nullptr).transmission.max_blur, 0.15, 1e-6);
+    ASSERT_NEAR(prep::prepare_materials(s, nullptr).transmission.max_untextured_blur, 0.15, 1e-6);
     ASSERT_TRUE(prep::prepare_materials(s, nullptr).transmission.can_refract());
     // Smooth thin glass, and glass at IOR 1, refract nothing.
     s.materials = { glass("smooth", 0.0f, 1.5f), glass("matched", 1.0f, 1.0f), opaque };

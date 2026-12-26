@@ -83,7 +83,7 @@ namespace render
         uint32_t r_min = 256;
     };
     [[nodiscard]] BackdropPlan
-    plan_backdrop(const prep::TransmissionFacts &facts, uint32_t width, uint32_t height) noexcept;
+    plan_backdrop(const prep::TransmissionFacts &facts, bool textures, uint32_t width, uint32_t height) noexcept;
 
     // depth_guard's terms for a frame: the projection's device depth to view depth, (a, b, c, e)
     // with view depth (a d + b) / (c d + e), and its eps, eps_scale times the node's view depth plus

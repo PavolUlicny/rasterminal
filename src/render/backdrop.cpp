@@ -75,7 +75,8 @@ namespace render
         return 256;
     }
 
-    BackdropPlan plan_backdrop(const prep::TransmissionFacts &facts, uint32_t width, uint32_t height) noexcept
+    BackdropPlan
+    plan_backdrop(const prep::TransmissionFacts &facts, bool textures, uint32_t width, uint32_t height) noexcept
     {
         BackdropPlan plan;
         if (!facts.can_refract() || width == 0 || height == 0)
@@ -85,7 +86,7 @@ namespace render
         plan.chain_top = backdrop_chain_top(width, height);
         plan.width_scale = backdrop_width_scale(width);
         plan.r_min = backdrop_r_min(plan.width_scale, plan.chain_top);
-        const uint32_t max_code = backdrop_code(facts.max_blur);
+        const uint32_t max_code = backdrop_code(facts.blur(textures));
         plan.refract = facts.volume || max_code >= plan.r_min;
         const double lod = backdrop_code_lod(max_code, plan.width_scale, plan.chain_top);
         if (facts.dispersion)

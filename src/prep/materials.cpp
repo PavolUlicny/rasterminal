@@ -1193,13 +1193,11 @@ namespace prep
                 );
                 TransmissionFacts &facts = m_out.transmission;
                 facts.present = true;
-                float roughness = out.roughness;
-                if (out.roughness_texture.present())
-                {
-                    roughness *= max_texel_of(out.roughness_texture);
-                }
-                const float remap = std::clamp((2.0f * out.ior) - 2.0f, 0.0f, 1.0f);
-                facts.max_blur = std::max(facts.max_blur, roughness * remap);
+                const float untextured = out.roughness * std::clamp((2.0f * out.ior) - 2.0f, 0.0f, 1.0f);
+                const float texel =
+                    out.roughness_texture.present() ? std::min(max_texel_of(out.roughness_texture), 1.0f) : 1.0f;
+                facts.max_untextured_blur = std::max(facts.max_untextured_blur, untextured);
+                facts.max_blur = std::max(facts.max_blur, untextured * texel);
                 return true;
             }
 

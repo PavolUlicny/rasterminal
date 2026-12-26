@@ -160,37 +160,43 @@ TEST(backdrop, plan)
     const auto facts = [](bool volume, float max_blur)
     { return prep::TransmissionFacts{ .present = true, .volume = volume, .max_blur = max_blur }; };
     // Nothing that can refract plans nothing, not even the chain.
-    const render::BackdropPlan none = render::plan_backdrop(facts(false, 0.0f), 1024, 576);
+    const render::BackdropPlan none = render::plan_backdrop(facts(false, 0.0f), true, 1024, 576);
     ASSERT_FALSE(none.refract);
     ASSERT_EQ(none.chain_top, 0U);
     ASSERT_EQ(none.r_min, 256U);
 
     // At 1024 wide r_min is 10: a largest blur one code below it builds no backdrop.
-    const render::BackdropPlan below = render::plan_backdrop(facts(false, 9.0f / 255.0f), 1024, 576);
+    const render::BackdropPlan below = render::plan_backdrop(facts(false, 9.0f / 255.0f), true, 1024, 576);
     ASSERT_FALSE(below.refract);
     ASSERT_EQ(below.r_min, 10U);
-    const render::BackdropPlan at = render::plan_backdrop(facts(false, 10.0f / 255.0f), 1024, 576);
+    const render::BackdropPlan at = render::plan_backdrop(facts(false, 10.0f / 255.0f), true, 1024, 576);
     ASSERT_TRUE(at.refract);
     ASSERT_EQ(at.chain_top, 10U);
     ASSERT_EQ(at.built_top, 1U);
-    ASSERT_EQ(render::plan_backdrop(facts(false, 1.0f), 1024, 576).built_top, 10U);
+    ASSERT_EQ(render::plan_backdrop(facts(false, 1.0f), true, 1024, 576).built_top, 10U);
 
     // A volume refracts without blur, from level 0 alone.
-    const render::BackdropPlan volume = render::plan_backdrop(facts(true, 0.0f), 1024, 576);
+    const render::BackdropPlan volume = render::plan_backdrop(facts(true, 0.0f), true, 1024, 576);
     ASSERT_TRUE(volume.refract);
     ASSERT_EQ(volume.built_top, 0U);
 
     // Dispersion blurs along the spectrum, whatever the roughness.
     prep::TransmissionFacts split = facts(true, 0.0f);
     split.dispersion = true;
-    ASSERT_EQ(render::plan_backdrop(split, 1024, 576).built_top, 10U);
+    ASSERT_EQ(render::plan_backdrop(split, true, 1024, 576).built_top, 10U);
 
     // A 1 x 1 frame has no level to blur into, so only a volume refracts there.
-    ASSERT_FALSE(render::plan_backdrop(facts(false, 1.0f), 1, 1).refract);
-    const render::BackdropPlan single = render::plan_backdrop(facts(true, 1.0f), 1, 1);
+    ASSERT_FALSE(render::plan_backdrop(facts(false, 1.0f), true, 1, 1).refract);
+    const render::BackdropPlan single = render::plan_backdrop(facts(true, 1.0f), true, 1, 1);
     ASSERT_TRUE(single.refract);
     ASSERT_EQ(single.chain_top, 0U);
     ASSERT_EQ(single.built_top, 0U);
+
+    // Without textures the roughness factor alone blurs, which a dark roughness map had lowered.
+    prep::TransmissionFacts mapped = facts(false, 0.0f);
+    mapped.max_untextured_blur = 1.0f;
+    ASSERT_FALSE(render::plan_backdrop(mapped, true, 1024, 576).refract);
+    ASSERT_EQ(render::plan_backdrop(mapped, false, 1024, 576).built_top, 10U);
 }
 
 TEST(backdrop, tent_reaches_the_last_row_and_column_of_odd_levels)

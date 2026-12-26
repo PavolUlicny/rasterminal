@@ -311,8 +311,15 @@ namespace prep
         // The largest backdrop blur, roughness * clamp(2 ior - 2, 0, 1), with the roughness
         // before shading's floor and at its material's largest roughness texel.
         float max_blur = 0.0f;
+        // The same without the texel, for frames with textures off.
+        float max_untextured_blur = 0.0f;
 
-        [[nodiscard]] bool can_refract() const noexcept { return volume || max_blur > 0.0f; }
+        [[nodiscard]] float blur(bool textures) const noexcept { return textures ? max_blur : max_untextured_blur; }
+
+        [[nodiscard]] bool can_refract() const noexcept
+        {
+            return volume || max_blur > 0.0f || max_untextured_blur > 0.0f;
+        }
     };
 
     [[nodiscard]] constexpr bool has_layer(const Material &material, Layer layer) noexcept
