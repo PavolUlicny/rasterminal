@@ -427,6 +427,23 @@ TEST(prep_geometry, stl_face_normals_on_flat_faces)
     }
 }
 
+// The smallest float has no finite reciprocal, so scaling an area normal that short needs care.
+TEST(prep_geometry, subnormal_face_areas_give_finite_normals)
+{
+    constexpr float smallest = std::numeric_limits<float>::denorm_min();
+    scene::Primitive p;
+    p.vertices.positions = {
+        { 0, 0, 0 }, { smallest, 0, 0 }, { 0, 1, 0 }, { 0, 0, 0 }, { 0, 1, 0 }, { 0, 0, smallest }
+    };
+    const prep::PreparedPrimitive &out = only(prepare(scene_of({ p })));
+    ASSERT_EQ(out.normals.size(), out.positions.size());
+    ASSERT_TRUE(!out.normals.empty());
+    for (const vec3 &n : out.normals)
+    {
+        ASSERT_TRUE(std::isfinite(n.x) && std::isfinite(n.y) && std::isfinite(n.z));
+    }
+}
+
 TEST(prep_geometry, tangents_for_normal_mapped_primitives)
 {
     scene::Scene s;

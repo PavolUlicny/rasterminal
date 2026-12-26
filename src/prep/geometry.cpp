@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numbers>
 #include <numeric>
 #include <span>
@@ -78,8 +79,9 @@ namespace prep
             "morph targets move UVs or colors, which are not animated",
         };
 
-        // The unit vector along v; zero when v is zero or not finite. Dividing by the largest
-        // component first keeps the area normals of tiny faces from underflowing.
+        // The unit vector along v; zero when v is zero, subnormal or not finite. Dividing by the
+        // largest component first keeps the area normals of tiny faces from underflowing, but the
+        // reciprocal of a subnormal is infinite.
         vec3 unit(const vec3 &v)
         {
             if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
@@ -87,7 +89,7 @@ namespace prep
                 return {};
             }
             const float largest = std::max({ std::fabs(v.x), std::fabs(v.y), std::fabs(v.z) });
-            if (largest == 0.0f)
+            if (largest < std::numeric_limits<float>::min())
             {
                 return {};
             }
