@@ -21,7 +21,6 @@
 #include <limits>
 #include <map>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -722,10 +721,6 @@ namespace importer::assimp
         if ((extension == ".3d" || extension == ".uc") && !unreal_triangle_indices_in_bounds(path))
         {
             return "triangle vertex index in '" + path + "' exceeds the vertex count";
-        }
-        if (extension == ".x3d" || extension == ".x3db")
-        {
-            return document_hierarchy_error(x3d_hierarchy, "X3D", document);
         }
         if (extension == ".dae" || extension == ".zae")
         {

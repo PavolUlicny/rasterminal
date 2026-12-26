@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -2046,7 +2047,6 @@ TEST(assimp_scene, x3d_reads_quoted_urls)
     ASSERT_TRUE(texture(" \"" + name + "\"\n \"https://example.com/" + name + "\" ") == paint.path());
     ASSERT_TRUE(texture("\"" + name + "\",\"b.bmp\"") == paint.path());
     ASSERT_TRUE(texture("\"rasterminal_assimp_x3d_paint 2.bmp\" \"b.bmp\"") == spaced.path());
-}
 
     // The same reader takes the strings of metadata, which may hold quotes.
     const scene::Scene scene = import_scene_ok(
@@ -2055,6 +2055,7 @@ TEST(assimp_scene, x3d_reads_quoted_urls)
         ".x3d"
     );
     ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
+}
 
 // Assimp opens an inlined file while it reads the one that names it, without a limit.
 TEST(assimp_scene, x3d_inlines_are_bounded)
@@ -2089,6 +2090,67 @@ TEST(assimp_scene, x3d_inlines_are_bounded)
         }
     }
     ASSERT_TRUE(import_path(levels.back()->path()).error.find("copies of nodes") != std::string::npos);
+
+    // Neither a USE of the Inline nor one of a node in the inlined file hides what it copies.
+    std::string shapes;
+    for (int i = 0; i < 100; ++i)
+    {
+        shapes += shape;
+    }
+    const TempModel crowd("rasterminal_assimp_inline_crowd.x3d", scene_of("<Group DEF='c'>" + shapes + "</Group>"));
+    const std::string crowd_url = "url='\"rasterminal_assimp_inline_crowd.x3d\"'";
+    for (const std::string &start :
+         { "<Inline DEF='u0' " + crowd_url + "/>", "<Group DEF='u0'><Inline " + crowd_url + "/></Group>" })
+    {
+        std::string doubling = start;
+        for (int i = 1; i <= 17; ++i)
+        {
+            const std::string use = "<Group USE='u" + std::to_string(i - 1) + "'/>";
+            doubling.append("<Group DEF='u").append(std::to_string(i)).append("'>");
+            doubling.append(use).append(use).append("</Group>");
+        }
+        const TempModel doubled("rasterminal_assimp_inline_doubled.x3d", scene_of(doubling));
+        ASSERT_TRUE(import_path(doubled.path()).error.find("copies of nodes") != std::string::npos);
+    }
+}
+
+TEST(assimp_scene, x3d_inlines_that_cannot_be_read_are_noted)
+{
+    const TempModel vrml("rasterminal_assimp_inline_vrml.wrl", "#VRML V2.0 utf8\nShape { geometry Box {} }\n");
+    const TempModel model(
+        "rasterminal_assimp_inline_partial.x3d",
+        "<X3D><Scene><Shape><Box/></Shape><Inline url='\"rasterminal_assimp_inline_vrml.wrl\"'/>"
+        "<Inline url='\"rasterminal_assimp_inline_absent.x3d\"'/></Scene></X3D>"
+    );
+    const importer::ImportResult result = import_path(model.path());
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.meshes.size(), size_t{ 1 });
+    for (const char *name : { "inline_vrml.wrl' is missing or holds no X3D", "inline_absent.x3d' is missing" })
+    {
+        ASSERT_TRUE(std::ranges::any_of(
+            result.diagnostics.messages(), [&](const std::string &note) { return note.find(name) != std::string::npos; }
+        ));
+    }
+}
+
+// A relative path with few parts has nothing left for Assimp to fold "../" with.
+TEST(assimp_scene, x3d_inlines_above_the_starting_folder)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "rasterminal_assimp_inline_tree";
+    fs::create_directories(root / "a" / "b");
+    const auto write = [](const fs::path &path, const std::string &body)
+    { std::ofstream(path, std::ios::binary) << "<X3D><Scene>" << body << "</Scene></X3D>"; };
+    write(root / "part.x3d", "<Shape><Box/></Shape>");
+    write(root / "a" / "b" / "near.x3d", "<Inline url='\"../../part.x3d\"'/>");
+    write(root / "a" / "b" / "main.x3d", "<Inline url='\"near.x3d\"'/><Inline url='\"../../part.x3d\"'/>");
+    const fs::path before = fs::current_path();
+    fs::current_path(root / "a" / "b");
+    const importer::ImportResult result = import_path("main.x3d");
+    fs::current_path(before);
+    fs::remove_all(root);
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.meshes.size(), size_t{ 2 });
 }
 
 TEST(assimp_scene, amf_raw_embedded_texture)

@@ -1,16 +1,19 @@
 #include "src/import/formats/assimp_io.h"
 
+#include "src/import/diagnostics.h"
 #include "src/import/formats/assimp_hierarchy.h"
 #include "src/import/formats/assimp_scan.h"
 
 #include <assimp/DefaultIOSystem.h>
-#include <assimp/Exceptional.h>
 #include <assimp/IOStream.hpp>
 #include <assimp/IOSystem.hpp>
+#include <assimp/MemoryIOWrapper.h>
 #include <assimp/types.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <ios>
 #include <istream>
 #include <memory>
@@ -90,23 +93,25 @@ namespace importer::assimp
             Document *document_;
         };
 
-        // The X3D reader enters the directory of each file it opens and leaves it when done.
+        // Opens only the files the X3D model is known to be read from, and an empty document in
+        // place of any other, as a browser draws a scene without the parts it cannot get.
         class X3dIo final : public Assimp::IOSystem
         {
           public:
+            X3dIo(const X3dFiles &known, Diagnostics &diagnostics) : known_(&known), diagnostics_(&diagnostics) {}
+
             bool Exists(const char *file) const override { return files_.Exists(file); }
             [[nodiscard]] char getOsSeparator() const override { return files_.getOsSeparator(); }
 
             Assimp::IOStream *Open(const char *file, const char *mode) override
             {
-                if (inlines_.inside())
+                if (known_->readable.contains(x3d_path(file)))
                 {
-                    if (const std::string reason = inlines_.open(file); !reason.empty())
-                    {
-                        throw DeadlyImportError(reason);
-                    }
+                    return files_.Open(file, mode);
                 }
-                return files_.Open(file, mode);
+                diagnostics_->note("X3D Inline '" + std::string(file) + "' is missing or holds no X3D, left out");
+                static constexpr std::array<uint8_t, 6> kNone = { '<', 'X', '3', 'D', '/', '>' };
+                return std::make_unique<Assimp::MemoryIOStream>(kNone.data(), kNone.size()).release();
             }
 
             void Close(Assimp::IOStream *stream) override { files_.Close(stream); }
@@ -116,27 +121,29 @@ namespace importer::assimp
                 return files_.ComparePaths(one, second);
             }
 
+            // Assimp folds "../" in a joined path as text, which goes wrong when a relative directory
+            // has too few parts, and does not count an empty directory that it pops later.
             bool PushDirectory(const std::string &path) override
             {
-                inlines_.enter();
-                return IOSystem::PushDirectory(path);
-            }
-
-            bool PopDirectory() override
-            {
-                inlines_.leave();
-                return IOSystem::PopDirectory();
+                const std::u8string whole = x3d_path(path.empty() ? "." : path).generic_u8string();
+                std::string directory(whole.begin(), whole.end());
+                if (!directory.ends_with('/'))
+                {
+                    directory.push_back('/');
+                }
+                return IOSystem::PushDirectory(directory);
             }
 
           private:
             Assimp::DefaultIOSystem files_;
-            X3dInlines inlines_;
+            const X3dFiles *known_;
+            Diagnostics *diagnostics_;
         };
     } // namespace
 
-    std::unique_ptr<Assimp::IOSystem> x3d_io()
+    std::unique_ptr<Assimp::IOSystem> x3d_io(const X3dFiles &files, Diagnostics &diagnostics)
     {
-        return std::make_unique<X3dIo>();
+        return std::make_unique<X3dIo>(files, diagnostics);
     }
 
     std::unique_ptr<Assimp::IOSystem> document_io(Document &document)

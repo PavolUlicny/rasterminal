@@ -1,6 +1,7 @@
 #include "tests/test.h"
 
 #include "src/import/formats/assimp_hierarchy.h"
+#include "src/import/formats/assimp_scan.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -33,8 +34,10 @@ namespace
 
     HierarchyExtent x3d(const std::string &scene)
     {
-        std::istringstream in("<?xml version=\"1.0\"?><X3D><head/><Scene>" + scene + "</Scene></X3D>");
-        return importer::assimp::x3d_hierarchy(in);
+        importer::assimp::Document model(
+            "f.x3d", "<?xml version=\"1.0\"?><X3D><head/><Scene>" + scene + "</Scene></X3D>"
+        );
+        return importer::assimp::x3d_files(model).extent;
     }
 
     HierarchyExtent three_mf(const std::map<std::string, std::string> &parts)
@@ -129,9 +132,6 @@ TEST(assimp_hierarchy, collada_doubling)
     ASSERT_TRUE(error_of(collada(levels(30))).starts_with("X instances in 'f' make "));
 }
 
-TEST(assimp_hierarchy, x3d_uses)
-{
-    const std::string shape = "<Shape><Box/></Shape>";
 // Assimp looks for the id in the library before it looks at any name, so a node may be called what
 // the node it instances has for an id.
 TEST(assimp_hierarchy, collada_ids_come_before_names)
@@ -141,6 +141,9 @@ TEST(assimp_hierarchy, collada_ids_come_before_names)
     ASSERT_TRUE(collada(named + R"(<node id="b"><instance_node url="#a"/></node>)").cycle);
 }
 
+TEST(assimp_hierarchy, x3d_uses)
+{
+    const std::string shape = "<Shape><Box/></Shape>";
     ASSERT_TRUE(x3d(R"(<Group DEF="a">)" + shape + R"(<Group USE="a"/></Group>)").cycle);
     ASSERT_TRUE(x3d(R"(<Transform DEF="a"><Switch><Group USE="a"/></Switch></Transform>)").cycle);
     ASSERT_TRUE(x3d(R"(<Shape><MetadataSet DEF="m"><MetadataSet USE="m"/></MetadataSet></Shape>)").cycle);

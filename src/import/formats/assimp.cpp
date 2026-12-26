@@ -961,6 +961,19 @@ namespace importer
             return false;
         }
 
+        assimp::X3dFiles x3d_files;
+        if (extension == ".x3d" || extension == ".x3db")
+        {
+            x3d_files = assimp::x3d_files(*document);
+            const std::string error =
+                x3d_files.error.empty() ? assimp::hierarchy_error(x3d_files.extent, "X3D", ctx.path) : x3d_files.error;
+            if (!error.empty())
+            {
+                ctx.fail(error);
+                return false;
+            }
+        }
+
         Declared declared;
         if (!read_declared(extension, *document, ctx, declared))
         {
@@ -1024,7 +1037,7 @@ namespace importer
         }
         else if (extension == ".x3d" || extension == ".x3db")
         {
-            importer.SetIOHandler(assimp::x3d_io().release());
+            importer.SetIOHandler(assimp::x3d_io(x3d_files, ctx.diagnostics).release());
         }
         const aiScene *source = importer.ReadFile(ctx.path, flags);
         for (const std::string &assertion : assertions)

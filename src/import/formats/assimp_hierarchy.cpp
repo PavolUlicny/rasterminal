@@ -14,12 +14,12 @@
 #include <istream>
 #include <limits>
 #include <map>
-#include <numeric>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -211,9 +211,9 @@ namespace importer::assimp
         return static_cast<uint32_t>(node_.size() - 1);
     }
 
-    uint32_t NodeGraph::add_node()
+    uint32_t NodeGraph::add_node(bool stated)
     {
-        stated_++;
+        stated_ += stated ? 1 : 0;
         return add_vertex(true);
     }
 
@@ -227,9 +227,9 @@ namespace importer::assimp
         edges_.emplace_back(from, to);
     }
 
-    void NodeGraph::add_reference(uint32_t from, uint32_t to)
+    void NodeGraph::add_reference(uint32_t from, uint32_t to, bool stated)
     {
-        stated_++;
+        stated_ += stated ? 1 : 0;
         add_edge(from, to);
     }
 
@@ -266,7 +266,6 @@ namespace importer::assimp
         std::vector<uint64_t> built(vertices, 0);       // nodes Assimp makes for the vertex
         std::vector<std::pair<uint32_t, size_t>> stack; // vertex, next edge
         HierarchyExtent out;
-        out.stated = stated_;
         for (uint32_t root = 0; root < vertices; ++root)
         {
             if (state[root] != State::New)
@@ -283,7 +282,7 @@ namespace importer::assimp
                     const uint32_t next = targets[edge++];
                     if (state[next] == State::Open)
                     {
-                        return { .levels = 0, .copies = 0, .stated = 0, .cycle = true };
+                        return { .levels = 0, .copies = 0, .cycle = true };
                     }
                     if (state[next] == State::New)
                     {
@@ -330,7 +329,8 @@ namespace importer::assimp
         return {};
     }
 
-    HierarchyExtent document_hierarchy(HierarchyExtent (*hierarchy)(std::istream &), Document &document)
+    HierarchyExtent
+    document_hierarchy(const std::function<HierarchyExtent(std::istream &)> &hierarchy, Document &document)
     {
         std::istream &in = document.text();
         std::string head(4, '\0');
@@ -365,124 +365,235 @@ namespace importer::assimp
         );
         if (!read || referenced.empty())
         {
-            return { .levels = read ? nesting : 0, .copies = 0, .stated = 0, .cycle = false };
+            return { .levels = read ? nesting : 0, .copies = 0, .cycle = false };
         }
         in.clear();
         in.seekg(0);
         return collada_references(in, referenced);
     }
 
-    HierarchyExtent x3d_hierarchy(std::istream &in)
+    std::filesystem::path x3d_path(const std::string &path)
     {
-        struct Open
+        std::error_code failed;
+        return std::filesystem::absolute(platform::utf8_path(path), failed).lexically_normal();
+    }
+
+    namespace
+    {
+        // The first string of an X3D string list, as Assimp's reader takes it.
+        std::string first_string(const std::string &list)
         {
-            uint32_t vertex = NO_VERTEX;
-            bool grouping = false; // its children are scene nodes
-            bool metadata = false; // its children are metadata
-            uint32_t scope = 0;    // the first vertex a USE inside it can name
-        };
-        NodeGraph graph;
-        // The nodes with a DEF by kind and name, in document order. Assimp looks a USE up among the
-        // nodes of its kind read so far inside the innermost open static node and takes the first.
-        // Every grouping node is of one kind.
-        std::map<std::pair<std::string, std::string>, std::vector<uint32_t>> defined;
-        std::vector<Open> open;
-        std::string tag;
-        for (;;)
-        {
-            const int result = next_xml_tag(in, tag);
-            if (result == 0)
-            {
-                return graph.extent();
-            }
-            Tag parsed;
-            if (result < 0 || !parse_tag(tag, parsed))
+            const size_t begin = list.find_first_not_of(" \t\r\n,");
+            if (begin == std::string::npos)
             {
                 return {};
             }
-            if (parsed.closing)
+            if (list[begin] != '"')
             {
-                if (open.empty())
+                return list.substr(begin, list.find_first_of(" \t\r\n", begin) - begin);
+            }
+            std::string out;
+            for (size_t i = begin + 1; i < list.size() && list[i] != '"'; ++i)
+            {
+                if (list[i] == '\\' && i + 1 < list.size() && (list[i + 1] == '"' || list[i + 1] == '\\'))
                 {
-                    return {};
+                    ++i;
                 }
-                open.pop_back();
-                continue;
+                out.push_back(list[i]);
+            }
+            return out;
+        }
+
+        class X3dReader
+        {
+          public:
+            X3dFiles read(Document &model)
+            {
+                const std::filesystem::path path = x3d_path(model.path());
+                const bool read = read_file(model, path, Open{});
+                out_.readable.insert(path);
+                if (read || repeated_ > MAX_COPIES)
+                {
+                    out_.extent = graph_.extent();
+                    out_.extent.copies = std::max(out_.extent.copies, repeated_);
+                }
+                return std::move(out_);
             }
 
-            const Open parent = open.empty() ? Open{} : open.back();
-            Open element;
-            element.scope = parent.scope;
-            const bool scene = parsed.name == "Scene";
-            const bool isolated = scene || parsed.name == "StaticGroup" || parsed.name == "Inline";
-            const bool group =
-                isolated || parsed.name == "Group" || parsed.name == "Transform" || parsed.name == "Switch";
-            // Assimp nests metadata by recursion too, under any node that takes it.
-            const bool metadata = parsed.name.starts_with("Metadata");
-            const bool scene_node = scene || ((group || parsed.name == "Shape") && parent.grouping);
-            if (scene_node || metadata)
+          private:
+            struct Open
             {
+                uint32_t vertex = NO_VERTEX;
+                bool grouping = false; // its children are scene nodes
+                bool metadata = false; // its children are metadata
+                uint32_t scope = 0;    // the first vertex a USE inside it can name
+            };
+
+            // What a file states about its nodes, whose tree hangs from `parent`. False when Assimp
+            // may not read it.
+            bool read_file(Document &document, const std::filesystem::path &path, const Open &parent)
+            {
+                const bool first = seen_.insert(path).second;
+                bool read = false;
+                depth_++;
+                (void)document_hierarchy(
+                    [&](std::istream &in)
+                    {
+                        read = read_nodes(in, path.parent_path(), parent, first);
+                        return HierarchyExtent{};
+                    },
+                    document
+                );
+                depth_--;
+                return read;
+            }
+
+            void read_inline(const std::string &tag, const std::filesystem::path &folder, const Open &node)
+            {
+                const std::string load = xml_attribute(tag, "load").value_or("true");
+                const std::string url = first_string(xml_attribute(tag, "url").value_or(""));
+                if (load.empty() || std::string_view("1tTyY").find(load[0]) == std::string_view::npos || url.empty())
+                {
+                    return;
+                }
+                const std::string file = platform::path_utf8(folder) + "/" + url;
+                if (depth_ > MAX_INLINES)
+                {
+                    out_.error = "X3D files inline each other more than " + std::to_string(MAX_INLINES) +
+                                 " deep, ending at '" + file + "'";
+                    return;
+                }
+                const std::filesystem::path path = x3d_path(file);
+                Document document(platform::path_utf8(path));
+                if (read_file(document, path, node))
+                {
+                    out_.readable.insert(path);
+                }
+            }
+
+            // False for a document of another format or malformed markup.
+            bool read_nodes(std::istream &in, const std::filesystem::path &folder, const Open &outer, bool first)
+            {
+                bool x3d = false;
+                std::vector<Open> open;
+                std::string tag;
+                while (out_.error.empty() && repeated_ <= MAX_COPIES)
+                {
+                    const int result = next_xml_tag(in, tag);
+                    if (result == 0)
+                    {
+                        return x3d;
+                    }
+                    Tag parsed;
+                    if (result < 0 || !parse_tag(tag, parsed))
+                    {
+                        return false;
+                    }
+                    if (parsed.closing)
+                    {
+                        if (open.empty())
+                        {
+                            return false;
+                        }
+                        open.pop_back();
+                        continue;
+                    }
+                    if (parsed.name == "X3D")
+                    {
+                        x3d = true;
+                        if (!parsed.empty)
+                        {
+                            open.push_back(outer);
+                        }
+                        continue;
+                    }
+                    const Open element = read_node(tag, parsed, open.empty() ? Open{} : open.back(), folder, first);
+                    if (!parsed.empty)
+                    {
+                        open.push_back(element);
+                    }
+                }
+                return false;
+            }
+
+            Open read_node(
+                const std::string &tag,
+                const Tag &parsed,
+                const Open &parent,
+                const std::filesystem::path &folder,
+                bool first
+            )
+            {
+                Open element;
+                element.scope = parent.scope;
+                const bool scene = parsed.name == "Scene";
+                const bool inlined = parsed.name == "Inline";
+                const bool isolated = scene || inlined || parsed.name == "StaticGroup";
+                const bool group =
+                    isolated || parsed.name == "Group" || parsed.name == "Transform" || parsed.name == "Switch";
+                // Assimp nests metadata by recursion too, under any node that takes it.
+                const bool metadata = parsed.name.starts_with("Metadata");
+                const bool scene_node = scene || ((group || parsed.name == "Shape") && parent.grouping);
+                if (!scene_node && !metadata)
+                {
+                    return element;
+                }
+                repeated_ += first ? 0 : 1;
                 const std::string kind = group ? "Group" : std::string(parsed.name);
-                const bool child = metadata ? parent.metadata : parent.grouping;
+                // The scene of an inlined file is a child of the Inline.
+                const bool child = scene ? parent.vertex != NO_VERTEX : (metadata ? parent.metadata : parent.grouping);
                 const std::string use = scene ? std::string() : xml_attribute(tag, "USE").value_or("");
                 if (!use.empty())
                 {
-                    const auto found = defined.find({ kind, use });
-                    if (child && found != defined.end())
+                    const auto found = defined_.find({ kind, use });
+                    if (child && found != defined_.end())
                     {
-                        const auto first = std::ranges::lower_bound(found->second, parent.scope);
-                        if (first != found->second.end())
+                        const auto named = std::ranges::lower_bound(found->second, parent.scope);
+                        if (named != found->second.end())
                         {
-                            graph.add_reference(parent.vertex, *first);
+                            graph_.add_reference(parent.vertex, *named, first);
                         }
                     }
+                    return element;
                 }
-                else
+                element.vertex = graph_.add_node(first);
+                element.grouping = group && !inlined;
+                element.metadata = metadata;
+                if (isolated)
                 {
-                    element.vertex = graph.add_node();
-                    element.grouping = group && parsed.name != "Inline";
-                    element.metadata = metadata;
-                    if (isolated)
-                    {
-                        element.scope = element.vertex;
-                    }
-                    if (child && !scene)
-                    {
-                        graph.add_edge(parent.vertex, element.vertex);
-                    }
-                    if (const std::string def = scene ? std::string() : xml_attribute(tag, "DEF").value_or("");
-                        !def.empty())
-                    {
-                        defined[{ kind, def }].push_back(element.vertex);
-                    }
+                    element.scope = element.vertex;
                 }
+                if (child)
+                {
+                    graph_.add_edge(parent.vertex, element.vertex);
+                }
+                if (const std::string def = scene ? std::string() : xml_attribute(tag, "DEF").value_or("");
+                    !def.empty())
+                {
+                    defined_[{ kind, def }].push_back(element.vertex);
+                }
+                if (inlined)
+                {
+                    read_inline(tag, folder, element);
+                }
+                return element;
             }
-            if (!parsed.empty)
-            {
-                open.push_back(element);
-            }
-        }
-    }
 
-    std::string X3dInlines::open(const std::string &path)
+            X3dFiles out_;
+            NodeGraph graph_;
+            // The nodes with a DEF by kind and name, in document order. Assimp looks a USE up among
+            // the nodes of its kind read so far inside the innermost open static node and takes the
+            // first. Every grouping node is of one kind.
+            std::map<std::pair<std::string, std::string>, std::vector<uint32_t>> defined_;
+            std::set<std::filesystem::path> seen_;
+            size_t depth_ = 0;
+            uint64_t repeated_ = 0; // nodes and references of files read again
+        };
+    } // namespace
+
+    X3dFiles x3d_files(Document &model)
     {
-        if (levels_.size() > MAX_INLINES)
-        {
-            return "X3D files inline each other more than " + std::to_string(MAX_INLINES) + " deep, ending at '" +
-                   path + "'";
-        }
-        const auto [file, first] = files_.try_emplace(platform::utf8_path(path).lexically_normal());
-        if (first)
-        {
-            Document document(path);
-            file->second = document_hierarchy(x3d_hierarchy, document);
-        }
-        HierarchyExtent extent = file->second;
-        copies_ = saturating_add(copies_, saturating_add(extent.copies, first ? 0 : extent.stated));
-        levels_.back() = extent.levels;
-        extent.levels = std::accumulate(levels_.begin(), levels_.end(), size_t{ 0 });
-        extent.copies = copies_;
-        return hierarchy_error(extent, "X3D", path);
+        return X3dReader().read(model);
     }
 
     void AmfHierarchy::read_tag(const std::string &tag)
