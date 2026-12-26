@@ -721,25 +721,35 @@ namespace render::gpu::vulkan
 
     bool VulkanDevice::submit_and_wait(size_t timed_passes)
     {
-        check_result(m_vk.vkEndCommandBuffer(m_cmd), "vkEndCommandBuffer");
         const VkSubmitInfo submit{
             .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
             .commandBufferCount = 1,
             .pCommandBuffers = &m_cmd,
         };
-        VkResult result = m_vk.vkQueueSubmit(m_queue, 1, &submit, m_fence);
+        const char *call = "vkEndCommandBuffer";
+        VkResult result = m_vk.vkEndCommandBuffer(m_cmd);
         if (result == VK_SUCCESS)
         {
+            call = "vkQueueSubmit";
+            result = m_vk.vkQueueSubmit(m_queue, 1, &submit, m_fence);
+        }
+        if (result == VK_SUCCESS)
+        {
+            call = "vkWaitForFences";
             result = m_vk.vkWaitForFences(m_device, 1, &m_fence, VK_TRUE, UINT64_MAX);
         }
         m_uploads.clear();
         m_staging_used = 0;
-        if (result == VK_ERROR_DEVICE_LOST)
+        if (result != VK_SUCCESS)
         {
+            // As in execute, the resource states describe commands that did not run to their end.
             m_lost = true;
-            return false;
+            if (result == VK_ERROR_DEVICE_LOST)
+            {
+                return false;
+            }
         }
-        check_result(result, "vkQueueSubmit");
+        check_result(result, call);
         check_result(m_vk.vkResetFences(m_device, 1, &m_fence), "vkResetFences");
 
         for (const BufferHandle read : m_host_reads)
