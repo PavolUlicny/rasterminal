@@ -183,7 +183,15 @@ namespace importer::gltf
             {
                 out.sampler = static_cast<uint32_t>(cgltf_sampler_index(&data, source.sampler));
             }
-            return read_texture_extensions(data, index, source, out, ctx);
+            if (!read_texture_extensions(data, index, source, out, ctx))
+            {
+                return false;
+            }
+            if (out.image == scene::NONE && out.fallback == scene::NONE)
+            {
+                ctx.diagnostics.note(indexed_path("texture", index) + ": no image source this loader reads");
+            }
+            return true;
         }
 
         // `scalar` marks the slots whose view carries a single-channel multiplier: glTF's

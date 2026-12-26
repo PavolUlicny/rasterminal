@@ -1831,6 +1831,20 @@ TEST(gltf_scene, texture_sources_and_fallbacks)
     ASSERT_EQ(scene.textures[5].sampler, scene::NONE);
 }
 
+TEST(gltf_scene, texture_without_a_readable_source_is_noted)
+{
+    const importer::ImportResult result = import_json(
+        "texture_avif_only", R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_texture_avif"],)"
+                             R"("images":[{"uri":"a.avif"},{"uri":"a.png"}],"textures":[)"
+                             R"({"source":1,"extensions":{"EXT_texture_avif":{"source":0}}},)"
+                             R"({"extensions":{"EXT_texture_avif":{"source":0}}}]})"
+    );
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.textures[1].image, scene::NONE);
+    ASSERT_FALSE(has_note(result, "texture 0: no image source this loader reads"));
+    ASSERT_TRUE(has_note(result, "texture 1: no image source this loader reads"));
+}
+
 // KHR_texture_transform values past float range reach cgltf as infinities; the optional
 // extension is ignored, its texCoord override with it as for a viewer without the extension,
 // and the file still loads.
