@@ -117,7 +117,6 @@ namespace render::cpu
             std::vector<CompactRecord> compact;
             std::vector<uint32_t> order;      // the records as bin entries, in submission order
             std::vector<uint32_t> tile_start; // tile count + 1 entries
-            std::vector<uint32_t> cursor;     // per tile, while scattering
             std::vector<uint32_t> entries;
             std::vector<Span> spans;
             std::vector<Ends> ends; // of the elements coded REACH_OTHER, in order
@@ -144,6 +143,7 @@ namespace render::cpu
             std::vector<int32_t> xy;
             std::vector<float> depth;
             std::vector<uint32_t> reached;
+            std::vector<uint32_t> cursor; // the next bin entry of each tile, while scattering
         };
 
         // The draw's job, its Wire job with `wire`, or one with no primitive when it bins nothing;
@@ -171,7 +171,7 @@ namespace render::cpu
         bin(const Kernels &kernels, const Pass &pass, Chunk &chunk, Scratch &scratch, size_t first, size_t end) const;
         // Writes a triangle or compact record's bin entries, the misses of a small triangle to
         // entry `spare`.
-        void scatter_record(Chunk &chunk, uint32_t entry, size_t spare) const;
+        void scatter_record(Chunk &chunk, std::vector<uint32_t> &cursors, uint32_t entry, size_t spare) const;
         // The Ends of element `element` of an element job through `clip_from_local`, or false
         // when it bins nothing.
         bool element_ends(const Job &job, const Matrix &clip_from_local, size_t element, Ends &ends) const;

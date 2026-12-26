@@ -779,14 +779,15 @@ namespace render::cpu
         {
             throw std::length_error("a front-end chunk has more bin entries than 32 bits index");
         }
-        chunk.cursor.assign(chunk.tile_start.begin(), chunk.tile_start.end() - 1);
-        // One spare entry past the bins takes the writes of tiles a triangle misses.
+        scratch.cursor.assign(chunk.tile_start.begin(), chunk.tile_start.end() - 1);
+        // The bins grow with the triangles times the tiles each reaches, without a limit: about 9 KB for a
+        // triangle over a whole 4K frame. One spare entry past them takes the writes of tiles a triangle misses.
         chunk.entries.resize(total + 1);
         // The REACH codes' tiles as scatter_record writes a small triangle's: tiles they leave out
         // write the spare entry.
-        const auto add = [&chunk, total](size_t tile, uint32_t entry, uint32_t reached)
+        const auto add = [&chunk, &scratch, total](size_t tile, uint32_t entry, uint32_t reached)
         {
-            uint32_t &cursor = chunk.cursor[tile];
+            uint32_t &cursor = scratch.cursor[tile];
             chunk.entries[reached != 0 ? cursor : total] = entry;
             cursor += reached;
         };
@@ -808,7 +809,7 @@ namespace render::cpu
                     {
                         element_tiles(
                             *span.job, chunk.ends[other++],
-                            [&chunk, entry](size_t tile) { chunk.entries[chunk.cursor[tile]++] = entry; }
+                            [&chunk, &scratch, entry](size_t tile) { chunk.entries[scratch.cursor[tile]++] = entry; }
                         );
                         continue;
                     }
@@ -825,19 +826,19 @@ namespace render::cpu
             }
             for (size_t r = span.first; r < span.end; ++r)
             {
-                scatter_record(chunk, chunk.order[r], total);
+                scatter_record(chunk, scratch.cursor, chunk.order[r], total);
             }
         }
-        assert(std::equal(chunk.cursor.begin(), chunk.cursor.end(), std::next(chunk.tile_start.begin())));
+        assert(std::equal(scratch.cursor.begin(), scratch.cursor.end(), std::next(chunk.tile_start.begin())));
     }
 
-    void FrontEnd::scatter_record(Chunk &chunk, uint32_t entry, size_t spare) const
+    void FrontEnd::scatter_record(Chunk &chunk, std::vector<uint32_t> &cursors, uint32_t entry, size_t spare) const
     {
         if ((entry & COMPACT_ENTRY) != 0)
         {
             const CompactRecord &c = chunk.compact[entry & ENTRY_INDEX];
             const size_t tile = (size_t{ c.y / TILE_SIZE } * m_frame.tiles_x) + (c.x / TILE_SIZE);
-            chunk.entries[chunk.cursor[tile]++] = entry;
+            chunk.entries[cursors[tile]++] = entry;
             return;
         }
         const PackedTriangle &s = chunk.triangles[entry & ENTRY_INDEX];
@@ -853,9 +854,9 @@ namespace render::cpu
             const uint32_t tall = last_ty - first_ty;
             const size_t top_row = size_t{ first_ty } * m_frame.tiles_x;
             const size_t bottom_row = size_t{ last_ty } * m_frame.tiles_x;
-            const auto add = [&chunk, spare, entry](size_t tile, uint32_t reached)
+            const auto add = [&chunk, &cursors, spare, entry](size_t tile, uint32_t reached)
             {
-                uint32_t &cursor = chunk.cursor[tile];
+                uint32_t &cursor = cursors[tile];
                 chunk.entries[reached != 0 ? cursor : spare] = entry;
                 cursor += reached;
             };
@@ -872,7 +873,7 @@ namespace render::cpu
             {
                 if (reaches_tile(s, edges, tx, ty))
                 {
-                    chunk.entries[chunk.cursor[(size_t{ ty } * m_frame.tiles_x) + tx]++] = entry;
+                    chunk.entries[cursors[(size_t{ ty } * m_frame.tiles_x) + tx]++] = entry;
                 }
             }
         }
