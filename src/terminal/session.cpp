@@ -7,7 +7,9 @@
 #include "src/terminal/input_reader.h"
 #include "src/terminal/query.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -448,6 +450,10 @@ namespace terminal
                 // Output that another program stopped (tcflow) takes nothing on Linux; the rest
                 // goes later.
                 unsent.assign(span.data, span.size);
+                if (caps.kitty_keyboard && unsent.empty())
+                {
+                    discard_late_input();
+                }
             }
             platform::disable_raw_mode(&console);
             if (unsent.empty())
@@ -463,6 +469,47 @@ namespace terminal
             undo_count = 0;
             title_pushed = false;
             frame_cut = false;
+        }
+
+        // Until the terminal has read the undo bytes it reports key releases, and the release of
+        // the key that quit would reach the shell as text. The reply to a status request comes
+        // after the last report, so everything up to it is dropped.
+        void discard_late_input() const
+        {
+            constexpr std::string_view REQUEST = "\033[5n";
+            constexpr std::string_view REPLY = "\033[0n";
+            constexpr std::chrono::milliseconds TIMEOUT{ 500 };
+            platform::OutputSpan span = { REQUEST.data(), REQUEST.size() };
+            if (platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50) != platform::OutputStatus::Written)
+            {
+                return;
+            }
+            const auto deadline = std::chrono::steady_clock::now() + TIMEOUT;
+            std::string input;
+            std::array<char, 256> bytes{};
+            for (;;)
+            {
+                const auto left =
+                    std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+                if (left.count() <= 0)
+                {
+                    return;
+                }
+                const int got = platform::read_input_slice(
+                    terminal.fds.in, bytes.data(), static_cast<int>(bytes.size()), static_cast<int>(left.count())
+                );
+                if (got < 0)
+                {
+                    return;
+                }
+                input.append(bytes.data(), static_cast<size_t>(got));
+                if (input.find(REPLY) != std::string::npos)
+                {
+                    return;
+                }
+                // The reply can be split between two reads.
+                input.erase(0, input.size() - std::min(input.size(), REPLY.size() - 1));
+            }
         }
 
         // Like leave: Ctrl+S gives way so load errors print on the normal screen, and output that

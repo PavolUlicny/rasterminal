@@ -652,7 +652,10 @@ TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)
     ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
 
     std::vector<std::string> applied = escapes(entered);
-    const std::vector<std::string> undone = escapes(left);
+    std::vector<std::string> undone = escapes(left);
+    // The status query whose reply shows that no key release is still on its way.
+    ASSERT_EQ(undone.back(), "\033[5n");
+    undone.pop_back();
     ASSERT_EQ(index_of(applied, "\033[?1049h"), static_cast<size_t>(0));
     // Kitty keyboard flags live on the alternate screen's own stack.
     ASSERT_TRUE(index_of(applied, "\033[>31u") > index_of(applied, "\033[?1049h"));

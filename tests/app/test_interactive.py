@@ -978,6 +978,21 @@ class InteractiveTest(unittest.TestCase):
         self.assertIn(b"\x1b[23;1H", frame)
         self.quit(viewer)
 
+    # The terminal reports the release of the key that quits before it has read that the viewer is
+    # gone. The viewer waits for the terminal's answer and drops everything before it.
+    def test_late_key_release_does_not_reach_the_shell(self):
+        viewer = self.start("--graphics", "blocks", reply=KITTY_KEYS_REPLY)
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.send(b"\x1b[113;1:1u")
+        viewer.wait_for(lambda out: DSR in out[out.find(ALT_LEAVE) + 1:] if ALT_LEAVE in out else False, mark)
+        self.assertTrue(viewer.raw())
+        viewer.send(b"\x1b[113;1:3u" + b"\x1b[0n")
+        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+        waiting = struct.unpack("i", fcntl.ioctl(viewer.slave, termios.FIONREAD, struct.pack("i", 0)))[0]
+        self.assertEqual(waiting, 0)
+        self.assert_restored(viewer)
+
     def test_hide_hud(self):
         viewer = self.start("--graphics", "blocks")
         viewer.wait_frame(image_frame)
