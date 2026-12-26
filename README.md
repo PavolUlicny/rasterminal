@@ -168,7 +168,7 @@ rasterminal -o '{model}_{frame:4}.png' --output-fps 24 Fox.glb
 
 Styles are PBR, Solid, Unlit and Wireframe. Solid ignores textures and lights the model with a studio rig or a matcap. The inspection views show the base color, the normals or a UV checker in place of the lit image.
 
-The default light is a studio environment built into the binary. The file's own lights are used too, and the headlight turns on when nothing else lights the scene. Shadows, the ground shadow catcher and ambient occlusion are off by default, because each costs frame time.
+The default light is a studio environment built into the binary. The file's own lights are used too. With `--environment none`, a scene without lights gets a headlight. Shadows, the ground shadow catcher and ambient occlusion are off by default, because each costs frame time.
 
 `--output` renders without a terminal and exits. A name with `{frame}` renders the whole animation, one PNG per frame. `--watch`, on by default, reloads a file when it changes on disk, and `Ctrl+P` saves a screenshot without the HUD.
 

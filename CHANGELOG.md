@@ -21,7 +21,7 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
 - When the GPU device is lost, rasterminal reloads the scene on a new device. After a second loss, or when no new device comes up, it continues on the CPU backend. Textures that do not fit the GPU's memory budget shrink to fit, with a note.
 - Physically based shading for glTF metallic-roughness and specular-glossiness materials, with normal, occlusion and emissive maps, `KHR_materials_emissive_strength`, `KHR_materials_ior` and unlit materials. Phong materials from OBJ, FBX and Assimp formats are converted to the same model. Lightmaps that Assimp formats such as Collada store multiply the lit surface.
 - Image-based lighting. The default environment is the Studio Kontrast 04 HDRI from Poly Haven, built into the binary. `--environment` loads an equirectangular image in any format `--formats` lists, or `none`; `--environment-intensity` and `--environment-rotation` adjust it. glTF files with `EXT_lights_image_based` light the scene with their own environment.
-- The file's own point, spot and directional lights, from glTF `KHR_lights_punctual`, FBX and Assimp formats. `--no-scene-lights` ignores them. `--headlight` lights from the camera, and turns on by itself when nothing else lights the scene.
+- The file's own point, spot and directional lights, from glTF `KHR_lights_punctual`, FBX and Assimp formats. `--no-scene-lights` ignores them. `--headlight` lights from the camera, and turns on by itself with `--environment none` when the file has no lights of its own.
 - `--shadows` casts shadows from up to four of the file's lights, or from the brightest region of the environment when the file has no lights. `--ground` adds a ground plane under the model that catches shadows and ambient occlusion.
 - `--ao` turns on screen-space ambient occlusion (GTAO).
 - `--tone-mapping khronos-neutral|agx|aces|none` and `--exposure`. The default is Khronos PBR Neutral.
@@ -89,7 +89,7 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
 - `--ao` is screen-space ambient occlusion and is off by default. It was occlusion baked per vertex and on by default.
 - `--cull` culls back faces only of single-sided materials, as glTF specifies. OBJ, STL and most Assimp formats do not state sidedness, so their back faces draw. `K` cycles back faces through culled, shown and highlighted.
 - `--yaw` and `--pitch` take any angle and `--zoom` any factor above 0. All three apply after `--view`.
-- `--bench N` needs its frame count, renders at 1920x1080 by default, and reports the median, 95th percentile and maximum of each stage: render, readback, encode and write. `--bench` renders at supersampling factor 1 without FXAA unless `--supersample`, `--fxaa` or `--bench-graphics` is given; with `--bench-graphics` it uses that protocol's defaults.
+- `--bench N` needs its frame count, renders at 1920x1080 by default, and reports the median, 95th percentile and maximum of each stage: update, render, readback, encode and write. `--bench` renders at supersampling factor 1 without FXAA unless `--supersample`, `--fxaa` or `--bench-graphics` is given; with `--bench-graphics` it uses that protocol's defaults.
 - `-j` and `--threads` need a count, from 1 to 1024.
 - The frame rate shows in the HUD only when asked for, with `P` or `--show-fps`.
 - `R` resets the camera to its launch state. It used to reset every setting.
