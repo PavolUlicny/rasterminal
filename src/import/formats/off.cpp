@@ -319,8 +319,17 @@ namespace importer
                 ctx.fail("not an OFF file: no vertex and face counts at its start");
                 return false;
             }
-            // The edge count, which means nothing and which some writers leave out.
-            tokens.next_on_line();
+            // The edge count means nothing, and some writers leave it out. A vertex has all its
+            // numbers on one line, so an integer alone on the next line is the edge count.
+            if (tokens.next_on_line().empty() && layout.coordinates > 1)
+            {
+                Tokens ahead = tokens;
+                uint64_t edges = 0;
+                if (parse_count(ahead.next(), edges) && ahead.next_on_line().empty())
+                {
+                    tokens = ahead;
+                }
+            }
             return true;
         }
 

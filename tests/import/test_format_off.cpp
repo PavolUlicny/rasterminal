@@ -101,9 +101,11 @@ TEST(off_format, counts_after_comments_and_other_line_ends)
     {
         ASSERT_EQ(only_primitive(import_ok(header + kTriangle)).indices.size(), size_t{ 3 });
     }
-    for (const char *text : { "OFF\r# generated\r3 1 0\r0 0 0\r1 0 0\r0 1 0\r3 0 1 2\r",
-                              "OFF\r\n# generated\r\n3 1 0\r\n0 0 0\r\n1 0 0\r\n0 1 0\r\n3 0 1 2\r\n",
-                              "OFF\n3 1\n0 0 0 # a\n\n1 0 0# b\n# c\n0 1 0\n3 0 1 2" })
+    for (const char *text :
+         { "OFF\r# generated\r3 1 0\r0 0 0\r1 0 0\r0 1 0\r3 0 1 2\r",
+           "OFF\r\n# generated\r\n3 1 0\r\n0 0 0\r\n1 0 0\r\n0 1 0\r\n3 0 1 2\r\n",
+           "OFF\n3 1\n0 0 0 # a\n\n1 0 0# b\n# c\n0 1 0\n3 0 1 2", "OFF\n3\n1\n0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n",
+           "OFF\n3\n1\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n" })
     {
         ASSERT_EQ(only_primitive(import_ok(text)).indices.size(), size_t{ 3 });
     }
