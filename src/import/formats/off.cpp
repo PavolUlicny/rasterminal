@@ -191,12 +191,11 @@ namespace importer
         };
 
         // False when the fields are no color. An index into Geomview's own colormap gives none.
-        bool read_color(std::span<const std::string_view> fields, Color &out, bool &indexed)
+        bool read_color(std::span<const std::string_view> fields, Color &out)
         {
             const bool integers = std::ranges::all_of(fields, is_integer);
             if (fields.empty() || (fields.size() == 1 && integers))
             {
-                indexed = indexed || !fields.empty();
                 return true;
             }
             std::array<double, 4> values = { 0.0, 0.0, 0.0, 1.0 };
@@ -237,7 +236,6 @@ namespace importer
             std::vector<uint32_t> corners; // of all faces, one after another
             std::vector<uint32_t> sizes;   // corners per face
             std::vector<Color> face_colors;
-            bool indexed_vertices = false;
             bool indexed_faces = false;
         };
 
@@ -283,7 +281,7 @@ namespace importer
                 }
                 file.uvs.emplace_back(static_cast<float>(uv[0]), static_cast<float>(uv[1]));
             }
-            if (layout.colors && !read_color(color_fields, file.vertex_colors.emplace_back(), file.indexed_vertices))
+            if (layout.colors && !read_color(color_fields, file.vertex_colors.emplace_back()))
             {
                 return kBadColor;
             }
@@ -399,11 +397,13 @@ namespace importer
                 }
                 file.sizes.push_back(static_cast<uint32_t>(size));
                 tokens.rest_of_line(fields);
-                if (!read_color(fields, file.face_colors.emplace_back(), file.indexed_faces))
+                if (!read_color(fields, file.face_colors.emplace_back()))
                 {
                     ctx.fail("OFF face " + std::to_string(f) + ": " + kBadColor);
                     return false;
                 }
+                file.indexed_faces =
+                    file.indexed_faces || (!fields.empty() && file.face_colors.back().form == Color::Form::None);
             }
             return true;
         }
