@@ -130,18 +130,26 @@ bool X3DXmlHelper::getInt32ArrayAttribute(XmlNode &node, const char *attributeNa
 bool X3DXmlHelper::getStringListAttribute(XmlNode &node, const char *attributeName, std::list<std::string> &stringList) {
     std::string val;
     if (XmlParser::getStdStrAttribute(node, attributeName, val)) {
-        // Each string is quoted and may hold spaces. An unquoted one ends at the next space.
-        static const char *const spaces = " \t\r\n";
+        // Each string is quoted, may hold spaces and has a backslash before a quote or a backslash in
+        // it. An unquoted one ends at the next space.
         std::string::size_type pos = val.find_first_not_of(" \t\r\n,");
         while (pos != std::string::npos) {
-            const bool quoted = val[pos] == '"';
-            const std::string::size_type begin = quoted ? pos + 1 : pos;
-            const std::string::size_type end = quoted ? val.find('"', begin) : val.find_first_of(spaces, begin);
-            if (quoted && end == std::string::npos) {
-                Throw_ConvertFail_Str2ArrI(node.name(), attributeName);
+            std::string item;
+            if (val[pos] == '"') {
+                for (++pos; pos < val.size() && val[pos] != '"'; ++pos) {
+                    if (val[pos] == '\\' && pos + 1 < val.size() && (val[pos + 1] == '"' || val[pos + 1] == '\\')) {
+                        ++pos;
+                    }
+                    item.push_back(val[pos]);
+                }
+                ++pos;
+            } else {
+                const std::string::size_type end = val.find_first_of(" \t\r\n", pos);
+                item = val.substr(pos, end - pos);
+                pos = end;
             }
-            stringList.push_back(val.substr(begin, end - begin));
-            pos = end == std::string::npos ? end : val.find_first_not_of(" \t\r\n,", quoted ? end + 1 : end);
+            stringList.push_back(item);
+            pos = pos < val.size() ? val.find_first_not_of(" \t\r\n,", pos) : std::string::npos;
         }
         return true;
     }

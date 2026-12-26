@@ -2048,6 +2048,14 @@ TEST(assimp_scene, x3d_reads_quoted_urls)
     ASSERT_TRUE(texture("\"rasterminal_assimp_x3d_paint 2.bmp\" \"b.bmp\"") == spaced.path());
 }
 
+    // The same reader takes the strings of metadata, which may hold quotes.
+    const scene::Scene scene = import_scene_ok(
+        "rasterminal_assimp_x3d_meta",
+        "<X3D><Scene><MetadataString name='s' value='\"size 5\\\"\" \"a\\\\\"'/><Shape><Box/></Shape></Scene></X3D>",
+        ".x3d"
+    );
+    ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
+
 // Assimp opens an inlined file while it reads the one that names it, without a limit.
 TEST(assimp_scene, x3d_inlines_are_bounded)
 {
