@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <new>
 #include <string>
@@ -226,6 +227,14 @@ namespace importer
                 }
             }
         }
+
+        // Basis Universal data leaves the header's vkFormat at 0, VK_FORMAT_UNDEFINED.
+        bool states_vulkan_format(const uint8_t *data, size_t size)
+        {
+            constexpr size_t kFormat = sizeof(basist::g_ktx2_file_identifier);
+            return size >= kFormat + 4 && std::memcmp(data, basist::g_ktx2_file_identifier, kFormat) == 0 &&
+                   std::any_of(data + kFormat, data + kFormat + 4, [](uint8_t byte) { return byte != 0; });
+        }
     } // namespace
 
     bool decode_ktx2(const void *data, size_t size, scene::Image &image, std::string &error)
@@ -242,7 +251,9 @@ namespace importer
         basist::ktx2_transcoder transcoder;
         if (!transcoder.init(data, static_cast<uint32_t>(size)))
         {
-            error = "not a valid KTX2 file";
+            error = states_vulkan_format(static_cast<const uint8_t *>(data), size)
+                        ? "KTX2 without Basis Universal compression is not supported"
+                        : "not a valid KTX2 file";
             return false;
         }
         if (transcoder.get_faces() > 1)

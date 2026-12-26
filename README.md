@@ -248,7 +248,7 @@ The glTF loader reads these extensions:
 
 Other `KHR_materials` extensions are ignored with a note, unless the file requires them. `KHR_gaussian_splatting` primitives draw as plain points. A file that requires any other extension does not load.
 
-Textures load by their content in every format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Softimage PIC, Radiance HDR, OpenEXR, binary PGM and PPM, KTX2 (not HDR), WebP (not animated) and DDS (no cube maps or arrays). Environment images for `--environment` can be any of them; `--formats` lists them.
+Textures load by their content in every format: PNG, JPEG, BMP, TGA, GIF (first frame), PSD, Softimage PIC, Radiance HDR, OpenEXR, binary PGM and PPM, KTX2 (Basis Universal, not HDR), WebP (not animated) and DDS (no cube maps or arrays). Environment images for `--environment` can be any of them; `--formats` lists them.
 
 ## How it works
 

@@ -289,6 +289,20 @@ TEST(ktx2_decode, cube_maps_are_rejected)
     ASSERT_TRUE(error.find("cube") != std::string::npos);
 }
 
+TEST(ktx2_decode, plain_vulkan_formats_are_named_as_unsupported)
+{
+    // vkFormat is at header byte 12; 37 is VK_FORMAT_R8G8B8A8_UNORM.
+    std::vector<uint8_t> plain(k_ktx2_etc1s_solid, k_ktx2_etc1s_solid + k_ktx2_etc1s_solid_len);
+    plain[12] = 37;
+    scene::Image image;
+    std::string error;
+    ASSERT_FALSE(importer::decode_ktx2(plain.data(), plain.size(), image, error));
+    ASSERT_TRUE(error.find("Basis Universal") != std::string::npos);
+    plain[0] = 0;
+    ASSERT_FALSE(importer::decode_ktx2(plain.data(), plain.size(), image, error));
+    ASSERT_TRUE(error == "not a valid KTX2 file");
+}
+
 TEST(ktx2_decode, texture_arrays_are_rejected)
 {
     // layerCount is header byte 32; KTX2 stores 0 for a plain 2D texture, so 2 declares
