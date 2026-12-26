@@ -674,6 +674,48 @@ namespace render::cpu::HWY_NAMESPACE
                     }
                 );
                 break;
+            case SharedFn::RoughDiffuseColor:
+                scalar_n<10>(
+                    a,
+                    [](X x)
+                    {
+                        const real3 v = scalar::normalize(vec3_at<real3>(x, 4));
+                        const real3 l = scalar::normalize(vec3_at<real3>(x, 7));
+                        const float n_dot_v = scalar::clamp(v.z, 1e-4f, 1.0f);
+                        return scalar::rough_diffuse_color(
+                            scalar::rough_diffuse_of(vec3_at<real3>(x, 0), x[3], n_dot_v), scalar::saturate(l.z),
+                            n_dot_v, scalar::dot(l, v)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::RoughDiffuseEven:
+                scalar_n<5>(a, [](X x) { return scalar::rough_diffuse_of(vec3_at<real3>(x, 0), x[3], x[4]).even; });
+                break;
+            case SharedFn::RoughShIrradiance:
+                scalar_n<33>(
+                    a,
+                    [](X x)
+                    {
+                        return scalar::rough_sh_irradiance(
+                            sh9_at<scalar::Sh9, real3>(x), scalar::normalize(vec3_at<real3>(x, 27)),
+                            scalar::normalize(vec3_at<real3>(x, 30))
+                        );
+                    }
+                );
+                break;
+            case SharedFn::RoughDiffuseRadiance:
+                scalar_n<11>(
+                    a,
+                    [](X x)
+                    {
+                        return scalar::rough_diffuse_radiance(
+                            scalar::rough_diffuse_of(vec3_at<real3>(x, 0), x[3], x[4]), vec3_at<real3>(x, 5),
+                            vec3_at<real3>(x, 8)
+                        );
+                    }
+                );
+                break;
             }
         }
 
@@ -1137,6 +1179,50 @@ namespace render::cpu::HWY_NAMESPACE
                     {
                         const real3 v = wide::normalize(vec3_at<real3>(x, 3));
                         return arc_mean(stretch_at(x[0], x[1], x[2], v), v);
+                    }
+                );
+                break;
+            case SharedFn::RoughDiffuseColor:
+                wide_n<10>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        const real3 v = wide::normalize(vec3_at<real3>(x, 4));
+                        const real3 l = wide::normalize(vec3_at<real3>(x, 7));
+                        const f32v n_dot_v = wide::clamp(v.z, 1e-4f, 1.0f);
+                        return wide::rough_diffuse_color(
+                            wide::rough_diffuse_of(vec3_at<real3>(x, 0), x[3], n_dot_v), wide::saturate(l.z), n_dot_v,
+                            wide::dot(l, v)
+                        );
+                    }
+                );
+                break;
+            case SharedFn::RoughDiffuseEven:
+                wide_n<5>(
+                    a, [](X x) SIMD_LAMBDA { return wide::rough_diffuse_of(vec3_at<real3>(x, 0), x[3], x[4]).even; }
+                );
+                break;
+            case SharedFn::RoughShIrradiance:
+                wide_n<33>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        return wide::rough_sh_irradiance(
+                            sh9_at<wide::Sh9, real3>(x), wide::normalize(vec3_at<real3>(x, 27)),
+                            wide::normalize(vec3_at<real3>(x, 30))
+                        );
+                    }
+                );
+                break;
+            case SharedFn::RoughDiffuseRadiance:
+                wide_n<11>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        return wide::rough_diffuse_radiance(
+                            wide::rough_diffuse_of(vec3_at<real3>(x, 0), x[3], x[4]), vec3_at<real3>(x, 5),
+                            vec3_at<real3>(x, 8)
+                        );
                     }
                 );
                 break;

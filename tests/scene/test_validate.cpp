@@ -411,6 +411,7 @@ TEST(validate, every_material_texture_slot_is_checked)
         { "occlusion_texture", [](scene::Material &m) { m.occlusion_texture.texture = 3; } },
         { "emissive_texture", [](scene::Material &m) { m.emissive_texture.texture = 3; } },
         { "lightmap_texture", [](scene::Material &m) { m.lightmap_texture.texture = 3; } },
+        { "diffuse_roughness_texture", [](scene::Material &m) { m.diffuse_roughness_texture.texture = 3; } },
         { "clearcoat.texture",
           [](scene::Material &m)
           {

@@ -117,10 +117,12 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 return lit_radiance<0>(frame, tile, batch, triangles, bary, evaluated, nullptr);
             }
-            return lit_radiance<ALL_LAYERS>(
-                frame, tile, batch, triangles, bary, evaluated,
-                (program.layer_mask & TRANSMISSION_LAYER) != 0 ? &glass : nullptr
-            );
+            Glass *shown = (program.layer_mask & TRANSMISSION_LAYER) != 0 ? &glass : nullptr;
+            if ((program.layer_mask & RARE_LAYERS) == 0)
+            {
+                return lit_radiance<ALL_LAYERS & ~RARE_LAYERS>(frame, tile, batch, triangles, bary, evaluated, shown);
+            }
+            return lit_radiance<ALL_LAYERS>(frame, tile, batch, triangles, bary, evaluated, shown);
         }
 
         // The color of a batch in the Solid and Unlit styles. Transmission fragments show the style's

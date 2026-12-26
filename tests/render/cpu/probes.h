@@ -118,10 +118,14 @@ namespace render::cpu::checks
         StretchTangent,
         StretchedLobe,
         ArcMean,
+        RoughDiffuseColor,
+        RoughDiffuseEven,
+        RoughShIrradiance,
+        RoughDiffuseRadiance,
     };
 
-    // Input channels for the widest function, sh_irradiance: nine coefficients and a normal.
-    inline constexpr size_t SHARED_INPUTS = 30;
+    // Input channels for the widest function, rough_sh_irradiance: nine coefficients and two directions.
+    inline constexpr size_t SHARED_INPUTS = 33;
 
     // Structure of arrays, `count` elements per channel. A function reads its parameters in
     // order from channel 0 on, a vector as one channel per component and an Sh9 as its nine

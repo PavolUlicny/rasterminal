@@ -2923,6 +2923,39 @@ TEST(fbx_scene, openpbr_units)
     }
 }
 
+// Each shader names it in its own way. A map takes the factor's place, unless its image is missing.
+TEST(fbx_scene, diffuse_roughness)
+{
+    const std::string prefix = "3dsMax|Parameters|";
+    const std::string objects = float_material("304", kPhysicalClass, { { prefix + "diff_roughness", "0.4" } }) +
+                                float_material("305", kOpenPbrClass, { { prefix + "base_diffuse_roughness", "0.5" } }) +
+                                float_material("306", "", { { "diffuseRoughness", "0.6" } }) +
+                                standard_surface_shader("600", "ARNOLD_SHADER_ID");
+    const std::string plain = std::string(kMaterialConnections) +
+                              "\tC: \"OO\",304,200\n\tC: \"OO\",305,200\n\tC: \"OO\",306,200\n"
+                              "\tC: \"OO\",306,600\n";
+    const std::string maps = "\tC: \"OP\",400,304, \"" + prefix + "diff_rough_map\"\n\tC: \"OP\",400,305, \"" + prefix +
+                             "base_diffuse_roughness_map\"\n\tC: \"OP\",400,306, \"diffuseRoughness\"\n";
+    const std::string whole = material_objects(kPlainTextureProperties, objects);
+    std::string missing = whole;
+    const size_t content = missing.find("\t\tContent: ");
+    ASSERT_TRUE(content != std::string::npos);
+    missing.erase(content, missing.find('\n', content) + 1 - content);
+    const auto expect = [](const importer::ImportResult &result, bool mapped)
+    {
+        ASSERT_TRUE(result.ok);
+        for (size_t i = 0; i < 3; ++i)
+        {
+            const scene::Material &m = result.scene.materials[2 + i];
+            ASSERT_TRUE(!mapped || m.diffuse_roughness_texture.valid());
+            ASSERT_NEAR(m.diffuse_roughness, mapped ? 1.0 : 0.4 + (0.1 * static_cast<double>(i)), 1e-6);
+        }
+    };
+    expect(import_fbx("diffuse_roughness", whole, plain), false);
+    expect(import_fbx("diffuse_roughness_maps", whole, plain + maps), true);
+    expect(import_fbx("diffuse_roughness_missing_map", missing, plain + maps), false);
+}
+
 // Standard Surface has no film weight, so a thickness alone switches the film on, in nanometers. A map of
 // it holds at most 1 nm.
 TEST(fbx_scene, standard_surface_units)

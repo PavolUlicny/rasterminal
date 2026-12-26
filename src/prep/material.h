@@ -86,6 +86,7 @@ namespace prep
         Specular,
         Iridescence,
         Anisotropy,
+        DiffuseRoughness,
         Transmission,
         Volume,
         Sheen,
@@ -138,6 +139,13 @@ namespace prep
         float sine = 0.0f;
         uint32_t rule = 0;     // a scene::AnisotropyRule
         uint32_t directed = 0; // 1 where the texture holds a direction
+    };
+
+    // A rough diffuse lobe in place of the Lambertian one, present only with a roughness above 0.
+    struct DiffuseRoughnessParams
+    {
+        TextureSlot texture; // channel R
+        float roughness = 0.0f;
     };
 
     // KHR_materials_transmission: the fraction of light the surface lets through.
@@ -209,6 +217,8 @@ namespace prep
         LayerInfo{ Layer::Specular, "specular", block_words<SpecularParams>(), Hooks{ .surface = true } },
         LayerInfo{ Layer::Iridescence, "iridescence", block_words<IridescenceParams>(), Hooks{ .surface = true } },
         LayerInfo{ Layer::Anisotropy, "anisotropy", block_words<AnisotropyParams>(), Hooks{ .surface = true } },
+        LayerInfo{ Layer::DiffuseRoughness, "diffuse roughness", block_words<DiffuseRoughnessParams>(),
+                   Hooks{ .surface = true } },
         LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true } },
         LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },

@@ -66,6 +66,7 @@ namespace render::cpu
         IridescenceThickness,
         AnisotropyDirection, // before the strength, for the same reason
         AnisotropyStrength,
+        DiffuseRoughness,
         Transmission,
         Thickness,
         SheenColor, // before the roughness, for the same reason
@@ -136,6 +137,7 @@ namespace render::cpu
         case LayerSlot::Iridescence:
         case LayerSlot::IridescenceThickness:
         case LayerSlot::AnisotropyStrength:
+        case LayerSlot::DiffuseRoughness:
         case LayerSlot::Transmission:
         case LayerSlot::Thickness:
         case LayerSlot::SheenRoughness:
@@ -158,7 +160,7 @@ namespace render::cpu
         Iridescence,       // factor, the film's ior, its least and largest thickness in nanometers
         Anisotropy,        // strength, the direction's cosine and sine, scene::AnisotropyRule
         Attenuation,       // the volume's color and distance in world units, 0 for infinity
-        Volume,            // thickness in mesh units, transmission factor
+        LayerScalars,      // the volume's thickness in mesh units, transmission factor, 0, diffuse roughness
         Sheen,             // linear color, roughness
         Clearcoat,         // factor, roughness, F0, normal scale
         ClearcoatColor,    // linear

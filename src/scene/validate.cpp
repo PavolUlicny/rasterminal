@@ -986,6 +986,7 @@ namespace scene
                     { "occlusion_texture", &m.occlusion_texture },
                     { "emissive_texture", &m.emissive_texture },
                     { "lightmap_texture", &m.lightmap_texture },
+                    { "diffuse_roughness_texture", &m.diffuse_roughness_texture },
                     { "clearcoat.texture", slot(m.clearcoat, &Clearcoat::texture) },
                     { "clearcoat.roughness_texture", slot(m.clearcoat, &Clearcoat::roughness_texture) },
                     { "clearcoat.normal_texture", slot(m.clearcoat, &Clearcoat::normal_texture) },

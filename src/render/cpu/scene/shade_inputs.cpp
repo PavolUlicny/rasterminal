@@ -281,6 +281,9 @@ namespace render::cpu
                 prep::layer_params<prep::AnisotropyParams>(material, table, prep::Layer::Anisotropy);
             set(LayerSlot::AnisotropyDirection, anisotropy.directed != 0 ? anisotropy.texture : prep::TextureSlot{});
             set(LayerSlot::AnisotropyStrength, anisotropy.texture);
+            set(LayerSlot::DiffuseRoughness,
+                prep::layer_params<prep::DiffuseRoughnessParams>(material, table, prep::Layer::DiffuseRoughness).texture
+            );
             set(LayerSlot::Transmission,
                 prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission).texture);
             set(LayerSlot::Thickness,
@@ -766,6 +769,8 @@ namespace render::cpu
             {
                 specular.f0 = { material.specular.x, material.specular.y, material.specular.z };
             }
+            const auto rough =
+                prep::layer_params<prep::DiffuseRoughnessParams>(material, table, prep::Layer::DiffuseRoughness);
             const auto transmission =
                 prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission);
             const auto volume = prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume);
@@ -791,7 +796,7 @@ namespace render::cpu
             set(ValueRow::Anisotropy, { anisotropy.strength, anisotropy.cosine, anisotropy.sine },
                 static_cast<float>(anisotropy.rule));
             set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
-            set(ValueRow::Volume, { volume.thickness, transmission.factor, 0.0f }, 0.0f);
+            set(ValueRow::LayerScalars, { volume.thickness, transmission.factor, 0.0f }, rough.roughness);
             set(ValueRow::Sheen, { sheen.color[0], sheen.color[1], sheen.color[2] }, sheen.roughness);
             set(ValueRow::Clearcoat, { coat.factor, coat.roughness, coat.f0 }, coat.normal_texture.scale);
             set(ValueRow::ClearcoatColor, { coat.color[0], coat.color[1], coat.color[2] }, 0.0f);

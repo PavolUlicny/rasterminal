@@ -802,6 +802,7 @@ TEST(prep_materials, clearcoat)
     full.specular = scene::Specular{ .factor = 0.5f };
     full.iridescence = scene::Iridescence{ .factor = 1.0f };
     full.anisotropy = scene::Anisotropy{ .strength = 1.0f };
+    full.diffuse_roughness = 1.0f;
     full.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
     full.volume = scene::Volume{ .thickness = 1.0f };
     full.sheen = scene::Sheen{ .color = { 1.0f, 1.0f, 1.0f } };
@@ -1001,6 +1002,50 @@ TEST(prep_materials, anisotropy)
 }
 
 // A sheen needs a color that is not black. Its values stay in [0, 1].
+TEST(prep_materials, diffuse_roughness)
+{
+    scene::Scene s;
+    s.source.format = "FBX";
+    const uint32_t map = add_texture(s, add_image(s, alpha_image({ 0, 255 })));
+    const auto rough = [](const char *name, float roughness, const scene::TextureRef &texture = {})
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.diffuse_roughness = roughness;
+        m.diffuse_roughness_texture = texture;
+        return m;
+    };
+    scene::TextureRef blue = ref(map, 1);
+    blue.channel = scene::Channel::B;
+    s.materials = {
+        rough("smooth", 0.0f, ref(map)), rough("unset", std::numeric_limits<float>::quiet_NaN()),
+        rough("negative", -1.0f),        rough("half", 0.5f),
+        rough("strong", 2.0f, ref(map)), rough("blue", 1.0f, blue),
+    };
+
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto params = [&result](size_t i)
+    { return block_of<prep::DiffuseRoughnessParams>(result, i, prep::Layer::DiffuseRoughness); };
+    for (size_t i = 1; i <= 3; ++i)
+    {
+        ASSERT_EQ(result.materials[i].layer_mask, 0u);
+        ASSERT_TRUE(result.uv_reads[i].empty());
+    }
+    ASSERT_EQ(params(4).roughness, 0.5f);
+    ASSERT_FALSE(params(4).texture.present());
+    ASSERT_EQ(params(5).roughness, 1.0f);
+    ASSERT_EQ(params(5).texture.channel, static_cast<uint32_t>(prep::Channel::R));
+    ASSERT_TRUE(result.textures[params(5).texture.texture].linear);
+    ASSERT_FALSE(result.textures[params(5).texture.texture].srgb);
+    ASSERT_EQ(params(6).texture.channel, static_cast<uint32_t>(prep::Channel::B));
+    ASSERT_EQ(result.uv_reads[6][0].set.index, 1u);
+    const std::vector<std::string> expected = {
+        "material 'unset': diffuse roughness is not finite, default used",
+        "materials 'negative', 'strong': diffuse roughness outside [0, 1], clamped",
+    };
+    expect_notes(result, expected);
+}
+
 TEST(prep_materials, sheen)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -1072,6 +1117,7 @@ TEST(prep_materials, metallic_roughness_layers)
     sg.specular.emplace();
     sg.iridescence.emplace();
     sg.anisotropy.emplace();
+    sg.diffuse_roughness = 0.5f;
     sg.sheen.emplace();
     sg.clearcoat.emplace();
     s.materials = { unlit, sg };
@@ -1088,6 +1134,7 @@ TEST(prep_materials, metallic_roughness_layers)
         "material 'unlit': transmission needs the metallic-roughness model, ignored",
         "material 'sg': iridescence needs the metallic-roughness model, ignored",
         "material 'sg': anisotropy needs the metallic-roughness model, ignored",
+        "material 'sg': diffuse roughness needs the metallic-roughness model, ignored",
         "material 'sg': volume needs the metallic-roughness model, ignored",
         "material 'sg': sheen needs the metallic-roughness model, ignored",
         "material 'sg': clearcoat needs the metallic-roughness model, ignored",
@@ -1181,7 +1228,6 @@ TEST(prep_materials, unsupported_extension_notes)
     fancy.diffuse_transmission.emplace();
     fancy.subsurface.emplace();
     fancy.dispersion = 0.1f;
-    fancy.diffuse_roughness = 0.2f;
     fancy.thin_walled = true;
     s.materials = { smoky, fancy };
 
@@ -1190,7 +1236,6 @@ TEST(prep_materials, unsupported_extension_notes)
         "materials 'smoky', #1: subsurface is not supported yet, ignored",
         "material #1: diffuse transmission is not supported yet, ignored",
         "material #1: dispersion is not supported yet, ignored",
-        "material #1: diffuse roughness is not supported yet, ignored",
         "material #1: thin walled is not supported yet, ignored",
     };
     expect_notes(result, expected);

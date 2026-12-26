@@ -127,6 +127,21 @@ TEST(cpu_material_layers, anisotropy_streak)
     run(material_layer_cases::anisotropy_streak);
 }
 
+TEST(cpu_material_layers, diffuse_roughness)
+{
+    run(material_layer_cases::diffuse_roughness);
+}
+
+TEST(cpu_material_layers, diffuse_roughness_environment)
+{
+    run(material_layer_cases::diffuse_roughness_environment);
+}
+
+TEST(cpu_material_layers, diffuse_roughness_textures)
+{
+    run(material_layer_cases::diffuse_roughness_textures);
+}
+
 TEST(cpu_material_layers, sheen)
 {
     run(material_layer_cases::sheen);

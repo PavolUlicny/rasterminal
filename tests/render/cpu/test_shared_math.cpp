@@ -661,6 +661,146 @@ TEST(shared_math, stretched_lobe_stays_in_range)
     }
 }
 
+// What a rough diffuse surface sends to the eye from light of 1 everywhere is its lobe's integral, for
+// white all of that light and for brighter colors that times the color. At roughness 0 the lobe is the color,
+// to the bit.
+TEST(shared_math, rough_diffuse_even_is_the_lobes_integral)
+{
+    constexpr size_t steps = 256;
+    const Color color = { 1.0f, 0.5f, 7.0f };
+    std::vector<Input> views;
+    std::vector<Input> lights;
+    std::vector<double> weights; // the cosine times the solid angle over pi
+    for (const float roughness : { 0.0f, 0.3f, 1.0f })
+    {
+        for (const float n_dot_v : { 1.0f, 0.7f, 0.3f, 0.05f })
+        {
+            views.push_back({ color[0], color[1], color[2], roughness, n_dot_v });
+            const float side = std::sqrt(1.0f - (n_dot_v * n_dot_v));
+            // Even steps in the squared sine and the azimuth, by symmetry half a turn, weigh the same.
+            for (size_t i = 0; i < steps; ++i)
+            {
+                const double u = (static_cast<double>(i) + 0.5) / static_cast<double>(steps);
+                for (size_t j = 0; j < steps; ++j)
+                {
+                    const double phi = std::numbers::pi * (static_cast<double>(j) + 0.5) / static_cast<double>(steps);
+                    lights.push_back({ color[0], color[1], color[2], roughness, side, 0.0f, n_dot_v,
+                                       static_cast<float>(std::sqrt(u) * std::cos(phi)),
+                                       static_cast<float>(std::sqrt(u) * std::sin(phi)),
+                                       static_cast<float>(std::sqrt(1.0 - u)) });
+                }
+            }
+        }
+    }
+    for (const Kernels *k : render::cpu::available_kernels())
+    {
+        const std::vector<Color> even = colors(*k, true, SharedFn::RoughDiffuseEven, views);
+        const std::vector<Color> lobe = colors(*k, true, SharedFn::RoughDiffuseColor, lights);
+        for (size_t n = 0; n < views.size(); ++n)
+        {
+            for (size_t c = 0; c < 3; ++c)
+            {
+                double sum = 0.0;
+                for (size_t i = n * steps * steps; i < (n + 1) * steps * steps; ++i)
+                {
+                    sum += static_cast<double>(lobe[i][c]) / static_cast<double>(steps * steps);
+                    if (views[n][3] == 0.0f)
+                    {
+                        ASSERT_EQ(lobe[i][c], color[c]);
+                    }
+                }
+                ASSERT_NEAR(even[n][c], sum, 0.002 * std::max(static_cast<double>(color[c]), 1.0));
+            }
+            ASSERT_NEAR(even[n][0], 1.0, 1e-6);
+            ASSERT_NEAR(even[n][2], 7.0, 5e-6);
+            if (views[n][3] == 0.0f)
+            {
+                ASSERT_TRUE(even[n] == color);
+            }
+        }
+    }
+}
+
+// rough_sh_irradiance against the integral it stands for, one spherical harmonic at a time and a mix of
+// all, for a normal and views in no special direction.
+TEST(shared_math, rough_sh_irradiance_is_an_integral)
+{
+    namespace ref = shared_math_cases::reference;
+    constexpr size_t steps = 200;
+    const shared_math_cases::DColor n = ref::unit({ 0.3, 0.8, -0.5 });
+    const shared_math_cases::DColor side = ref::unit(ref::cross(n, { 0.0, 0.0, 1.0 }));
+    const shared_math_cases::DColor other = ref::cross(n, side);
+    const auto along = [&](double x, double y, double z)
+    {
+        return shared_math_cases::DColor{ (side[0] * x) + (other[0] * y) + (n[0] * z),
+                                          (side[1] * x) + (other[1] * y) + (n[1] * z),
+                                          (side[2] * x) + (other[2] * y) + (n[2] * z) };
+    };
+    std::vector<Input> in;
+    std::vector<shared_math_cases::DColor> want;
+    for (const double n_dot_v : { 1.0, 0.8, 0.5, 0.2, 0.02 })
+    {
+        for (const double turn : { 0.4, 2.0, 4.5 })
+        {
+            const double across = std::sqrt(1.0 - (n_dot_v * n_dot_v));
+            const shared_math_cases::DColor v = along(across * std::cos(turn), across * std::sin(turn), n_dot_v);
+            for (size_t k = 0; k <= 9; ++k)
+            {
+                // The three colors take k, the one after it and both, or all of them.
+                std::array<double, render::cpu::checks::SHARED_INPUTS> x{};
+                for (size_t j = 0; j < 9; ++j)
+                {
+                    x.at(j * 3) = j == k || k == 9 ? 1.0 : 0.0;
+                    x.at((j * 3) + 1) = j == (k + 1) % 9 ? 1.0 : 0.0;
+                    x.at((j * 3) + 2) = x.at(j * 3) - x.at((j * 3) + 1);
+                }
+                shared_math_cases::DColor sum{};
+                // Even steps in the azimuth and in the root of the cosine, dense near the horizon.
+                for (size_t i = 0; i < steps; ++i)
+                {
+                    const double u = (static_cast<double>(i) + 0.5) / static_cast<double>(steps);
+                    const double n_dot_l = u * u;
+                    const double sine = std::sqrt(1.0 - (n_dot_l * n_dot_l));
+                    for (size_t j = 0; j < steps; ++j)
+                    {
+                        const double phi =
+                            2.0 * std::numbers::pi * (static_cast<double>(j) + 0.5) / static_cast<double>(steps);
+                        const shared_math_cases::DColor l = along(sine * std::cos(phi), sine * std::sin(phi), n_dot_l);
+                        const double s = ref::dot(l, v) - (n_dot_l * n_dot_v);
+                        const double weight = (s > 0.0 ? s / std::max(n_dot_l, n_dot_v) : s) * n_dot_l * 2.0 * u * 2.0 *
+                                              std::numbers::pi / static_cast<double>(steps * steps);
+                        for (size_t c = 0; c < 3; ++c)
+                        {
+                            sum.at(c) += ref::sh_radiance(x, c, l) * weight;
+                        }
+                    }
+                }
+                want.push_back(sum);
+                Input input{};
+                for (size_t j = 0; j < 27; ++j)
+                {
+                    input.at(j) = static_cast<float>(x.at(j));
+                }
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    input.at(27 + c) = static_cast<float>(n.at(c));
+                    input.at(30 + c) = static_cast<float>(v.at(c));
+                }
+                in.push_back(input);
+            }
+        }
+    }
+    const Kernels &k = *render::cpu::available_kernels().front();
+    const std::vector<Color> got = colors(k, true, SharedFn::RoughShIrradiance, in);
+    for (size_t i = 0; i < in.size(); ++i)
+    {
+        for (size_t c = 0; c < 3; ++c)
+        {
+            ASSERT_NEAR(got[i][c], want[i].at(c), 0.003);
+        }
+    }
+}
+
 TEST(shared_math, sh_irradiance_equals_prep_irradiance_at)
 {
     // Environments as prep sees them: a constant plus three directional lights, each projected
@@ -800,7 +940,7 @@ TEST(shared_math, specular_glossiness_with_a_gray_f0_equals_metallic_roughness_a
         const float f0 = i % 2 == 0 ? 0.25f : 0.0f;
         const Input &d = ibl_in[i];
         const Color base = { d[0] * (1.0f - f0), d[1] * (1.0f - f0), d[2] * (1.0f - f0) };
-        const auto light = [&](size_t c) { return base[c] * (d[13 + c] * (1.0f / std::numbers::pi_v<float>)); };
+        const auto light = [&](size_t c) { return base[c] * (d[13 + c] * std::numbers::inv_pi_v<float>); };
         ibl.push_back({ light(0), light(1), light(2), base[0], base[1], base[2], 0.0f,  d[6],  f0,    f0,    f0,
                         1.0f,     d[7],     d[8],     d[9],    d[10],   d[11],   d[12], d[13], d[14], d[15], 1.0f });
         ibl_specular.push_back({ d[0], d[1], d[2], f0, f0, f0, d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13],

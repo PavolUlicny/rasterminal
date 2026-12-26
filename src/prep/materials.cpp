@@ -683,6 +683,7 @@ namespace prep
                         { material.specular.has_value(), "specular" },
                         { material.iridescence.has_value(), "iridescence" },
                         { material.anisotropy.has_value(), "anisotropy" },
+                        { material.diffuse_roughness != 0.0f, "diffuse roughness" },
                         { material.transmission.has_value(), "transmission" },
                         { material.volume.has_value(), "volume" },
                         { material.sheen.has_value(), "sheen" },
@@ -1030,6 +1031,7 @@ namespace prep
                 specular(material, out, sets);
                 iridescence(material, out, sets);
                 anisotropy(material, out, sets);
+                diffuse_roughness(material, out, sets);
                 transmission(material, out, sets);
                 sheen(material, out, sets);
                 clearcoat(material, out, sets);
@@ -1037,7 +1039,6 @@ namespace prep
                     { material.diffuse_transmission.has_value(), "diffuse transmission" },
                     { material.subsurface.has_value(), "subsurface" },
                     { material.dispersion != 0.0f, "dispersion" },
-                    { material.diffuse_roughness != 0.0f, "diffuse roughness" },
                     { material.thin_walled, "thin walled" },
                 };
                 for (const auto &[present, name] : ignored)
@@ -1136,6 +1137,21 @@ namespace prep
                 const bool directed = source.texture.channel == scene::Channel::Default;
                 params.directed = params.texture.present() && directed ? 1 : 0;
                 add_layer(out, Layer::Anisotropy, params);
+            }
+
+            void diffuse_roughness(const scene::Material &material, Material &out, UvNumbers &sets)
+            {
+                const float roughness = unit(material.diffuse_roughness, 0.0f, "diffuse roughness");
+                if (roughness <= 0.0f)
+                {
+                    return;
+                }
+                const scene::TextureRef &texture = material.diffuse_roughness_texture;
+                add_layer(
+                    out, Layer::DiffuseRoughness,
+                    DiffuseRoughnessParams{
+                        scene_slot(texture, resolve_channel(texture.channel, Channel::R), false, sets), roughness }
+                );
             }
 
             void transmission(const scene::Material &material, Material &out, UvNumbers &sets)

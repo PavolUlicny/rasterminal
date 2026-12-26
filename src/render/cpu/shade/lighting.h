@@ -125,10 +125,99 @@ namespace shading
         return environment_reflection(in, s.normal, roughness);
     }
 
-    inline real3 diffuse_albedo(const LayerInputs &in, const Surface &s) noexcept
+    template <uint32_t Compiled> bool is_rough(const LayerInputs &in) noexcept
     {
-        return in.batch.program->specular_glossiness ? wide::specular_glossiness_diffuse(s.base_color, s.f0)
-                                                     : s.base_color * (1.0f - s.metallic);
+        return (Compiled & in.batch.program->layer_mask & DIFFUSE_ROUGHNESS_LAYER) != 0;
+    }
+
+    // The color of the diffuse lobe toward the eye from a light along unit `l`.
+    template <uint32_t Compiled>
+    real3 diffuse_color_of(
+        const LayerInputs &in,
+        const Surface &s,
+        const LayerState<Compiled> &layers,
+        const real3 &l,
+        const f32v &n_dot_l,
+        const f32v &n_dot_v
+    ) noexcept
+    {
+        if constexpr ((Compiled & DIFFUSE_ROUGHNESS_LAYER) != 0)
+        {
+            if (is_rough<Compiled>(in))
+            {
+                return wide::rough_diffuse_color(layers.diffuse, n_dot_l, n_dot_v, wide::dot(l, in.hit.toward_eye));
+            }
+        }
+        return s.base_color;
+    }
+
+    // The share of light from everywhere that the diffuse lobe sends to the eye.
+    template <uint32_t Compiled>
+    real3 diffuse_albedo(const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers) noexcept
+    {
+        if (in.batch.program->specular_glossiness)
+        {
+            return wide::specular_glossiness_diffuse(s.base_color, s.f0);
+        }
+        if constexpr ((Compiled & DIFFUSE_ROUGHNESS_LAYER) != 0)
+        {
+            if (is_rough<Compiled>(in))
+            {
+                return layers.diffuse.even * (1.0f - s.metallic);
+            }
+        }
+        return s.base_color * (1.0f - s.metallic);
+    }
+
+    // The environment's diffuse light before its intensity: the irradiance of the front and, on a rough
+    // surface, what its lobe adds to it (rough_sh_irradiance).
+    struct DiffuseLight
+    {
+        real3 irradiance;
+        real3 leaning;
+
+        DiffuseLight() noexcept : irradiance(0.0f), leaning(0.0f) {}
+    };
+
+    // From the coefficients `sh`, with the surface's normal in the environment's frame.
+    template <uint32_t Compiled>
+    DiffuseLight diffuse_light(const LayerInputs &in, const float (&sh)[9][3], const real3 &turned) noexcept
+    {
+        const auto radiance = environment::sh9(sh);
+        DiffuseLight out;
+        out.irradiance = wide::sh_irradiance(radiance, turned);
+        if constexpr ((Compiled & DIFFUSE_ROUGHNESS_LAYER) != 0)
+        {
+            if (is_rough<Compiled>(in))
+            {
+                out.leaning = wide::rough_sh_irradiance(
+                    radiance, turned, environment::rotate(in.frame.lights.environment_rows, in.hit.toward_eye)
+                );
+            }
+        }
+        return out;
+    }
+
+    // The radiance `light` leaves the diffuse lobe with toward the eye.
+    template <uint32_t Compiled>
+    real3 diffuse_radiance(
+        const LayerInputs &in,
+        const Surface &s,
+        const LayerState<Compiled> &layers,
+        const DiffuseLight &light,
+        const f32v &intensity
+    ) noexcept
+    {
+        if constexpr ((Compiled & DIFFUSE_ROUGHNESS_LAYER) != 0)
+        {
+            if (is_rough<Compiled>(in))
+            {
+                return wide::rough_diffuse_radiance(
+                    layers.diffuse, light.irradiance * intensity, light.leaning * intensity
+                );
+            }
+        }
+        return s.base_color * ((light.irradiance * intensity) * (1.0f / wide::PI)); // NOLINT(modernize-use-std-numbers)
     }
 
     // Adds the punctual lights, one at a time, those with a shadow map scaled by their visibility.
@@ -169,7 +258,8 @@ namespace shading
                 in.batch.program->specular_glossiness
                     ? wide::brdf_direct_specular(s.base_color, s.f0, s.roughness, n_dot_l, n_dot_v, n_dot_h, v_dot_h)
                     : wide::brdf_direct(
-                          s.base_color, metal_f0_of<Compiled>(s, layers), s.metallic, d.f0, d.weight,
+                          diffuse_color_of<Compiled>(in, s, layers, l, n_dot_l, n_dot_v),
+                          metal_f0_of<Compiled>(s, layers), s.metallic, d.f0, d.weight,
                           specular_lobe_of<Compiled>(in, s, layers, l, h, n_dot_l, n_dot_v, n_dot_h), n_dot_l, v_dot_h,
                           diffuse_weight_of<Compiled>(layers)
                       );
@@ -194,8 +284,8 @@ namespace shading
         }
         if (ambient_lit)
         {
-            sent.color =
-                sent.color + (ambient * diffuse_albedo(in, s) * (diffuse_weight_of<Compiled>(layers) * s.occlusion));
+            sent.color = sent.color + (ambient * diffuse_albedo<Compiled>(in, s, layers) *
+                                       (diffuse_weight_of<Compiled>(layers) * s.occlusion));
             if constexpr ((Compiled & SHEEN_LAYER) != 0)
             {
                 if ((SHEEN_LAYER & mask) != 0)
@@ -225,20 +315,22 @@ namespace shading
         f32v bias;
         environment::brdf_lookup(lights.brdf_table, lights.brdf_size, n_dot_v, roughness, scale, bias);
         const real3 turned = environment::rotate(lights.environment_rows, n);
-        real3 irradiance = wide::sh_irradiance(environment::sh9(env.sh), turned);
+        DiffuseLight diffuse = diffuse_light<Compiled>(in, env.sh, turned);
         if (lights.derived_map != scene::NONE)
         {
             const ShadeShadowMap &map = lights.shadow_maps[lights.derived_map];
             const real3 &normal = in.tangents.plain;
             const f32v facing = wide::dot(normal, -broadcast(map.travel));
-            irradiance = wide::split_irradiance(
-                irradiance, wide::sh_irradiance(environment::sh9(env.ambient), turned),
-                shadow_lookup::shadow_visibility(in.frame, map, in.hit.position, normal, facing)
-            );
+            const DiffuseLight ambient = diffuse_light<Compiled>(in, env.ambient, turned);
+            const f32v seen = shadow_lookup::shadow_visibility(in.frame, map, in.hit.position, normal, facing);
+            diffuse.irradiance = wide::split_irradiance(diffuse.irradiance, ambient.irradiance, seen);
+            if constexpr ((Compiled & DIFFUSE_ROUGHNESS_LAYER) != 0)
+            {
+                diffuse.leaning = wide::split_irradiance(diffuse.leaning, ambient.leaning, seen);
+            }
         }
+        const real3 &irradiance = diffuse.irradiance;
         const f32v intensity(lights.environment_intensity);
-        const real3 diffuse =
-            s.base_color * ((irradiance * intensity) * (1.0f / wide::PI)); // NOLINT(modernize-use-std-numbers)
         const real3 light =
             in.batch.program->specular_glossiness
                 ? wide::ibl_radiance_specular(
@@ -246,8 +338,9 @@ namespace shading
                       irradiance * intensity
                   )
                 : wide::ibl_radiance(
-                      diffuse, metal_f0_of<Compiled>(s, layers), s.metallic, roughness, d.f0, d.weight, n_dot_v, scale,
-                      bias, prefiltered * intensity, irradiance * intensity, diffuse_weight_of<Compiled>(layers)
+                      diffuse_radiance<Compiled>(in, s, layers, diffuse, intensity), metal_f0_of<Compiled>(s, layers),
+                      s.metallic, roughness, d.f0, d.weight, n_dot_v, scale, bias, prefiltered * intensity,
+                      irradiance * intensity, diffuse_weight_of<Compiled>(layers)
                   );
         sent.color = sent.color + (light * s.occlusion);
         if constexpr ((Compiled & SHEEN_LAYER) != 0)

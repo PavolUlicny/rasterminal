@@ -1272,6 +1272,72 @@ namespace shared_math_cases
         { 1.0f, -1.0f, -1.0f, -0.5f },
     } };
 
+    // Color, roughness, then the directions to the eye and to the light over a surface facing +Z. The edges
+    // are a white and a black surface, no roughness, both directions along the normal, a light behind the
+    // eye at grazing angles and one opposite it.
+    constexpr std::array<Domain, 10> ROUGH_COLOR_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { 0.02, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { 0.02, 1.0, false },
+    } };
+    constexpr std::array<Input, 7> ROUGH_COLOR_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.0f, 0.5f, 0.0f, 0.5f, 0.5f },
+        { 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 0.0f, 0.5f, 0.0f, 0.5f, 0.5f },
+        { 0.8f, 0.5f, 0.3f, 0.0f, 0.5f, 0.0f, 0.5f, 0.6f, 0.2f, 0.5f },
+        { 0.8f, 0.5f, 0.3f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f },
+        { 0.8f, 0.5f, 0.3f, 1.0f, 1.0f, 0.0f, 0.02f, 1.0f, 0.0f, 0.02f },
+        { 0.8f, 0.5f, 0.3f, 1.0f, 1.0f, 0.0f, 0.02f, -1.0f, 0.0f, 0.02f },
+        { 7.0f, 6.0f, 1.5f, 1.0f, 0.5f, 0.0f, 0.5f, 0.0f, 0.5f, 0.5f },
+    } };
+    constexpr std::array<Input, 4> ROUGH_EVEN_EDGES = { {
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1e-4f },
+        { 0.8f, 0.5f, 0.3f, 0.0f, 0.5f },
+        { 0.8f, 0.5f, 0.3f, 1.0f, 1.0f },
+        { 7.0f, 6.0f, 1.5f, 1.0f, 0.5f },
+    } };
+    // As SH_EDGES, with the directions to normalize: constant radiance seen along the normal and across
+    // it, and a term along each.
+    constexpr Input rough_sh_edge(size_t term, const std::array<float, 3> &v)
+    {
+        Input x{};
+        x[term * 3] = 1.0f;
+        x[29] = 1.0f;
+        x[30] = v[0];
+        x[31] = v[1];
+        x[32] = v[2];
+        return x;
+    }
+    constexpr std::array<Input, 5> ROUGH_SH_EDGES = {
+        rough_sh_edge(0, { 0.0f, 0.0f, 1.0f }), rough_sh_edge(0, { 1.0f, 0.0f, 0.0f }),
+        rough_sh_edge(2, { 0.6f, 0.0f, 0.8f }), rough_sh_edge(3, { 1.0f, 0.0f, 0.0f }),
+        rough_sh_edge(8, { 1.0f, 0.0f, 0.0f }),
+    };
+    // Color, roughness, N.V, irradiance and what the lobe adds to it, at most as large and of either sign.
+    constexpr std::array<Domain, 11> ROUGH_RADIANCE_DOMAINS = { {
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 1e-4, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { 0.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+        { -1.0, 1.0, false },
+    } };
+    constexpr std::array<Input, 2> ROUGH_RADIANCE_EDGES = { {
+        { 0.8f, 0.5f, 0.3f, 1.0f, 0.5f, 0.5f, 0.5f, 0.5f, -0.6f, 0.0f, 0.4f },
+        { 1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 1.0f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f },
+    } };
+
     // CPU bounds: exp2's and log2's are the polynomials' (shared_math_body.h). pow's follows from
     // them for |y log2 x| up to 20, as over its domain here: 2^(y log2 x (1 + e)) is off by a
     // factor of about 1 + ln(2) |y log2 x| e. The others are the largest error seen on x86-64,
@@ -1283,9 +1349,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
     // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
     // 3 ulp elsewhere).
-    inline const std::array<Case, 92> &cases()
+    inline const std::array<Case, 96> &cases()
     {
-        static const std::array<Case, 92> all = { {
+        static const std::array<Case, 96> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -1977,6 +2043,50 @@ namespace shared_math_cases
               0.0,
               3.2e-5 },
             { SharedFn::ArcMean, "arc_mean", 6, 3, {}, ARC_DOMAINS, 2.6e-6, 0.0, ARC_EDGES, 3e-6, 0.0 },
+            { SharedFn::RoughDiffuseColor,
+              "rough_diffuse_color",
+              10,
+              3,
+              {},
+              ROUGH_COLOR_DOMAINS,
+              1e-6,
+              1e-6,
+              ROUGH_COLOR_EDGES,
+              1e-6,
+              1e-6 },
+            { SharedFn::RoughDiffuseEven,
+              "rough_diffuse_even",
+              5,
+              3,
+              { 0.0, 1.0, false },
+              {},
+              5e-7,
+              0.0,
+              ROUGH_EVEN_EDGES,
+              5e-7,
+              3e-7 },
+            { SharedFn::RoughShIrradiance,
+              "rough_sh_irradiance",
+              33,
+              3,
+              { -1.0, 1.0, false },
+              {},
+              2e-6,
+              0.0,
+              ROUGH_SH_EDGES,
+              2e-6,
+              0.0 },
+            { SharedFn::RoughDiffuseRadiance,
+              "rough_diffuse_radiance",
+              11,
+              3,
+              {},
+              ROUGH_RADIANCE_DOMAINS,
+              5e-7,
+              0.0,
+              ROUGH_RADIANCE_EDGES,
+              5e-7,
+              0.0 },
         } };
         return all;
     }
@@ -2219,6 +2329,124 @@ namespace shared_math_cases
             for (size_t c = 0; c < 3; ++c)
             {
                 out[c] = (1.0 - (clearcoat * (1.0 - color[c]))) * (1.0 - weight);
+            }
+            return out;
+        }
+        // The energy-preserving Oren-Nayar model in the paper's own terms, which the shared code regroups.
+        inline constexpr double EON_C1 = 0.5 - (2.0 / (3.0 * std::numbers::pi));
+        inline constexpr double EON_C2 = (2.0 / 3.0) - (28.0 / (15.0 * std::numbers::pi));
+        inline double eon_g(double cosine)
+        {
+            const double m = 1.0 - cosine;
+            return (0.0571085289 * m) + (0.491881867 * m * m) - (0.332181442 * m * m * m) +
+                   (0.0714429953 * m * m * m * m);
+        }
+        // The share of white light from everywhere that leaves toward a cosine at the first bounce, and
+        // its mean over the hemisphere.
+        inline double eon_albedo(double roughness, double cosine)
+        {
+            return (1.0 + (roughness * eon_g(cosine))) / (1.0 + (EON_C1 * roughness));
+        }
+        inline double eon_mean_albedo(double roughness)
+        {
+            return (1.0 + (EON_C2 * roughness)) / (1.0 + (EON_C1 * roughness));
+        }
+        // The color of the light that leaves after several bounces.
+        inline double eon_bounced(double color, double roughness)
+        {
+            const double mean = eon_mean_albedo(roughness);
+            const double again = std::min(color, 1.0);
+            return color * again * mean / (1.0 - (again * (1.0 - mean)));
+        }
+        // The lobe times pi.
+        inline DColor rough_color(const DColor &color, double roughness, double n_dot_l, double n_dot_v, double l_dot_v)
+        {
+            const double s = l_dot_v - (n_dot_l * n_dot_v);
+            const double t = s > 0.0 ? std::max(n_dot_l, n_dot_v) : 1.0;
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const double once = color[c] * (1.0 + (roughness * s / t)) / (1.0 + (EON_C1 * roughness));
+                // At roughness 0 nothing is left for the later bounces, and their share is 0 over 0.
+                const double again =
+                    roughness > 0.0 ? eon_bounced(color[c], roughness) * (1.0 - eon_albedo(roughness, n_dot_l)) *
+                                          (1.0 - eon_albedo(roughness, n_dot_v)) / (1.0 - eon_mean_albedo(roughness))
+                                    : 0.0;
+                out[c] = once + again;
+            }
+            return out;
+        }
+        // Its share of light from everywhere.
+        inline DColor rough_even(const DColor &color, double roughness, double n_dot_v)
+        {
+            const double albedo = eon_albedo(roughness, n_dot_v);
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                out[c] = (color[c] * albedo) + (eon_bounced(color[c], roughness) * (1.0 - albedo));
+            }
+            return out;
+        }
+        // The environment's radiance along `d` from prep's nine coefficients of channel `c`, the first inputs. Along
+        // a longer or shorter vector band 1 scales with its length and band 2 with the square.
+        inline double sh_radiance(const std::array<double, SHARED_INPUTS> &x, size_t c, const DColor &d)
+        {
+            const std::array<double, 9> basis = { 0.282095,
+                                                  0.488603 * d[1],
+                                                  0.488603 * d[2],
+                                                  0.488603 * d[0],
+                                                  1.092548 * d[0] * d[1],
+                                                  1.092548 * d[1] * d[2],
+                                                  0.315392 * ((3.0 * d[2] * d[2]) - dot(d, d)),
+                                                  1.092548 * d[0] * d[2],
+                                                  0.546274 * ((d[0] * d[0]) - (d[1] * d[1])) };
+            double out = 0.0;
+            for (size_t k = 0; k < basis.size(); ++k)
+            {
+                out += x[(k * 3) + c] * basis[k];
+            }
+            return out;
+        }
+        // shared/diffuse.slang's six fits, each times the radiance's terms along `n` and along the part of `v`
+        // across it.
+        inline DColor rough_sh_irradiance(const std::array<double, SHARED_INPUTS> &x, const DColor &n, const DColor &v)
+        {
+            const double m = clamp01(dot(n, v));
+            const double u = 1.0 - m;
+            const DColor a = { v[0] - (n[0] * m), v[1] - (n[1] * m), v[2] - (n[2] * m) };
+            const double along_n =
+                (0.103125 * u) + (0.922156 * u * u) - (1.072397 * u * u * u) + (0.321463 * u * u * u * u);
+            const double along_nn =
+                (0.044479 * u) + (0.22218 * u * u) - (0.795599 * u * u * u) + (0.396021 * u * u * u * u);
+            const double along_a = 1.4398966 - (0.78539816 * m) + (0.13089969 * m * m * m);
+            const double along_aa = 0.258992 - (0.32335 * m) + (0.084339 * m * m);
+            const double along_na = 1.2042772 - (0.52359878 * m * m) + (0.15707963 * m * m * m * m);
+            const auto odd = [&x](size_t c, const DColor &d)
+            { return ((x[3 + c] * d[1]) + (x[6 + c] * d[2]) + (x[9 + c] * d[0])) * 0.488603; };
+            const auto even = [&x, &odd](size_t c, const DColor &d)
+            { return sh_radiance(x, c, d) - (x[c] * 0.282095) - odd(c, d); };
+            const DColor sum = { n[0] + a[0], n[1] + a[1], n[2] + a[2] };
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                // The form of the two vectors, from the squares of their sum.
+                const double mixed = 0.5 * (even(c, sum) - even(c, n) - even(c, a));
+                out[c] = (x[c] * 0.282095 * std::numbers::pi * eon_g(m)) + (odd(c, n) * along_n) +
+                         (odd(c, a) * along_a) + (even(c, n) * along_nn) + (even(c, a) * along_aa) + (mixed * along_na);
+            }
+            return out;
+        }
+        inline DColor rough_radiance(
+            const DColor &color, double roughness, double n_dot_v, const DColor &irradiance, const DColor &leaning
+        )
+        {
+            DColor out{};
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const double first = std::max(irradiance[c] + (leaning[c] * roughness), 0.0);
+                out[c] = ((color[c] * first / (1.0 + (EON_C1 * roughness))) +
+                          (eon_bounced(color[c], roughness) * (1.0 - eon_albedo(roughness, n_dot_v)) * irradiance[c])) /
+                         std::numbers::pi;
             }
             return out;
         }
@@ -3173,6 +3401,24 @@ namespace shared_math_cases
                      0.0, 0.0 };
         case SharedFn::ArcMean:
             return reference::arc_mean(reference::stretch_of(x[0], x[1], x[2]), reference::unit({ x[3], x[4], x[5] }));
+        case SharedFn::RoughDiffuseColor:
+        {
+            const DColor v = reference::unit({ x[4], x[5], x[6] });
+            const DColor l = reference::unit({ x[7], x[8], x[9] });
+            return reference::rough_color(
+                { x[0], x[1], x[2] }, x[3], reference::clamp01(l[2]), std::clamp(v[2], 1e-4, 1.0), reference::dot(l, v)
+            );
+        }
+        case SharedFn::RoughDiffuseEven:
+            return reference::rough_even({ x[0], x[1], x[2] }, x[3], x[4]);
+        case SharedFn::RoughShIrradiance:
+            return reference::rough_sh_irradiance(
+                x, reference::unit({ x[27], x[28], x[29] }), reference::unit({ x[30], x[31], x[32] })
+            );
+        case SharedFn::RoughDiffuseRadiance:
+            return reference::rough_radiance(
+                { x[0], x[1], x[2] }, x[3], x[4], { x[5], x[6], x[7] }, { x[8], x[9], x[10] }
+            );
         case SharedFn::EquirectLevel:
             return { x[3] - (1.5 * std::log2(std::hypot(x[0], x[1], x[2]))), 0.0, 0.0 };
         case SharedFn::EncodeUnorm8Dithered:

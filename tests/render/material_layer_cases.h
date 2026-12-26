@@ -85,6 +85,7 @@ namespace material_layer_cases
         D3 base_color = { 0.8, 0.5, 0.3 };
         double metallic = 0.0;
         double roughness = 0.5;
+        double diffuse_roughness = 0.0;
         double ior = 1.5;
         D3 emissive{};
         double occlusion = 1.0;
@@ -106,8 +107,13 @@ namespace material_layer_cases
         Blocked, // by a square behind the eye
     };
 
+    // What each direction adds to a sloped environment's radiance of 1, times its cosine with this.
+    constexpr D3 SLOPE = { 0.5, 0.2, -0.6 };
+
     // The plane's lights: directional ones by the unit direction toward them, an ambient one and an
-    // environment of one radiance.
+    // environment of one radiance or a sloped one, turned about the vertical axis by `turn`. The image light's
+    // reference reads a specular reflection from an environment of one radiance only, so a sloped one needs a
+    // material without any.
     struct Lights
     {
         struct Directional
@@ -119,6 +125,16 @@ namespace material_layer_cases
         std::vector<Directional> directional;
         double ambient = 0.0;
         double environment = 0.0;
+        bool sloped = false;
+        double turn = 0.0;
+
+        // SLOPE in the world, zero for one radiance.
+        [[nodiscard]] D3 slope() const
+        {
+            const double c = std::cos(turn);
+            const double s = std::sin(turn);
+            return sloped ? D3{ (c * SLOPE[0]) + (s * SLOPE[2]), SLOPE[1], (c * SLOPE[2]) - (s * SLOPE[0]) } : D3{};
+        }
     };
 
     // What a pixel sends to the eye, and the share of the background it lets through.
@@ -173,6 +189,27 @@ namespace material_layer_cases
         }
     };
 
+    // The light a diffuse surface sends to the eye at `v` from the environment.
+    inline D3 diffuse_image(const Shown &m, const Lights &lights, const D3 &v, double n_dot_v)
+    {
+        const double e = lights.environment;
+        const D3 slope = lights.slope();
+        // The radiance's spherical harmonics, one color.
+        std::array<double, render::cpu::checks::SHARED_INPUTS> sh{};
+        for (size_t c = 0; c < 3; ++c)
+        {
+            sh.at(c) = e / 0.282095;
+            sh.at(3 + c) = e * slope[1] / 0.488603;
+            sh.at(6 + c) = e * slope[2] / 0.488603;
+            sh.at(9 + c) = e * slope[0] / 0.488603;
+        }
+        const double irradiance = PI * e * (1.0 + (2.0 / 3.0 * ref::dot(slope, m.n)));
+        return ref::rough_radiance(
+            m.base_color, m.diffuse_roughness, n_dot_v, { irradiance, irradiance, irradiance },
+            ref::rough_sh_irradiance(sh, m.n, v)
+        );
+    }
+
     // Of a surface facing +Z.
     inline Sent sent(Shown m, const Lights &lights, const D3 &v, const prep::PreparedImage &table)
     {
@@ -194,10 +231,12 @@ namespace material_layer_cases
         {
             const D3 &l = light.toward;
             const D3 h = unit({ l[0] + v[0], l[1] + v[1], l[2] + v[2] });
+            const D3 color =
+                ref::rough_color(m.base_color, m.diffuse_roughness, cosine(m.n, l), n_dot_v, ref::dot(l, v));
             const D3 reflected =
-                ref::brdf_of_lobe({ m.base_color[0], m.base_color[1], m.base_color[2], metal_f0[0], metal_f0[1],
-                                    metal_f0[2], m.metallic, m.f0[0], m.f0[1], m.f0[2], m.specular_weight,
-                                    lobe.along(m.n, v, l, h), cosine(m.n, l), cosine(v, h), 1.0 - m.transmission });
+                ref::brdf_of_lobe({ color[0], color[1], color[2], metal_f0[0], metal_f0[1], metal_f0[2], m.metallic,
+                                    m.f0[0], m.f0[1], m.f0[2], m.specular_weight, lobe.along(m.n, v, l, h),
+                                    cosine(m.n, l), cosine(v, h), 1.0 - m.transmission });
             const D3 through = ref::transmission_btdf({ m.base_color[0],
                                                         m.base_color[1],
                                                         m.base_color[2],
@@ -233,9 +272,10 @@ namespace material_layer_cases
                 coat.at(c) += coated * front * radiance;
             }
         }
-        const D3 image = ref::ibl_of_metal_f0({ m.base_color[0] * e,
-                                                m.base_color[1] * e,
-                                                m.base_color[2] * e,
+        const D3 diffuse_light = diffuse_image(m, lights, v, n_dot_v);
+        const D3 image = ref::ibl_of_metal_f0({ diffuse_light[0],
+                                                diffuse_light[1],
+                                                diffuse_light[2],
                                                 metal_f0[0],
                                                 metal_f0[1],
                                                 metal_f0[2],
@@ -255,6 +295,7 @@ namespace material_layer_cases
                                                 ref::PI * e,
                                                 ref::PI * e,
                                                 1.0 - m.transmission });
+        const D3 even = ref::rough_even(m.base_color, m.diffuse_roughness, n_dot_v);
         const double remainder =
             ref::dielectric_remainder(m.f0, m.specular_weight, roughness, n_dot_v, split[0], split[1]);
         const double albedo = ref::sheen_albedo(m.sheen.roughness, n_dot_v);
@@ -264,7 +305,8 @@ namespace material_layer_cases
         for (size_t c = 0; c < 3; ++c)
         {
             const double diffuse = m.base_color.at(c) * (1.0 - m.metallic);
-            out.color.at(c) += ((lights.ambient * diffuse * (1.0 - m.transmission)) + image.at(c)) * m.occlusion;
+            const double ambient = lights.ambient * even.at(c) * (1.0 - m.metallic) * (1.0 - m.transmission);
+            out.color.at(c) += (ambient + image.at(c)) * m.occlusion;
             sheen.at(c) += (lights.ambient + e) * m.occlusion * albedo;
             out.color.at(c) = (out.color.at(c) * under) + (sheen.at(c) * m.sheen.color.at(c));
             out.color.at(c) = ((out.color.at(c) * transmittance.at(c)) + (coat.at(c) * weight)) * m.lightmap.at(c);
@@ -390,6 +432,21 @@ namespace material_layer_cases
                  0.25 };
     }
 
+    inline prep::Environment sloped_environment(float radiance, platform::ThreadPool &pool)
+    {
+        static const prep::Environment sloped = render_test::environment_of(
+            [](const render_test::Direction &d)
+            {
+                const double l = 1.0 + ref::dot(SLOPE, d);
+                return render_test::Radiance{ l, l, l };
+            },
+            pool
+        );
+        prep::Environment out = sloped;
+        out.intensity = radiance;
+        return out;
+    }
+
     // Renders the plane in each case's material over a black and a gray background and checks a grid of
     // pixels.
     inline void expect_cases(
@@ -404,7 +461,9 @@ namespace material_layer_cases
         platform::ThreadPool pool(1);
         const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
         scene.brdf_table = table;
-        scene.environments = { render_test::uniform_environment(static_cast<float>(lights.environment), pool) };
+        scene.environments = { lights.sloped
+                                   ? sloped_environment(static_cast<float>(lights.environment), pool)
+                                   : render_test::uniform_environment(static_cast<float>(lights.environment), pool) };
         for (const Case &c : cases)
         {
             scene.materials.push_back(c.material);
@@ -430,6 +489,7 @@ namespace material_layer_cases
                     refraction_cases::add_draw(f, 1, i, frame::DrawClass::Opaque);
                 }
                 add_lights(f, lights);
+                f.environment_rotation = to_mat4(to_dmat4(from_axis_angle({ 0.0, 1.0, 0.0 }, lights.turn)));
                 const Pixels image = refraction_cases::pixels_of(backend.render(f));
                 for (uint32_t y = 1; y < HEIGHT; y += 5)
                 {
@@ -653,6 +713,17 @@ namespace material_layer_cases
         return m;
     }
 
+    inline prep::Material with_diffuse_roughness(
+        prep::Material m, double roughness, prep::PreparedScene &scene, prep::TextureSlot texture = {}
+    )
+    {
+        add_layer(
+            m, prep::Layer::DiffuseRoughness,
+            prep::DiffuseRoughnessParams{ .texture = texture, .roughness = static_cast<float>(roughness) }, scene
+        );
+        return m;
+    }
+
     struct CoatMaps
     {
         prep::TextureSlot factor;
@@ -830,6 +901,96 @@ namespace material_layer_cases
         Lights lights = front_lights();
         lights.directional.push_back({ unit({ 0.8, 0.5, 0.5 }), { 0.3, 0.2, 0.4 } });
         expect_cases(backend, std::move(scene), cases, lights);
+    }
+
+    // Diffuse roughness on dielectrics and metals, between the other layers and over transmission, which the
+    // rough lobe leaves as it is.
+    inline void diffuse_roughness(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        std::vector<Case> cases;
+        const auto add = [&](const std::string &name, Shown shown, double roughness)
+        {
+            shown.diffuse_roughness = roughness;
+            cases.push_back({ name, with_diffuse_roughness(material_of(shown), roughness, scene), shown });
+        };
+        add("slightly rough", {}, 0.2);
+        add("fully rough", {}, 1.0);
+        add("white", { .base_color = { 1.0, 1.0, 1.0 } }, 1.0);
+        add("rough metal", { .metallic = 1.0 }, 1.0);
+        add("half metal", { .metallic = 0.5 }, 0.8);
+        Shown all;
+        all.metallic = 0.5;
+        all.f0 = { 0.4, 0.2, 0.1 };
+        all.specular_weight = 0.5;
+        all.film = { .factor = 0.8, .ior = 1.6, .thickness = 350.0 };
+        all.brush = { .strength = 0.6, .axis = Plane{}.direction(0.3) };
+        all.diffuse_roughness = 0.9;
+        all.sheen = { { 0.2, 0.7, 0.5 }, 0.5 };
+        all.coat = { .factor = 0.8, .roughness = 0.4 };
+        prep::Material m = with_specular(material_of(all), all.f0, all.specular_weight, scene);
+        m = with_anisotropy(with_film(m, all.film, scene), all.brush, 0.3, scene);
+        m = with_diffuse_roughness(m, 0.9, scene);
+        cases.push_back({ "with every layer", with_clearcoat(with_sheen(m, all.sheen, scene), all.coat, scene), all });
+        Shown glass;
+        glass.diffuse_roughness = 1.0;
+        glass.transmission = 0.4;
+        const prep::Material rough = with_diffuse_roughness(material_of(glass), 1.0, scene);
+        cases.push_back({ "over transmission", render_test::transmissive(rough, 0.4f, prep::AlphaClass::Opaque, scene),
+                          glass });
+        // Off to one side and from behind too, where the lobe differs most and does not reach.
+        Lights lights = front_lights();
+        lights.directional.push_back({ unit({ 0.9, 0.3, 0.3 }), { 0.6, 0.4, 0.5 } });
+        lights.directional.push_back({ unit({ 0.2, 0.3, -1.0 }), { 0.3, 0.4, 0.5 } });
+        expect_cases(backend, std::move(scene), cases, lights);
+    }
+
+    // The lobe under an environment that is brighter on one side, on surfaces turned either way to it.
+    inline void diffuse_roughness_environment(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const NormalMap map = normal_map(scene, { 0.6, -0.4, 0.7 });
+        std::vector<Case> cases;
+        for (const double roughness : { 0.0, 0.5, 1.0 })
+        {
+            for (const bool tilted : { false, true })
+            {
+                Shown shown = { .diffuse_roughness = roughness, .specular_weight = 0.0 };
+                prep::Material m = with_specular(material_of(shown), shown.f0, 0.0, scene);
+                m = roughness > 0.0 ? with_diffuse_roughness(m, roughness, scene) : m;
+                m.normal_texture = tilted ? map.slot : prep::TextureSlot{};
+                shown.n = tilted ? map.normal : shown.n;
+                cases.push_back({ "roughness " + std::to_string(roughness) + (tilted ? ", normal map" : ""), m, shown }
+                );
+            }
+        }
+        for (const double turn : { 0.0, 1.0, 2.5 })
+        {
+            expect_cases(backend, scene, cases, { .environment = 0.5, .sloped = true, .turn = turn });
+        }
+    }
+
+    // One channel of the texture times the factor, which stays alone without textures.
+    inline void diffuse_roughness_textures(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const prep::TextureSlot red = mixed_scene::slot(add_texel(scene, { 0.6, 0.1, 0.9, 0.2 }, false));
+        prep::TextureSlot alpha = red;
+        alpha.channel = static_cast<uint32_t>(prep::Channel::A);
+        Shown shown;
+        const prep::Material by_red = with_diffuse_roughness(material_of(shown), 0.8, scene, red);
+        const prep::Material by_alpha = with_diffuse_roughness(material_of(shown), 0.8, scene, alpha);
+        Shown first = shown;
+        first.diffuse_roughness = 0.8 * 0.6;
+        Shown second = shown;
+        second.diffuse_roughness = 0.8 * 0.2;
+        Lights lights = front_lights();
+        lights.directional.push_back({ unit({ 0.9, 0.3, 0.3 }), { 0.6, 0.4, 0.5 } });
+        expect_cases(backend, scene, { { "red", by_red, first }, { "alpha", by_alpha, second } }, lights);
+        shown.diffuse_roughness = 0.8;
+        frame::Look look;
+        look.textures = false;
+        expect_cases(backend, scene, { { "no textures", by_red, shown } }, lights, {}, look);
     }
 
     // The direction lies in the surface the normal map tilts, turns with the instance and keeps its place on

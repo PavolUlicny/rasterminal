@@ -886,7 +886,11 @@ namespace importer::fbx
             }
             out.occlusion_texture = refs.read(m.pbr.ambient_occlusion);
             out.ior = ior_value(m.pbr.specular_ior, 1.5f);
-            out.diffuse_roughness = map_value(m.pbr.diffuse_roughness, 0.0f);
+            out.diffuse_roughness_texture = refs.read_scalar(m.pbr.diffuse_roughness);
+            out.diffuse_roughness = refs.factor(
+                out.diffuse_roughness_texture, map_value(m.pbr.diffuse_roughness, 0.0f),
+                [](scene::Material &material, float value) { material.diffuse_roughness = value; }
+            );
 
             // The bake reads Phong::opacity, so only the PBR models need an alpha mode.
             if (out.model != scene::ShadingModel::Phong)

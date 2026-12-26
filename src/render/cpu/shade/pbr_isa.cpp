@@ -54,9 +54,17 @@ namespace render::cpu::HWY_NAMESPACE
             {
                 return base_color_of(evaluated, bary, triangles);
             }
-            return (program.layer_mask & OPAQUE_LAYERS) != 0
-                       ? lit_radiance<OPAQUE_LAYERS>(frame, tile, batch, triangles, bary, evaluated, nullptr)
-                       : lit_radiance<0>(frame, tile, batch, triangles, bary, evaluated, nullptr);
+            if ((program.layer_mask & OPAQUE_LAYERS) == 0)
+            {
+                return lit_radiance<0>(frame, tile, batch, triangles, bary, evaluated, nullptr);
+            }
+            if ((program.layer_mask & RARE_LAYERS) == 0)
+            {
+                return lit_radiance<OPAQUE_LAYERS & ~RARE_LAYERS>(
+                    frame, tile, batch, triangles, bary, evaluated, nullptr
+                );
+            }
+            return lit_radiance<OPAQUE_LAYERS>(frame, tile, batch, triangles, bary, evaluated, nullptr);
         }
     } // namespace
 

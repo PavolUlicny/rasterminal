@@ -21,6 +21,7 @@ typealias sreal = float;
 #include "shared/brdf.slang"
 #include "shared/ibl.slang"
 #include "shared/sh.slang"
+#include "shared/diffuse.slang"
 #include "shared/lights.slang"
 #include "shared/material.slang"
 #include "shared/lightmap.slang"
@@ -48,7 +49,7 @@ struct Push
 [[vk::binding(1, 0)]] RWStructuredBuffer<float4> outputs;
 
 // render::cpu::SHARED_INPUTS.
-static const uint INPUTS = 30;
+static const uint INPUTS = 33;
 
 float arg(uint i, uint k)
 {
@@ -419,6 +420,35 @@ void evaluate(uint3 id: SV_DispatchThreadID)
         r = arc_mean(stretch_at(arg(i, 0), arg(i, 1), arg(i, 2), v), v);
         break;
     }
+    case 92:
+    {
+        const float3 v = normalize(arg3(i, 4));
+        const float3 l = normalize(arg3(i, 7));
+        const float n_dot_v = clamp(v.z, 1e-4, 1.0);
+        r = rough_diffuse_color(rough_diffuse_of(arg3(i, 0), arg(i, 3), n_dot_v), saturate(l.z), n_dot_v, dot(l, v));
+        break;
+    }
+    case 93:
+        r = rough_diffuse_of(arg3(i, 0), arg(i, 3), arg(i, 4)).even;
+        break;
+    case 94:
+    {
+        Sh9 sh;
+        sh.c0 = arg3(i, 0);
+        sh.c1 = arg3(i, 3);
+        sh.c2 = arg3(i, 6);
+        sh.c3 = arg3(i, 9);
+        sh.c4 = arg3(i, 12);
+        sh.c5 = arg3(i, 15);
+        sh.c6 = arg3(i, 18);
+        sh.c7 = arg3(i, 21);
+        sh.c8 = arg3(i, 24);
+        r = rough_sh_irradiance(sh, normalize(arg3(i, 27)), normalize(arg3(i, 30)));
+        break;
+    }
+    case 95:
+        r = rough_diffuse_radiance(rough_diffuse_of(arg3(i, 0), arg(i, 3), arg(i, 4)), arg3(i, 5), arg3(i, 8));
+        break;
     default:
         break;
     }

@@ -249,11 +249,12 @@ namespace scene
         // Height along the normal; scale is the multiplier (MTL disp, FBX DisplacementFactor).
         TextureRef displacement_texture;
         vec3 emissive = { 0.0f, 0.0f, 0.0f };
-        TextureRef emissive_texture;    // RGB, sRGB
-        float emissive_strength = 1.0f; // KHR_materials_emissive_strength
-        float ior = 1.5f;               // KHR_materials_ior
-        float dispersion = 0.0f;        // KHR_materials_dispersion
-        float diffuse_roughness = 0.0f; // Oren-Nayar roughness (Standard Surface, OpenPBR)
+        TextureRef emissive_texture;          // RGB, sRGB
+        float emissive_strength = 1.0f;       // KHR_materials_emissive_strength
+        float ior = 1.5f;                     // KHR_materials_ior
+        float dispersion = 0.0f;              // KHR_materials_dispersion
+        float diffuse_roughness = 0.0f;       // Oren-Nayar roughness (Standard Surface, OpenPBR)
+        TextureRef diffuse_roughness_texture; // read through `channel` (Default: R)
         float alpha_cutoff = 0.5f;
         // Baked lighting (Assimp LIGHTMAP, 3DS, MD3, BSP), sRGB; it multiplies the lit result.
         TextureRef lightmap_texture;

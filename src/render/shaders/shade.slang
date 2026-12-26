@@ -29,6 +29,7 @@ typealias sreal = float;
 #include "shared/iridescence.slang"
 #include "shared/anisotropy.slang"
 #include "shared/sh.slang"
+#include "shared/diffuse.slang"
 #include "shared/lights.slang"
 #include "shared/material.slang"
 #include "shared/lightmap.slang"
@@ -174,6 +175,9 @@ struct Surface
     // Whether the specular lobe is `stretch`, not the round one of `roughness`.
     bool stretched;
     Stretch stretch;
+    // Whether the diffuse lobe is `diffuse`, not the Lambertian one of `albedo`.
+    bool rough;
+    RoughDiffuse diffuse;
     bool specular_glossiness;
     float occlusion; // the material's weight of indirect light
     float3 n;        // unit, on the eye's side
@@ -275,6 +279,12 @@ bool is_stretched(Surface s)
     return (SCENE_LAYERS & (1u << LAYER_ANISOTROPY)) != 0 && s.stretched;
 }
 
+// False at compile time where no material of the scene has a rough diffuse lobe.
+bool is_rough(Surface s)
+{
+    return (SCENE_LAYERS & (1u << LAYER_DIFFUSE_ROUGHNESS)) != 0 && s.rough;
+}
+
 // The radiance reflected toward `v` from light arriving along unit `l` with radiance `incoming`.
 float3 reflected(Surface s, float3 l, float3 incoming)
 {
@@ -296,7 +306,8 @@ float3 reflected(Surface s, float3 l, float3 incoming)
     {
         lobe = specular_lobe(s.roughness, n_dot_l, n_dot_v, n_dot_h);
     }
-    return brdf_direct(s.albedo, s.metal_f0, s.metallic, s.f0, s.specular_weight, lobe, n_dot_l, v_dot_h,
+    const float3 color = is_rough(s) ? rough_diffuse_color(s.diffuse, n_dot_l, n_dot_v, dot(l, s.v)) : s.albedo;
+    return brdf_direct(color, s.metal_f0, s.metallic, s.f0, s.specular_weight, lobe, n_dot_l, v_dot_h,
                        s.diffuse_weight) *
            incoming;
 }
@@ -868,6 +879,8 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     s.metal_f0 = s.albedo;
     s.stretched = false;
     s.stretch = {};
+    s.rough = false;
+    s.diffuse = {};
     s.specular_glossiness = SCENE_SPECULAR_GLOSSINESS && (m.flags.x & MATERIAL_SPECULAR_GLOSSINESS) != 0;
     if (s.specular_glossiness)
     {
@@ -1003,8 +1016,9 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     // Ambient occlusion and an occlusion texture find the same creases, so the smaller one wins
     // rather than their product.
     const float occlusion = FRAME_AO ? min(s.occlusion, ao) : s.occlusion;
+    const float3 even = is_rough(s) ? s.diffuse.even : s.albedo;
     const float3 diffuse =
-        s.specular_glossiness ? specular_glossiness_diffuse(s.albedo, s.f0) : s.albedo * (1.0 - s.metallic);
+        s.specular_glossiness ? specular_glossiness_diffuse(s.albedo, s.f0) : even * (1.0 - s.metallic);
     sent.color += ambient * diffuse * (s.diffuse_weight * occlusion);
     sent.color += emissive;
     const bool sheen = (SCENE_LAYERS & (1u << LAYER_SHEEN)) != 0;
@@ -1030,13 +1044,23 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
                                  .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, roughness), 0.0)
                                  .xy;
         const float3 turned = to_environment(f, s.n);
+        const float3 turned_v = to_environment(f, s.v);
         float3 irradiance = sh_irradiance(sh_of(f.irradiance), turned);
+        float3 leaning = float3(0.0, 0.0, 0.0);
+        if (is_rough(s))
+        {
+            leaning = rough_sh_irradiance(sh_of(f.irradiance), turned, turned_v);
+        }
         if (FRAME_SHADOWS && f.shadows.y != NONE)
         {
             // The derived light's part of the diffuse environment term, shadowed.
             const ShadowMapRecord m = shadow_maps[f.shadows.y];
             const float vis = shadow_visibility(m, q, surface_normal, dot(surface_normal, -m.light.xyz));
             irradiance = split_irradiance(irradiance, sh_irradiance(sh_of(f.ambient), turned), vis);
+            if (is_rough(s))
+            {
+                leaning = split_irradiance(leaning, rough_sh_irradiance(sh_of(f.ambient), turned, turned_v), vis);
+            }
         }
         float3 image = float3(0.0, 0.0, 0.0);
         if (s.specular_glossiness)
@@ -1045,9 +1069,10 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         }
         else
         {
-            image = ibl_radiance(s.albedo * (irradiance * (1.0 / PI)), s.metal_f0, s.metallic, roughness, s.f0,
-                                 s.specular_weight, n_dot_v, table.x, table.y, prefiltered, irradiance,
-                                 s.diffuse_weight);
+            const float3 diffused = is_rough(s) ? rough_diffuse_radiance(s.diffuse, irradiance, leaning)
+                                                : s.albedo * (irradiance * (1.0 / PI));
+            image = ibl_radiance(diffused, s.metal_f0, s.metallic, roughness, s.f0, s.specular_weight, n_dot_v,
+                                 table.x, table.y, prefiltered, irradiance, s.diffuse_weight);
         }
         sent.color += image * f.scales.x * occlusion;
         if (sheen)

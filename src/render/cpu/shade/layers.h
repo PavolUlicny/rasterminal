@@ -8,9 +8,9 @@
 // The CPU side of the shading layers: each prep::Layer's hooks, and the table that runs them in
 // prep::LAYERS order.
 //
-// Lighting compiles with no hooks, with those of OPAQUE_LAYERS or with every layer's (ALL_LAYERS),
-// and a batch takes the smallest set that holds its program's layers. Opaque pixels never take the
-// third: transmissive materials are blend class. In a set, a hook runs when the program has its
+// Lighting compiles with no hooks and with those of four sets, the layers of opaque materials
+// (OPAQUE_LAYERS) and every layer (ALL_LAYERS), each with and without RARE_LAYERS, and a batch takes
+// the smallest set that holds its program's layers. In a set, a hook runs when the program has its
 // layer. A set carries the state of its own layers only (LayerState, Sent): a hook struct names what its
 // surface hook stores as State and what its lobe and image hooks add up as Sums. Adding a layer is its
 // texture slots in LayerSlot, their kinds in slot_kind and its values in ValueRow (data/materials.h), its
@@ -182,10 +182,29 @@ namespace shading
         }
     };
 
+    // A rough diffuse lobe in place of the Lambertian one (shared/diffuse.slang).
+    struct DiffuseRoughnessHooks
+    {
+        static constexpr prep::Layer LAYER = prep::Layer::DiffuseRoughness;
+        static constexpr prep::Hooks HOOKS{ .surface = true };
+
+        struct State
+        {
+            wide::RoughDiffuse diffuse;
+        };
+
+        template <class Layers> static void surface(const LayerInputs &in, const Surface &s, Layers &layers) noexcept
+        {
+            const Evaluated &e = in.evaluated;
+            const f32v roughness = e.scaled(e.row(ValueRow::LayerScalars).w, LayerSlot::DiffuseRoughness);
+            layers.diffuse = wide::rough_diffuse_of(s.base_color, roughness, n_dot_v_of(in, s.normal));
+        }
+    };
+
     // The transmission factor at the lanes, which the Solid and Unlit styles read too.
     inline f32v transmission_of(const Evaluated &e) noexcept
     {
-        return e.scaled(e.row(ValueRow::Volume).y, LayerSlot::Transmission);
+        return e.scaled(e.row(ValueRow::LayerScalars).y, LayerSlot::Transmission);
     }
 
     // The share t of the diffuse lobe goes into transmission, and punctual lights shine through the
@@ -267,7 +286,7 @@ namespace shading
 
         template <class Layers> static void surface(const LayerInputs &in, const Surface &s, Layers &layers) noexcept
         {
-            layers.thickness = in.evaluated.scaled(in.evaluated.row(ValueRow::Volume).x, LayerSlot::Thickness);
+            layers.thickness = in.evaluated.scaled(in.evaluated.row(ValueRow::LayerScalars).x, LayerSlot::Thickness);
             const real3 d = wide::refraction_direction(s.normal, in.hit.toward_eye, s.ior);
             const f32v path = refracted_length(in.triangles, layers.thickness, d);
             const real4 medium = in.evaluated.row(ValueRow::Attenuation);
@@ -561,6 +580,7 @@ namespace shading
         SpecularHooks,
         IridescenceHooks,
         AnisotropyHooks,
+        DiffuseRoughnessHooks,
         TransmissionHooks,
         VolumeHooks,
         SheenHooks,
@@ -576,12 +596,15 @@ namespace shading
     inline constexpr uint32_t REFLECTANCE_LAYERS =
         layer_bit(prep::Layer::Specular) | layer_bit(prep::Layer::Iridescence);
     inline constexpr uint32_t ANISOTROPY_LAYER = layer_bit(prep::Layer::Anisotropy);
+    inline constexpr uint32_t DIFFUSE_ROUGHNESS_LAYER = layer_bit(prep::Layer::DiffuseRoughness);
     inline constexpr uint32_t TRANSMISSION_LAYER = layer_bit(prep::Layer::Transmission);
     inline constexpr uint32_t SHEEN_LAYER = layer_bit(prep::Layer::Sheen);
     // The layers only transmissive materials have.
     inline constexpr uint32_t TRANSMISSION_LAYERS = TRANSMISSION_LAYER | layer_bit(prep::Layer::Volume);
     // The layers an opaque or masked material can have.
     inline constexpr uint32_t OPAQUE_LAYERS = ALL_LAYERS & ~TRANSMISSION_LAYERS;
+    // The layers that few materials have: the sets without them keep them from slowing the others.
+    inline constexpr uint32_t RARE_LAYERS = DIFFUSE_ROUGHNESS_LAYER;
 } // namespace shading
 
 #endif

@@ -128,6 +128,24 @@ TEST(gpu_material_layers, anisotropy_streak)
     material_layer_cases::anisotropy_streak(*backend);
 }
 
+TEST(gpu_material_layers, diffuse_roughness)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::diffuse_roughness(*backend);
+}
+
+TEST(gpu_material_layers, diffuse_roughness_environment)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::diffuse_roughness_environment(*backend);
+}
+
+TEST(gpu_material_layers, diffuse_roughness_textures)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::diffuse_roughness_textures(*backend);
+}
+
 TEST(gpu_material_layers, sheen)
 {
     const gpu_test::GpuBackend backend;
