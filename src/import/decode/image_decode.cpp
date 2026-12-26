@@ -531,6 +531,13 @@ namespace importer
                 error = std::string("stb_image: ") + stbi_failure_reason();
                 return false;
             }
+            // stb_image reads a BMP of no height.
+            if (w <= 0 || h <= 0)
+            {
+                stbi_image_free(decoded);
+                error = "image has no pixels";
+                return false;
+            }
 
             size_t byte_count = 0;
             if (!checked_mul(static_cast<size_t>(w), static_cast<size_t>(h), byte_count) ||

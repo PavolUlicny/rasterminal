@@ -1,3 +1,4 @@
+#include "tests/inline_bmp.h"
 #include "tests/test.h"
 #include "tests/image_fixtures.h"
 #include "tests/ktx2_fixtures.h"
@@ -308,6 +309,17 @@ TEST(image_decode, content_decides_not_the_mime_type)
     ASSERT_EQ(px8(image.levels[0], 0, 0, 0), 255);
     ASSERT_EQ(px8(image.levels[0], 0, 0, 1), 0);
     ASSERT_TRUE(image.mime_type == "image/webp");
+}
+
+TEST(image_decode, bmp_without_height_fails)
+{
+    std::vector<uint8_t> bmp(std::begin(k1x1_red_bmp), std::end(k1x1_red_bmp));
+    scene::Image image;
+    std::string error;
+    ASSERT_TRUE(importer::decode_image(bmp.data(), bmp.size(), image, error));
+    bmp[22] = 0;
+    ASSERT_FALSE(importer::decode_image(bmp.data(), bmp.size(), image, error));
+    ASSERT_TRUE(error == "image has no pixels");
 }
 
 TEST(image_decode, failures_leave_the_image_unchanged)
