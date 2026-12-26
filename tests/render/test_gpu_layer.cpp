@@ -247,6 +247,49 @@ TEST(gpu_layer, texture_levels_upload_and_copy_back)
     gpu.expect_clean();
 }
 
+// The new resource takes the destroyed one's index, and is too small for the write staged for that one.
+TEST(gpu_layer, a_staged_write_goes_with_its_destroyed_resource)
+{
+    const Gpu gpu;
+    const std::vector<uint32_t> old(4096, 7U);
+    const std::vector<uint32_t> fresh = { 1, 2, 3, 4 };
+    const BufferHandle old_buffer =
+        gpu->create_buffer({ .size = old.size() * 4, .usage = { .storage = true, .transfer_src = true } });
+    const TextureHandle old_texture =
+        gpu->create_texture({ .width = 64, .height = 64, .usage = { .sampled = true, .transfer_src = true } });
+    gpu->write_buffer(old_buffer, 0, bytes_of(old));
+    gpu->write_texture(old_texture, 0, 0, bytes_of(old));
+    gpu->destroy(old_buffer);
+    gpu->destroy(old_texture);
+
+    const BufferHandle buffer = gpu->create_buffer({ .size = 16, .usage = { .storage = true, .transfer_src = true } });
+    const TextureHandle texture =
+        gpu->create_texture({ .width = 2, .height = 2, .usage = { .sampled = true, .transfer_src = true } });
+    ASSERT_EQ(buffer.index, old_buffer.index);
+    ASSERT_EQ(texture.index, old_texture.index);
+    gpu->write_buffer(buffer, 0, bytes_of(fresh));
+    gpu->write_texture(texture, 0, 0, bytes_of(fresh));
+    const BufferHandle readback = readback_buffer(*gpu, 32);
+    const std::array passes = {
+        Pass{ .name = "copy",
+              .accesses = { { .buffer = buffer, .usage = Usage::TransferSrc },
+                            { .texture = texture, .usage = Usage::TransferSrc },
+                            { .buffer = readback, .usage = Usage::TransferDst } },
+              .record =
+                  [=](Commands &c)
+              {
+                  c.copy_buffer(buffer, 0, readback, 0, 16);
+                  c.copy_texture_to_buffer(texture, 0, readback, 16);
+              } },
+        host_read(readback),
+    };
+    ASSERT_TRUE(gpu->execute(passes));
+    const std::vector<uint32_t> words = read_words(*gpu, readback, 8);
+    ASSERT_TRUE(std::equal(fresh.begin(), fresh.end(), words.begin()));
+    ASSERT_TRUE(std::equal(fresh.begin(), fresh.end(), words.begin() + 4));
+    gpu.expect_clean();
+}
+
 // A level larger than the staging buffer uploads in bands of rows, here two and a remainder, with
 // submits between them.
 TEST(gpu_layer, large_texture_level_uploads_whole)

@@ -565,6 +565,8 @@ namespace render::gpu::metal
             {
                 return;
             }
+            // The copies wait for the next execute, by when another texture may have the index.
+            std::erase_if(m_uploads, [handle](const Upload &u) { return u.texture.index == handle.index; });
             Texture &t = m_textures[handle.index];
             for (StorageImage &image : m_storage_images)
             {

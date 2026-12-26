@@ -783,6 +783,8 @@ namespace render::gpu::vulkan
         {
             return;
         }
+        // The copies wait for the next execute, by when another buffer may have the index.
+        std::erase_if(m_uploads, [handle](const Upload &u) { return u.buffer.index == handle.index; });
         release(m_buffers[handle.index]);
         m_free_buffers.push_back(handle.index);
     }
@@ -793,6 +795,7 @@ namespace render::gpu::vulkan
         {
             return;
         }
+        std::erase_if(m_uploads, [handle](const Upload &u) { return u.texture.index == handle.index; });
         release(m_textures[handle.index]);
         m_free_textures.push_back(handle.index);
     }
