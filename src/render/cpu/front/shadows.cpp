@@ -141,7 +141,7 @@ namespace render::cpu
         for (size_t face = 0; face < faces_of(map); ++face)
         {
             const mat4 &clip_from_anchor = map.view_projection.at(face);
-            m_front_end.run_shadow(frame, scene, clip_from_anchor, map.size, kernels, pool);
+            m_front_end.run_shadow(frame, scene, map, face, kernels, pool);
             if (masked)
             {
                 const mat4 clip_from_camera = clip_from_anchor * anchor_from_camera;

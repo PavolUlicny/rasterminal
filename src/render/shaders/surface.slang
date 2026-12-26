@@ -34,17 +34,22 @@ struct Primitive
     uint first_normal; // triangle lists
 };
 
-// gpu::DrawKind, a draw's flags above the mirror bit.
+// gpu::DrawKind, a draw's flags above the other bits.
 static const uint DRAW_TRIANGLES = 0;
 static const uint DRAW_CIRCLES = 1;
 static const uint DRAW_SPHERES = 2;
 static const uint DRAW_LINES = 3;
+static const uint DRAW_KIND_SHIFT = 2;
+// Set on draws with frame::CasterFaces other than Both.
+static const uint DRAW_LIFTED = 2;
 
 struct Draw
 {
     uint primitive;
     uint material;
-    uint flags; // bit 0 set when the instances' transforms mirror (frame::Draw::flip_winding), then DRAW_
+    // Bit 0 set when the instances' transforms mirror (frame::Draw::flip_winding), DRAW_LIFTED, then DRAW_'s
+    // kind.
+    uint flags;
     float size; // points and lines: the side or width in render pixels
 };
 
@@ -55,7 +60,7 @@ bool mirrored(Draw draw)
 
 uint kind_of(Draw draw)
 {
-    return draw.flags >> 1;
+    return draw.flags >> DRAW_KIND_SHIFT;
 }
 
 struct Slot

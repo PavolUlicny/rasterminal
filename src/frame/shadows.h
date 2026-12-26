@@ -22,6 +22,10 @@ namespace frame
     // Spots with a wider outer cone take a cube map.
     inline constexpr double MAX_PERSPECTIVE_CONE = std::numbers::pi / 3.0;
 
+    // Texels ShadowMap::lift moves a caster by. A receiver's bias, normal offset and filter reach up to that
+    // far past a surface it touches.
+    inline constexpr double SHADOW_LIFT = 7.0;
+
     // Where a light sits for its shadow map.
     struct ShadowLight
     {
@@ -44,8 +48,17 @@ namespace frame
 
     // The map for `light` fitted to `bounds` (ShadowMap states the conventions): orthographic for
     // a directional light, perspective for a spot up to MAX_PERSPECTIVE_CONE, a cube otherwise.
-    // ShadowMap::light is left NONE.
-    [[nodiscard]] ShadowMap fit_shadow_map(const ShadowLight &light, const prep::WorldBounds &bounds);
+    // ShadowMap::light is left NONE. `lifted` says that a draw has CasterFaces other than Both, for which an
+    // orthographic map reaches ShadowMap::lift nearer the light.
+    [[nodiscard]] ShadowMap
+    fit_shadow_map(const ShadowLight &light, const prep::WorldBounds &bounds, bool lifted = false);
+
+    // For a draw with CasterFaces other than Both, whether the faces that cast wind clockwise in a map of
+    // `kind`.
+    [[nodiscard]] constexpr bool casters_clockwise(const Draw &draw, ShadowMapKind kind) noexcept
+    {
+        return ((draw.casters == CasterFaces::Backs) != draw.flip_winding) != (kind == ShadowMapKind::Cube);
+    }
 
     // Whether the two render the same depth: kind, size and the bits of the matrices in use.
     // ShadowMap::light does not count.

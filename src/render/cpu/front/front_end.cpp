@@ -1,6 +1,7 @@
 #include "src/render/cpu/front/front_end.h"
 
 #include "src/frame/frame_desc.h"
+#include "src/frame/shadows.h"
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/platform/thread_pool.h"
@@ -313,20 +314,20 @@ namespace render::cpu
     )
     {
         m_clip_from_camera = product(elements(frame.view.projection), elements(frame.view.view));
-        bin_all(frame, scene, width, height, false, kernels, pool);
+        bin_all(frame, scene, width, height, nullptr, kernels, pool);
     }
 
     void FrontEnd::run_shadow(
         const frame::FrameDesc &frame,
         const prep::PreparedScene *scene,
-        const mat4 &clip_from_anchor,
-        uint32_t size,
+        const frame::ShadowMap &map,
+        size_t face,
         const Kernels &kernels,
         platform::ThreadPool &pool
     )
     {
-        m_clip_from_camera = product(elements(clip_from_anchor), translation(frame.eye_from_anchor));
-        bin_all(frame, scene, size, size, true, kernels, pool);
+        m_clip_from_camera = product(elements(map.view_projection.at(face)), translation(frame.eye_from_anchor));
+        bin_all(frame, scene, map.size, map.size, &map, kernels, pool);
     }
 
     void FrontEnd::bin_all(
@@ -334,7 +335,7 @@ namespace render::cpu
         const prep::PreparedScene *scene,
         uint32_t width,
         uint32_t height,
-        bool shadow,
+        const frame::ShadowMap *shadow,
         const Kernels &kernels,
         platform::ThreadPool &pool
     )
@@ -504,10 +505,13 @@ namespace render::cpu
     }
 
     void FrontEnd::collect(
-        const frame::FrameDesc &frame, const prep::PreparedScene *scene, bool shadow, platform::ThreadPool &pool
+        const frame::FrameDesc &frame,
+        const prep::PreparedScene *scene,
+        const frame::ShadowMap *shadow,
+        platform::ThreadPool &pool
     )
     {
-        const bool wire = !shadow && frame.look.style == frame::Style::Wireframe;
+        const bool wire = shadow == nullptr && frame.look.style == frame::Style::Wireframe;
         m_instances = frame.instances.data();
         m_jobs.resize(frame.draws.size());
         pool.parallel_for(
@@ -526,19 +530,29 @@ namespace render::cpu
             pass->draws.clear();
             pass->elements = 0;
         }
-        for (const Job &job : m_jobs)
+        for (size_t d = 0; d < m_jobs.size(); ++d)
         {
+            const Job &job = m_jobs[d];
             const bool element = job.kind != ElementKind::Triangles;
             // Blend materials cast no shadows, nor do points and lines.
-            if (job.primitive == nullptr || (shadow && (job.blend || element)))
+            if (job.primitive == nullptr || (shadow != nullptr && (job.blend || element)))
             {
                 continue;
             }
             Pass &pass = job.kind == ElementKind::Wire ? m_wire : (job.blend ? m_blend : m_opaque);
             pass.jobs.push_back(job);
             pass.jobs.back().first = pass.elements;
-            // A shadow map holds both faces of every caster.
-            pass.jobs.back().cull_back = job.cull_back && !shadow;
+            if (shadow != nullptr)
+            {
+                const frame::Draw &draw = frame.draws[d];
+                const bool lifted = draw.casters != frame::CasterFaces::Both;
+                pass.jobs.back().cull_back = lifted;
+                if (lifted)
+                {
+                    pass.jobs.back().flip_winding = frame::casters_clockwise(draw, shadow->kind);
+                    pass.jobs.back().lift = shadow->lift;
+                }
+            }
             if (element)
             {
                 const prep::PreparedPrimitive &p = *job.primitive;
@@ -554,7 +568,7 @@ namespace render::cpu
             }
             pass.elements += job.elements * job.instance_count;
         }
-        if (shadow || wire || !frame.ground.on)
+        if (shadow != nullptr || wire || !frame.ground.on)
         {
             return;
         }
@@ -671,8 +685,9 @@ namespace render::cpu
                     prefetch_all(std::span<const uint32_t>(p.indices));
                 }
             }
-            const Matrix clip_from_local =
+            Matrix clip_from_local =
                 job->ground ? m_clip_from_camera : product(m_clip_from_camera, from_rows(m_instances[instance]));
+            clip_from_local[14] += job->lift;
             const size_t local_end = copy_end - copy_first;
             if (job->kind != ElementKind::Triangles)
             {

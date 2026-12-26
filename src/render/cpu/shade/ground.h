@@ -64,7 +64,8 @@ namespace shading
                 const ShadeShadowMap &map = lights.shadow_maps[lights.derived_map];
                 const f32v ambient = weight_of(lights.environment->ambient);
                 const f32v facing(-map.travel[1]);
-                indirect = ambient + ((full - ambient) * shadow_lookup::shadow_visibility(frame, map, p, up, facing));
+                indirect =
+                    ambient + ((full - ambient) * shadow_lookup::shadow_visibility(frame, map, p, up, facing, nullptr));
             }
         }
         for (const ShadeLight &light : lights_of(frame, tile))
@@ -90,7 +91,7 @@ namespace shading
             if (light.shadow_map != scene::NONE)
             {
                 const ShadeShadowMap &map = lights.shadow_maps[light.shadow_map];
-                visible = shadow_lookup::shadow_visibility(frame, map, p, up, facing);
+                visible = shadow_lookup::shadow_visibility(frame, map, p, up, facing, nullptr);
             }
             direct = direct + (weight * visible);
             total = total + weight;

@@ -48,7 +48,7 @@ namespace render::gpu
     inline constexpr uint32_t NO_GEOMETRY = 0xFFFFFFFFU;
     inline constexpr uint32_t GROUND = 0xFFFFFFFEU;
 
-    // What a draw-table entry draws, in its flags above the mirror bit (surface.slang's DRAW_).
+    // What a draw-table entry draws, in its flags above DRAW_LIFTED (surface.slang's DRAW_).
     enum class DrawKind : uint8_t
     {
         Triangles,
@@ -100,7 +100,8 @@ namespace render::gpu
     // `commands`.
     void draw_non_indexed(Commands &c, BufferHandle commands, uint64_t offset, CommandRange range);
 
-    // The prepared frame's opaque and masked draws, as the shadow map raster draws them. Their
+    // The prepared frame's opaque and masked draws, as the shadow map raster draws them, and by
+    // `lifted_key` those with frame::CasterFaces other than Both, which `opaque` and `masked` leave out. Their
     // vertices read `triangle_reads` besides positions and instances, and the masked ones'
     // fragments `masked_reads`.
     struct CasterDraws
@@ -111,8 +112,20 @@ namespace render::gpu
         BufferHandle commands;
         CommandRange opaque;
         CommandRange masked;
+        std::array<CommandRange, 4> lifted;
         std::span<const Access> triangle_reads;
         std::span<const Access> masked_reads;
+
+        // `clockwise` is frame::casters_clockwise in an orthographic map.
+        [[nodiscard]] static constexpr size_t lifted_key(bool masked, bool clockwise)
+        {
+            return (masked ? 2U : 0U) + (clockwise ? 1U : 0U);
+        }
+        [[nodiscard]] uint32_t masked_count() const { return masked.count + lifted[2].count + lifted[3].count; }
+        [[nodiscard]] uint32_t count() const
+        {
+            return opaque.count + lifted[0].count + lifted[1].count + masked_count();
+        }
     };
 
     class Visibility
@@ -177,15 +190,16 @@ namespace render::gpu
         [[nodiscard]] std::optional<Texel> probe(uint32_t x, uint32_t y) const;
         void
         reserve_buffer(BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name);
-        void create_pipeline(size_t key);
+        void create_pipeline(size_t pipeline);
         void create_quad_pipeline(size_t kind);
-        [[nodiscard]] CommandRange commands_of(size_t first_key, size_t last_key) const;
+        [[nodiscard]] CommandRange commands_of(size_t first_group, size_t last_group) const;
 
         Device *m_device;
         bool m_pulled; // DeviceInfo::pulled_triangles
         // Index: masked * 4 + cull back * 2 + clockwise front face; masked pipelines stay null
         // until a frame draws with them.
-        std::array<PipelineHandle, 8> m_pipelines;
+        static constexpr size_t PIPELINES = 8;
+        std::array<PipelineHandle, PIPELINES> m_pipelines;
         // Circles, spheres and lines, created on the first frame that draws each.
         std::array<PipelineHandle, 3> m_quad_pipelines;
         PipelineHandle m_ground_pipeline; // created on the first frame with the ground on
@@ -214,10 +228,12 @@ namespace render::gpu
         BufferHandle m_indices;
         std::vector<Access> m_triangle_reads; // what triangle vertices read besides positions and instances
         std::vector<Access> m_masked_reads;   // what masked fragments read besides the raster's own
-        // Triangle commands per pipeline, in m_pipelines order: the opaque ones first, so masked
-        // fragments behind opaque surfaces fail the depth test before their shader runs where the
-        // driver allows it.
-        std::array<CommandRange, 8> m_groups{};
+        // Triangle commands, the opaque ones first, so masked fragments behind opaque surfaces fail the
+        // depth test before their shader runs where the driver allows it. Within both, by how the draws
+        // cast shadows: from both faces, or from those that wind counterclockwise or clockwise on an
+        // orthographic map. Then in m_pipelines order.
+        static constexpr size_t GROUPS = PIPELINES * 3;
+        std::array<CommandRange, GROUPS> m_groups{};
         // Point and line commands per m_quad_pipelines entry, then the ground's when it is
         // on, after the triangle ones in the same buffer at byte m_quad_offset.
         std::array<CommandRange, 3> m_quad_groups{};
@@ -226,7 +242,7 @@ namespace render::gpu
         bool m_ground_on = false;
         std::array<mat4, 2> m_raster_push{}; // view, then projection
         FrameQueries m_queries;              // the render size, and what id_at and depth_at need
-        std::array<std::vector<IndexedCommand>, 8> m_buckets;
+        std::array<std::vector<IndexedCommand>, GROUPS> m_buckets;
         std::vector<IndexedCommand> m_command_list;
         std::vector<DrawCommand> m_pulled_list; // m_command_list as a pulled device draws it
         std::array<std::vector<DrawCommand>, 3> m_quad_buckets;

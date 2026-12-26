@@ -744,6 +744,13 @@ namespace frame
                                     material->coverage == prep::AlphaClass::Mask;
                 draw.draw_class = masked ? DrawClass::Mask : DrawClass::Opaque;
             }
+            const prep::Closure closure = m_scene->meshes[draw.mesh].primitives[draw.primitive].closure;
+            // The mesh decides, not the material's double_sided, which exporters set on closed meshes too.
+            const bool far_casts = surface && draw.draw_class != DrawClass::Blend && closure != prep::Closure::Open &&
+                                   material != nullptr && prep::has_layer(*material, prep::Layer::DiffuseTransmission);
+            draw.casters = !far_casts                            ? CasterFaces::Both
+                           : closure == prep::Closure::InsideOut ? CasterFaces::Fronts
+                                                                 : CasterFaces::Backs;
             draw.point_shape = look.point_shape;
             draw.size = draw.draw_class == DrawClass::Points  ? look.point_size
                         : draw.draw_class == DrawClass::Lines ? look.line_width
@@ -874,12 +881,14 @@ namespace frame
                 }
             }
         }
+        const bool lifted =
+            std::ranges::any_of(out.draws, [](const Draw &draw) { return draw.casters != CasterFaces::Both; });
         rank_casters(std::span(out.lights).first(m_shadow_lights.size()), m_shadow_lights, m_casters);
         const size_t kept = std::min<size_t>(m_casters.size(), MAX_SHADOW_CASTERS);
         for (size_t c = 0; c < kept; ++c)
         {
             const uint32_t index = m_casters[c];
-            ShadowMap map = fit_shadow_map(m_shadow_lights[index], m_posed_bounds);
+            ShadowMap map = fit_shadow_map(m_shadow_lights[index], m_posed_bounds, lifted);
             map.light = index;
             out.lights[index].shadow_map = static_cast<uint32_t>(out.shadow_maps.size());
             out.shadow_maps.push_back(map);
@@ -907,7 +916,7 @@ namespace frame
             environment_rotation,
             { static_cast<double>(toward.x), static_cast<double>(toward.y), static_cast<double>(toward.z) }
         ));
-        out.shadow_maps.push_back(fit_shadow_map({ LightType::Directional, {}, travel, 0.0 }, m_posed_bounds));
+        out.shadow_maps.push_back(fit_shadow_map({ LightType::Directional, {}, travel, 0.0 }, m_posed_bounds, lifted));
         out.derived_light = true;
     }
 

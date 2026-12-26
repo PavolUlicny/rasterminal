@@ -161,7 +161,7 @@ namespace frame
             hi += texel;
         }
 
-        ShadowMap orthographic_map(const dvec3 &direction, const prep::WorldBounds &bounds)
+        ShadowMap orthographic_map(const dvec3 &direction, const prep::WorldBounds &bounds, bool lifted)
         {
             const Basis basis = basis_along(direction);
             const dmat4 view = view_matrix(basis, {});
@@ -184,7 +184,13 @@ namespace frame
             ShadowMap map;
             map.kind = ShadowMapKind::Orthographic;
             map.size = ORTHOGRAPHIC_MAP_SIZE;
-            map.texel = static_cast<float>(std::max(hi.x - lo.x, hi.y - lo.y) / ORTHOGRAPHIC_MAP_SIZE);
+            const double texel = std::max(hi.x - lo.x, hi.y - lo.y) / ORTHOGRAPHIC_MAP_SIZE;
+            map.texel = static_cast<float>(texel);
+            if (lifted)
+            {
+                hi.z += SHADOW_LIFT * texel;
+                map.lift = static_cast<float>(SHADOW_LIFT * texel / (hi.z - lo.z));
+            }
             map.view_projection[0] = to_mat4(orthographic(lo.x, hi.x, lo.y, hi.y, lo.z, hi.z) * view);
             return map;
         }
@@ -193,6 +199,15 @@ namespace frame
         float perspective_texel(double yfov, uint32_t size) noexcept
         {
             return static_cast<float>(2.0 * std::tan(yfov * 0.5) / size);
+        }
+
+        // ShadowMap::lift of a perspective map or a cube face. Depth is a constant over w plus another one, so
+        // adding to the first scales every distance from the light alike, as a texel grows with it.
+        float perspective_lift(double yfov, uint32_t size, double z_far) noexcept
+        {
+            const double z_near = z_far / NEAR_RATIO;
+            const double kept = 1.0 - (SHADOW_LIFT * 2.0 * std::tan(yfov * 0.5) / size);
+            return static_cast<float>(z_near * z_far / (z_far - z_near) * ((1.0 / kept) - 1.0));
         }
 
         // The distance from `position` to the farthest bounds corner, at least the smallest extent.
@@ -215,6 +230,7 @@ namespace frame
             map.kind = ShadowMapKind::Perspective;
             map.size = PERSPECTIVE_MAP_SIZE;
             map.texel = perspective_texel(yfov, map.size);
+            map.lift = perspective_lift(yfov, map.size, z_far);
             map.view_projection[0] = to_mat4(
                 perspective(yfov, z_far / NEAR_RATIO, z_far) * view_matrix(basis_along(light.direction), light.position)
             );
@@ -230,6 +246,7 @@ namespace frame
             map.kind = ShadowMapKind::Cube;
             map.size = CUBE_FACE_SIZE;
             map.texel = perspective_texel(yfov, map.size);
+            map.lift = perspective_lift(yfov, map.size, z_far);
             for (size_t f = 0; f < CUBE_FACES.size(); ++f)
             {
                 map.view_projection[f] = to_mat4(projection * view_matrix(CUBE_FACES[f], light.position));
@@ -298,13 +315,13 @@ namespace frame
         );
     }
 
-    ShadowMap fit_shadow_map(const ShadowLight &light, const prep::WorldBounds &bounds)
+    ShadowMap fit_shadow_map(const ShadowLight &light, const prep::WorldBounds &bounds, bool lifted)
     {
         switch (light.type)
         {
         case LightType::Directional:
         case LightType::Ambient:
-            return orthographic_map(light.direction, bounds);
+            return orthographic_map(light.direction, bounds, lifted);
         case LightType::Spot:
             // Compared in float, as Light stores the cone: a 60 degree cone in float is just
             // above pi / 3 in double.

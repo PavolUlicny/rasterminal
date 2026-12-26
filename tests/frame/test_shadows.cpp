@@ -360,6 +360,80 @@ TEST(shadows, spots_up_to_60_degrees_get_a_perspective_map)
     ASSERT_EQ(cube.size, frame::CUBE_FACE_SIZE);
 }
 
+// What ShadowMap::lift does to the matrix has to look like moving the caster seven texels toward the light.
+TEST(shadows, the_lift_moves_casters_seven_texels)
+{
+    const prep::WorldBounds bounds = box({ -3.0, -1.0, -2.0 }, { 3.0, 1.0, 2.0 });
+    const dvec3 travel = normalize(dvec3{ 0.3, -1.0, 0.2 });
+    const dvec3 at{ 0.5, 6.0, -0.3 };
+    for (const frame::ShadowLight &light : { frame::ShadowLight{ frame::LightType::Directional, {}, travel, 0.0 },
+                                             frame::ShadowLight{ frame::LightType::Spot, at, travel, 0.9 },
+                                             frame::ShadowLight{ frame::LightType::Point, at, {}, 0.0 } })
+    {
+        const frame::ShadowMap map = frame::fit_shadow_map(light, bounds, true);
+        const bool orthographic = map.kind == frame::ShadowMapKind::Orthographic;
+        const size_t face = map.kind == frame::ShadowMapKind::Cube ? 3 : 0; // the light is above
+        mat4 lifted = map.view_projection.at(face);
+        lifted.m[3][2] += map.lift;
+        for (const dvec3 &p : corners_from_center(bounds))
+        {
+            // Texels grow with the distance from a spot or a point.
+            const dvec3 moved =
+                orthographic ? p - (travel * (7.0 * static_cast<double>(map.texel)))
+                             : light.position + ((p - light.position) * (1.0 - (7.0 * static_cast<double>(map.texel))));
+            const vec4 want = project(map.view_projection.at(face), moved);
+            const vec4 got = project(lifted, p);
+            ASSERT_NEAR(got.x, want.x, 1e-5f);
+            ASSERT_NEAR(got.y, want.y, 1e-5f);
+            ASSERT_TRUE(std::abs(got.z - want.z) <= 2e-3f * want.z);
+            ASSERT_TRUE(got.z > project(map.view_projection.at(face), p).z);
+            ASSERT_TRUE(got.z <= 1.0f);
+        }
+    }
+
+    // Without such casters an orthographic map keeps its depth for the rest.
+    const frame::ShadowLight sun{ frame::LightType::Directional, {}, travel, 0.0 };
+    const frame::ShadowMap plain = frame::fit_shadow_map(sun, bounds);
+    ASSERT_EQ(plain.lift, 0.0f);
+    ASSERT_EQ(plain.texel, frame::fit_shadow_map(sun, bounds, true).texel);
+    float nearest = 0.0f;
+    for (const dvec3 &p : corners_from_center(bounds))
+    {
+        nearest = std::max(nearest, project(plain.view_projection[0], p).z);
+    }
+    ASSERT_NEAR(nearest, 1.0f, 1.0f / 2048.0f);
+}
+
+// A variant whose material lets light through a closed mesh changes the map that a directional light gets.
+TEST(shadows, maps_make_room_for_lifted_casters)
+{
+    prep::PreparedScene s = triangle_scene();
+    s.materials.resize(2);
+    s.materials[1].layer_mask = 1u << static_cast<uint32_t>(prep::Layer::DiffuseTransmission);
+    s.meshes[0].primitives[0].closure = prep::Closure::Closed;
+    s.meshes[0].primitives[0].variant_materials = { 1 };
+    scene::Light sun;
+    sun.type = scene::LightType::Directional;
+    add_light(s, sun, {});
+    frame::FrameInput input = shadowed_input();
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input, out);
+    ASSERT_EQ(out.shadow_maps.at(0).lift, 0.0f);
+    input.variant = 0;
+    runtime.update(input, out);
+    ASSERT_TRUE(out.shadow_maps.at(0).lift > 0.0f);
+    ASSERT_TRUE(out.dirty.shadow_casters_changed());
+
+    // The derived light's map too.
+    input.scene_lights = false;
+    s.environments[0].light_color = { 1.0f, 1.0f, 1.0f };
+    s.environments[0].light_direction = { 0.0f, 1.0f, 0.0f };
+    runtime.update(input, out);
+    ASSERT_TRUE(out.derived_light);
+    ASSERT_TRUE(out.shadow_maps.at(0).lift > 0.0f);
+}
+
 // Both backends pick a face with Vulkan's selection rule. The face's matrix must send a receiver to
 // where that rule's face coordinates lie between the two-texel borders, and every other face may
 // hold it only in its border. The light sits inside the bounds. 2e-4 is a twentieth of a texel.

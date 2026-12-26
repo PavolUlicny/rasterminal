@@ -1,6 +1,7 @@
 #include "src/render/gpu/visibility.h"
 
 #include "src/frame/frame_desc.h"
+#include "src/frame/shadows.h"
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/render/backend.h"
@@ -62,13 +63,31 @@ namespace render::gpu
         constexpr uint32_t GROUND_VERTICES = 6;
         constexpr uint64_t FIRST_INSTANCE_CAPACITY = 64;
 
-        constexpr size_t MASKED = 4;
+        // surface.slang's DRAW_LIFTED and DRAW_KIND_SHIFT.
+        constexpr uint32_t LIFTED = 2;
+        constexpr uint32_t KIND_SHIFT = 2;
 
-        constexpr size_t pipeline_key(bool masked, bool cull_back, bool clockwise)
+        // Visibility::m_pipelines: the first masked one, which is also how many each way to cast has.
+        constexpr size_t MASKED_PIPELINES = 4;
+        // Visibility::m_groups: the first masked one.
+        constexpr size_t MASKED_GROUPS = MASKED_PIPELINES * 3;
+
+        size_t group_of(const frame::Draw &draw)
         {
-            return (masked ? MASKED : 0U) + (cull_back ? 2U : 0U) + (clockwise ? 1U : 0U);
+            const bool masked = draw.draw_class == frame::DrawClass::Mask;
+            size_t casters = 0;
+            if (draw.casters != frame::CasterFaces::Both)
+            {
+                casters = frame::casters_clockwise(draw, frame::ShadowMapKind::Orthographic) ? 2 : 1;
+            }
+            return (masked ? MASKED_GROUPS : 0U) + (casters * MASKED_PIPELINES) + (draw.cull_back ? 2U : 0U) +
+                   (draw.flip_winding ? 1U : 0U);
         }
 
+        constexpr size_t pipeline_of(size_t group)
+        {
+            return (group >= MASKED_GROUPS ? MASKED_PIPELINES : 0U) + (group % MASKED_PIPELINES);
+        }
     } // namespace
 
     std::span<const std::byte>
@@ -124,9 +143,9 @@ namespace render::gpu
     Visibility::Visibility(Device &device) : m_device(&device), m_pulled(device.info().pulled_triangles)
     {
         static_assert(sizeof(Texel) == 12);
-        for (size_t key = 0; key < MASKED; ++key)
+        for (size_t pipeline = 0; pipeline < MASKED_PIPELINES; ++pipeline)
         {
-            create_pipeline(key);
+            create_pipeline(pipeline);
         }
         m_probe_pipeline = m_device->create_pipeline(ComputePipelineDesc{
             .shader = shaders::visibility_probe, .push_constant_bytes = sizeof(ProbePush), .name = "probe" });
@@ -171,25 +190,25 @@ namespace render::gpu
         m_device->destroy(m_ids);
     }
 
-    void Visibility::create_pipeline(size_t key)
+    void Visibility::create_pipeline(size_t pipeline)
     {
-        static constexpr std::array<const char *, 8> names = {
+        static constexpr std::array<const char *, PIPELINES> names = {
             "visibility cull none ccw",        "visibility cull none cw",         "visibility cull back ccw",
             "visibility cull back cw",         "visibility masked cull none ccw", "visibility masked cull none cw",
             "visibility masked cull back ccw", "visibility masked cull back cw",
         };
-        const bool masked = key >= MASKED;
+        const bool masked = pipeline >= MASKED_PIPELINES;
         const RasterPipelineDesc desc{
             .vertex = m_pulled ? shaders::visibility_vertex_pulled : shaders::visibility_vertex,
             .fragment = masked ? (m_pulled ? shaders::visibility_masked_pulled : shaders::visibility_masked)
                                : (m_pulled ? shaders::visibility_fragment_pulled : shaders::visibility_fragment),
             .push_constant_bytes = sizeof(RasterPush),
-            .cull = (key & 2U) != 0 ? CullMode::Back : CullMode::None,
-            .front_face = (key & 1U) != 0 ? FrontFace::Clockwise : FrontFace::CounterClockwise,
+            .cull = (pipeline & 2U) != 0 ? CullMode::Back : CullMode::None,
+            .front_face = (pipeline & 1U) != 0 ? FrontFace::Clockwise : FrontFace::CounterClockwise,
             .color_formats = { Format::RG32Uint },
-            .name = names.at(key),
+            .name = names.at(pipeline),
         };
-        m_pipelines.at(key) = m_device->create_pipeline(desc);
+        m_pipelines.at(pipeline) = m_device->create_pipeline(desc);
     }
 
     // `kind` is DrawKind::Circles, Spheres or Lines less one. Quads face either way, so nothing is
@@ -304,7 +323,8 @@ namespace render::gpu
         {
             const frame::Draw &draw = frame.draws[d];
             std::array<uint32_t, 4> &record = m_draw_records.emplace_back(std::array<uint32_t, 4>{
-                SceneGeometry::NONE, draw.material, draw.flip_winding ? 1U : 0U, 0 });
+                SceneGeometry::NONE, draw.material,
+                (draw.flip_winding ? 1U : 0U) | (draw.casters != frame::CasterFaces::Both ? LIFTED : 0U), 0 });
             if (draw.instance_count == 0)
             {
                 continue;
@@ -331,7 +351,7 @@ namespace render::gpu
                 const DrawKind kind = !points                                         ? DrawKind::Lines
                                       : draw.point_shape == frame::PointShape::Sphere ? DrawKind::Spheres
                                                                                       : DrawKind::Circles;
-                record[2] |= static_cast<uint32_t>(kind) << 1U;
+                record[2] |= static_cast<uint32_t>(kind) << KIND_SHIFT;
                 record[3] = std::bit_cast<uint32_t>(draw.size * static_cast<float>(view.supersample));
                 // The stream limits keep six vertices per element within 32 bits: a point is a
                 // 12-byte position and a segment two 4-byte indices.
@@ -347,7 +367,6 @@ namespace render::gpu
                 }
                 continue;
             }
-            const bool masked = draw.draw_class == frame::DrawClass::Mask;
             // Blend draws get their tables here for transparent fragments to shade with, and
             // raster in the transparency passes.
             const bool blended = draw.draw_class == frame::DrawClass::Blend;
@@ -355,7 +374,7 @@ namespace render::gpu
             {
                 continue;
             }
-            m_buckets.at(pipeline_key(masked, draw.cull_back, draw.flip_winding))
+            m_buckets.at(group_of(draw))
                 .push_back({ .index_count = placed.index_count,
                              .instance_count = draw.instance_count,
                              .first_index = placed.first_index,
@@ -365,15 +384,15 @@ namespace render::gpu
 
         m_command_list.clear();
         bool any_masked = false;
-        for (size_t key = 0; key < m_buckets.size(); ++key)
+        for (size_t group = 0; group < m_buckets.size(); ++group)
         {
-            const std::vector<IndexedCommand> &bucket = m_buckets.at(key);
-            if (!bucket.empty() && m_pipelines.at(key).index == 0)
+            const std::vector<IndexedCommand> &bucket = m_buckets.at(group);
+            if (!bucket.empty() && m_pipelines.at(pipeline_of(group)).index == 0)
             {
-                create_pipeline(key);
+                create_pipeline(pipeline_of(group));
             }
-            any_masked = any_masked || (key >= MASKED && !bucket.empty());
-            m_groups.at(key) = { static_cast<uint32_t>(m_command_list.size()), static_cast<uint32_t>(bucket.size()) };
+            any_masked = any_masked || (group >= MASKED_GROUPS && !bucket.empty());
+            m_groups.at(group) = { static_cast<uint32_t>(m_command_list.size()), static_cast<uint32_t>(bucket.size()) };
             m_command_list.insert(m_command_list.end(), bucket.begin(), bucket.end());
         }
         m_ground_on = frame.ground.on && !wireframe;
@@ -507,24 +526,36 @@ namespace render::gpu
         }
     }
 
-    CommandRange Visibility::commands_of(size_t first_key, size_t last_key) const
+    CommandRange Visibility::commands_of(size_t first_group, size_t last_group) const
     {
         uint32_t count = 0;
-        for (size_t key = first_key; key < last_key; ++key)
+        for (size_t group = first_group; group < last_group; ++group)
         {
-            count += m_groups.at(key).count;
+            count += m_groups.at(group).count;
         }
-        return { .first = m_groups.at(first_key).first, .count = count };
+        return { .first = m_groups.at(first_group).first, .count = count };
     }
 
     CasterDraws Visibility::caster_draws() const
     {
+        const auto casting = [this](size_t first_group)
+        { return commands_of(first_group, first_group + MASKED_PIPELINES); };
+        std::array<CommandRange, 4> lifted;
+        for (const bool masked : { false, true })
+        {
+            for (const bool clockwise : { false, true })
+            {
+                lifted.at(CasterDraws::lifted_key(masked, clockwise)) =
+                    casting((masked ? MASKED_GROUPS : 0U) + ((clockwise ? 2U : 1U) * MASKED_PIPELINES));
+            }
+        }
         return { .positions = m_positions,
                  .instances = m_instances,
                  .indices = m_indices,
                  .commands = m_commands,
-                 .opaque = commands_of(0, MASKED),
-                 .masked = commands_of(MASKED, m_groups.size()),
+                 .opaque = casting(0),
+                 .masked = casting(MASKED_GROUPS),
+                 .lifted = lifted,
                  .triangle_reads = m_triangle_reads,
                  .masked_reads = m_masked_reads };
     }
@@ -571,16 +602,15 @@ namespace render::gpu
             {
                 c.bind_index_buffer(indices, 0);
             }
-            for (size_t key = 0; key < pipelines.size(); ++key)
+            for (size_t group = 0; group < groups.size(); ++group)
             {
-                const CommandRange &group = groups.at(key);
-                if (group.count == 0)
+                if (groups.at(group).count == 0)
                 {
                     continue;
                 }
-                c.bind(pipelines.at(key));
+                c.bind(pipelines.at(pipeline_of(group)));
                 c.push_constants(std::as_bytes(std::span(push)));
-                draw_triangles(c, commands, group, pulled);
+                draw_triangles(c, commands, groups.at(group), pulled);
             }
             for (size_t kind = 0; kind < quad_pipelines.size(); ++kind)
             {

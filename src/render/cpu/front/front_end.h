@@ -48,14 +48,13 @@ namespace render::cpu
             const Kernels &kernels,
             platform::ThreadPool &pool);
 
-        // Bins the shadow casters of `frame`, its opaque and masked triangle draws with neither
-        // face culled whatever the style, for one face of a shadow map `size` texels square whose `clip_from_anchor`
-        // takes anchor-relative positions (frame::ShadowMap). Throws as run does.
+        // Bins the shadow casters of `frame`, the faces frame::Draw::casters names of its opaque and masked
+        // triangle draws whatever the style, for face `face` of `map`. Throws as run does.
         void run_shadow(
             const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
-            const mat4 &clip_from_anchor,
-            uint32_t size,
+            const frame::ShadowMap &map,
+            size_t face,
             const Kernels &kernels,
             platform::ThreadPool &pool
         );
@@ -86,6 +85,7 @@ namespace render::cpu
             size_t elements = 0; // per instance: triangles, or ElementDraw's elements
             bool cull_back = false;
             bool flip_winding = false;
+            float lift = 0.0f; // added to clip z's constant term
             bool masked = false;
             bool blend = false;
             uint32_t primitive_bits = 0; // SetupJob::primitive_bits
@@ -150,19 +150,22 @@ namespace render::cpu
         // throws as run does.
         static Job
         job_of(const frame::FrameDesc &frame, const prep::PreparedScene *scene, const frame::Draw &draw, bool wire);
-        // Bins for a target of `width` by `height` pixels through m_clip_from_camera; a shadow
-        // run culls nothing and leaves the ground out.
+        // Bins for a target of `width` by `height` pixels through m_clip_from_camera, the shadow casters of a
+        // face of `shadow` or, when it is null, what the view shows with the ground.
         void bin_all(
             const frame::FrameDesc &frame,
             const prep::PreparedScene *scene,
             uint32_t width,
             uint32_t height,
-            bool shadow,
+            const frame::ShadowMap *shadow,
             const Kernels &kernels,
             platform::ThreadPool &pool
         );
         void collect(
-            const frame::FrameDesc &frame, const prep::PreparedScene *scene, bool shadow, platform::ThreadPool &pool
+            const frame::FrameDesc &frame,
+            const prep::PreparedScene *scene,
+            const frame::ShadowMap *shadow,
+            platform::ThreadPool &pool
         );
         void
         bin(const Kernels &kernels, const Pass &pass, Chunk &chunk, Scratch &scratch, size_t first, size_t end) const;

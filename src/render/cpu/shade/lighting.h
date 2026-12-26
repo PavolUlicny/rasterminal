@@ -136,6 +136,22 @@ namespace shading
         return (Compiled & in.batch.program->layer_mask & DIFFUSE_TRANSMISSION_LAYER) != 0;
     }
 
+    // The lanes' ShadeInstance::lifted, or null where the program shades no draw that has it.
+    template <uint32_t Compiled> const f32v *lifted_of(const LayerInputs &in, f32v &lanes) noexcept
+    {
+        if (!diffuses<Compiled>(in))
+        {
+            return nullptr;
+        }
+        std::array<float, LANES> lifted{};
+        for (size_t l = 0; l < LANES; ++l)
+        {
+            lifted.at(l) = in.triangles.in[l]->lifted;
+        }
+        lanes = simd::load(lifted.data());
+        return &lanes;
+    }
+
     // The color of the diffuse lobe toward the eye from a light along unit `l`.
     template <uint32_t Compiled>
     real3 diffuse_color_of(
@@ -254,6 +270,8 @@ namespace shading
         const bool behind = ((TRANSMISSION_LAYER | DIFFUSE_TRANSMISSION_LAYER) & mask) != 0;
         real3 ambient(0.0f);
         bool ambient_lit = false;
+        f32v lifted_lanes(0.0f);
+        const f32v *lifted = lifted_of<Compiled>(in, lifted_lanes);
         for (const ShadeLight &light : lights_of(frame, in.tile))
         {
             const real3 radiance = broadcast(light.radiance);
@@ -285,7 +303,7 @@ namespace shading
             {
                 const real3 &normal = in.tangents.plain;
                 const f32v facing = wide::dot(normal, l);
-                const f32v visible = visibility(frame, light, reach, in.hit.position, normal, facing, behind);
+                const f32v visible = visibility(frame, light, reach, in.hit.position, normal, facing, behind, lifted);
                 const f32v seen = behind ? simd::select(facing > 0.0f, visible, f32v(0.0f)) : visible;
                 lit = lit * seen;
                 front = front * seen;
@@ -345,7 +363,9 @@ namespace shading
             const real3 &normal = in.tangents.plain;
             const f32v facing = wide::dot(normal, -broadcast(map.travel));
             const DiffuseLight ambient = diffuse_light<Compiled>(in, env.ambient, turned);
-            const f32v seen = shadow_lookup::shadow_visibility(in.frame, map, in.hit.position, normal, facing);
+            f32v lifted_lanes(0.0f);
+            const f32v *lifted = lifted_of<Compiled>(in, lifted_lanes);
+            const f32v seen = shadow_lookup::shadow_visibility(in.frame, map, in.hit.position, normal, facing, lifted);
             diffuse.irradiance = wide::split_irradiance(diffuse.irradiance, ambient.irradiance, seen);
             if constexpr ((Compiled & DIFFUSE_ROUGHNESS_LAYER) != 0)
             {
@@ -356,7 +376,7 @@ namespace shading
                 if (diffuses<Compiled>(in))
                 {
                     const f32v behind =
-                        shadow_lookup::shadow_visibility(in.frame, map, in.hit.position, -normal, -facing);
+                        shadow_lookup::shadow_visibility(in.frame, map, in.hit.position, -normal, -facing, lifted);
                     diffuse.rear = wide::split_irradiance(diffuse.rear, ambient.rear, behind);
                 }
             }

@@ -44,6 +44,8 @@ namespace render::cpu
         // -1 when the draw's frame::Draw::flip_winding is set: the authored front then winds
         // clockwise on screen.
         float winding = 1.0f;
+        // 1 on draws with frame::CasterFaces other than Both, which receive with ShadeShadowMap::lift.
+        float lifted = 0.0f;
         // Points and lines: `indices` holds segment pairs, or nothing for points, and `half` is half
         // a point's side or a line's width in render pixels.
         ElementKind element = ElementKind::Triangles;
@@ -79,6 +81,7 @@ namespace render::cpu
         // 16 f + 4 r + c.
         float matrix[6 * 16] = {};
         float texel = 0.0f;         // frame::ShadowMap::texel
+        float lift = 0.0f;          // frame::ShadowMap::lift
         float light_anchor[3] = {}; // perspective and cube maps: the light's position, anchor-relative
         float travel[3] = {};       // orthographic maps: the way the light travels, unit
     };

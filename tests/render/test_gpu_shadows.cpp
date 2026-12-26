@@ -13,6 +13,7 @@
 #include "tests/render/gpu_test.h"
 #include "tests/render/render_test.h"
 #include "tests/render/shadow_cases.h"
+#include "tests/render/shell_cases.h"
 
 #include "rasterminal_tests_shaders.h"
 
@@ -106,6 +107,48 @@ TEST(gpu_shadows, full_shadow_has_no_lit_lines)
     shadow_cases::full_shadow_has_no_lit_lines(*gpu);
 }
 
+TEST(gpu_shadows, shells_glow)
+{
+    const gpu_test::GpuBackend gpu;
+    shell_cases::glow(*gpu);
+}
+
+TEST(gpu_shadows, shells_contact)
+{
+    const gpu_test::GpuBackend gpu;
+    shell_cases::contact(*gpu);
+}
+
+TEST(gpu_shadows, shells_map_edges)
+{
+    const gpu_test::GpuBackend gpu;
+    shell_cases::map_edges(*gpu);
+}
+
+TEST(gpu_shadows, shells_blocked)
+{
+    const gpu_test::GpuBackend gpu;
+    shell_cases::blocked(*gpu);
+}
+
+TEST(gpu_shadows, shells_blocked_from_afar)
+{
+    const gpu_test::GpuBackend gpu;
+    shell_cases::blocked_from_afar(*gpu);
+}
+
+TEST(gpu_shadows, one_sided_sheets)
+{
+    const gpu_test::GpuBackend gpu;
+    shell_cases::sheets(*gpu);
+}
+
+TEST(gpu_shadows, shells_alone)
+{
+    const gpu_test::GpuBackend gpu;
+    shell_cases::alone(*gpu);
+}
+
 // A receiver whose 4x4 footprint holds 16 distinct depths: its visibility is the filter of the 16
 // comparisons in texel order, which a mix-up of the gathers' texel order breaks. Footprint texels
 // past the map's edge compare lit.
@@ -143,6 +186,7 @@ TEST(gpu_shadows, gather_order)
     {
         std::array<uint32_t, 4> info{};
         std::array<float, 4> light{};
+        std::array<float, 4> lift{};
         std::array<std::array<float, 4>, 24> rows{};
     };
     MapRecord record;

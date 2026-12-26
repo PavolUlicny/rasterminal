@@ -17,7 +17,6 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
-#include <utility>
 #include <vector>
 
 namespace render::gpu
@@ -31,9 +30,10 @@ namespace render::gpu
             // The light's anchor-relative position, or the travel direction of an orthographic map.
             // w: frame::ShadowMap::texel.
             std::array<float, 4> light{};
+            std::array<float, 4> lift{};                 // x: frame::ShadowMap::lift
             std::array<std::array<float, 4>, 24> rows{}; // per face, rows x, y, z and w of its matrix
         };
-        static_assert(sizeof(MapRecord) == 416);
+        static_assert(sizeof(MapRecord) == 432);
 
         // visibility.slang's MapPush.
         struct MapPush
@@ -183,6 +183,7 @@ namespace render::gpu
                                                  : normalize(frame.lights[map.light].direction);
             }
             record.light = { light.x, light.y, light.z, map.texel };
+            record.lift[0] = map.lift;
             for (size_t face = 0; face < faces_of(map.kind); ++face)
             {
                 const mat4 &m = map.view_projection.at(face);
@@ -199,19 +200,45 @@ namespace render::gpu
         m_device->write_buffer(m_records, 0, std::as_bytes(std::span(records).first(m_count)));
         m_reads.push_back({ .buffer = m_records, .usage = Usage::StorageRead });
         const bool rendering = std::ranges::any_of(m_slots, &Slot::render);
-        if (rendering && m_opaque.index == 0)
+        if (!rendering)
         {
-            const bool pulled = m_device->info().pulled_triangles;
+            return;
+        }
+        const bool pulled = m_device->info().pulled_triangles;
+        const auto create = [&](bool masked, CullMode cull, FrontFace front, const char *name)
+        {
             RasterPipelineDesc desc{
                 .vertex = pulled ? shaders::shadow_map_vertex_pulled : shaders::shadow_map_vertex,
                 .push_constant_bytes = sizeof(MapPush),
-                .cull = CullMode::None,
-                .name = "shadow map",
+                .cull = cull,
+                .front_face = front,
+                .name = name,
             };
-            m_opaque = m_device->create_pipeline(desc);
-            desc.fragment = pulled ? shaders::shadow_map_masked_pulled : shaders::shadow_map_masked;
-            desc.name = "shadow map masked";
-            m_masked = m_device->create_pipeline(desc);
+            if (masked)
+            {
+                desc.fragment = pulled ? shaders::shadow_map_masked_pulled : shaders::shadow_map_masked;
+            }
+            return m_device->create_pipeline(desc);
+        };
+        if (m_opaque.index == 0)
+        {
+            m_opaque = create(false, CullMode::None, FrontFace::CounterClockwise, "shadow map");
+            m_masked = create(true, CullMode::None, FrontFace::CounterClockwise, "shadow map masked");
+        }
+        const bool any_lifted =
+            std::ranges::any_of(m_draws.lifted, [](const CommandRange &range) { return range.count > 0; });
+        if (any_lifted && m_lifted[0].index == 0)
+        {
+            for (const bool masked : { false, true })
+            {
+                for (const bool clockwise : { false, true })
+                {
+                    m_lifted.at(CasterDraws::lifted_key(masked, clockwise)) = create(
+                        masked, CullMode::Back, clockwise ? FrontFace::Clockwise : FrontFace::CounterClockwise,
+                        masked ? "shadow map lifted masked" : "shadow map lifted"
+                    );
+                }
+            }
         }
     }
 
@@ -219,14 +246,14 @@ namespace render::gpu
     {
         const CasterDraws &draws = m_draws;
         std::vector<Access> accesses;
-        if (draws.opaque.count + draws.masked.count > 0)
+        if (draws.count() > 0)
         {
             accesses = { { .buffer = draws.positions, .usage = Usage::StorageRead },
                          { .buffer = draws.instances, .usage = Usage::StorageRead },
                          { .buffer = draws.commands, .usage = Usage::Indirect } };
             accesses.insert(accesses.end(), draws.triangle_reads.begin(), draws.triangle_reads.end());
         }
-        if (draws.masked.count > 0)
+        if (draws.masked_count() > 0)
         {
             accesses.insert(accesses.end(), draws.masked_reads.begin(), draws.masked_reads.end());
         }
@@ -250,10 +277,11 @@ namespace render::gpu
                     .depth_target =
                         DepthTarget{ .texture = slot.depth, .layer = face, .load = LoadOp::Clear, .clear = 0.0f },
                     .record =
-                        [opaque = m_opaque, masked = m_masked, draws = m_draws,
+                        [opaque = m_opaque, masked = m_masked, lifted = m_lifted, draws = m_draws,
+                         mirrored = slot.map.kind == frame::ShadowMapKind::Cube, lift = slot.map.lift,
                          pulled = m_device->info().pulled_triangles, push](Commands &c)
                     {
-                        if (draws.opaque.count + draws.masked.count == 0)
+                        if (draws.count() == 0)
                         {
                             return;
                         }
@@ -261,16 +289,30 @@ namespace render::gpu
                         {
                             c.bind_index_buffer(draws.indices, 0);
                         }
-                        for (const auto &[pipeline, range] :
-                             { std::pair{ opaque, draws.opaque }, std::pair{ masked, draws.masked } })
+                        const auto draw = [&](PipelineHandle pipeline, CommandRange range, const MapPush &with)
                         {
                             if (range.count == 0)
                             {
-                                continue;
+                                return;
                             }
                             c.bind(pipeline);
-                            c.push_constants(std::as_bytes(std::span(&push, 1)));
+                            c.push_constants(std::as_bytes(std::span(&with, 1)));
                             draw_triangles(c, draws.commands, range, pulled);
+                        };
+                        draw(opaque, draws.opaque, push);
+                        draw(masked, draws.masked, push);
+                        MapPush raised = push;
+                        raised.view_projection.m[3][2] += lift;
+                        for (const bool mask : { false, true })
+                        {
+                            for (const bool clockwise : { false, true })
+                            {
+                                // Cube faces are mirrored, so what winds clockwise elsewhere does not there.
+                                draw(
+                                    lifted.at(CasterDraws::lifted_key(mask, clockwise != mirrored)),
+                                    draws.lifted.at(CasterDraws::lifted_key(mask, clockwise)), raised
+                                );
+                            }
                         }
                     },
                 });

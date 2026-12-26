@@ -82,10 +82,15 @@ namespace shadow_lookup
 
     // The filtered visibility of `map` at the lanes' receivers: `p` camera-relative, `n` the
     // unit normal before normal mapping, `n_dot_l` its dot product with the unit direction
-    // toward the light. Every lane reads its 4x4 footprint by gathers; texels outside the map
-    // read the cleared depth 0, which compares lit.
+    // toward the light, `lifted` their ShadeInstance::lifted, null for all 0. Every lane reads its 4x4 footprint by
+    // gathers; texels outside the map read the cleared depth 0, which compares lit.
     inline f32v shadow_visibility(
-        const FrameInputs &f, const ShadeShadowMap &map, const real3 &p, const real3 &n, const f32v &n_dot_l
+        const FrameInputs &f,
+        const ShadeShadowMap &map,
+        const real3 &p,
+        const real3 &n,
+        const f32v &n_dot_l,
+        const f32v *lifted
     ) noexcept
     {
         const bool orthographic = map.kind == frame::ShadowMapKind::Orthographic;
@@ -108,7 +113,11 @@ namespace shadow_lookup
         const f32v v = (0.5f - ((clip_row(rows, 1, shifted) / w) * 0.5f)) * size;
         const f32v z = wide::saturate(clip_row(rows, 2, shifted) / w);
         const f32v texel_depth = simd::abs(z - map_depth(rows, shifted + (away * texel_world), orthographic));
-        const f32v receiver = z + wide::shadow_depth_bias(n_dot_l, texel_depth);
+        f32v receiver = z + wide::shadow_depth_bias(n_dot_l, texel_depth);
+        if (lifted != nullptr)
+        {
+            receiver = receiver + simd::select(*lifted > 0.0f, map.lift / w, f32v(0.0f));
+        }
 
         // The footprint's first texel and the fractions, from coordinates held a few texels
         // outside the map, where every texel is outside and the fractions do not matter, so

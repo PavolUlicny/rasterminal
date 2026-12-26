@@ -17,6 +17,7 @@
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
 #include "tests/render/render_test.h"
+#include "tests/render/transmission_materials.h"
 #include "tests/test.h"
 
 #include <algorithm>
@@ -188,14 +189,17 @@ namespace shadow_cases
         return l;
     }
 
-    // Gives light `light` its map, fitted to `bounds` as frame fits it.
+    // Gives light `light` its map, fitted to `bounds` as frame fits it. Call after adding the draws.
     inline void add_map(frame::FrameDesc &f, uint32_t light, const prep::WorldBounds &bounds)
     {
         frame::Light &l = f.lights.at(light);
         const dvec3 at = f.view.eye + to_dvec3(l.position) - bounds.center;
         const frame::ShadowLight placed{ l.type, at, normalize(to_dvec3(l.direction)),
                                          static_cast<double>(l.outer_cone) };
-        frame::ShadowMap map = frame::fit_shadow_map(placed, bounds);
+        const bool lifted = std::ranges::any_of(
+            f.draws, [](const frame::Draw &draw) { return draw.casters != frame::CasterFaces::Both; }
+        );
+        frame::ShadowMap map = frame::fit_shadow_map(placed, bounds, lifted);
         map.light = light;
         l.shadow_map = static_cast<uint32_t>(f.shadow_maps.size());
         f.shadow_maps.push_back(map);
@@ -908,17 +912,17 @@ namespace shadow_cases
 
     // The derived environment light of a sky with a sun: outside the box's shadow the floor matches the
     // image without shadows within a code, and inside it the environment with its ambient part as the
-    // whole diffuse term.
-    inline void derived_light(render::Backend &backend)
+    // whole diffuse term. `below` looks at the floor from under it, where a double-sided one is lit from
+    // behind.
+    inline void derived_light(render::Backend &backend, FloorBox world, bool below)
     {
-        FloorBox world;
         const prep::Environment &sun = render_test::sun_environment();
         ASSERT_TRUE(sun.light_color.y > 0.0f);
         prep::Environment ambient_part = sun;
         ambient_part.irradiance = sun.ambient;
         world.scene.environments = { sun, ambient_part };
         world.scene.brdf_table = prep::brdf_table(nullptr);
-        const Shot shot{ { 0.0, 5.0, 4.0 }, { 0.0, 0.0, 0.0 }, 320, 240 };
+        const Shot shot{ { 0.0, below ? -5.0 : 5.0, 4.0 }, { 0.0, 0.0, 0.0 }, 320, 240 };
         upload(backend, world.scene);
         frame::FrameDesc f = world.frame(shot);
         f.look.environment = 0;
@@ -941,7 +945,7 @@ namespace shadow_cases
             {
                 const dvec3 d = shot.ray(x, y);
                 const dvec3 p = shot.eye + (d * (-shot.eye.y / d.y));
-                if (d.y >= 0.0 || std::max(std::abs(p.x), std::abs(p.z)) > 4.0 ||
+                if ((d.y >= 0.0) != below || std::max(std::abs(p.x), std::abs(p.z)) > 4.0 ||
                     hits_first(shot.eye, d, { world.caster() }, length(p - shot.eye)))
                 {
                     continue;
@@ -962,6 +966,26 @@ namespace shadow_cases
         }
         ASSERT_TRUE(inside > 500);
         ASSERT_TRUE(outside > 20000);
+    }
+
+    // The same for a floor with a rough diffuse lobe and for one that light passes through, from both sides.
+    inline void derived_light(render::Backend &backend)
+    {
+        derived_light(backend, FloorBox{}, false);
+        FloorBox rough;
+        render_test::add_layer(
+            rough.scene.materials[0], prep::Layer::DiffuseRoughness, prep::DiffuseRoughnessParams{ .roughness = 1.0f },
+            rough.scene
+        );
+        derived_light(backend, rough, false);
+        FloorBox sheet;
+        sheet.scene.materials[0].double_sided = true;
+        render_test::add_layer(
+            sheet.scene.materials[0], prep::Layer::DiffuseTransmission,
+            prep::DiffuseTransmissionParams{ .factor = 0.7f }, sheet.scene
+        );
+        derived_light(backend, sheet, false);
+        derived_light(backend, sheet, true);
     }
 
     // The ground under the box world.

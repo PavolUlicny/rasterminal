@@ -1340,7 +1340,9 @@ namespace render::cpu::HWY_NAMESPACE
                 const real3 l(simd::load(in[6]), simd::load(in[7]), simd::load(in[8]));
                 alignas(LANE_ALIGN) float out[LANES] = {};
                 simd::store(
-                    out, shadow_lookup::shadow_visibility(frame, frame.lights.shadow_maps[map], p, n, wide::dot(n, l))
+                    out, shadow_lookup::shadow_visibility(
+                             frame, frame.lights.shadow_maps[map], p, n, wide::dot(n, l), nullptr
+                         )
                 );
                 if (arrays.out[0] != nullptr)
                 {

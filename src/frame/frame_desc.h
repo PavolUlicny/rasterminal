@@ -50,6 +50,17 @@ namespace frame
         Lines,
     };
 
+    // The faces of a draw that shadow maps show.
+    enum class CasterFaces : uint8_t
+    {
+        Both,
+        // Those turned away from the light, of a closed mesh that light passes through: its near wall would
+        // otherwise shadow the far one, which the light should reach. Shadow maps show them
+        // ShadowMap::lift nearer the light. The fronts of a mesh wound inside out are the far ones.
+        Backs,
+        Fronts,
+    };
+
     // One primitive drawn over a range of instances. Frame splits ranges so every instance of a
     // draw has the same determinant sign, since front-face winding is pipeline state.
     struct Draw
@@ -65,6 +76,7 @@ namespace frame
         DrawClass draw_class = DrawClass::Opaque;
         bool cull_back = false;    // a single-sided material with back faces culled
         bool flip_winding = false; // the instances' transforms have a negative determinant
+        CasterFaces casters = CasterFaces::Both;
         PointShape point_shape = PointShape::Circle;
         float size = 1.0f; // points and lines, in output pixels
     };
@@ -130,6 +142,13 @@ namespace frame
         // The world size of one texel, of its longer side where they differ: everywhere on an
         // orthographic map, times clip w on the others. Bias and normal offset scale with it.
         float texel = 0.0f;
+        // What moves a caster SHADOW_LIFT texels toward the light, added to element [3][2] of the matrix, and
+        // its receivers with it, divided by clip w outside orthographic maps. For draws with CasterFaces other
+        // than Both; other receivers do not move, so no light shows between such a caster and what it touches.
+        // The map does not know who cast a depth, so within that distance a caster on the lit side of such a
+        // draw shadows it less, a thin wall it stands on does not shadow it at all, and what touches its lit
+        // side is in its shadow. A second map for these draws would tell them apart at twice the lookups.
+        float lift = 0.0f;
         uint32_t light = scene::NONE; // FrameDesc::lights; NONE for the derived environment light
     };
 

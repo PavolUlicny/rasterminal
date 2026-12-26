@@ -64,7 +64,8 @@ namespace shading
 
     // The share of a light with a shadow map that arrives at `p`, whose normal before normal mapping
     // is `normal`. Lanes facing away are in their own shadow, unless light also comes through the
-    // surface from behind (`both_sides`), and lanes the light does not reach take 0.
+    // surface from behind (`both_sides`), and lanes the light does not reach take 0. `lifted` is
+    // shadow_visibility's.
     inline f32v visibility(
         const FrameInputs &frame,
         const ShadeLight &light,
@@ -72,7 +73,8 @@ namespace shading
         const real3 &p,
         const real3 &normal,
         const f32v &facing,
-        bool both_sides
+        bool both_sides,
+        const f32v *lifted
     ) noexcept
     {
         const ShadeShadowMap &map = frame.lights.shadow_maps[light.shadow_map];
@@ -84,7 +86,9 @@ namespace shading
         }
         const real3 receiver = both_sides ? wide::select(facing < 0.0f, -normal, normal) : normal;
         const f32v toward = both_sides ? simd::abs(facing) : facing;
-        return simd::select(receives, shadow_lookup::shadow_visibility(frame, map, p, receiver, toward), f32v(0.0f));
+        return simd::select(
+            receives, shadow_lookup::shadow_visibility(frame, map, p, receiver, toward, lifted), f32v(0.0f)
+        );
     }
 } // namespace shading
 

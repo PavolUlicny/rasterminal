@@ -868,6 +868,64 @@ TEST(frame, volume_back_faces_cull_in_every_look)
     }
 }
 
+// Whatever double_sided says: exporters set it on closed meshes too.
+TEST(frame, closed_meshes_that_light_passes_cast_from_their_far_faces)
+{
+    using frame::CasterFaces;
+    using prep::Closure;
+    prep::PreparedScene s = scene_with_meshes(0);
+    for (const auto &[alpha, double_sided] :
+         { std::pair{ prep::AlphaClass::Opaque, false }, std::pair{ prep::AlphaClass::Opaque, true },
+           std::pair{ prep::AlphaClass::Mask, false }, std::pair{ prep::AlphaClass::Blend, false } })
+    {
+        prep::Material m = material(alpha, double_sided);
+        m.layer_mask = 1u << static_cast<uint32_t>(prep::Layer::DiffuseTransmission);
+        s.materials.push_back(m);
+    }
+    s.materials.push_back(material(prep::AlphaClass::Opaque, false)); // 5
+    prep::PreparedMesh mesh;
+    mesh.primitives = { triangle(1) };
+    s.meshes.push_back(mesh);
+    add_node(s, mesh_node(0));
+
+    struct Case
+    {
+        uint32_t material;
+        Closure closure;
+        CasterFaces want;
+    };
+    for (const Case &c :
+         { Case{ 1, Closure::Closed, CasterFaces::Backs }, Case{ 1, Closure::InsideOut, CasterFaces::Fronts },
+           Case{ 1, Closure::Open, CasterFaces::Both }, Case{ 2, Closure::Closed, CasterFaces::Backs },
+           Case{ 3, Closure::Closed, CasterFaces::Backs }, Case{ 4, Closure::Closed, CasterFaces::Both },
+           Case{ 5, Closure::Closed, CasterFaces::Both } })
+    {
+        prep::PreparedPrimitive &p = s.meshes[0].primitives[0];
+        p.closure = c.closure;
+        p.material = c.material;
+        for (const frame::BackFaces mode : { frame::BackFaces::Culled, frame::BackFaces::Shown })
+        {
+            frame::FrameInput input = input_at({ 0.0, 0.0, 10.0 });
+            input.look.back_faces = mode;
+            ASSERT_TRUE(frame_of(s, input).draws.at(0).casters == c.want);
+        }
+    }
+
+    // The material in use decides.
+    prep::PreparedPrimitive &p = s.meshes[0].primitives[0];
+    p.closure = Closure::Closed;
+    p.material = 5;
+    p.variant_materials = { 1 };
+    frame::Runtime runtime(s);
+    frame::FrameInput input = input_at({ 0.0, 0.0, 10.0 });
+    frame::FrameDesc out;
+    runtime.update(input, out);
+    ASSERT_TRUE(out.draws.at(0).casters == CasterFaces::Both);
+    input.variant = 0;
+    runtime.update(input, out);
+    ASSERT_TRUE(out.draws.at(0).casters == CasterFaces::Backs);
+}
+
 // An inspection view draws blend materials in the visibility raster, and turning views on or off
 // changes the shadow casters; moving between two views does not.
 TEST(frame, inspection_views_draw_blend_materials_as_opaque)

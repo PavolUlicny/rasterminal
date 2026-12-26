@@ -464,6 +464,7 @@ namespace render::cpu
                 s.edge_masks =
                     primitive.edge_masks.size() == primitive.indices.size() / 3 ? primitive.edge_masks.data() : nullptr;
                 s.winding = draw.flip_winding ? -1.0f : 1.0f;
+                s.lifted = draw.casters != frame::CasterFaces::Both ? 1.0f : 0.0f;
             }
             for (size_t set = 0; set < std::min(primitive.uvs.size(), prep::MAX_UV_SETS); ++set)
             {
@@ -533,6 +534,7 @@ namespace render::cpu
             out.size = static_cast<int32_t>(map.size);
             out.light = map.light;
             out.texel = map.texel;
+            out.lift = map.lift;
             const size_t faces = map.kind == frame::ShadowMapKind::Cube ? 6 : 1;
             for (size_t f = 0; f < faces; ++f)
             {

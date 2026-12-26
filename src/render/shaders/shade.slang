@@ -131,6 +131,7 @@ struct ShadowMapRecord
     // The light's anchor-relative position, or the travel direction of an orthographic map; w:
     // frame::ShadowMap::texel.
     float4 light;
+    float4 lift;     // x: frame::ShadowMap::lift
     float4 rows[24]; // per face, rows x, y, z and w of its view-projection
 };
 
@@ -448,9 +449,9 @@ float4 lit_in(float4 texels, float receiver)
 }
 
 // The filtered visibility of map `m` at anchor-relative `q`: `n` the unit normal before normal
-// mapping, `n_dot_l` its cosine to the light. Texels outside the map read the cleared depth 0,
-// which compares lit.
-float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l)
+// mapping, `n_dot_l` its cosine to the light, `lifted` whether its draw is DRAW_LIFTED. Texels outside the
+// map read the cleared depth 0, which compares lit.
+float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l, bool lifted)
 {
     const bool orthographic = m.info.x == MAP_ORTHOGRAPHIC;
     const bool cube = m.info.x == MAP_CUBE;
@@ -473,7 +474,11 @@ float shadow_visibility(ShadowMapRecord m, float3 q, float3 n, float n_dot_l)
     const float z = map_depth(c);
     const float3 away = orthographic ? m.light.xyz : normalize(shifted - m.light.xyz);
     const float texel_depth = abs(z - map_depth(map_clip(m, face, shifted + (away * texel_world))));
-    const float receiver = z + shadow_depth_bias(n_dot_l, texel_depth);
+    float receiver = z + shadow_depth_bias(n_dot_l, texel_depth);
+    if (lifted)
+    {
+        receiver += m.lift.x / c.w;
+    }
 
     // The 4x4 footprint from texel (x0, y0), read as four 2x2 blocks by gathers at the blocks'
     // centers. A gather returns the block's texels (0, 1), (1, 1), (1, 0), (0, 0), i right and j
@@ -528,7 +533,7 @@ float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle, float ao)
         {
             const ShadowMapRecord m = shadow_maps[f.shadows.y];
             const float ambient = ground_weight(sh_irradiance(sh_of(f.ambient), turned)) * f.scales.x;
-            indirect = ambient + ((full - ambient) * shadow_visibility(m, q, up, -m.light.y));
+            indirect = ambient + ((full - ambient) * shadow_visibility(m, q, up, -m.light.y, false));
         }
     }
     for (uint i = 0; i < f.counts.z; ++i)
@@ -554,7 +559,7 @@ float ground_shadow_at(Frame f, Clip clip, uint2 pixel, uint triangle, float ao)
         const uint map = light.kind.w;
         if (FRAME_SHADOWS && map != NONE)
         {
-            visibility = shadow_visibility(shadow_maps[map], q, up, facing);
+            visibility = shadow_visibility(shadow_maps[map], q, up, facing, false);
         }
         direct += weight * visibility;
         total += weight;
@@ -944,6 +949,8 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     surface_hooks(fetched, s);
     const bool transmissive = has_layer(fetched.mask, LAYER_TRANSMISSION);
     const bool diffuses = has_layer(fetched.mask, LAYER_DIFFUSE_TRANSMISSION);
+    // Only draws of such materials are, so other pipelines drop the test.
+    const bool lifted = diffuses && (t.draw.flags & DRAW_LIFTED) != 0;
     // The refracted ray through the volume to its far side, camera-relative; 0 on thin surfaces.
     float3 ray = float3(0.0, 0.0, 0.0);
     if ((transmissive || diffuses) && has_layer(fetched.mask, LAYER_VOLUME))
@@ -998,7 +1005,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
                 // Transmission's receiver faces the light, from whichever side it is on.
                 const float3 toward = facing < 0.0 ? -surface_normal : surface_normal;
                 const float vis = any(in.radiance > 0.0)
-                                      ? shadow_visibility(shadow_maps[map], q, toward, abs(facing))
+                                      ? shadow_visibility(shadow_maps[map], q, toward, abs(facing), lifted)
                                       : 0.0;
                 either = in.radiance * vis;
                 in.radiance *= facing > 0.0 ? vis : 0.0;
@@ -1006,7 +1013,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
             else
             {
                 const bool reached = facing > 0.0 && any(in.radiance > 0.0);
-                in.radiance *= reached ? shadow_visibility(shadow_maps[map], q, surface_normal, facing) : 0.0;
+                in.radiance *= reached ? shadow_visibility(shadow_maps[map], q, surface_normal, facing, false) : 0.0;
                 either = in.radiance;
             }
         }
@@ -1083,7 +1090,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         {
             // The derived light's part of the diffuse environment term, shadowed.
             const ShadowMapRecord m = shadow_maps[f.shadows.y];
-            const float vis = shadow_visibility(m, q, surface_normal, dot(surface_normal, -m.light.xyz));
+            const float vis = shadow_visibility(m, q, surface_normal, dot(surface_normal, -m.light.xyz), lifted);
             irradiance = split_irradiance(irradiance, sh_irradiance(sh_of(f.ambient), turned), vis);
             if (is_rough(s))
             {
@@ -1091,7 +1098,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
             }
             if (diffuses)
             {
-                const float behind = shadow_visibility(m, q, -surface_normal, dot(surface_normal, m.light.xyz));
+                const float behind = shadow_visibility(m, q, -surface_normal, dot(surface_normal, m.light.xyz), lifted);
                 rear = split_irradiance(rear, sh_irradiance(sh_of(f.ambient), -turned), behind);
             }
         }

@@ -228,6 +228,14 @@ TEST(prep_closure, sheets_stored_twice)
     Mesh same = sheet(4);
     append(same, sheet(4));
     ASSERT_TRUE(closure(same) == Closure::Open);
+
+    // Twice the surface with twice the hole answers as once.
+    for (const float share : { 0.6f, 0.7f, 0.75f, 0.8f, 0.85f, 0.9f })
+    {
+        Mesh twice = sphere(24, share);
+        append(twice, sphere(24, share));
+        ASSERT_TRUE(closure(twice) == closure(sphere(24, share)));
+    }
 }
 
 TEST(prep_closure, borders_finer_than_the_tolerance_stay_open)

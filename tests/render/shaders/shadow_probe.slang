@@ -16,5 +16,5 @@ struct Receiver
 void probe(uint3 id: SV_DispatchThreadID)
 {
     const Receiver r = receivers[id.x];
-    visibilities[id.x] = shadow_visibility(shadow_maps[0], r.q.xyz, r.n.xyz, r.n.w);
+    visibilities[id.x] = shadow_visibility(shadow_maps[0], r.q.xyz, r.n.xyz, r.n.w, false);
 }

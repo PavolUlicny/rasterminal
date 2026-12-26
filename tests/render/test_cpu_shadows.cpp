@@ -18,6 +18,7 @@
 #include "tests/render/gpu_test.h"
 #include "tests/render/render_test.h"
 #include "tests/render/shadow_cases.h"
+#include "tests/render/shell_cases.h"
 
 #include <array>
 #include <cmath>
@@ -74,6 +75,48 @@ TEST(cpu_shadows, full_shadow_has_no_lit_lines)
 {
     platform::ThreadPool pool(4);
     shadow_cases::full_shadow_has_no_lit_lines(*cpu_backend(pool));
+}
+
+TEST(cpu_shadows, shells_glow)
+{
+    platform::ThreadPool pool(4);
+    shell_cases::glow(*cpu_backend(pool));
+}
+
+TEST(cpu_shadows, shells_contact)
+{
+    platform::ThreadPool pool(4);
+    shell_cases::contact(*cpu_backend(pool));
+}
+
+TEST(cpu_shadows, shells_map_edges)
+{
+    platform::ThreadPool pool(4);
+    shell_cases::map_edges(*cpu_backend(pool));
+}
+
+TEST(cpu_shadows, shells_blocked)
+{
+    platform::ThreadPool pool(4);
+    shell_cases::blocked(*cpu_backend(pool));
+}
+
+TEST(cpu_shadows, shells_blocked_from_afar)
+{
+    platform::ThreadPool pool(4);
+    shell_cases::blocked_from_afar(*cpu_backend(pool));
+}
+
+TEST(cpu_shadows, one_sided_sheets)
+{
+    platform::ThreadPool pool(4);
+    shell_cases::sheets(*cpu_backend(pool));
+}
+
+TEST(cpu_shadows, shells_alone)
+{
+    platform::ThreadPool pool(4);
+    shell_cases::alone(*cpu_backend(pool));
 }
 
 // A receiver whose 4x4 footprint holds 16 distinct depths across the corner of four of a map's
