@@ -1823,6 +1823,34 @@ TEST(gpu_shading, shade_features)
     ASSERT_TRUE(first == render::gpu::ShadeFeatures{});
 }
 
+// Glass shades in transparent fragments only, so its volume costs the opaque pass nothing. A cup of diffuse
+// transmission needs one there.
+TEST(gpu_shading, opaque_layers)
+{
+    const auto of = [](std::initializer_list<prep::Layer> layers)
+    {
+        uint32_t mask = 0;
+        for (const prep::Layer layer : layers)
+        {
+            mask |= 1U << static_cast<uint32_t>(layer);
+        }
+        return mask;
+    };
+    using enum prep::Layer;
+    prep::Material glass;
+    glass.layer_mask = of({ Transmission, Volume, Sheen });
+    prep::Material cup;
+    cup.layer_mask = of({ Volume, DiffuseTransmission });
+    prep::Material both;
+    both.layer_mask = of({ Transmission, Volume, DiffuseTransmission });
+    using render::gpu::opaque_layers;
+    ASSERT_EQ(opaque_layers({}), 0U);
+    ASSERT_EQ(opaque_layers(std::vector{ glass }), of({ Sheen }));
+    ASSERT_EQ(opaque_layers(std::vector{ cup }), of({ Volume, DiffuseTransmission }));
+    ASSERT_EQ(opaque_layers(std::vector{ both }), of({ Volume, DiffuseTransmission }));
+    ASSERT_EQ(opaque_layers(std::vector{ glass, cup }), of({ Volume, DiffuseTransmission, Sheen }));
+}
+
 // The shading pass compiles a variant per set of material features the scene uses. One backend
 // that uploads a scene without unlit materials, then one with, then the first again must switch
 // variants each time: a stale variant would draw the unlit material lit, or the lit one through

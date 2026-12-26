@@ -159,6 +159,8 @@ namespace
     constexpr uint32_t TRANSMISSION = 1U << slot_index(LayerSlot::Transmission);
     constexpr uint32_t THICKNESS = 1U << slot_index(LayerSlot::Thickness);
     constexpr uint32_t DIFFUSE_ROUGHNESS = 1U << slot_index(LayerSlot::DiffuseRoughness);
+    constexpr uint32_t DIFFUSE_TRANSMISSION =
+        1U << slot_index(LayerSlot::DiffuseTransmissionColor) | 1U << slot_index(LayerSlot::DiffuseTransmission);
     constexpr uint32_t SHEEN = 1U << slot_index(LayerSlot::SheenColor) | 1U << slot_index(LayerSlot::SheenRoughness);
     constexpr uint32_t CLEARCOAT = 1U << slot_index(LayerSlot::Clearcoat) |
                                    1U << slot_index(LayerSlot::ClearcoatRoughness) |
@@ -292,6 +294,10 @@ TEST(cpu_programs, layers)
     add_layer(
         scene, 8, prep::Layer::DiffuseRoughness, prep::DiffuseRoughnessParams{ .texture = {}, .roughness = 0.7f }
     );
+    add_layer(
+        scene, 8, prep::Layer::DiffuseTransmission,
+        prep::DiffuseTransmissionParams{ .color = { 0.1f, 0.2f, 0.3f }, .factor = 0.6f }
+    );
     const Uploaded u(std::move(scene));
     ASSERT_EQ(u.binding(0, Purpose::Lit).program, u.binding(1, Purpose::Lit).program);
     ASSERT_TRUE(u.binding(1, Purpose::Lit).program != u.binding(2, Purpose::Lit).program);
@@ -308,6 +314,7 @@ TEST(cpu_programs, layers)
     ASSERT_TRUE(row(6, render::cpu::ValueRow::Iridescence) == (std::array{ 0.5f, 1.7f, 10.0f, 20.0f }));
     ASSERT_TRUE(row(7, render::cpu::ValueRow::Anisotropy) == (std::array{ 0.5f, 0.6f, 0.8f, 2.0f }));
     ASSERT_EQ(row(8, render::cpu::ValueRow::LayerScalars).at(3), 0.7f);
+    ASSERT_TRUE(row(8, render::cpu::ValueRow::DiffuseTransmission) == (std::array{ 0.1f, 0.2f, 0.3f, 0.6f }));
 }
 
 TEST(cpu_programs, values_by_row)
@@ -379,6 +386,10 @@ TEST(cpu_programs, purposes_list_only_their_slots)
     );
     add_layer(scene, 0, prep::Layer::DiffuseRoughness, prep::DiffuseRoughnessParams{ .texture = slot(LIKE_IT) });
     add_layer(
+        scene, 0, prep::Layer::DiffuseTransmission,
+        prep::DiffuseTransmissionParams{ .color_texture = slot(COLOR), .factor_texture = slot(COLOR, prep::Channel::A) }
+    );
+    add_layer(
         scene, 0, prep::Layer::Sheen,
         prep::SheenParams{ .color_texture = slot(COLOR), .roughness_texture = slot(LIKE_IT, prep::Channel::A) }
     );
@@ -405,7 +416,8 @@ TEST(cpu_programs, purposes_list_only_their_slots)
                                  bit(CoreSlot::Normal) | bit(CoreSlot::Occlusion);
     constexpr uint32_t glossy_slots = bit(CoreSlot::Specular) | bit(CoreSlot::Glossiness);
     const std::array<std::array<uint32_t, 3>, 7> expected = { {
-        { surface | IRIDESCENCE | ANISOTROPY | DIFFUSE_ROUGHNESS | SHEEN | CLEARCOAT | LIGHTMAP, base, 0 },
+        { surface | IRIDESCENCE | ANISOTROPY | DIFFUSE_ROUGHNESS | DIFFUSE_TRANSMISSION | SHEEN | CLEARCOAT | LIGHTMAP,
+          base, 0 },
         { surface, base, 0 },
         { surface | OPACITY, base | OPACITY, OPACITY },
         { surface | OPACITY, base | OPACITY, base | OPACITY },

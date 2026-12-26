@@ -686,6 +686,7 @@ namespace prep
                         { material.diffuse_roughness != 0.0f, "diffuse roughness" },
                         { material.transmission.has_value(), "transmission" },
                         { material.volume.has_value(), "volume" },
+                        { material.diffuse_transmission.has_value(), "diffuse transmission" },
                         { material.sheen.has_value(), "sheen" },
                         { material.clearcoat.has_value(), "clearcoat" },
                     };
@@ -1032,11 +1033,19 @@ namespace prep
                 iridescence(material, out, sets);
                 anisotropy(material, out, sets);
                 diffuse_roughness(material, out, sets);
-                transmission(material, out, sets);
+                const bool refracts = transmission(material, out, sets);
+                const float through = diffuse_transmission_factor(material);
+                if (material.volume)
+                {
+                    volume(*material.volume, out, sets, refracts, through > 0.0f);
+                }
+                if (material.diffuse_transmission && through > 0.0f)
+                {
+                    diffuse_transmission(*material.diffuse_transmission, through, out, sets);
+                }
                 sheen(material, out, sets);
                 clearcoat(material, out, sets);
                 const std::pair<bool, const char *> ignored[] = {
-                    { material.diffuse_transmission.has_value(), "diffuse transmission" },
                     { material.subsurface.has_value(), "subsurface" },
                     { material.dispersion != 0.0f, "dispersion" },
                     { material.thin_walled, "thin walled" },
@@ -1154,22 +1163,19 @@ namespace prep
                 );
             }
 
-            void transmission(const scene::Material &material, Material &out, UvNumbers &sets)
+            // Whether the material lets the background through.
+            bool transmission(const scene::Material &material, Material &out, UvNumbers &sets)
             {
                 const float factor =
                     material.transmission ? unit(material.transmission->factor, 0.0f, "transmission") : 0.0f;
                 if (!material.transmission || factor <= 0.0f)
                 {
-                    if (material.volume)
-                    {
-                        m_notes.add("volume needs transmission, ignored", m_current);
-                    }
-                    return;
+                    return false;
                 }
                 if (out.alpha_class == AlphaClass::Blend && out.blend_mode != BlendMode::Blend)
                 {
                     m_notes.add("transmission with additive or multiply blending, transmission ignored", m_current);
-                    return;
+                    return false;
                 }
                 out.coverage = out.alpha_class;
                 out.alpha_class = AlphaClass::Blend;
@@ -1180,11 +1186,8 @@ namespace prep
                     TransmissionParams{ scene_slot(texture, resolve_channel(texture.channel, Channel::R), false, sets),
                                         factor }
                 );
-                const bool volume = material.volume && add_volume(*material.volume, out, sets);
-
                 TransmissionFacts &facts = m_out.transmission;
                 facts.present = true;
-                facts.volume = facts.volume || volume;
                 float roughness = out.roughness;
                 if (out.roughness_texture.present())
                 {
@@ -1192,12 +1195,40 @@ namespace prep
                 }
                 const float remap = std::clamp((2.0f * out.ior) - 2.0f, 0.0f, 1.0f);
                 facts.max_blur = std::max(facts.max_blur, roughness * remap);
+                return true;
             }
 
-            // False when the volume has no thickness: the surface is then thin, and its
-            // attenuation has nothing to act over.
-            bool add_volume(const scene::Volume &volume, Material &out, UvNumbers &sets)
+            float diffuse_transmission_factor(const scene::Material &material)
             {
+                return material.diffuse_transmission
+                           ? unit(material.diffuse_transmission->factor, 0.0f, "diffuse transmission")
+                           : 0.0f;
+            }
+
+            void
+            diffuse_transmission(const scene::DiffuseTransmission &source, float factor, Material &out, UvNumbers &sets)
+            {
+                const scene::DiffuseTransmission defaults;
+                const vec3 color = unit3(source.color, defaults.color, "diffuse transmission color");
+                const scene::TextureRef &factors = source.texture;
+                add_layer(
+                    out, Layer::DiffuseTransmission,
+                    DiffuseTransmissionParams{
+                        scene_slot(source.color_texture, Channel::R, true, sets),
+                        scene_slot(factors, resolve_channel(factors.channel, Channel::A), false, sets),
+                        { color.x, color.y, color.z },
+                        factor }
+                );
+            }
+
+            // Without a thickness the surface is thin, and its attenuation has nothing to act over.
+            void volume(const scene::Volume &volume, Material &out, UvNumbers &sets, bool refracts, bool diffuse)
+            {
+                if (!refracts && !diffuse)
+                {
+                    m_notes.add("volume needs transmission, ignored", m_current);
+                    return;
+                }
                 const scene::Volume defaults;
                 const float thickness = non_negative(volume.thickness, defaults.thickness, "thickness");
                 const vec3 color = unit3(volume.attenuation_color, defaults.attenuation_color, "attenuation color");
@@ -1221,7 +1252,7 @@ namespace prep
                     {
                         m_notes.add("attenuation without thickness has no effect", m_current);
                     }
-                    return false;
+                    return;
                 }
                 const scene::TextureRef &texture = volume.thickness_texture;
                 add_layer(
@@ -1234,7 +1265,8 @@ namespace prep
                 // A boundary of a closed medium: its back faces are the medium's far side, which the
                 // thickness already stands for.
                 out.double_sided = false;
-                return true;
+                TransmissionFacts &facts = m_out.transmission;
+                facts.volume = facts.volume || refracts;
             }
 
             void sheen(const scene::Material &material, Material &out, UvNumbers &sets)

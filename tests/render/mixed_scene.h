@@ -357,6 +357,17 @@ namespace mixed_scene
             chalk, prep::Layer::DiffuseRoughness,
             prep::DiffuseRoughnessParams{ .texture = slot(rough, prep::Channel::G), .roughness = 1.0f }, scene
         );
+        const prep::DiffuseTransmissionParams through = { .color_texture = slot(color),
+                                                          .factor_texture = slot(color, prep::Channel::A),
+                                                          .color = { 0.9f, 0.5f, 0.2f },
+                                                          .factor = 0.8f };
+        prep::Material leafy = lit({ 0.3f, 0.6f, 0.2f }, 0.7f);
+        render_test::add_layer(leafy, prep::Layer::DiffuseTransmission, through, scene);
+        prep::Material cup = render_test::with_volume(
+            lit({ 0.9f, 0.9f, 0.8f }, 0.3f),
+            { .thickness = 0.3f, .attenuation_distance = 0.5f, .attenuation_color = { 0.9f, 0.6f, 0.4f } }, scene
+        );
+        render_test::add_layer(cup, prep::Layer::DiffuseTransmission, through, scene);
         prep::Material plain = lit({ 0.6f, 0.6f, 0.6f }, 1.0f);
         plain.unlit = true;
         prep::Material textured_glass = blended({ 0.9f, 0.9f, 1.0f }, 0.8f, prep::BlendMode::Blend);
@@ -413,6 +424,7 @@ namespace mixed_scene
         const vec3 round = { 0.6f, 0.6f, 0.6f };
         const uint32_t on_mapped = material(mapped);
         const uint32_t on_twin = material(twin);
+        const uint32_t on_leaf = material(leafy);
         // The wall, in two materials that differ only in values, and a floor of objects before it.
         put(pane, on_mapped, { 3.0f, 3.0f, 1.0f }, 0.0f, { -3.0f, 0.5f, -8.0f });
         put(pane, on_twin, { 3.0f, 3.0f, 1.0f }, 0.0f, { 3.0f, 0.5f, -8.0f });
@@ -424,8 +436,8 @@ namespace mixed_scene
         put(bare_ball, material(glossy), round, 0.2f, { -2.6f, 0.0f, -5.0f });
         put(bare_ball, material(lightmapped), round, 0.2f, { -1.3f, 0.0f, -5.0f });
         put(ball, material(plain), round, 0.2f, { 0.0f, 0.0f, -5.0f });
-        put(points, 0, round, 0.0f, { 1.3f, 0.0f, -5.0f });
-        put(lines, 0, round, 0.4f, { 2.6f, 0.0f, -5.0f });
+        put(points, on_leaf, round, 0.0f, { 1.3f, 0.0f, -5.0f });
+        put(lines, on_leaf, round, 0.4f, { 2.6f, 0.0f, -5.0f });
         put(bare_ball, material(textured_glass), round, 0.0f, { -2.6f, -1.2f, -5.0f });
         put(bare_ball, material(blended({ 0.9f, 0.4f, 0.1f }, 0.6f, prep::BlendMode::Additive)), round, 0.0f,
             { -1.3f, -1.2f, -5.0f });
@@ -444,6 +456,8 @@ namespace mixed_scene
         put(ball, material(oily), round, 0.2f, { -2.6f, 2.6f, -6.5f });
         put(ball, material(brushed), round, 0.2f, { -3.9f, 2.6f, -6.5f });
         put(ball, material(chalk), round, 0.2f, { 3.9f, 2.6f, -6.5f });
+        put(ball, on_leaf, round, 0.2f, { -3.9f, 1.3f, -6.5f });
+        put(ball, material(cup), round, 0.2f, { 3.9f, 1.3f, -6.5f });
         scene.transmission.max_blur = 0.5f;
         scene.brdf_table = prep::brdf_table(&pool);
         // The same for every scene, so prepared once.

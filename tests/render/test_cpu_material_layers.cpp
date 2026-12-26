@@ -142,6 +142,31 @@ TEST(cpu_material_layers, diffuse_roughness_textures)
     run(material_layer_cases::diffuse_roughness_textures);
 }
 
+TEST(cpu_material_layers, diffuse_transmission)
+{
+    run(material_layer_cases::diffuse_transmission);
+}
+
+TEST(cpu_material_layers, diffuse_transmission_keeps_energy)
+{
+    run(material_layer_cases::diffuse_transmission_keeps_energy);
+}
+
+TEST(cpu_material_layers, diffuse_transmission_normals)
+{
+    run(material_layer_cases::diffuse_transmission_normals);
+}
+
+TEST(cpu_material_layers, diffuse_transmission_volume)
+{
+    run(material_layer_cases::diffuse_transmission_volume);
+}
+
+TEST(cpu_material_layers, diffuse_transmission_textures)
+{
+    run(material_layer_cases::diffuse_transmission_textures);
+}
+
 TEST(cpu_material_layers, sheen)
 {
     run(material_layer_cases::sheen);

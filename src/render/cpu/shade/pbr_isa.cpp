@@ -60,9 +60,7 @@ namespace render::cpu::HWY_NAMESPACE
             }
             if ((program.layer_mask & RARE_LAYERS) == 0)
             {
-                return lit_radiance<OPAQUE_LAYERS & ~RARE_LAYERS>(
-                    frame, tile, batch, triangles, bary, evaluated, nullptr
-                );
+                return lit_radiance<COMMON_OPAQUE_LAYERS>(frame, tile, batch, triangles, bary, evaluated, nullptr);
             }
             return lit_radiance<OPAQUE_LAYERS>(frame, tile, batch, triangles, bary, evaluated, nullptr);
         }

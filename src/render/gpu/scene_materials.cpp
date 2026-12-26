@@ -35,14 +35,15 @@ namespace render::gpu
         static_assert(offsetof(prep::TextureSlot, transform) == 8 && offsetof(prep::TextureSlot, channel) == 32);
         // LAYER_WORDS in src/render/shaders/layers/layers.slang, and the hooks it calls, in
         // prep::Layer order.
-        constexpr std::array<uint32_t, 9> SHADER_LAYER_WORDS = { 24, 24, 15, 11, 11, 15, 24, 36, 10 };
-        constexpr std::array<prep::Hooks, 9> SHADER_LAYER_HOOKS = {
+        constexpr std::array<uint32_t, 10> SHADER_LAYER_WORDS = { 24, 24, 15, 11, 11, 15, 24, 24, 36, 10 };
+        constexpr std::array<prep::Hooks, 10> SHADER_LAYER_HOOKS = {
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true, .lobe = true },
             prep::Hooks{ .surface = true },
+            prep::Hooks{ .surface = true, .lobe = true, .result = true },
             prep::Hooks{ .surface = true, .lobe = true, .result = true },
             prep::Hooks{ .surface = true, .lobe = true, .image = true, .result = true },
             prep::Hooks{ .result = true },
@@ -388,6 +389,19 @@ namespace render::gpu
         return out;
     }
 
+    uint32_t opaque_layers(std::span<const prep::Material> materials)
+    {
+        constexpr uint32_t transmission = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
+        constexpr uint32_t volume = 1U << static_cast<uint32_t>(prep::Layer::Volume);
+        uint32_t layers = 0;
+        for (const prep::Material &m : materials)
+        {
+            const bool keeps_volume = prep::has_layer(m, prep::Layer::DiffuseTransmission);
+            layers |= m.layer_mask & ~(keeps_volume ? transmission : transmission | volume);
+        }
+        return layers;
+    }
+
     MaterialRecord untextured(const MaterialRecord &record)
     {
         MaterialRecord out = record;
@@ -591,10 +605,7 @@ namespace render::gpu
             [&](const prep::Material &m) { return material_record(scene, m, m_image_slots); }
         );
         m_count = static_cast<uint32_t>(packed.size());
-        // Points and lines draw in the opaque pass whatever their material, so it shades every
-        // material, but transmission and volume only in transparent fragments.
-        constexpr uint32_t fragment_layers = (1U << static_cast<uint32_t>(prep::Layer::Transmission)) |
-                                             (1U << static_cast<uint32_t>(prep::Layer::Volume));
+        // Points and lines draw in the opaque pass whatever their material, so it shades every material.
         const auto by_class = [&](std::span<const MaterialRecord> records, size_t first)
         {
             std::vector<MaterialRecord> blend;
@@ -606,7 +617,7 @@ namespace render::gpu
                 }
             }
             m_features.at(first) = shade_features(records);
-            m_features.at(first).layers &= ~fragment_layers;
+            m_features.at(first).layers = opaque_layers(scene.materials);
             m_features.at(first + 1) = shade_features(blend);
         };
         by_class(packed, 0);

@@ -33,6 +33,9 @@ namespace render::gpu
     {
         // The Solid and Unlit styles read transmission's factor alone, for the background's weight.
         constexpr uint32_t TRANSMISSION_LAYER = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
+        // The PBR style reads the BRDF table for these with or without image light.
+        constexpr uint32_t TABLE_LAYERS =
+            TRANSMISSION_LAYER | (1U << static_cast<uint32_t>(prep::Layer::DiffuseTransmission));
 
         using float4 = std::array<float, 4>;
 
@@ -346,9 +349,9 @@ namespace render::gpu
         {
             throw std::invalid_argument("the scene has image-based light but no BRDF table");
         }
-        // Transmission's background weight reads the table with or without image light.
-        if (shades && (m_fragment_features.layers & TRANSMISSION_LAYER) != 0 && m_variant.style == frame::Style::Pbr &&
-            !has_table)
+        const bool transmission = ((m_variant.features.layers | m_fragment_features.layers) & TABLE_LAYERS) != 0 &&
+                                  m_variant.style == frame::Style::Pbr;
+        if (shades && transmission && !has_table)
         {
             throw std::invalid_argument("the scene has transmission but no BRDF table");
         }
@@ -447,8 +450,6 @@ namespace render::gpu
         {
             m_reads.push_back({ .buffer = m_node_colors, .usage = Usage::StorageRead });
         }
-        const bool transmission =
-            (m_fragment_features.layers & TRANSMISSION_LAYER) != 0 && m_variant.style == frame::Style::Pbr;
         if (image_light)
         {
             m_reads.push_back({ .texture = env.specular, .usage = Usage::Sampled });

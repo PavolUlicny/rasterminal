@@ -47,6 +47,7 @@ float layer_scalar(LayerInputs in, uint slot, uint value)
 #include "layers/diffuse_roughness.slang"
 #include "layers/transmission.slang"
 #include "layers/volume.slang"
+#include "layers/diffuse_transmission.slang"
 #include "layers/sheen.slang"
 #include "layers/clearcoat.slang"
 #include "layers/lightmap.slang"
@@ -64,6 +65,7 @@ struct LayerValues
     float transmission;
     float thickness;
     uint volume; // the volume's block
+    DiffuseTransmission diffuse_transmission;
     Sheen sheen;
     Clearcoat clearcoat;
     float3 lightmap;
@@ -76,12 +78,15 @@ static const uint LAYER_ANISOTROPY = 2;
 static const uint LAYER_DIFFUSE_ROUGHNESS = 3;
 static const uint LAYER_TRANSMISSION = 4;
 static const uint LAYER_VOLUME = 5;
-static const uint LAYER_SHEEN = 6;
-static const uint LAYER_CLEARCOAT = 7;
-static const uint LAYER_LIGHTMAP = 8;
-static const uint LAYER_WORDS[9] = { SPECULAR_WORDS,          IRIDESCENCE_WORDS,  ANISOTROPY_WORDS,
-                                     DIFFUSE_ROUGHNESS_WORDS, TRANSMISSION_WORDS, VOLUME_WORDS,
-                                     SHEEN_WORDS,             CLEARCOAT_WORDS,    LIGHTMAP_WORDS };
+static const uint LAYER_DIFFUSE_TRANSMISSION = 6;
+static const uint LAYER_SHEEN = 7;
+static const uint LAYER_CLEARCOAT = 8;
+static const uint LAYER_LIGHTMAP = 9;
+static const uint LAYER_WORDS[10] = { SPECULAR_WORDS,          IRIDESCENCE_WORDS,
+                                      ANISOTROPY_WORDS,        DIFFUSE_ROUGHNESS_WORDS,
+                                      TRANSMISSION_WORDS,      VOLUME_WORDS,
+                                      DIFFUSE_TRANSMISSION_WORDS, SHEEN_WORDS,
+                                      CLEARCOAT_WORDS,         LIGHTMAP_WORDS };
 
 // The first word of `layer`'s block: the blocks of the material's layers follow each other from
 // its offset in prep::Layer order, as prep::layer_block finds them.
@@ -109,6 +114,8 @@ LayerValues fetch_layers(LayerInputs in)
     values.transmission = 0.0;
     values.thickness = 0.0;
     values.volume = 0;
+    values.diffuse_transmission.color = float3(0.0, 0.0, 0.0);
+    values.diffuse_transmission.factor = 0.0;
     values.sheen.color = float3(0.0, 0.0, 0.0);
     values.sheen.roughness = 0.0;
     values.clearcoat = no_clearcoat();
@@ -137,6 +144,10 @@ LayerValues fetch_layers(LayerInputs in)
     {
         values.volume = layer_block(in, LAYER_VOLUME);
         values.thickness = volume_fetch(in, values.volume);
+    }
+    if (has_layer(in.mask, LAYER_DIFFUSE_TRANSMISSION))
+    {
+        values.diffuse_transmission = diffuse_transmission_fetch(in, layer_block(in, LAYER_DIFFUSE_TRANSMISSION));
     }
     if (has_layer(in.mask, LAYER_SHEEN))
     {
@@ -180,6 +191,10 @@ void surface_hooks(LayerValues values, inout Surface s)
     {
         volume_surface_hook(values.volume, values.thickness, s);
     }
+    if (has_layer(values.mask, LAYER_DIFFUSE_TRANSMISSION))
+    {
+        diffuse_transmission_surface_hook(values.diffuse_transmission, s);
+    }
     if (has_layer(values.mask, LAYER_SHEEN))
     {
         sheen_surface_hook(values.sheen, s);
@@ -191,7 +206,8 @@ void surface_hooks(LayerValues values, inout Surface s)
 }
 
 // The layers lobe_hooks calls: a material with none of them skips it.
-static const uint LOBE_LAYERS = (1u << LAYER_TRANSMISSION) | (1u << LAYER_SHEEN) | (1u << LAYER_CLEARCOAT);
+static const uint LOBE_LAYERS = (1u << LAYER_TRANSMISSION) | (1u << LAYER_DIFFUSE_TRANSMISSION) |
+                                (1u << LAYER_SHEEN) | (1u << LAYER_CLEARCOAT);
 
 // Per punctual light: adds the light the layers' lobes send to the eye.
 void lobe_hooks(LayerValues values, Surface s, LayerLight light, inout Sent sent)
@@ -199,6 +215,10 @@ void lobe_hooks(LayerValues values, Surface s, LayerLight light, inout Sent sent
     if (has_layer(values.mask, LAYER_TRANSMISSION))
     {
         transmission_lobe_hook(s, light, sent);
+    }
+    if (has_layer(values.mask, LAYER_DIFFUSE_TRANSMISSION))
+    {
+        diffuse_transmission_lobe_hook(s, light, sent);
     }
     if (has_layer(values.mask, LAYER_SHEEN))
     {
@@ -222,6 +242,10 @@ void image_hooks(LayerValues values, Frame f, Surface s, float occlusion, inout 
 // After lighting: may change what the surface sends, emission and the background's weight included.
 void result_hooks(LayerValues values, Surface s, inout Sent sent)
 {
+    if (has_layer(values.mask, LAYER_DIFFUSE_TRANSMISSION))
+    {
+        diffuse_transmission_result_hook(s, sent);
+    }
     if (has_layer(values.mask, LAYER_SHEEN))
     {
         sheen_result_hook(s, sent);

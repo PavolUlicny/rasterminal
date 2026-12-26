@@ -82,6 +82,10 @@ namespace render::gpu
 
     [[nodiscard]] ShadeFeatures shade_features(std::span<const MaterialRecord> records);
 
+    // The layers the opaque pass shades of the materials: all but transmission, and a volume only where it serves
+    // diffuse transmission.
+    [[nodiscard]] uint32_t opaque_layers(std::span<const prep::Material> materials);
+
     // `record` with every texture slot reading as absent; the factors stay.
     [[nodiscard]] MaterialRecord untextured(const MaterialRecord &record);
 

@@ -288,6 +288,10 @@ namespace render::cpu
                 prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission).texture);
             set(LayerSlot::Thickness,
                 prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume).thickness_texture);
+            const auto through =
+                prep::layer_params<prep::DiffuseTransmissionParams>(material, table, prep::Layer::DiffuseTransmission);
+            set(LayerSlot::DiffuseTransmissionColor, through.color_texture);
+            set(LayerSlot::DiffuseTransmission, through.factor_texture);
             const auto sheen = prep::layer_params<prep::SheenParams>(material, table, prep::Layer::Sheen);
             set(LayerSlot::SheenColor, sheen.color_texture);
             set(LayerSlot::SheenRoughness, sheen.roughness_texture);
@@ -777,6 +781,8 @@ namespace render::cpu
             const auto film = prep::layer_params<prep::IridescenceParams>(material, table, prep::Layer::Iridescence);
             const auto anisotropy =
                 prep::layer_params<prep::AnisotropyParams>(material, table, prep::Layer::Anisotropy);
+            const auto through =
+                prep::layer_params<prep::DiffuseTransmissionParams>(material, table, prep::Layer::DiffuseTransmission);
             const auto sheen = prep::layer_params<prep::SheenParams>(material, table, prep::Layer::Sheen);
             const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
             const auto set = [&out](ValueRow row, const vec3 &xyz, float w)
@@ -797,6 +803,8 @@ namespace render::cpu
                 static_cast<float>(anisotropy.rule));
             set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
             set(ValueRow::LayerScalars, { volume.thickness, transmission.factor, 0.0f }, rough.roughness);
+            set(ValueRow::DiffuseTransmission, { through.color[0], through.color[1], through.color[2] },
+                through.factor);
             set(ValueRow::Sheen, { sheen.color[0], sheen.color[1], sheen.color[2] }, sheen.roughness);
             set(ValueRow::Clearcoat, { coat.factor, coat.roughness, coat.f0 }, coat.normal_texture.scale);
             set(ValueRow::ClearcoatColor, { coat.color[0], coat.color[1], coat.color[2] }, 0.0f);
@@ -1011,10 +1019,11 @@ namespace render::cpu
             throw std::invalid_argument("the scene has image-based light but no BRDF table");
         }
         out.lights.image_light = specular && shade.brdf_size() > 0;
-        // Transmission's background weight reads the table with or without image light.
-        constexpr uint32_t transmission_layer = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
+        // Both kinds of transmission read the table with or without image light.
+        constexpr uint32_t table_layers = (1U << static_cast<uint32_t>(prep::Layer::Transmission)) |
+                                          (1U << static_cast<uint32_t>(prep::Layer::DiffuseTransmission));
         if (shades && out.style.shading == ShadeStyle::Pbr && out.overlay.inspect == frame::Inspect::None &&
-            (layer_mask & transmission_layer) != 0 && shade.brdf_size() == 0)
+            (layer_mask & table_layers) != 0 && shade.brdf_size() == 0)
         {
             throw std::invalid_argument("the scene has transmission but no BRDF table");
         }

@@ -72,6 +72,14 @@ namespace material_layer_cases
         D3 axis = { 1.0, 0.0, 0.0 }; // in world space, before a normal map tilts the surface
     };
 
+    // The diffuse transmission of a material at a point, its textures applied.
+    struct Through
+    {
+        double factor = 0.0;
+        D3 color = { 1.0, 1.0, 1.0 };
+        D3 attenuation = { 1.0, 1.0, 1.0 }; // of the volume behind the surface
+    };
+
     // The sheen of a material at a point, its textures applied.
     struct Sheen
     {
@@ -95,6 +103,7 @@ namespace material_layer_cases
         D3 n = { 0.0, 0.0, 1.0 };
         Film film; // over f0, specular_weight and the metal's base color
         Brush brush;
+        Through through;
         Sheen sheen;
         Coat coat;
         D3 lightmap = { 1.0, 1.0, 1.0 };
@@ -219,6 +228,7 @@ namespace material_layer_cases
         m.f0 = ref::film_dielectric_f0(film_ior, thickness, m.roughness, n_dot_v, factor, m.f0, m.specular_weight);
         m.specular_weight = std::lerp(m.specular_weight, 1.0, factor);
         const Lobe lobe(m);
+        const double left = (1.0 - m.transmission) * (1.0 - m.through.factor); // of the diffuse lobe
         const double roughness = lobe.image_roughness();
         const std::array<double, 2> split = render_test::table_at(table, n_dot_v, roughness);
         const double coat_n_dot_v = std::clamp(ref::dot(m.coat.n, v), 1e-4, 1.0);
@@ -227,6 +237,9 @@ namespace material_layer_cases
         const double e = lights.environment;
         D3 coat = { e * m.occlusion, e * m.occlusion, e * m.occlusion };
         D3 sheen{};
+        // The light on the far side, as an even radiance.
+        const double rear = e * (1.0 - (2.0 / 3.0 * ref::dot(lights.slope(), m.n))) * m.occlusion;
+        D3 behind = { rear, rear, rear };
         for (const Lights::Directional &light : lights.directional)
         {
             const D3 &l = light.toward;
@@ -236,7 +249,7 @@ namespace material_layer_cases
             const D3 reflected =
                 ref::brdf_of_lobe({ color[0], color[1], color[2], metal_f0[0], metal_f0[1], metal_f0[2], m.metallic,
                                     m.f0[0], m.f0[1], m.f0[2], m.specular_weight, lobe.along(m.n, v, l, h),
-                                    cosine(m.n, l), cosine(v, h), 1.0 - m.transmission });
+                                    cosine(m.n, l), cosine(v, h), left });
             const D3 through = ref::transmission_btdf({ m.base_color[0],
                                                         m.base_color[1],
                                                         m.base_color[2],
@@ -268,33 +281,18 @@ namespace material_layer_cases
             {
                 const double radiance = light.radiance.at(c);
                 out.color.at(c) += ((reflected.at(c) * front) + (through.at(c) * either)) * radiance;
+                behind.at(c) += std::max(-ref::dot(m.n, l), 0.0) / PI * either * radiance;
                 sheen.at(c) += brushed * front * radiance;
                 coat.at(c) += coated * front * radiance;
             }
         }
         const D3 diffuse_light = diffuse_image(m, lights, v, n_dot_v);
-        const D3 image = ref::ibl_of_metal_f0({ diffuse_light[0],
-                                                diffuse_light[1],
-                                                diffuse_light[2],
-                                                metal_f0[0],
-                                                metal_f0[1],
-                                                metal_f0[2],
-                                                m.metallic,
-                                                roughness,
-                                                m.f0[0],
-                                                m.f0[1],
-                                                m.f0[2],
-                                                m.specular_weight,
-                                                n_dot_v,
-                                                split[0],
-                                                split[1],
-                                                e,
-                                                e,
-                                                e,
-                                                ref::PI * e,
-                                                ref::PI * e,
-                                                ref::PI * e,
-                                                1.0 - m.transmission });
+        const D3 image = ref::ibl_of_metal_f0(
+            { diffuse_light[0], diffuse_light[1], diffuse_light[2], metal_f0[0], metal_f0[1], metal_f0[2],
+              m.metallic,       roughness,        m.f0[0],          m.f0[1],     m.f0[2],     m.specular_weight,
+              n_dot_v,          split[0],         split[1],         e,           e,           e,
+              ref::PI * e,      ref::PI * e,      ref::PI * e,      left }
+        );
         const D3 even = ref::rough_even(m.base_color, m.diffuse_roughness, n_dot_v);
         const double remainder =
             ref::dielectric_remainder(m.f0, m.specular_weight, roughness, n_dot_v, split[0], split[1]);
@@ -305,8 +303,10 @@ namespace material_layer_cases
         for (size_t c = 0; c < 3; ++c)
         {
             const double diffuse = m.base_color.at(c) * (1.0 - m.metallic);
-            const double ambient = lights.ambient * even.at(c) * (1.0 - m.metallic) * (1.0 - m.transmission);
-            out.color.at(c) += (ambient + image.at(c)) * m.occlusion;
+            const double through = m.through.color.at(c) * m.through.attenuation.at(c) * m.through.factor *
+                                   (1.0 - m.transmission) * (1.0 - m.metallic);
+            const double ambient = lights.ambient * ((even.at(c) * (1.0 - m.metallic) * left) + through);
+            out.color.at(c) += ((ambient + image.at(c)) * m.occlusion) + (behind.at(c) * through * remainder);
             sheen.at(c) += (lights.ambient + e) * m.occlusion * albedo;
             out.color.at(c) = (out.color.at(c) * under) + (sheen.at(c) * m.sheen.color.at(c));
             out.color.at(c) = ((out.color.at(c) * transmittance.at(c)) + (coat.at(c) * weight)) * m.lightmap.at(c);
@@ -461,9 +461,14 @@ namespace material_layer_cases
         platform::ThreadPool pool(1);
         const std::shared_ptr<const prep::PreparedImage> table = prep::brdf_table(&pool);
         scene.brdf_table = table;
-        scene.environments = { lights.sloped
-                                   ? sloped_environment(static_cast<float>(lights.environment), pool)
-                                   : render_test::uniform_environment(static_cast<float>(lights.environment), pool) };
+        // Without one, the BRDF table still serves transmission.
+        if (lights.environment > 0.0)
+        {
+            scene.environments = {
+                lights.sloped ? sloped_environment(static_cast<float>(lights.environment), pool)
+                              : render_test::uniform_environment(static_cast<float>(lights.environment), pool)
+            };
+        }
         for (const Case &c : cases)
         {
             scene.materials.push_back(c.material);
@@ -720,6 +725,28 @@ namespace material_layer_cases
         add_layer(
             m, prep::Layer::DiffuseRoughness,
             prep::DiffuseRoughnessParams{ .texture = texture, .roughness = static_cast<float>(roughness) }, scene
+        );
+        return m;
+    }
+
+    // `m` with `through`'s factor and color, before their textures.
+    inline prep::Material with_diffuse_transmission(
+        prep::Material m,
+        const Through &through,
+        prep::PreparedScene &scene,
+        prep::TextureSlot color = {},
+        prep::TextureSlot factor = {}
+    )
+    {
+        const D3 &c = through.color;
+        add_layer(
+            m, prep::Layer::DiffuseTransmission,
+            prep::DiffuseTransmissionParams{
+                .color_texture = color,
+                .factor_texture = factor,
+                .color = { static_cast<float>(c[0]), static_cast<float>(c[1]), static_cast<float>(c[2]) },
+                .factor = static_cast<float>(through.factor) },
+            scene
         );
         return m;
     }
@@ -991,6 +1018,178 @@ namespace material_layer_cases
         frame::Look look;
         look.textures = false;
         expect_cases(backend, scene, { { "no textures", by_red, shown } }, lights, {}, look);
+    }
+
+    // Lights on both sides, straight and slanted, one of them close to the surface.
+    inline Lights lights_around()
+    {
+        Lights lights = front_lights();
+        lights.directional.push_back({ unit({ 0.2, 0.3, -1.0 }), { 0.9, 1.2, 1.5 } });
+        lights.directional.push_back({ unit({ -0.9, 0.1, -0.2 }), { 1.5, 0.6, 0.3 } });
+        return lights;
+    }
+
+    // KHR_materials_diffuse_transmission: the light of the far side in a color of its own, on dielectrics and
+    // half metals, with every other layer, and in what specular transmission leaves.
+    inline void diffuse_transmission(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        std::vector<Case> cases;
+        const auto add = [&](const std::string &name, Shown shown, const Through &through)
+        {
+            shown.through = through;
+            cases.push_back({ name, with_diffuse_transmission(material_of(shown), through, scene), shown });
+        };
+        const D3 red = { 0.9, 0.3, 0.1 };
+        add("all of it", {}, { .factor = 1.0 });
+        add("a part of it", {}, { .factor = 0.3, .color = red });
+        add("smooth surface", { .roughness = 0.0 }, { .factor = 0.8, .color = red });
+        add("ior 2.5", { .ior = 2.5, .f0 = { 0.18367, 0.18367, 0.18367 } }, { .factor = 0.8, .color = red });
+        add("metal", { .metallic = 1.0 }, { .factor = 1.0, .color = red });
+        add("half metal", { .metallic = 0.5 }, { .factor = 0.8, .color = red });
+        add("glowing", { .emissive = { 0.1, 0.05, 0.02 } }, { .factor = 0.8, .color = red });
+        for (const prep::AlphaClass alpha : { prep::AlphaClass::Mask, prep::AlphaClass::Blend })
+        {
+            add(alpha == prep::AlphaClass::Mask ? "masked" : "blended", {}, { .factor = 0.7, .color = red });
+            cases.back().material.alpha_class = alpha;
+        }
+        Shown glass;
+        glass.roughness = 0.4;
+        glass.transmission = 0.6;
+        glass.through = { .factor = 0.7, .color = red };
+        const prep::Material clear =
+            render_test::transmissive(material_of(glass), 0.6f, prep::AlphaClass::Opaque, scene);
+        cases.push_back({ "after transmission", with_diffuse_transmission(clear, glass.through, scene), glass });
+        Shown all;
+        all.metallic = 0.3;
+        all.f0 = { 0.4, 0.2, 0.1 };
+        all.specular_weight = 0.5;
+        all.film = { .factor = 0.8, .ior = 1.6, .thickness = 350.0 };
+        all.brush = { .strength = 0.6, .axis = Plane{}.direction(0.3) };
+        all.diffuse_roughness = 0.9;
+        all.through = { .factor = 0.6, .color = red };
+        all.sheen = { { 0.2, 0.7, 0.5 }, 0.5 };
+        all.coat = { .factor = 0.8, .roughness = 0.4, .color = { 0.9, 0.7, 0.5 } };
+        prep::Material m = with_specular(material_of(all), all.f0, all.specular_weight, scene);
+        m = with_anisotropy(with_film(m, all.film, scene), all.brush, 0.3, scene);
+        m = with_diffuse_transmission(with_diffuse_roughness(m, 0.9, scene), all.through, scene);
+        cases.push_back({ "with every layer", with_clearcoat(with_sheen(m, all.sheen, scene), all.coat, scene), all });
+        expect_cases(backend, scene, cases, lights_around());
+        // Neither an environment nor lights of any other kind.
+        expect_cases(backend, scene, cases, { .ambient = 0.5 });
+        Lights no_environment = lights_around();
+        no_environment.environment = 0.0;
+        expect_cases(backend, scene, cases, no_environment);
+    }
+
+    // A white surface that lets all of the light through looks the same in even light as one that lets none,
+    // and so does any mix of the two, also under a coat and a sheen.
+    inline void diffuse_transmission_keeps_energy(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        std::vector<Case> cases;
+        for (const double factor : { 0.0, 0.5, 1.0 })
+        {
+            for (const bool layered : { false, true })
+            {
+                Shown shown;
+                shown.base_color = { 1.0, 1.0, 1.0 };
+                shown.sheen = layered ? Sheen{ { 0.2, 0.7, 0.5 }, 0.5 } : Sheen{};
+                shown.coat = layered ? Coat{ .factor = 0.8, .roughness = 0.4 } : Coat{};
+                prep::Material m = material_of(shown);
+                m = factor > 0.0 ? with_diffuse_transmission(m, { .factor = factor }, scene) : m;
+                m = layered ? with_clearcoat(with_sheen(m, shown.sheen, scene), shown.coat, scene) : m;
+                cases.push_back({ "factor " + std::to_string(factor) + (layered ? ", layered" : ""), m, shown });
+            }
+        }
+        expect_cases(backend, std::move(scene), cases, { .ambient = 0.3, .environment = 0.4 });
+    }
+
+    // The environment and the lights behind follow the normal map's normal, on both sides of the surface and in
+    // a mirror.
+    inline void diffuse_transmission_normals(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const NormalMap map = normal_map(scene, { 0.6, -0.4, 0.7 });
+        const Plane back{ .rows = { D3{ -1.0, 0.0, 0.0 }, D3{ 0.0, 1.0, 0.0 }, D3{ 0.0, 0.0, -1.0 } } };
+        const Plane mirror{ .rows = { D3{ -1.0, 0.0, 0.0 }, D3{ 0.0, 1.0, 0.0 }, D3{ 0.0, 0.0, 1.0 } },
+                            .mirrored = true };
+        for (const Plane &plane : { Plane{}, back, mirror })
+        {
+            std::vector<Case> cases;
+            for (const bool mapped : { false, true })
+            {
+                Shown shown;
+                shown.specular_weight = 0.0;
+                shown.through = { .factor = 0.7, .color = { 0.9, 0.3, 0.1 } };
+                shown.n = plane.normal(mapped ? map.normal : D3{ 0.0, 0.0, 1.0 });
+                prep::Material m = with_specular(material_of(shown), shown.f0, 0.0, scene);
+                m = with_diffuse_transmission(m, shown.through, scene);
+                m.normal_texture = mapped ? map.slot : prep::TextureSlot{};
+                cases.push_back({ mapped ? "normal map" : "plain", m, shown });
+            }
+            Lights lights = lights_around();
+            lights.sloped = true;
+            lights.turn = 0.8;
+            expect_cases(backend, scene, cases, lights, plane);
+        }
+    }
+
+    // The volume attenuates the light over its thickness along the normal, in world units, whatever the
+    // instance's scale and handedness. Glass over the same volume keeps its own path, along the refracted ray.
+    inline void diffuse_transmission_volume(render::Backend &backend)
+    {
+        const D3 medium = { 0.8, 0.4, 0.2 };
+        const prep::VolumeParams volume = { .thickness = 0.5f,
+                                            .attenuation_distance = 1.5f,
+                                            .attenuation_color = { 0.8f, 0.4f, 0.2f } };
+        const auto expect = [&](double depth, const Plane &plane)
+        {
+            prep::PreparedScene scene;
+            Shown shown;
+            shown.through = { .factor = 0.7, .color = { 0.9, 0.8, 0.7 } };
+            for (size_t c = 0; c < 3; ++c)
+            {
+                shown.through.attenuation.at(c) = std::pow(medium.at(c), depth / 1.5);
+            }
+            const prep::Material m = render_test::with_volume(material_of(shown), volume, scene);
+            scene.transmission.volume = false;
+            const Case cup = { "volume of depth " + std::to_string(depth),
+                               with_diffuse_transmission(m, shown.through, scene), shown };
+            expect_cases(backend, std::move(scene), { cup }, lights_around(), plane);
+        };
+        expect(0.5, {});
+        expect(1.5, { .rows = { D3{ -1.0, 0.0, 0.0 }, D3{ 0.0, 2.0, 0.0 }, D3{ 0.0, 0.0, 3.0 } }, .mirrored = true });
+    }
+
+    // The color comes from an sRGB image and the factor from its alpha, for which preparation asks no linear
+    // view. Without textures the factors stay.
+    inline void diffuse_transmission_textures(render::Backend &backend)
+    {
+        prep::PreparedScene scene;
+        const uint32_t texture = add_texel(scene, { 0.8, 0.6, 0.2, 0.4 }, true);
+        const Through factors = { .factor = 0.9, .color = { 0.9, 0.8, 0.7 } };
+        Shown shown;
+        const prep::Material both = with_diffuse_transmission(
+            material_of(shown), factors, scene, mixed_scene::slot(texture), mixed_scene::slot(texture, prep::Channel::A)
+        );
+        const prep::Material part = with_diffuse_transmission(
+            material_of(shown), factors, scene, {}, mixed_scene::slot(texture, prep::Channel::A)
+        );
+        Shown colored = shown;
+        colored.through = { .factor = 0.9 * 0.4,
+                            .color = { 0.9 * ref::srgb_decode(0.8), 0.8 * ref::srgb_decode(0.6),
+                                       0.7 * ref::srgb_decode(0.2) } };
+        Shown weighted = shown;
+        weighted.through = { .factor = 0.9 * 0.4, .color = factors.color };
+        expect_cases(
+            backend, scene, { { "color and factor", both, colored }, { "factor alone", part, weighted } },
+            lights_around()
+        );
+        shown.through = factors;
+        frame::Look look;
+        look.textures = false;
+        expect_cases(backend, scene, { { "no textures", both, shown } }, lights_around(), {}, look);
     }
 
     // The direction lies in the surface the normal map tilts, turns with the instance and keeps its place on

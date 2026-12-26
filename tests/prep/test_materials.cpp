@@ -805,6 +805,7 @@ TEST(prep_materials, clearcoat)
     full.diffuse_roughness = 1.0f;
     full.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
     full.volume = scene::Volume{ .thickness = 1.0f };
+    full.diffuse_transmission = scene::DiffuseTransmission{ .factor = 0.5f };
     full.sheen = scene::Sheen{ .color = { 1.0f, 1.0f, 1.0f } };
     full.lightmap_texture = ref(packed);
     const scene::Material strong =
@@ -1046,6 +1047,84 @@ TEST(prep_materials, diffuse_roughness)
     expect_notes(result, expected);
 }
 
+// A volume serves either kind of transmission, but only glass refracts through it.
+TEST(prep_materials, diffuse_transmission)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t packed = add_texture(s, add_image(s, alpha_image({ 0, 255 })));
+    const auto leaf = [](const char *name, const scene::DiffuseTransmission &through, float thickness = 0.0f)
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.sidedness = scene::Sidedness::Double;
+        m.diffuse_transmission = through;
+        if (thickness > 0.0f)
+        {
+            m.volume = scene::Volume{ .thickness = thickness };
+        }
+        return m;
+    };
+    s.materials = {
+        leaf("off", { .texture = ref(packed), .color_texture = ref(packed) }),
+        leaf("unset", { .factor = nan }, 1.0f),
+        leaf("thin", { .factor = 0.25f, .color = { 0.5f, 0.25f, 0.125f } }),
+        leaf("cup", { .factor = 1.0f, .texture = ref(packed), .color_texture = ref(packed) }, 2.0f),
+        leaf("strong", { .factor = 2.0f, .color = { 2.0f, -1.0f, nan } }),
+    };
+
+    const auto params = [](const prep::MaterialResult &result, size_t i)
+    { return block_of<prep::DiffuseTransmissionParams>(result, i, prep::Layer::DiffuseTransmission); };
+    const auto bit = [](prep::Layer layer) { return 1u << static_cast<uint32_t>(layer); };
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    ASSERT_EQ(result.materials[1].layer_mask, 0u);
+    ASSERT_TRUE(result.uv_reads[1].empty());
+    ASSERT_EQ(result.materials[2].layer_mask, 0u);
+    ASSERT_TRUE(result.materials[2].double_sided);
+
+    ASSERT_EQ(result.materials[3].layer_mask, bit(prep::Layer::DiffuseTransmission));
+    ASSERT_TRUE(result.materials[3].alpha_class == prep::AlphaClass::Opaque);
+    ASSERT_TRUE(result.materials[3].double_sided);
+    ASSERT_EQ(params(result, 3).factor, 0.25f);
+    ASSERT_TRUE(params(result, 3).color == (std::array{ 0.5f, 0.25f, 0.125f }));
+    ASSERT_FALSE(params(result, 3).color_texture.present());
+    ASSERT_FALSE(params(result, 3).factor_texture.present());
+
+    ASSERT_EQ(result.materials[4].layer_mask, bit(prep::Layer::Volume) | bit(prep::Layer::DiffuseTransmission));
+    ASSERT_FALSE(result.materials[4].double_sided);
+    ASSERT_EQ(block_of<prep::VolumeParams>(result, 4, prep::Layer::Volume).thickness, 2.0f);
+    // One image holds both. Alpha reads the same through the sRGB view, so the factor adds no linear one.
+    ASSERT_EQ(params(result, 4).color_texture.texture, params(result, 4).factor_texture.texture);
+    ASSERT_EQ(params(result, 4).factor_texture.channel, static_cast<uint32_t>(prep::Channel::A));
+    ASSERT_TRUE(result.textures[params(result, 4).color_texture.texture].srgb);
+    ASSERT_FALSE(result.textures[params(result, 4).color_texture.texture].linear);
+
+    ASSERT_EQ(params(result, 5).factor, 1.0f);
+    ASSERT_TRUE(params(result, 5).color == (std::array{ 1.0f, 0.0f, 1.0f }));
+    ASSERT_FALSE(result.transmission.present);
+    ASSERT_FALSE(result.transmission.volume);
+    const std::vector<std::string> expected = {
+        "material 'unset': diffuse transmission is not finite, default used",
+        "material 'unset': volume needs transmission, ignored",
+        "material 'strong': diffuse transmission outside [0, 1], clamped",
+        "material 'strong': diffuse transmission color outside [0, 1], clamped",
+        "material 'strong': diffuse transmission color is not finite, default used",
+    };
+    expect_notes(result, expected);
+
+    // Glass without a volume beside the cup does not refract through the cup's, with one of its own it does.
+    scene::Material glass = named("glass");
+    glass.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
+    s.materials.push_back(glass);
+    ASSERT_FALSE(prep::prepare_materials(s, nullptr).transmission.volume);
+    s.materials[3].transmission = glass.transmission;
+    const prep::MaterialResult both = prep::prepare_materials(s, nullptr);
+    ASSERT_TRUE(both.transmission.volume);
+    ASSERT_TRUE(both.materials[4].blend_mode == prep::BlendMode::Transmission);
+    ASSERT_EQ(params(both, 4).factor, 1.0f);
+}
+
 TEST(prep_materials, sheen)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -1114,6 +1193,7 @@ TEST(prep_materials, metallic_roughness_layers)
     sg.specular_glossiness.emplace();
     sg.alpha_mode = scene::AlphaMode::Opaque;
     sg.volume = scene::Volume{ .thickness = 1.0f };
+    sg.diffuse_transmission = scene::DiffuseTransmission{ .factor = 1.0f };
     sg.specular.emplace();
     sg.iridescence.emplace();
     sg.anisotropy.emplace();
@@ -1136,6 +1216,7 @@ TEST(prep_materials, metallic_roughness_layers)
         "material 'sg': anisotropy needs the metallic-roughness model, ignored",
         "material 'sg': diffuse roughness needs the metallic-roughness model, ignored",
         "material 'sg': volume needs the metallic-roughness model, ignored",
+        "material 'sg': diffuse transmission needs the metallic-roughness model, ignored",
         "material 'sg': sheen needs the metallic-roughness model, ignored",
         "material 'sg': clearcoat needs the metallic-roughness model, ignored",
     };
@@ -1225,7 +1306,6 @@ TEST(prep_materials, unsupported_extension_notes)
     smoky.subsurface.emplace();
     scene::Material fancy;
     fancy.alpha_mode = scene::AlphaMode::Opaque;
-    fancy.diffuse_transmission.emplace();
     fancy.subsurface.emplace();
     fancy.dispersion = 0.1f;
     fancy.thin_walled = true;
@@ -1234,7 +1314,6 @@ TEST(prep_materials, unsupported_extension_notes)
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
     const std::vector<std::string> expected = {
         "materials 'smoky', #1: subsurface is not supported yet, ignored",
-        "material #1: diffuse transmission is not supported yet, ignored",
         "material #1: dispersion is not supported yet, ignored",
         "material #1: thin walled is not supported yet, ignored",
     };

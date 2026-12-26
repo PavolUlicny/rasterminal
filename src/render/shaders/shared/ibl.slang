@@ -47,8 +47,8 @@ inline real3 fms_ems(real3 f0, real weight, real3 single, real lut_scale, real l
 // `f0` and `specular_weight` are brdf_direct's, and its diffuse lobe takes the smallest channel's
 // remainder.
 // `diffuse` is what the dielectric's diffuse lobe sends of the environment before the specular lobes
-// take their part, base_color E / pi on a Lambertian surface, and `diffuse_weight` scales it: 1 -
-// transmission on transmissive surfaces, else 1.
+// take their part, base_color E / pi on a Lambertian surface, and `diffuse_weight` scales it: the
+// share that neither kind of transmission takes.
 inline real3 ibl_radiance(
     real3 diffuse, real3 metal_f0, real metallic, real roughness, real3 f0, real specular_weight, real n_dot_v,
     real lut_scale, real lut_bias, real3 prefiltered, real3 irradiance, real diffuse_weight)

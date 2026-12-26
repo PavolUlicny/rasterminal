@@ -89,6 +89,7 @@ namespace prep
         DiffuseRoughness,
         Transmission,
         Volume,
+        DiffuseTransmission,
         Sheen,
         Clearcoat,
         Lightmap,
@@ -155,7 +156,8 @@ namespace prep
         float factor = 0.0f;
     };
 
-    // KHR_materials_volume: the medium behind the surface, present only with a thickness above 0.
+    // KHR_materials_volume: the medium behind the surface, present only with a thickness above 0 and a kind of
+    // transmission.
     struct VolumeParams
     {
         TextureSlot thickness_texture; // channel G
@@ -163,6 +165,16 @@ namespace prep
         // World units; 0 stands for infinity, which attenuates nothing.
         float attenuation_distance = 0.0f;
         std::array<float, 3> attenuation_color = { 1.0f, 1.0f, 1.0f }; // linear, in [0, 1]
+    };
+
+    // KHR_materials_diffuse_transmission: the share of the diffuse light that goes through to the other side,
+    // present only with a factor above 0.
+    struct DiffuseTransmissionParams
+    {
+        TextureSlot color_texture;                         // sRGB
+        TextureSlot factor_texture;                        // channel A
+        std::array<float, 3> color = { 1.0f, 1.0f, 1.0f }; // linear, in [0, 1]
+        float factor = 0.0f;
     };
 
     // KHR_materials_sheen: a layer of fibers over the material and under its coat, present only with a color
@@ -222,6 +234,8 @@ namespace prep
         LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true } },
         LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },
+        LayerInfo{ Layer::DiffuseTransmission, "diffuse transmission", block_words<DiffuseTransmissionParams>(),
+                   Hooks{ .surface = true, .lobe = true, .result = true } },
         LayerInfo{ Layer::Sheen, "sheen", block_words<SheenParams>(),
                    Hooks{ .surface = true, .lobe = true, .result = true } },
         LayerInfo{ Layer::Clearcoat, "clearcoat", block_words<ClearcoatParams>(),

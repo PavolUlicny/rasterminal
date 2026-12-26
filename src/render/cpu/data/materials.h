@@ -69,6 +69,8 @@ namespace render::cpu
         DiffuseRoughness,
         Transmission,
         Thickness,
+        DiffuseTransmissionColor, // before the factor, whose alpha can then share its texel
+        DiffuseTransmission,
         SheenColor, // before the roughness, for the same reason
         SheenRoughness,
         Clearcoat,
@@ -127,6 +129,7 @@ namespace render::cpu
         switch (slot)
         {
         case LayerSlot::SpecularColor:
+        case LayerSlot::DiffuseTransmissionColor:
         case LayerSlot::SheenColor:
         case LayerSlot::Lightmap:
             return SlotKind::Color;
@@ -140,6 +143,7 @@ namespace render::cpu
         case LayerSlot::DiffuseRoughness:
         case LayerSlot::Transmission:
         case LayerSlot::Thickness:
+        case LayerSlot::DiffuseTransmission:
         case LayerSlot::SheenRoughness:
         case LayerSlot::Clearcoat:
         case LayerSlot::ClearcoatRoughness:
@@ -153,17 +157,18 @@ namespace render::cpu
     // a time.
     enum class ValueRow : uint8_t
     {
-        BaseColorMetallic, // linear; the diffuse color of specular-glossiness, whose metallic is 0
-        EmissiveRoughness, // linear, strength applied; 1 - glossiness for specular-glossiness
-        IorScales,         // ior, normal scale, occlusion strength, opacity
-        Specular,          // F0 of specular-glossiness or the specular layer, and the layer's weight
-        Iridescence,       // factor, the film's ior, its least and largest thickness in nanometers
-        Anisotropy,        // strength, the direction's cosine and sine, scene::AnisotropyRule
-        Attenuation,       // the volume's color and distance in world units, 0 for infinity
-        LayerScalars,      // the volume's thickness in mesh units, transmission factor, 0, diffuse roughness
-        Sheen,             // linear color, roughness
-        Clearcoat,         // factor, roughness, F0, normal scale
-        ClearcoatColor,    // linear
+        BaseColorMetallic,   // linear; the diffuse color of specular-glossiness, whose metallic is 0
+        EmissiveRoughness,   // linear, strength applied; 1 - glossiness for specular-glossiness
+        IorScales,           // ior, normal scale, occlusion strength, opacity
+        Specular,            // F0 of specular-glossiness or the specular layer, and the layer's weight
+        Iridescence,         // factor, the film's ior, its least and largest thickness in nanometers
+        Anisotropy,          // strength, the direction's cosine and sine, scene::AnisotropyRule
+        Attenuation,         // the volume's color and distance in world units, 0 for infinity
+        LayerScalars,        // the volume's thickness in mesh units, transmission factor, 0, diffuse roughness
+        DiffuseTransmission, // linear color, factor
+        Sheen,               // linear color, roughness
+        Clearcoat,           // factor, roughness, F0, normal scale
+        ClearcoatColor,      // linear
         Count
     };
     inline constexpr size_t VALUE_ROWS = static_cast<size_t>(ValueRow::Count);

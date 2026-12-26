@@ -130,6 +130,12 @@ namespace shading
         return (Compiled & in.batch.program->layer_mask & DIFFUSE_ROUGHNESS_LAYER) != 0;
     }
 
+    // Whether diffuse light from behind comes through.
+    template <uint32_t Compiled> bool diffuses(const LayerInputs &in) noexcept
+    {
+        return (Compiled & in.batch.program->layer_mask & DIFFUSE_TRANSMISSION_LAYER) != 0;
+    }
+
     // The color of the diffuse lobe toward the eye from a light along unit `l`.
     template <uint32_t Compiled>
     real3 diffuse_color_of(
@@ -170,13 +176,15 @@ namespace shading
     }
 
     // The environment's diffuse light before its intensity: the irradiance of the front and, on a rough
-    // surface, what its lobe adds to it (rough_sh_irradiance).
+    // surface, what its lobe adds to it (rough_sh_irradiance), and the irradiance of the far side where diffuse
+    // transmission lets it through.
     struct DiffuseLight
     {
         real3 irradiance;
         real3 leaning;
+        real3 rear;
 
-        DiffuseLight() noexcept : irradiance(0.0f), leaning(0.0f) {}
+        DiffuseLight() noexcept : irradiance(0.0f), leaning(0.0f), rear(0.0f) {}
     };
 
     // From the coefficients `sh`, with the surface's normal in the environment's frame.
@@ -193,6 +201,13 @@ namespace shading
                 out.leaning = wide::rough_sh_irradiance(
                     radiance, turned, environment::rotate(in.frame.lights.environment_rows, in.hit.toward_eye)
                 );
+            }
+        }
+        if constexpr ((Compiled & DIFFUSE_TRANSMISSION_LAYER) != 0)
+        {
+            if (diffuses<Compiled>(in))
+            {
+                out.rear = wide::sh_irradiance(radiance, -turned);
             }
         }
         return out;
@@ -236,7 +251,7 @@ namespace shading
         const uint32_t mask = Compiled & in.batch.program->layer_mask;
         const bool lobes = (LayerRows::lobes<Compiled>() & mask) != 0;
         // Whether light from behind the surface counts too.
-        const bool behind = (TRANSMISSION_LAYER & mask) != 0;
+        const bool behind = ((TRANSMISSION_LAYER | DIFFUSE_TRANSMISSION_LAYER) & mask) != 0;
         real3 ambient(0.0f);
         bool ambient_lit = false;
         for (const ShadeLight &light : lights_of(frame, in.tile))
@@ -286,6 +301,14 @@ namespace shading
         {
             sent.color = sent.color + (ambient * diffuse_albedo<Compiled>(in, s, layers) *
                                        (diffuse_weight_of<Compiled>(layers) * s.occlusion));
+            if constexpr ((Compiled & DIFFUSE_TRANSMISSION_LAYER) != 0)
+            {
+                if (diffuses<Compiled>(in))
+                {
+                    // Occlusion measures the near side, but stands for the far one too, as in Khronos' renderer.
+                    sent.color = sent.color + (ambient * layers.through * s.occlusion);
+                }
+            }
             if constexpr ((Compiled & SHEEN_LAYER) != 0)
             {
                 if ((SHEEN_LAYER & mask) != 0)
@@ -328,6 +351,15 @@ namespace shading
             {
                 diffuse.leaning = wide::split_irradiance(diffuse.leaning, ambient.leaning, seen);
             }
+            if constexpr ((Compiled & DIFFUSE_TRANSMISSION_LAYER) != 0)
+            {
+                if (diffuses<Compiled>(in))
+                {
+                    const f32v behind =
+                        shadow_lookup::shadow_visibility(in.frame, map, in.hit.position, -normal, -facing);
+                    diffuse.rear = wide::split_irradiance(diffuse.rear, ambient.rear, behind);
+                }
+            }
         }
         const real3 &irradiance = diffuse.irradiance;
         const f32v intensity(lights.environment_intensity);
@@ -343,6 +375,14 @@ namespace shading
                       irradiance * intensity, diffuse_weight_of<Compiled>(layers)
                   );
         sent.color = sent.color + (light * s.occlusion);
+        if constexpr ((Compiled & DIFFUSE_TRANSMISSION_LAYER) != 0)
+        {
+            if (diffuses<Compiled>(in))
+            {
+                const real3 even = diffuse.rear * (1.0f / wide::PI); // NOLINT(modernize-use-std-numbers)
+                sent.behind = sent.behind + (even * (intensity * s.occlusion));
+            }
+        }
         if constexpr ((Compiled & SHEEN_LAYER) != 0)
         {
             if ((in.batch.program->layer_mask & SHEEN_LAYER) != 0)
@@ -392,10 +432,11 @@ namespace shading
                  simd::select(ahead, wide::clamp(b.y - a.y, -limit, limit), f32v(0.0f)) };
     }
 
+    // The share the specular lobe leaves of the light that comes through from behind, from the BRDF table with
+    // or without image light.
     template <uint32_t Compiled>
-    Glass glass_of(const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers) noexcept
+    f32v remainder_of(const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers) noexcept
     {
-        // The table gives the weight with or without image light.
         const LightPart &lights = in.frame.lights;
         const f32v n_dot_v = n_dot_v_of(in, s.normal);
         const Dielectric d = dielectric_of<Compiled>(s, layers);
@@ -403,8 +444,15 @@ namespace shading
         f32v scale;
         f32v bias;
         environment::brdf_lookup(lights.brdf_table, lights.brdf_size, n_dot_v, roughness, scale, bias);
+        return wide::dielectric_remainder(roughness, d.f0, d.weight, n_dot_v, scale, bias);
+    }
+
+    template <uint32_t Compiled>
+    Glass glass_of(
+        const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers, const f32v &remainder
+    ) noexcept
+    {
         const real3 tint = s.base_color * layers.attenuation;
-        const f32v remainder = wide::dielectric_remainder(roughness, d.f0, d.weight, n_dot_v, scale, bias);
         return { wide::saturate(tint * ((1.0f - s.metallic) * layers.transmission * remainder * s.occlusion)),
                  refraction_offset(in.frame, in.hit.position, layers.ray),
                  wide::apply_ior_to_roughness(s.roughness, s.ior) };
@@ -444,12 +492,23 @@ namespace shading
         {
             image_light<Compiled>(in, s, layers, sent);
         }
-        if constexpr ((Compiled & TRANSMISSION_LAYERS) != 0)
+        if constexpr ((Compiled & (TRANSMISSION_LAYER | DIFFUSE_TRANSMISSION_LAYER)) != 0)
         {
-            if (glass != nullptr)
+            if (glass != nullptr || diffuses<Compiled>(in))
             {
-                *glass = glass_of<Compiled>(in, s, layers);
-                sent.background = glass->weight;
+                const f32v remainder = remainder_of<Compiled>(in, s, layers);
+                if constexpr ((Compiled & DIFFUSE_TRANSMISSION_LAYER) != 0)
+                {
+                    sent.remainder = remainder;
+                }
+                if constexpr ((Compiled & TRANSMISSION_LAYER) != 0)
+                {
+                    if (glass != nullptr)
+                    {
+                        *glass = glass_of<Compiled>(in, s, layers, remainder);
+                        sent.background = glass->weight;
+                    }
+                }
             }
         }
         LayerRows::result<Compiled>(in, layers, sent);

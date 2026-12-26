@@ -120,7 +120,7 @@ namespace render::cpu::HWY_NAMESPACE
             Glass *shown = (program.layer_mask & TRANSMISSION_LAYER) != 0 ? &glass : nullptr;
             if ((program.layer_mask & RARE_LAYERS) == 0)
             {
-                return lit_radiance<ALL_LAYERS & ~RARE_LAYERS>(frame, tile, batch, triangles, bary, evaluated, shown);
+                return lit_radiance<COMMON_LAYERS>(frame, tile, batch, triangles, bary, evaluated, shown);
             }
             return lit_radiance<ALL_LAYERS>(frame, tile, batch, triangles, bary, evaluated, shown);
         }

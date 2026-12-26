@@ -146,6 +146,36 @@ TEST(gpu_material_layers, diffuse_roughness_textures)
     material_layer_cases::diffuse_roughness_textures(*backend);
 }
 
+TEST(gpu_material_layers, diffuse_transmission)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::diffuse_transmission(*backend);
+}
+
+TEST(gpu_material_layers, diffuse_transmission_keeps_energy)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::diffuse_transmission_keeps_energy(*backend);
+}
+
+TEST(gpu_material_layers, diffuse_transmission_normals)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::diffuse_transmission_normals(*backend);
+}
+
+TEST(gpu_material_layers, diffuse_transmission_volume)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::diffuse_transmission_volume(*backend);
+}
+
+TEST(gpu_material_layers, diffuse_transmission_textures)
+{
+    const gpu_test::GpuBackend backend;
+    material_layer_cases::diffuse_transmission_textures(*backend);
+}
+
 TEST(gpu_material_layers, sheen)
 {
     const gpu_test::GpuBackend backend;

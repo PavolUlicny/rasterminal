@@ -78,7 +78,7 @@ inline real specular_lobe(real roughness, real n_dot_l, real n_dot_v, real n_dot
 // The metal reflects `metal_f0` at normal incidence, which is `base_color` unless a layer changed it.
 // `lobe` is D V, from specular_lobe where the surface is isotropic.
 // Callers clamp n_dot_l and v_dot_h to [0, 1].
-// `diffuse_weight` scales the diffuse lobe alone: 1 - transmission on transmissive surfaces, else 1.
+// `diffuse_weight` scales the diffuse lobe alone: the share that neither kind of transmission takes.
 inline real3 brdf_direct(
     real3 base_color, real3 metal_f0, real metallic, real3 f0, real specular_weight, real lobe, real n_dot_l,
     real v_dot_h, real diffuse_weight)

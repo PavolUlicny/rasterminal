@@ -191,6 +191,9 @@ struct Surface
     float attenuation_distance;
     float3 attenuation_color;
     float3 attenuation;
+    // The share of the diffuse light from the far side that comes through, a volume's attenuation included.
+    float3 through;
+    float remainder; // dielectric_remainder at the eye, on surfaces with either kind of transmission
     // The sheen: its linear color, its lobe toward the eye and the share of white light from everywhere that
     // a white one reflects there.
     float3 sheen_color;
@@ -208,6 +211,7 @@ struct Surface
 struct Sent
 {
     float3 color;      // of the base; each result hook adds its layer to it
+    float3 behind;     // the light on the far side, as the radiance of an even environment
     float3 sheen;      // what the sheen reflects of the punctual lights, before its color
     float3 arriving;   // for the sheen: the light from everywhere, as the radiance of an even environment
     float3 coat;       // what the clearcoat reflects, before its weight
@@ -928,6 +932,8 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     s.attenuation_distance = 0.0;
     s.attenuation_color = float3(1.0, 1.0, 1.0);
     s.attenuation = float3(1.0, 1.0, 1.0);
+    s.through = float3(0.0, 0.0, 0.0);
+    s.remainder = 1.0;
     s.sheen_color = float3(0.0, 0.0, 0.0);
     s.sheen_lobe = {};
     s.sheen_albedo = 0.0;
@@ -937,22 +943,34 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     s.coat_transmittance = float3(1.0, 1.0, 1.0);
     surface_hooks(fetched, s);
     const bool transmissive = has_layer(fetched.mask, LAYER_TRANSMISSION);
+    const bool diffuses = has_layer(fetched.mask, LAYER_DIFFUSE_TRANSMISSION);
     // The refracted ray through the volume to its far side, camera-relative; 0 on thin surfaces.
     float3 ray = float3(0.0, 0.0, 0.0);
-    if (transmissive && has_layer(fetched.mask, LAYER_VOLUME))
+    if ((transmissive || diffuses) && has_layer(fetched.mask, LAYER_VOLUME))
     {
         const Cofactors cofactors = cofactors_of(instance);
-        const float3 d = refraction_direction(s.n, s.v, s.ior);
         // The power of two in the cofactors divides out.
         const float determinant = dot(instance.rows[0].xyz, cofactors.rows[0]);
-        const float path = world_thickness(
-            s.thickness, cofactors.rows[0], cofactors.rows[1], cofactors.rows[2], determinant, d);
-        ray = d * path;
-        s.attenuation = volume_attenuation(s.attenuation_color, s.attenuation_distance, path);
+        if (transmissive)
+        {
+            const float3 d = refraction_direction(s.n, s.v, s.ior);
+            const float path = world_thickness(
+                s.thickness, cofactors.rows[0], cofactors.rows[1], cofactors.rows[2], determinant, d);
+            ray = d * path;
+            s.attenuation = volume_attenuation(s.attenuation_color, s.attenuation_distance, path);
+        }
+        if (diffuses)
+        {
+            // Scattered light crosses the volume in every direction; straight through stands for all of them.
+            const float depth = world_thickness(
+                s.thickness, cofactors.rows[0], cofactors.rows[1], cofactors.rows[2], determinant, s.n);
+            s.through *= volume_attenuation(s.attenuation_color, s.attenuation_distance, depth);
+        }
     }
 
     Sent sent;
     sent.color = float3(0.0, 0.0, 0.0);
+    sent.behind = float3(0.0, 0.0, 0.0);
     sent.sheen = float3(0.0, 0.0, 0.0);
     sent.arriving = float3(0.0, 0.0, 0.0);
     sent.coat = float3(0.0, 0.0, 0.0);
@@ -967,7 +985,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
             continue;
         }
         Incident in = incident(light, p, s.n);
-        // The light transmission lets through: it may arrive from behind the surface.
+        // The light both kinds of transmission let through: it may arrive from behind the surface.
         float3 either = in.radiance;
         const uint map = light.kind.w;
         if (FRAME_SHADOWS && map != NONE)
@@ -975,7 +993,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
             // A receiver facing away from the light is in its own shadow, and one the light does
             // not reach takes nothing from it either way.
             const float facing = dot(surface_normal, in.l);
-            if (transmissive)
+            if (transmissive || diffuses)
             {
                 // Transmission's receiver faces the light, from whichever side it is on.
                 const float3 toward = facing < 0.0 ? -surface_normal : surface_normal;
@@ -1020,6 +1038,11 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     const float3 diffuse =
         s.specular_glossiness ? specular_glossiness_diffuse(s.albedo, s.f0) : even * (1.0 - s.metallic);
     sent.color += ambient * diffuse * (s.diffuse_weight * occlusion);
+    if (diffuses)
+    {
+        // Occlusion measures the near side, but stands for the far one too, as in Khronos' renderer.
+        sent.color += ambient * s.through * occlusion;
+    }
     sent.color += emissive;
     const bool sheen = (SCENE_LAYERS & (1u << LAYER_SHEEN)) != 0;
     if (sheen)
@@ -1051,6 +1074,11 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         {
             leaning = rough_sh_irradiance(sh_of(f.irradiance), turned, turned_v);
         }
+        float3 rear = float3(0.0, 0.0, 0.0);
+        if (diffuses)
+        {
+            rear = sh_irradiance(sh_of(f.irradiance), -turned);
+        }
         if (FRAME_SHADOWS && f.shadows.y != NONE)
         {
             // The derived light's part of the diffuse environment term, shadowed.
@@ -1060,6 +1088,11 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
             if (is_rough(s))
             {
                 leaning = split_irradiance(leaning, rough_sh_irradiance(sh_of(f.ambient), turned, turned_v), vis);
+            }
+            if (diffuses)
+            {
+                const float behind = shadow_visibility(m, q, -surface_normal, dot(surface_normal, m.light.xyz));
+                rear = split_irradiance(rear, sh_irradiance(sh_of(f.ambient), -turned), behind);
             }
         }
         float3 image = float3(0.0, 0.0, 0.0);
@@ -1075,6 +1108,10 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
                                  table.x, table.y, prefiltered, irradiance, s.diffuse_weight);
         }
         sent.color += image * f.scales.x * occlusion;
+        if (diffuses)
+        {
+            sent.behind += rear * (f.scales.x * occlusion / PI);
+        }
         if (sheen)
         {
             sent.arriving += irradiance * (f.scales.x * occlusion / PI);
@@ -1082,18 +1119,21 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         image_hooks(fetched, f, s, occlusion, sent);
     }
 
-    if (transmissive)
+    if (transmissive || diffuses)
     {
-        // The background's weight through the surface, read from the BRDF table with or without
-        // image light.
+        // The share of the light from behind that the specular lobe leaves, read from the BRDF table with or
+        // without image light.
         const float roughness = image_roughness(s);
         const float n_dot_v = clamp(dot(s.n, s.v), 1e-4, 1.0);
         const float2 table = bindless_texture(f.slots.y)
                                  .SampleLevel(bindless_sampler(TRILINEAR_CLAMP_SAMPLER), float2(n_dot_v, roughness), 0.0)
                                  .xy;
+        s.remainder = dielectric_remainder(roughness, s.f0, s.specular_weight, n_dot_v, table.x, table.y);
+    }
+    if (transmissive)
+    {
         const float3 tint = s.albedo * s.attenuation;
-        const float remainder = dielectric_remainder(roughness, s.f0, s.specular_weight, n_dot_v, table.x, table.y);
-        sent.background = saturate(tint * ((1.0 - s.metallic) * s.transmission * remainder * occlusion));
+        sent.background = saturate(tint * ((1.0 - s.metallic) * s.transmission * s.remainder * occlusion));
         out.offset = refraction_offset(f, p, ray);
         out.blur = apply_ior_to_roughness(s.roughness, s.ior);
     }
