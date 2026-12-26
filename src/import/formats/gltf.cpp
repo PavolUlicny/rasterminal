@@ -140,6 +140,7 @@ namespace importer
             bool has_translation = false;
             bool has_rotation = false;
             bool has_scale = false;
+            bool zero_filled = false;
             std::string unsupported;
             size_t unsupported_count = 0;
 
@@ -147,6 +148,10 @@ namespace importer
             {
                 const cgltf_attribute &attribute = instancing.attributes[i];
                 const std::string name = gltf::json_text(attribute.name);
+                if (name == "TRANSLATION" || name == "ROTATION" || name == "SCALE")
+                {
+                    zero_filled = zero_filled || attribute.data->buffer_view == nullptr;
+                }
                 if (name == "TRANSLATION")
                 {
                     if (!read_instance_floats(attribute, 3, path, ctx, budget, translations))
@@ -191,14 +196,15 @@ namespace importer
             const size_t count = instancing.attributes_count != 0 && instancing.attributes[0].data != nullptr
                                      ? instancing.attributes[0].data->count
                                      : 0;
-            // Custom attributes are never read, so with no standard attribute the identity
-            // instances come from the declared count alone and draw from the zero-fill budget.
-            const bool synthesized = !has_translation && !has_rotation && !has_scale;
+            // The declared count alone sizes the instances when an attribute has no stored data, or
+            // when every attribute is a custom one, which is never read. A transform is far larger
+            // than the values read_floats has charged for.
+            const bool declared_only = zero_filled || (!has_translation && !has_rotation && !has_scale);
             const auto instances = static_cast<uint64_t>(count);
-            if (synthesized &&
+            if (declared_only &&
                 (instances > UINT64_MAX / sizeof(scene::Trs) || !budget.take(instances * sizeof(scene::Trs))))
             {
-                ctx.fail(path + ": " + std::to_string(count) + " identity instances exceed what the file can justify");
+                ctx.fail(path + ": " + std::to_string(count) + " instances exceed what the file can justify");
                 return false;
             }
 

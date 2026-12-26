@@ -1095,7 +1095,19 @@ TEST(gltf_scene, attribute_component_types_follow_the_semantic)
         R"({"componentType":5126,"count":3,"type":"VEC3"}]})"
     );
     ASSERT_FALSE(custom_huge.ok);
-    ASSERT_TRUE(custom_huge.error == "node 0: 1000000000 identity instances exceed what the file can justify");
+    ASSERT_TRUE(custom_huge.error == "node 0: 1000000000 instances exceed what the file can justify");
+
+    // The 60 MB of zeros for these translations fit the budget, the 400 MB of transforms do not.
+    const importer::ImportResult zero_translations = import_json(
+        "instancing_zero_translations",
+        R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_mesh_gpu_instancing"],)"
+        R"("nodes":[{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":0}}}}],)"
+        R"("meshes":[{"primitives":[{"attributes":{"POSITION":1},"mode":0}]}],)"
+        R"("accessors":[{"componentType":5126,"count":5000000,"type":"VEC3"},)"
+        R"({"componentType":5126,"count":3,"type":"VEC3"}]})"
+    );
+    ASSERT_FALSE(zero_translations.ok);
+    ASSERT_TRUE(zero_translations.error == "node 0: 5000000 instances exceed what the file can justify");
 }
 
 TEST(gltf_scene, morph_targets)
