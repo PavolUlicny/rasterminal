@@ -153,7 +153,7 @@ namespace frame
     };
 
     // The ground shadow catcher: a square perpendicular to +Y, which is up after --up,
-    // under the scene bounds' center at their lowest y.
+    // under the scene bounds' center, a little below their lowest y.
     struct GroundPlane
     {
         bool on = false;

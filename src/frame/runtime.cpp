@@ -924,7 +924,10 @@ namespace frame
     {
         GroundPlane &ground = out.ground;
         ground.on = input.look.ground;
-        const dvec3 center{ m_bounds.center.x, m_bounds.min.y, m_bounds.center.z };
+        // Below the bounds, or a floor at the model's lowest point would share the plane's depth. A
+        // third of the gap already separates the two depths, zoomed in or out, on every backend.
+        const double gap = 5e-4 * m_bounds.radius;
+        const dvec3 center{ m_bounds.center.x, m_bounds.min.y - gap, m_bounds.center.z };
         ground.center = to_vec3(center - eye);
         ground.half_extent = static_cast<float>(4.0 * m_bounds.radius);
     }

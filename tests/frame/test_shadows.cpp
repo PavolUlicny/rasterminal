@@ -704,7 +704,8 @@ TEST(shadows, the_ground_lies_under_the_bounds_for_every_up_axis)
         const dvec3 center = dvec3{ static_cast<double>(g.x), static_cast<double>(g.y), static_cast<double>(g.z) } +
                              input.camera.position;
         ASSERT_NEAR(center.x, b.center.x, 1e-5);
-        ASSERT_NEAR(center.y, b.min.y, 1e-5);
+        ASSERT_NEAR(center.y, b.min.y - (5e-4 * b.radius), 1e-5);
+        ASSERT_TRUE(center.y < b.min.y);
         ASSERT_NEAR(center.z, b.center.z, 1e-5);
         ASSERT_NEAR(out.ground.half_extent, static_cast<float>(4.0 * b.radius), 1e-6f);
         // 2% of the bounds' diameter, whether AO is on or not.

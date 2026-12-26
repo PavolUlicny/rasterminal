@@ -424,6 +424,40 @@ class HeadlessTest(unittest.TestCase):
                         if max(abs(a - b) for a, b in zip(g[x:x + 3], c[x:x + 3])) > 1)
         self.assertLessEqual(differing, 16)
 
+    # The ground catcher lies under the model. In the plane of a floor it would show the background
+    # through it in the pixels where rounding puts it in front.
+    def test_ground_keeps_a_floor_at_the_models_lowest_point(self):
+        corners = struct.pack("<12f", -1, 0.137, -1, -1, 0.137, 1, 1, 0.137, 1, 1, 0.137, -1)
+        data = corners + struct.pack("<6H", 0, 1, 2, 0, 2, 3)
+        model = self.tmp / "floor.gltf"
+        model.write_text(json.dumps({
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+            "materials": [{"doubleSided": True, "extensions": {"KHR_materials_unlit": {}},
+                           "pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+                           "min": [-1, 0.137, -1], "max": [1, 0.137, 1]},
+                          {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"}],
+            "bufferViews": [{"buffer": 0, "byteLength": 48}, {"buffer": 0, "byteOffset": 48, "byteLength": 12}],
+            "buffers": [{"byteLength": len(data), "uri": "data:application/octet-stream;base64," +
+                         base64.b64encode(data).decode()}]}))
+
+        def floor_pixels(backend, yaw, *look):
+            path = self.tmp / "floor.png"
+            proc = self.run_binary("--output", path, "--size", "160x120", "--supersample", "1", "--no-fxaa",
+                                   "--pitch", "-25", "--yaw", yaw, *backend, *look, model)
+            if "gpu" in backend:
+                self.skip_without_gpu(proc)
+            self.assert_ok(proc)
+            return sum(1 for row in read_png(path)[3] for x in range(0, len(row), 3) if row[x] - row[x + 2] > 100)
+
+        for backend in (("--backend", "cpu"), ("--backend", "gpu", "--gpu", gpu_device())):
+            for yaw in ("10", "25", "40", "55"):
+                with self.subTest(backend=backend[1], yaw=yaw):
+                    without = floor_pixels(backend, yaw)
+                    self.assertGreater(without, 1000)
+                    self.assertEqual(floor_pixels(backend, yaw, "--ground"), without)
+
     # RASTERMINAL_GPU_VULKAN_FALLBACKS draws every triangle the way a device without geometry
     # shaders, multi-draw indirect or dynamic rendering does: the same bytes as the full paths.
     # On Metal, or on a Vulkan device that already lacks those features, both runs take one path.
