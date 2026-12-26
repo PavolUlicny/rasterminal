@@ -67,7 +67,8 @@ git ls-remote https://github.com/assimp/assimp.git "refs/tags/${TAG}"
 Record the resolved tag commit and archive SHA-256. The v6.0.6 archive hash is
 `5f7ed412b76575621df0525a762b31da5874afff352b3a890c6308db4ac7204c`.
 Review the root and retained `contrib/` licenses, then update this table, the top-level
-README and `THIRD_PARTY_NOTICES`. Retained files must match upstream byte for byte, but for two
+README and `THIRD_PARTY_NOTICES`. Search the sources of the enabled importers for copyright lines
+that name others too, since Assimp's LICENSE leaves some out. Retained files must match upstream byte for byte, but for two
 fixes to crashes with ordinary Blender files:
 
 - `BlenderLoader.cpp` carries `804a00aec7b5f7ed9b633a804d97ce9e26faf6d6` from Assimp's master
