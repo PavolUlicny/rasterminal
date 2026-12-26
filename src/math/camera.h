@@ -173,7 +173,7 @@ inline dvec3 pivot_plane_point(const Orbit &o, double x, double y, double view_h
 
 // How far an orthographic eye sits behind the pivot: the orbit distance, or more when the sphere
 // of `center` and `radius` would reach past the near plane of orbit_near. Moving the eye along
-// the view axis changes nothing else in an orthographic image.
+// the view axis does not move an orthographic image.
 inline double orthographic_eye_distance(const Orbit &o, const dvec3 &center, double radius) noexcept
 {
     // Twice the farthest the sphere reaches from the pivot leaves that much clear in front of

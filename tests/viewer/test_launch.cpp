@@ -209,7 +209,10 @@ TEST(launch, orthographic_free_camera)
     const frame::FreeCamera camera_now = viewer::free_camera(*camera);
     ASSERT_EQ(camera_now.projection, scene::Projection::Orthographic);
     ASSERT_NEAR(camera_now.ymag, frame_ymag(2.0, 0.5) / 4.0, EPS);
-    expect_near(camera_now.position, pose(camera->orbit).position, 0.0);
+    // However far the view zooms in, the whole scene stays in front of the eye.
+    const double depth_of_center =
+        dot(dvec3{} - camera_now.position, rotate(camera_now.orientation, { 0.0, 0.0, -1.0 }));
+    ASSERT_TRUE(depth_of_center - 2.0 > camera_now.znear);
 }
 
 // The orbit camera's near plane follows the pivot distance; first person uses the scene

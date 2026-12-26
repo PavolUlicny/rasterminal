@@ -197,7 +197,14 @@ namespace viewer
 
     frame::FreeCamera free_camera(const LaunchCamera &camera)
     {
-        const Pose p = pose(camera.orbit);
+        Orbit orbit = camera.orbit;
+        if (camera.projection == scene::Projection::Orthographic && !camera.first_person)
+        {
+            // Zooming changes ymag alone and can leave the eye inside the scene. Ambient occlusion
+            // weighs its samples by their distance from the eye, so the scene stays in front.
+            orbit.distance = orthographic_eye_distance(orbit, camera.scene_center, camera.scene_radius);
+        }
+        const Pose p = pose(orbit);
         frame::FreeCamera out;
         out.position = p.position;
         out.orientation = p.orientation;
@@ -205,7 +212,7 @@ namespace viewer
         out.yfov = camera.yfov;
         out.ymag = camera.ymag;
         out.znear = camera.first_person ? first_person_near(camera.scene_radius)
-                                        : orbit_near(camera.orbit.distance, camera.scene_radius);
+                                        : orbit_near(orbit.distance, camera.scene_radius);
         return out;
     }
 

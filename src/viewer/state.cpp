@@ -939,16 +939,7 @@ namespace viewer
 
     bool State::commit_camera()
     {
-        frame::FreeCamera camera = free_camera(m_camera);
-        if (m_camera.projection == scene::Projection::Orthographic && !m_camera.first_person)
-        {
-            // Zooming changes ymag alone, so the eye backs off on its own to keep the scene in
-            // front of the near plane.
-            Orbit eye = m_camera.orbit;
-            eye.distance = orthographic_eye_distance(eye, m_camera.scene_center, m_camera.scene_radius);
-            camera.position = pose(eye).position;
-            camera.znear = orbit_near(eye.distance, m_camera.scene_radius);
-        }
+        const frame::FreeCamera camera = free_camera(m_camera);
         const bool changed = m_input.scene_camera != m_camera.scene_camera || !same_camera(m_input.camera, camera);
         m_input.scene_camera = m_camera.scene_camera;
         m_input.camera = camera;
