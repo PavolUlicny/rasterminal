@@ -134,16 +134,25 @@ namespace importer::assimp
             return url->substr(1);
         }
 
+        // What a key may resolve to. Assimp first looks for the id among the visual scenes and
+        // the nodes directly in a <library_nodes>, and only without one of those for the id or name of any node.
+        struct KeyTargets
+        {
+            uint32_t choice = NO_VERTEX;
+            std::vector<uint32_t> library;
+            std::vector<uint32_t> others;
+        };
+
         // A scene node has edges to its children and to a choice per key it references, which has
         // edges to every node the key may resolve to. Assimp leaves a missing id or name empty and
         // names a visual scene without one "Scene".
         HierarchyExtent collada_references(std::istream &in, const std::set<std::string> &referenced)
         {
             NodeGraph graph;
-            std::map<std::string, uint32_t, std::less<>> keys;
+            std::map<std::string, KeyTargets, std::less<>> keys;
             for (const std::string &key : referenced)
             {
-                keys.emplace(key, graph.add_choice());
+                keys[key].choice = graph.add_choice();
             }
             std::vector<uint32_t> open; // the open scene nodes' vertices
             const bool read = walk_collada(
@@ -154,7 +163,7 @@ namespace importer::assimp
                     open.resize(open_nodes);
                     if (const std::optional<std::string> key = instance_key(tag, parsed, open_nodes))
                     {
-                        graph.add_reference(open.back(), keys.at(*key));
+                        graph.add_reference(open.back(), keys.at(*key).choice);
                     }
                     if (!is_scene_node(parsed))
                     {
@@ -165,14 +174,15 @@ namespace importer::assimp
                     {
                         graph.add_edge(open.back(), vertex);
                     }
-                    const std::string fallback = parsed.name == "visual_scene" ? "Scene" : "";
-                    for (const std::string &key :
-                         { xml_attribute(tag, "id").value_or(""), xml_attribute(tag, "name").value_or(fallback) })
+                    const bool visual_scene = parsed.name == "visual_scene";
+                    if (const auto id = keys.find(xml_attribute(tag, "id").value_or("")); id != keys.end())
                     {
-                        if (const auto found = keys.find(key); found != keys.end())
-                        {
-                            graph.add_edge(found->second, vertex);
-                        }
+                        (open.empty() ? id->second.library : id->second.others).push_back(vertex);
+                    }
+                    if (const auto name = keys.find(xml_attribute(tag, "name").value_or(visual_scene ? "Scene" : ""));
+                        name != keys.end())
+                    {
+                        name->second.others.push_back(vertex);
                     }
                     if (!parsed.empty)
                     {
@@ -180,7 +190,18 @@ namespace importer::assimp
                     }
                 }
             );
-            return read ? graph.extent() : HierarchyExtent{};
+            if (!read)
+            {
+                return {};
+            }
+            for (const auto &[key, targets] : keys)
+            {
+                for (const uint32_t target : targets.library.empty() ? targets.others : targets.library)
+                {
+                    graph.add_edge(targets.choice, target);
+                }
+            }
+            return graph.extent();
         }
     } // namespace
 

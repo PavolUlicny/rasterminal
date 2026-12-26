@@ -132,6 +132,15 @@ TEST(assimp_hierarchy, collada_doubling)
 TEST(assimp_hierarchy, x3d_uses)
 {
     const std::string shape = "<Shape><Box/></Shape>";
+// Assimp looks for the id in the library before it looks at any name, so a node may be called what
+// the node it instances has for an id.
+TEST(assimp_hierarchy, collada_ids_come_before_names)
+{
+    const std::string named = R"(<node id="a" name="n0"><instance_node url="#n0"/></node>)";
+    ASSERT_FALSE(collada(R"(<node id="n0"/>)" + named).cycle);
+    ASSERT_TRUE(collada(named + R"(<node id="b"><instance_node url="#a"/></node>)").cycle);
+}
+
     ASSERT_TRUE(x3d(R"(<Group DEF="a">)" + shape + R"(<Group USE="a"/></Group>)").cycle);
     ASSERT_TRUE(x3d(R"(<Transform DEF="a"><Switch><Group USE="a"/></Switch></Transform>)").cycle);
     ASSERT_TRUE(x3d(R"(<Shape><MetadataSet DEF="m"><MetadataSet USE="m"/></MetadataSet></Shape>)").cycle);
