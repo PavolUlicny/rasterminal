@@ -33,7 +33,7 @@ namespace viewer
         constexpr std::array AUTO_WORD = { "auto"sv };
         constexpr std::array NONE_WORD = { "none"sv };
         constexpr std::array ANIMATION_WORDS = { "all"sv, "none"sv };
-        constexpr std::array ENVIRONMENT_WORDS = { "default"sv, "none"sv };
+        constexpr std::array ENVIRONMENT_WORDS = { "auto"sv, "default"sv, "none"sv };
 
         constexpr auto FILES = OptionSection::Files;
         constexpr auto OUTPUT = OptionSection::Output;
@@ -430,9 +430,11 @@ namespace viewer
                 .name = "environment",
                 .kind = ValueKind::Path,
                 .words = ENVIRONMENT_WORDS,
-                .default_text = "default",
+                .default_text = "auto",
                 .value_name = "PATH",
-                .help = "Environment light: default, none, or an equirectangular image in a format --formats lists.",
+                .help = "Environment light: auto uses the file's own if it has one and the built-in one otherwise, "
+                        "default is the built-in one, none turns it off. A path loads an equirectangular image in a "
+                        "format --formats lists.",
                 .section = LIGHTING,
             },
             OptionInfo{

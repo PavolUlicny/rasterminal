@@ -241,7 +241,6 @@ namespace viewer
         out.line_width = static_cast<float>(settings.line_width);
         out.point_shape = settings.point_shape;
 
-        out.environment = 0; // the --environment one (prep::PrepareOptions)
         out.environment_intensity = static_cast<float>(settings.environment_intensity);
         out.environment_rotation = static_cast<float>(radians(settings.environment_rotation));
 
@@ -253,6 +252,19 @@ namespace viewer
         out.dither = false;
         out.transparent_background = settings.transparent_background;
         return out;
+    }
+
+    uint32_t launch_environment(const Settings &settings, const scene::Scene &scene)
+    {
+        if (settings.environment.source == EnvironmentSource::Auto && scene.default_scene < scene.scenes.size())
+        {
+            const uint32_t light = scene.scenes[scene.default_scene].image_based_light;
+            if (light != scene::NONE)
+            {
+                return 1 + light;
+            }
+        }
+        return 0;
     }
 
     bool automatic_headlight(const Settings &settings, const scene::Scene &scene)
@@ -319,6 +331,7 @@ namespace viewer
         input.scene_lights = settings.scene_lights;
         input.headlight = settings.headlight || automatic_headlight(settings, scene);
         input.look = frame_look;
+        input.look.environment = launch_environment(settings, scene);
         input.output_width = width;
         input.output_height = height;
         input.supersample = 1;

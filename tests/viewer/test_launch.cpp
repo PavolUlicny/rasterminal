@@ -474,3 +474,37 @@ TEST(launch, the_headlight_turns_on_when_nothing_else_lights_the_scene)
     settings.scene_lights = false;
     ASSERT_TRUE(headlight());
 }
+
+// A file's own image-based light replaces the built-in environment and nothing the user named.
+TEST(launch, the_default_scene_picks_its_image_based_light)
+{
+    scene::Scene s;
+    s.image_based_lights.resize(3);
+    s.scenes.resize(2);
+    s.scenes[0].image_based_light = 0;
+    s.scenes[1].image_based_light = 2;
+    s.default_scene = 1;
+
+    viewer::Settings settings;
+    const auto camera = viewer::launch_camera(settings, s, bounds_at({}, 1.0), 1.0);
+    ASSERT_TRUE(camera.has_value());
+    const auto environment = [&]
+    {
+        const auto input =
+            viewer::launch_input(settings, s, *camera, viewer::launch_look(settings, viewer::KITTY_DEFAULTS), 8, 8);
+        ASSERT_TRUE(input.has_value());
+        ASSERT_FALSE(input->headlight);
+        return input->look.environment;
+    };
+    ASSERT_EQ(environment(), 3u); // environments[0] is the --environment one
+    settings.environment.source = viewer::EnvironmentSource::Default;
+    ASSERT_EQ(environment(), 0u);
+    settings.environment = { viewer::EnvironmentSource::File, "sky.hdr" };
+    ASSERT_EQ(environment(), 0u);
+
+    settings.environment = {};
+    s.scenes[1].image_based_light = scene::NONE;
+    ASSERT_EQ(environment(), 0u);
+    s.scenes.clear();
+    ASSERT_EQ(environment(), 0u);
+}

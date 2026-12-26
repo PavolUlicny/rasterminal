@@ -63,6 +63,7 @@ namespace app
             {
             case viewer::EnvironmentSource::None:
                 return std::optional<scene::Image>{};
+            case viewer::EnvironmentSource::Auto:
             case viewer::EnvironmentSource::Default:
                 return std::optional<scene::Image>{ importer::default_environment() };
             case viewer::EnvironmentSource::File:

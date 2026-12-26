@@ -142,7 +142,7 @@ TEST(viewer_command_line, defaults_match_the_help)
     ASSERT_FALSE(s.fxaa || s.ao || s.edge_color || s.background_color || s.supersample || s.sixel_colors);
     ASSERT_FALSE(s.threads || s.gpu || s.camera || s.variant || s.screenshot_size || s.bench);
     ASSERT_FALSE(s.animation_time.has_value());
-    ASSERT_TRUE(s.environment.source == viewer::EnvironmentSource::Default);
+    ASSERT_TRUE(s.environment.source == viewer::EnvironmentSource::Auto);
     ASSERT_TRUE(s.animation.select == viewer::AnimationSelect::Default);
 }
 
@@ -461,6 +461,8 @@ TEST(viewer_command_line, paths)
     ASSERT_TRUE(environment.source == viewer::EnvironmentSource::File && environment.path == "sky.hdr");
     const auto reset = settings_of({ "--environment", "sky.hdr", "--environment", "default" }).environment;
     ASSERT_TRUE(reset.source == viewer::EnvironmentSource::Default && reset.path.empty());
+    const auto automatic = settings_of({ "--environment", "none", "--environment", "auto" }).environment;
+    ASSERT_TRUE(automatic.source == viewer::EnvironmentSource::Auto);
 }
 
 TEST(viewer_command_line, sizes)

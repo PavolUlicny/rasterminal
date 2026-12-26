@@ -308,6 +308,7 @@ TEST(viewer_state, replace_scene_keeps_the_view_only_on_reload)
     frame::FrameInput input;
     input.animation = scene::NONE;
     input.variant = scene::NONE;
+    input.look.environment = 2;
     // Two compiled copies of one computation can round apart where the build fuses multiplies and adds.
     constexpr double rounding = 1e-12;
     state.replace_scene(scene, relaunched, input, true);
@@ -315,13 +316,16 @@ TEST(viewer_state, replace_scene_keeps_the_view_only_on_reload)
     ASSERT_EQ(state.frame_input().animation, animation);
     ASSERT_EQ(state.frame_input().variant, 1U);
     ASSERT_TRUE(state.frame_input().up == scene::Axis::PosZ);
+    ASSERT_EQ(state.frame_input().look.environment, 2U);
 
     // The reloaded file lost its second variant.
     scene.variants = { "red" };
     state.replace_scene(scene, relaunched, input, true);
     ASSERT_EQ(state.frame_input().variant, scene::NONE);
 
+    input.look.environment = 0;
     state.replace_scene(animated_scene({}), relaunched, input, false);
+    ASSERT_EQ(state.frame_input().look.environment, 0U);
     ASSERT_EQ(state.frame_input().animation, scene::NONE);
     ASSERT_TRUE(state.frame_input().up == scene::Axis::PosY);
     ASSERT_FALSE(state.hud(std::nullopt).variant.has_value());

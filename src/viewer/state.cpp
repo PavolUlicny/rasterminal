@@ -249,6 +249,8 @@ namespace viewer
         m_scene_pose.reset();
         m_clock_from.reset();
         m_launch = camera;
+        // An index into this scene's environments.
+        m_input.look.environment = input.look.environment;
         const auto valid = [](uint32_t index, size_t count) { return index == scene::NONE || index < count; };
         if (reload)
         {

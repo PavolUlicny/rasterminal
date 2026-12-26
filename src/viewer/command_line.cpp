@@ -547,13 +547,15 @@ namespace viewer
 
         EnvironmentChoice read_environment(const Assignment &assignment)
         {
-            // The words are default, then none.
             const std::optional<size_t> index = word_index(assignment);
             if (!index)
             {
                 return { .source = EnvironmentSource::File, .path = assignment.value };
             }
-            return { .source = *index == 0 ? EnvironmentSource::Default : EnvironmentSource::None, .path = {} };
+            // In the order of the option's words.
+            constexpr std::array SOURCES = { EnvironmentSource::Auto, EnvironmentSource::Default,
+                                             EnvironmentSource::None };
+            return { .source = SOURCES.at(*index), .path = {} };
         }
 
         Error read_animation(const Assignment &assignment, AnimationChoice &out)

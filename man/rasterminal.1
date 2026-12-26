@@ -209,8 +209,9 @@ Material variant, by name or index. Default: the file's default.
 .SS Lighting
 .TP
 \fB\-\-\%environment\fR \fIPATH\fR
-Environment light: default, none, or an equirectangular image in a format
-\-\-formats lists. Default: default.
+Environment light: auto uses the file's own if it has one and the built-in one
+otherwise, default is the built-in one, none turns it off. A path loads an
+equirectangular image in a format \-\-formats lists. Default: auto.
 .TP
 \fB\-\-\%environment\-intensity\fR \fIFACTOR\fR
 Environment brightness, 0 or more. Default: 1.

@@ -110,16 +110,22 @@ namespace viewer
     );
 
     // Every Settings field Look holds, the defaults here or the presenter's where Settings
-    // leaves one unset. `dither` stays off: the app sets it for the outputs that dither.
+    // leaves one unset. `dither` stays off: the app sets it for the outputs that dither. The
+    // environment depends on the file, so launch_input chooses it.
     [[nodiscard]] frame::Look launch_look(const Settings &settings, const PresenterDefaults &defaults);
+
+    // Look::environment for `scene`: the image-based light of its default scene, unless
+    // --environment names another, or prep::PreparedScene::environments[0], the --environment one.
+    [[nodiscard]] uint32_t launch_environment(const Settings &settings, const scene::Scene &scene);
 
     // Whether the headlight turns on by itself: with --environment none and no file light
     // other than an ambient one in use, the image would be black without it.
     [[nodiscard]] bool automatic_headlight(const Settings &settings, const scene::Scene &scene);
 
     // The first frame's input: camera, up axis, animation and variant resolved against the scene,
-    // lights (the headlight on with --headlight or automatic_headlight), look and output size at
-    // supersample 1. Fails on an unknown animation or variant, listing the file's.
+    // lights (the headlight on with --headlight or automatic_headlight), look with
+    // launch_environment's environment, and output size at supersample 1. Fails on an unknown
+    // animation or variant, listing the file's.
     [[nodiscard]] platform::Expected<frame::FrameInput, std::string> launch_input(
         const Settings &settings,
         const scene::Scene &scene,

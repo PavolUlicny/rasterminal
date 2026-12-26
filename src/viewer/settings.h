@@ -95,14 +95,15 @@ namespace viewer
 
     enum class EnvironmentSource : uint8_t
     {
-        Default,
+        Auto,    // the file's own image-based light, or the built-in environment without one
+        Default, // the built-in environment
         None,
         File,
     };
 
     struct EnvironmentChoice
     {
-        EnvironmentSource source = EnvironmentSource::Default;
+        EnvironmentSource source = EnvironmentSource::Auto;
         std::string path; // File only
     };
 
