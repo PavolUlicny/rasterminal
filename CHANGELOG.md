@@ -71,7 +71,7 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
 #### Loading
 
 - A native FBX loader built on ufbx replaces Assimp's FBX importer. More files open, including FBX 6 ASCII files, and FBX files load about three times faster. Hidden nodes are not drawn, faces marked as holes are left out, and LOD groups draw their most detailed level.
-- A native OFF loader replaces Assimp's OFF importer. Face colors, texture coordinates, point clouds without faces and faces with many corners draw, and vertex colors after normals have the right values. Files with comments between their vertices or faces made rasterminal hang.
+- A native OFF loader replaces Assimp's OFF importer. Face colors, texture coordinates, point clouds without faces and faces with many corners draw, and vertex colors after normals have the right values. Comments between the vertices or faces of a file made rasterminal hang or refuse it.
 - KTX2, WebP and DDS textures load in every model format, chosen by file content rather than extension. DDS support covers 2D textures with BC1 to BC7 block compression or uncompressed formats.
 - glTF files draw `EXT_mesh_gpu_instancing` instances, `KHR_materials_pbrSpecularGlossiness` materials and `MSFT_texture_dds` textures, hide nodes that `KHR_node_visibility` marks hidden, and draw the most detailed `MSFT_lod` level.
 - Normal maps without stored tangents get MikkTSpace tangents, the convention most bakers use.
@@ -153,6 +153,7 @@ Removed options are unknown-option errors. Where a replacement exists:
 - In formats read through Assimp, such as LightWave, NFF and X3D, textures mapped by a sphere or cylinder projection no longer smear across the seam. Box projections used to leave the texture coordinates unset, and a projection over a flat model failed the load.
 - PLY files with face colors keep their authored vertex normals and the face colors' alpha. The normals were replaced with computed ones, and the alpha was dropped.
 - PLY files that mix face sizes load. They failed before.
+- PLY files whose header lines end in a carriage return alone or are indented load. They failed before.
 - AMF files in a zip archive, as slicers write them, load.
 - Blender files with nested collections no longer crash rasterminal.
 - Binary PGM and PPM textures with 16-bit samples, or with a maxval below the format's maximum, decode correctly. 16-bit samples were read in the wrong byte order, and a lower maxval was not scaled up.

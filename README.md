@@ -237,7 +237,8 @@ On Linux and macOS the viewer draws on the controlling terminal, so stdin and st
 | OBJ, MTL | native | Polygons of any size, smoothing groups, Phong and PBR materials with diffuse, normal or bump, emissive, roughness, metallic, sheen and clearcoat maps |
 | PLY | native | ASCII and binary of either byte order, polygons and triangle strips, vertex and face colors, MeshLab `TextureFile` textures, points |
 | STL | native | ASCII and binary, VisCAM/SolidView and Materialise Magics facet colors |
-| Collada, 3DS, Blender, X3D, 3MF, IFC, LightWave and 30 more | Assimp | Geometry, transforms, common materials and textures, cameras, lights, animation and lightmaps |
+| OFF | native | ASCII in all its variants (`COFF`, `NOFF`, `STOFF`, `4OFF`, `nOFF`), polygons of any size, vertex and face colors, points and lines |
+| Collada, 3DS, Blender, X3D, 3MF, IFC, LightWave and more | Assimp | Geometry, transforms, common materials and textures, cameras, lights, animation and lightmaps |
 
 The glTF loader reads these extensions:
 
@@ -280,7 +281,7 @@ Every library is vendored under [`vendor/`](vendor/). The [vendor README](vendor
 | [jsmn](https://github.com/zserge/jsmn) | master, post-v1.1.0 | MIT | glTF extension JSON that cgltf does not parse |
 | [ufbx](https://github.com/ufbx/ufbx) | v0.25.0 | MIT / Unlicense | FBX parsing |
 | [stb_image](https://github.com/nothings/stb) | v2.30 | MIT / Unlicense | PNG, JPEG, BMP, TGA, GIF, PSD, HDR and PNM decoding |
-| [tinyexr](https://github.com/syoyo/tinyexr) | v3.4.0 | BSD-3-Clause | OpenEXR environment images |
+| [tinyexr](https://github.com/syoyo/tinyexr) | v3.4.0 | BSD-3-Clause | OpenEXR textures and environment images |
 | [bcdec](https://github.com/iOrange/bcdec) | v0.985 | MIT / Unlicense | BC1 to BC7 decoding for DDS textures |
 | [basis_universal](https://github.com/BinomialLLC/basis_universal) | v2_50 | Apache-2.0 | KTX2 and Basis Universal texture transcoding |
 | [zstd](https://github.com/facebook/zstd) | bundled with basis_universal v2_50 | BSD-3-Clause | Zstd decompression for KTX2 UASTC payloads |

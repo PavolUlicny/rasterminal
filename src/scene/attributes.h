@@ -99,7 +99,7 @@ namespace scene
     {
         std::vector<uint32_t> smoothing_groups;
         SmoothingKind smoothing_kind = SmoothingKind::Ids;
-        // PLY and STL face colors: on a primitive without vertex colors they act as colors[0]
+        // PLY, STL and OFF face colors: on a primitive without vertex colors they act as colors[0]
         // for every corner of their face; vertex colors win where both exist.
         std::vector<vec4> colors;
         ColorSpace color_space = ColorSpace::Unknown;
