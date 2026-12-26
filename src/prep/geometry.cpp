@@ -808,7 +808,29 @@ namespace prep
         {
             const size_t triangles = indices.size() / 3;
             std::vector<uint32_t> optimized(indices.size());
-            meshopt_optimizeVertexCache(optimized.data(), indices.data(), indices.size(), vertex_count);
+            // The better order costs up to the square of a vertex's triangle count, which takes
+            // seconds where a cap's center has hundreds of thousands; the other one is linear.
+            constexpr uint64_t VISITS_PER_TRIANGLE = 1000;
+            constexpr unsigned int FIFO_SIZE = 16;
+            std::vector<uint32_t> uses(vertex_count, 0);
+            for (const uint32_t v : indices)
+            {
+                ++uses[v];
+            }
+            const uint64_t visits = std::accumulate(
+                uses.begin(), uses.end(), uint64_t{ 0 },
+                [](uint64_t sum, uint32_t count) { return sum + (uint64_t{ count } * count); }
+            );
+            if (visits / triangles > VISITS_PER_TRIANGLE)
+            {
+                meshopt_optimizeVertexCacheFifo(
+                    optimized.data(), indices.data(), indices.size(), vertex_count, FIFO_SIZE
+                );
+            }
+            else
+            {
+                meshopt_optimizeVertexCache(optimized.data(), indices.data(), indices.size(), vertex_count);
+            }
 
             std::vector<uint32_t> start(vertex_count + 1, 0);
             for (size_t t = 0; t < triangles; ++t)
@@ -840,22 +862,17 @@ namespace prep
             }
 
             std::vector<uint32_t> source(triangles);
-            std::vector<uint8_t> used(triangles, 0);
+            std::vector<uint32_t> taken(triangles, 0); // by the first of equal triangles, how many are matched
             for (size_t t = 0; t < triangles; ++t)
             {
                 const uint32_t a = optimized[t * 3];
                 const std::pair want{ optimized[(t * 3) + 1], optimized[(t * 3) + 2] };
-                auto it = std::lower_bound(
+                const auto it = std::lower_bound(
                     by_first.begin() + static_cast<ptrdiff_t>(start[a]),
                     by_first.begin() + static_cast<ptrdiff_t>(start[a + 1]), want,
                     [&](uint32_t candidate, const std::pair<uint32_t, uint32_t> &w) { return rest(candidate) < w; }
                 );
-                while (used[*it] != 0)
-                {
-                    ++it;
-                }
-                used[*it] = 1;
-                source[t] = *it;
+                source[t] = it[taken[*it]++];
             }
             indices = std::move(optimized);
             return source;

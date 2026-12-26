@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -1012,6 +1013,51 @@ TEST(prep_geometry, cache_order_keeps_masks_with_triangles)
         }
     }
     ASSERT_EQ(wire_edges(out).size(), size_t{ 2 } * 2 * 24 * 25);
+}
+
+// A vertex with this many triangles, some of them equal, takes the linear reordering.
+TEST(prep_geometry, crowded_vertex_keeps_masks_with_triangles)
+{
+    constexpr uint32_t quads = 3000;
+    constexpr uint32_t rim = quads * 2;
+    scene::Primitive p;
+    p.vertices.positions.emplace_back(0.0f, 0.0f, 0.0f);
+    for (uint32_t i = 0; i < rim; ++i)
+    {
+        const float angle = 2.0f * std::numbers::pi_v<float> * static_cast<float>(i) / static_cast<float>(rim);
+        // The height tells the quads' diagonals, at odd points, from their sides.
+        p.vertices.positions.emplace_back(std::cos(angle), std::sin(angle), i % 2 == 1 ? 1.0f : 0.5f);
+    }
+    // Generated normals would split the crowded vertex.
+    p.vertices.normals.assign(p.vertices.positions.size(), vec3(0.0f, 0.0f, 1.0f));
+    for (uint32_t i = 0; i < quads; ++i)
+    {
+        const uint32_t at = ((i * 7) % quads) * 2;
+        p.indices.insert(p.indices.end(), { 0, 1 + at, 2 + at, 0, 2 + at, 1 + ((at + 2) % rim) });
+        p.polygon_sizes.push_back(4);
+    }
+    for (uint32_t i = 0; i < quads; ++i)
+    {
+        p.indices.insert(p.indices.end(), { 0, 1, 3 });
+        p.polygon_sizes.push_back(3);
+    }
+    const prep::GeometryResult result = prepare(scene_of({ p }));
+    const prep::PreparedPrimitive &out = only(result);
+    check_invariants(out);
+    ASSERT_EQ(out.edge_masks.size(), size_t{ quads } * 3);
+    size_t sides = 0;
+    for (size_t t = 0; t < out.edge_masks.size(); ++t)
+    {
+        for (size_t i = 0; i < 3; ++i)
+        {
+            const float a = out.positions[out.indices[(t * 3) + i]].z;
+            const float b = out.positions[out.indices[(t * 3) + ((i + 1) % 3)]].z;
+            const bool diagonal = std::min(a, b) == 0.0f && std::max(a, b) == 1.0f;
+            ASSERT_EQ((static_cast<unsigned>(out.edge_masks[t]) >> i) & 1u, diagonal ? 0u : 1u);
+            sides += diagonal ? 0 : 1;
+        }
+    }
+    ASSERT_EQ(sides, size_t{ quads } * 7);
 }
 
 // Every per-vertex stream, morph shape, joint set and edge must move with its vertex, and the
