@@ -957,10 +957,6 @@ if(RASTERMINAL_GPU)
   # VMA's implementation is vendored code: its warnings are not ours.
   set_source_files_properties(src/render/gpu/vulkan/vma.cpp
     PROPERTIES COMPILE_OPTIONS "$<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>")
-# basisu's headers ask for it: the transcoder reads blocks through pointers to other types. clang-cl
-# never assumes strict aliasing.
-set_property(SOURCE vendor/basisu/basisu_impl.cpp APPEND PROPERTY
-  COMPILE_OPTIONS "$<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-strict-aliasing>")
   # Without it, create_gpu_backend reports that the build has no GPU backend.
   set_property(SOURCE src/render/gpu/gpu_backend.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASTERMINAL_GPU)
 endif()
