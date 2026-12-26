@@ -289,7 +289,7 @@ Every library is vendored under [`vendor/`](vendor/). The [vendor README](vendor
 | [draco](https://github.com/google/draco) | 1.5.9 | Apache-2.0 | Draco mesh decompression for `KHR_draco_mesh_compression` |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) | v1.1 | MIT | meshopt decompression and vertex cache optimization |
 | [MikkTSpace](https://projects.blender.org/blender/blender/src/branch/main/intern/mikktspace), Blender's C++ port | Blender v5.3.0 | Apache-2.0 | Tangents for normal maps and anisotropy |
-| [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | Deflate for kitty graphics and PNG output; ZIP reading for 3MF, AMF, IFCZIP and ZAE |
+| [miniz](https://github.com/richgel999/miniz) | 3.1.2 | MIT | Deflate for kitty graphics, PNG output and OpenEXR; ZIP reading for 3MF, AMF, IFCZIP and ZAE |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | vulkan-sdk-1.4.363.0 | Apache-2.0 OR MIT | Vulkan API declarations |
 | [Highway](https://github.com/google/highway) | 1.4.0 | Apache-2.0 OR BSD-3-Clause | SIMD vectors and run-time CPU dispatch for the CPU renderer |
 | [volk](https://github.com/zeux/volk) | vulkan-sdk-1.4.363.0 | MIT | Loads Vulkan at run time, so the binary starts without a Vulkan loader |
