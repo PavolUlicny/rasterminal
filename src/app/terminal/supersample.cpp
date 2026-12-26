@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -129,5 +130,23 @@ namespace app
             choice.note = "--supersample " + asked + " reduced to " + std::to_string(choice.factor) + ": " + why;
         }
         return choice;
+    }
+
+    platform::Expected<SupersampleChoice, std::string> rechoose_supersample(
+        std::optional<uint32_t> requested, uint64_t auto_budget, uint32_t width, uint32_t height, render::Limits limits
+    )
+    {
+        auto choice = choose_supersample(requested, auto_budget, width, height, limits);
+        if (choice)
+        {
+            return choice;
+        }
+        limits.target_budget = std::numeric_limits<uint64_t>::max();
+        auto drawn = choose_supersample(1, auto_budget, width, height, limits);
+        if (drawn)
+        {
+            drawn->note = choice.error();
+        }
+        return drawn;
     }
 } // namespace app

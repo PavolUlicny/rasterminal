@@ -197,3 +197,21 @@ TEST(supersample, choice_is_capped_to_the_backends_largest_factor)
     choice = app::choose_supersample(1, 0, 20000, 10, limits(16384, PLENTY, 4));
     ASSERT_FALSE(choice.has_value());
 }
+
+// A session that draws already goes past the memory budget at factor 1 and says so, and ends only
+// for a size the backend cannot draw.
+TEST(supersample, a_running_session_goes_past_the_memory_budget)
+{
+    const uint64_t frame = app::samples(1920, 1080, 1) * 4;
+    ASSERT_FALSE(app::choose_supersample(2, 0, 1920, 1080, limits(16384, frame - 1, 4)).has_value());
+    for (const std::optional<uint32_t> asked : { std::optional<uint32_t>(2), std::optional<uint32_t>() })
+    {
+        const auto choice =
+            app::rechoose_supersample(asked, app::PNG_SAMPLE_BUDGET, 1920, 1080, limits(16384, frame - 1, 4));
+        ASSERT_TRUE(choice.has_value());
+        ASSERT_EQ(choice->factor, 1u);
+        ASSERT_TRUE(choice->note.has_value());
+        expect_contains(*choice->note, "above the backend's budget");
+    }
+    ASSERT_FALSE(app::rechoose_supersample(2, 0, 20000, 10, limits(16384, PLENTY, 4)).has_value());
+}

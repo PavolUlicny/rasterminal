@@ -1194,7 +1194,7 @@ namespace app
             // reduction's note shows when it differs from the last one.
             void refit_supersample()
             {
-                auto choice = choose_supersample(
+                auto choice = rechoose_supersample(
                     m_supersample.asked, m_supersample.auto_budget, m_render.width, m_render.height,
                     m_backend->limits(m_state.frame_input().look)
                 );

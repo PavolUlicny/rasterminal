@@ -83,4 +83,11 @@ namespace app
         uint32_t height,
         const render::Limits &limits
     );
+
+    // The same for a session that is already drawing. A larger window or another look must not end
+    // it over the memory budget, which is an estimate, so factor 1 goes past the budget with a note.
+    // Only the limits a frame cannot be drawn beyond are an error.
+    [[nodiscard]] platform::Expected<SupersampleChoice, std::string> rechoose_supersample(
+        std::optional<uint32_t> requested, uint64_t auto_budget, uint32_t width, uint32_t height, render::Limits limits
+    );
 } // namespace app
