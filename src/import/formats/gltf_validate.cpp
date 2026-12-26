@@ -1,6 +1,5 @@
 // The checks in this file are ported from cgltf_validate in cgltf (Johannes Kuhlmann, MIT
-// License, see THIRD_PARTY_NOTICES): same checks, same order, same conditions. Only the
-// arithmetic differs: sizes are overflow-checked and index scans read little-endian.
+// License, see THIRD_PARTY_NOTICES), in the same order. The header lists where they differ.
 
 #include "src/import/formats/gltf_validate.h"
 
@@ -24,7 +23,7 @@ namespace importer::gltf
             return std::string(kind) + ' ' + std::to_string(index) + ": " + what;
         }
 
-        // "kind index subkind subindex: what", for the checks inside meshes and animations.
+        // "kind index subkind subindex: what", for the checks inside meshes.
         std::string message(const char *kind, size_t index, const char *subkind, size_t subindex, const char *what)
         {
             return std::string(kind) + ' ' + std::to_string(index) + ' ' + subkind + ' ' + std::to_string(subindex) +
@@ -100,9 +99,9 @@ namespace importer::gltf
     std::string validate(const cgltf_data &data)
     {
         // Pointers cgltf dereferences without checking (sparse buffer views and their
-        // buffers, attribute accessors, scene nodes, animation samplers and their accessors)
-        // are null-checked here and fail with a message instead; a parsed document never
-        // holds a null one, so this changes no accept or reject outcome.
+        // buffers, attribute accessors, scene nodes) are null-checked here and fail with a
+        // message instead; a parsed document never holds a null one, so this changes no
+        // accept or reject outcome.
 
         for (size_t i = 0; i < data.accessors_count; ++i)
         {
