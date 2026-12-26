@@ -94,7 +94,7 @@ static const float SPECULAR_LEVELS = 6.0;
 static const uint TRILINEAR_CLAMP_SAMPLER = 2;
 // gpu::SHADOW_MAP_SAMPLER: nearest texels, depth 0 outside the map.
 static const uint SHADOW_MAP_SAMPLER = 3;
-// The largest half float: HDR values are clamped to it before any store.
+// The largest half float.
 static const float HALF_MAX = 65504.0;
 
 // Radiance as a half target or a fragment list holds it: NaN and negative values become 0, and the rest
@@ -842,7 +842,7 @@ struct Refraction
 };
 
 // The render-pixel offset from camera-relative point `p` to `p + ray` on screen: 0 when the ray's
-// end is at or behind the eye's plane, and kept within twice the render's larger side.
+// end is behind the eye's plane or within a thousandth of `p`'s distance to it, and kept within twice the render's larger side.
 Refraction refraction_offset(Frame f, float3 p, float3 ray)
 {
     Refraction out;

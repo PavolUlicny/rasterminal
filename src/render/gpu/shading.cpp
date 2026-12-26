@@ -48,7 +48,7 @@ namespace render::gpu
             std::array<float4, 3> environment{}; // rows of the camera-relative to environment rotation
             std::array<float4, 9> irradiance{};  // the environment's radiance SH
             std::array<uint32_t, 4> counts{};    // width, height, lights, image-based light on
-            std::array<uint32_t, 4> slots{};     // specular cube and BRDF table slots, texture table size
+            std::array<uint32_t, 4> slots{};     // specular cube and BRDF table slots, texture table size, matcap slot
             float4 scales{};                     // environment intensity
             float4 eye_from_anchor{};
             std::array<float4, 9> ambient{};   // the environment's radiance SH without its derived light
@@ -109,8 +109,8 @@ namespace render::gpu
 
     std::array<SpecConstant, SHADE_CONSTANTS> shade_constants(const ShadeVariant &variant)
     {
-        // The constant_id values of shade.slang's constants; FRAME_AO takes 7, and FRAME_INSPECT,
-        // FRAME_EDGES and FRAME_BACK_FACES 12 to 14.
+        // The constant_id values of shade.slang's constants; The opaque pass adds
+        // FRAME_AO (7), FRAME_INSPECT, FRAME_EDGES and FRAME_BACK_FACES (12 to 14) and FRAME_IMPOSTORS (15).
         const ShadeFeatures &features = variant.features;
         return { {
             { .id = 0, .value = features.unlit ? 1U : 0U },

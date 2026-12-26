@@ -16,8 +16,6 @@ static const sreal AO_MIN_STEP_PIXELS = 1.3f;
 // The effect radius ends at this many pixels, far past any image, so that every step converts to an
 // integer.
 static const sreal AO_MAX_RADIUS_PIXELS = 16777216.0f;
-// The step distribution exponent: steps crowd toward the center, where small creases occlude.
-static const sreal AO_STEP_POWER = 2.0f;
 static const sreal AO_FINAL_POWER = 2.2f;
 // No pixel turns fully black: a visible pixel sees some light.
 static const sreal AO_MIN_VISIBILITY = 0.03f;
@@ -54,8 +52,9 @@ inline real ao_horizon(real current, real low, real sample_cos, real weight)
 }
 
 // How far along the slice step `step` of `steps` samples, as a share of the screen radius:
-// jittered by the pixel's sample noise and an R1 sequence over slice and step, squared toward
-// the center, plus `min_share`, AO_MIN_STEP_PIXELS over the screen radius.
+// jittered by the pixel's sample noise and an R1 sequence over slice and step, squared so that steps
+// crowd toward the center, where small creases occlude, plus `min_share`, AO_MIN_STEP_PIXELS over the
+// screen radius.
 inline real ao_step_share(real step, real steps, real slice, real noise, real min_share)
 {
     const real jitter = frac(noise + ((slice + (step * steps)) * 0.6180339887f));
