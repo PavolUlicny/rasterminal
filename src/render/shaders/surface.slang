@@ -296,9 +296,11 @@ float opacity_at(Material m, Primitive primitive, Corners c, uint3 local)
     float vertex_alpha = 1.0;
     if (primitive.first_color != NONE)
     {
-        vertex_alpha = (color_of(primitive.first_color + local.x).w * c.b.x) +
-                       (color_of(primitive.first_color + local.y).w * c.b.y) +
-                       (color_of(primitive.first_color + local.z).w * c.b.z);
+        // Exact where the three are equal: materials state the cutoff itself, which a rounded
+        // vertex alpha of 1 would miss.
+        const float first = color_of(primitive.first_color + local.x).w;
+        vertex_alpha = first + ((color_of(primitive.first_color + local.y).w - first) * c.b.y) +
+                       ((color_of(primitive.first_color + local.z).w - first) * c.b.z);
     }
     return resolved_opacity(m.opacity.x, source, vertex_alpha);
 }

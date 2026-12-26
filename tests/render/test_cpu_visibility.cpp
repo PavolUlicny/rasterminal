@@ -2619,6 +2619,55 @@ TEST(cpu_masked, resolved_opacity)
     }
 }
 
+// An opacity that equals the cutoff covers. Interpolating the vertices' alpha of 1, or filtering a
+// white texture, must not round it below.
+TEST(cpu_masked, opacity_equal_to_the_cutoff)
+{
+    platform::ThreadPool pool(4);
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ textured_square() }));
+    scene.meshes.push_back(mesh_of({ textured_square(std::array<float, 2>{ 1.0f, 1.0f }) }));
+    prep::PreparedImage white;
+    white.format = prep::TexelFormat::RGBA8;
+    white.srgb = true;
+    prep::lay_out_levels(white, 16, 16, std::vector<uint8_t>(size_t{ 16 } * 16 * 4, 255));
+    prep::generate_mips(white, { .srgb = true }, &pool);
+    scene.images.push_back(std::move(white));
+    scene.samplers.emplace_back();
+    scene.textures.push_back({ 0, 0 });
+    prep::Material m = masked_glow(0);
+    m.base_color.w = 0.5f;
+    scene.materials.push_back(m);
+    upload(*cpu, scene);
+
+    for (uint32_t mesh = 0; mesh < scene.meshes.size(); ++mesh)
+    {
+        std::array<size_t, 2> shown{};
+        for (const bool masked : { false, true })
+        {
+            frame::FrameDesc f = pixel_frame();
+            add_draw(
+                f, { .mesh = mesh,
+                     .material = 0,
+                     .instances = { square_at(31.7f, 32.2f, 30.3f) },
+                     .nodes = { 0 },
+                     .draw_class = masked ? frame::DrawClass::Mask : frame::DrawClass::Opaque }
+            );
+            static_cast<void>(cpu->render(f));
+            for (uint32_t y = 0; y < PIXEL_FRAME; ++y)
+            {
+                for (uint32_t x = 0; x < PIXEL_FRAME; ++x)
+                {
+                    shown[masked ? 1 : 0] += cpu->id_at(x, y).has_value() ? 1U : 0U;
+                }
+            }
+        }
+        ASSERT_TRUE(shown[0] > 3000);
+        ASSERT_EQ(shown[1], shown[0]);
+    }
+}
+
 // Single-sided masked draws cull back faces, double-sided ones do not, and a mirrored instance
 // flips which face is in front.
 TEST(cpu_masked, culling)

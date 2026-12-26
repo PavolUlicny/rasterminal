@@ -723,6 +723,56 @@ TEST(gpu_masked, resolved_opacity)
     }
 }
 
+// An opacity that equals the cutoff covers. Interpolating the vertices' alpha of 1, or filtering a
+// white texture, must not round it below.
+TEST(gpu_masked, opacity_equal_to_the_cutoff)
+{
+    const gpu_test::GpuBackend gpu;
+    platform::ThreadPool pool(4);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of({ textured_square() }));
+    scene.meshes.push_back(mesh_of({ textured_square(std::array<float, 2>{ 1.0f, 1.0f }) }));
+    prep::PreparedImage white;
+    white.format = prep::TexelFormat::RGBA8;
+    white.srgb = true;
+    prep::lay_out_levels(white, 16, 16, std::vector<uint8_t>(size_t{ 16 } * 16 * 4, 255));
+    prep::generate_mips(white, { .srgb = true }, &pool);
+    scene.images.push_back(std::move(white));
+    scene.samplers.emplace_back();
+    scene.textures.push_back({ 0, 0 });
+    prep::Material m = masked_glow(0);
+    m.base_color.w = 0.5f;
+    scene.materials.push_back(m);
+    upload(*gpu, scene);
+    const Pixels empty = pixels_of(gpu->render(pixel_frame()));
+
+    for (uint32_t mesh = 0; mesh < scene.meshes.size(); ++mesh)
+    {
+        std::array<size_t, 2> shown{};
+        for (const bool masked : { false, true })
+        {
+            frame::FrameDesc f = pixel_frame();
+            add_draw(
+                f, { .mesh = mesh,
+                     .material = 0,
+                     .instances = { square_at(31.7f, 32.2f, 30.3f) },
+                     .nodes = { 0 },
+                     .draw_class = masked ? frame::DrawClass::Mask : frame::DrawClass::Opaque }
+            );
+            const Pixels image = pixels_of(gpu->render(f));
+            for (uint32_t y = 0; y < PIXEL_FRAME; ++y)
+            {
+                for (uint32_t x = 0; x < PIXEL_FRAME; ++x)
+                {
+                    shown[masked ? 1 : 0] += image.at(x, y) != empty.at(x, y) ? 1U : 0U;
+                }
+            }
+        }
+        ASSERT_TRUE(shown[0] > 3000);
+        ASSERT_EQ(shown[1], shown[0]);
+    }
+}
+
 // Single-sided masked draws cull back faces, double-sided ones do not, and a mirrored instance
 // flips which face is in front.
 TEST(gpu_masked, culling)

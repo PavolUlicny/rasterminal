@@ -440,7 +440,7 @@ namespace shading
 
     inline f32v vertex_alpha(const Barycentrics &bary, const TriangleLanes &t) noexcept
     {
-        return t.any_colored ? simd::select(t.colored, bary.at(t.alpha), f32v(1.0f)) : f32v(1.0f);
+        return t.any_colored ? simd::select(t.colored, bary.opacity_at(t.alpha), f32v(1.0f)) : f32v(1.0f);
     }
 
     // Where the eye's rays meet the surface.

@@ -153,6 +153,13 @@ namespace reconstruct
         {
             return (b[0] * v[0]) + (b[1] * v[1]) + (b[2] * v[2]);
         }
+
+        // Exact where the three values are equal. Opacity needs it: materials state the cutoff
+        // itself, which a rounded vertex alpha of 1 would miss.
+        [[nodiscard]] f32v opacity_at(const f32v (&v)[3]) const noexcept
+        {
+            return v[0] + (b[1] * (v[1] - v[0])) + (b[2] * (v[2] - v[0]));
+        }
     };
 
     // From the edge functions' coefficients of x, of y and the constants, per vertex.
@@ -257,7 +264,7 @@ namespace reconstruct
                            )
                          : channel_of(texture::sample_image(image, image.words, c, false), read.channel);
         }
-        return wide::resolved_opacity(f32v(read.factor), source, bc.at(alpha));
+        return wide::resolved_opacity(f32v(read.factor), source, bc.opacity_at(alpha));
     }
 
     // Points and segments, which the raster, shading, the AO prepass and the Wireframe pass rebuild
