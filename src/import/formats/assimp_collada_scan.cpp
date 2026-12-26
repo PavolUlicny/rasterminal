@@ -26,10 +26,10 @@
 
 namespace importer::assimp
 {
-    ColladaAsset collada_declared_asset(const std::string &path)
+    ColladaAsset collada_declared_asset(Document &source)
     {
         ColladaAsset out;
-        std::ifstream in(platform::utf8_path(path), std::ios::binary);
+        std::istream &in = source.text();
         if (!in)
         {
             return out;
@@ -317,10 +317,10 @@ namespace importer::assimp
         }
     } // namespace
 
-    ColladaNodes collada_nodes(const std::string &path)
+    ColladaNodes collada_nodes(Document &source)
     {
         ColladaNodes out;
-        std::ifstream in(platform::utf8_path(path), std::ios::binary);
+        std::istream &in = source.text();
         if (!in)
         {
             return out;
@@ -511,10 +511,10 @@ namespace importer::assimp
         }
     } // namespace
 
-    ColladaMaterials collada_materials(const std::string &path)
+    ColladaMaterials collada_materials(Document &source)
     {
         ColladaMaterials out;
-        std::ifstream in(platform::utf8_path(path), std::ios::binary);
+        std::istream &in = source.text();
         if (!in)
         {
             return out;

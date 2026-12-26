@@ -355,18 +355,6 @@ namespace importer::assimp
             return plane <= size && (!saw_depth || depth == 0 || (depth <= u32_max && depth <= size / plane));
         }
 
-        // Whether pugixml, which Assimp's XML readers use, would read a document that starts
-        // with `head` as UTF-16 or UTF-32: a byte order mark, or '<' as a wide character.
-        bool is_wide_xml(std::string_view head)
-        {
-            // pugixml's UTF-16 and UTF-32 cases; UTF-32 LE starts like UTF-16 LE.
-            constexpr std::array<std::string_view, 6> kWide = {
-                std::string_view("\xFE\xFF", 2), std::string_view("\xFF\xFE", 2),     std::string_view("\0<", 2),
-                std::string_view("<\0", 2),      std::string_view("\0\0\xFE\xFF", 4), std::string_view("\0\0\0<", 4),
-            };
-            return std::ranges::any_of(kWide, [&](std::string_view prefix) { return head.starts_with(prefix); });
-        }
-
         // The AMF checks below read bytes and would see no tags in a wide file.
         bool amf_is_wide(std::istream &in)
         {
@@ -602,51 +590,6 @@ namespace importer::assimp
             return tag.name == "node" || tag.name == "visual_scene";
         }
 
-        // next_xml_tag reads through the stream a character at a time, which on markup-heavy
-        // Collada takes as long as Assimp's own parse. This skips text in bulk and reads plain
-        // tags from the stream buffer, and leaves comments, CDATA, processing instructions and
-        // declarations to next_xml_tag.
-        int next_collada_tag(std::istream &in, std::string &tag)
-        {
-            if (!in.ignore(std::numeric_limits<std::streamsize>::max(), '<'))
-            {
-                return 0;
-            }
-            const int first = in.peek();
-            if (first == '!' || first == '?')
-            {
-                in.unget();
-                return next_xml_tag(in, tag);
-            }
-            // The stream buffer's own reads skip the per-call setup of the stream's.
-            std::streambuf &buffer = *in.rdbuf();
-            tag = "<";
-            char quote = 0;
-            for (;;)
-            {
-                const int next = buffer.sbumpc();
-                if (next == std::char_traits<char>::eof())
-                {
-                    in.setstate(std::ios::eofbit);
-                    return -1;
-                }
-                const auto c = static_cast<char>(next);
-                tag.push_back(c);
-                if (quote != 0)
-                {
-                    quote = c == quote ? 0 : quote;
-                }
-                else if (c == '"' || c == '\'')
-                {
-                    quote = c;
-                }
-                else if (c == '>')
-                {
-                    return 1;
-                }
-            }
-        }
-
         // Calls `visit` with each tag after the <COLLADA> document element and the scene nodes
         // open around it, innermost last, until the document element closes. False when the
         // document is not Collada or its markup is malformed, which Assimp reports itself.
@@ -655,7 +598,7 @@ namespace importer::assimp
         )
         {
             std::string tag;
-            if (next_collada_tag(in, tag) != 1 || !opens_element(tag, "COLLADA") || tag[tag.size() - 2] == '/')
+            if (next_xml_tag(in, tag) != 1 || !opens_element(tag, "COLLADA") || tag[tag.size() - 2] == '/')
             {
                 return false;
             }
@@ -663,7 +606,7 @@ namespace importer::assimp
             size_t open_nodes = 0;
             for (;;)
             {
-                const int result = next_collada_tag(in, tag);
+                const int result = next_xml_tag(in, tag);
                 ColladaTag parsed;
                 if (result <= 0 || !xml_tag(tag, parsed.name, parsed.closing, parsed.empty))
                 {
@@ -890,45 +833,6 @@ namespace importer::assimp
             return {};
         }
 
-        // The walk reads bytes, so a document pugixml would read as UTF-16 or UTF-32 is rewritten
-        // as UTF-8 first; pugixml parses and writes without recursion.
-        void make_utf8(std::string &document)
-        {
-            if (!is_wide_xml(document))
-            {
-                return;
-            }
-            pugi::xml_document parsed;
-            if (!parsed.load_buffer(document.data(), document.size()))
-            {
-                document.clear();
-                return;
-            }
-            std::ostringstream out;
-            parsed.save(out, "", pugi::format_raw, pugi::encoding_utf8);
-            document = std::move(out).str();
-        }
-
-        std::string collada_file_error(const std::string &path)
-        {
-            std::ifstream in(platform::utf8_path(path), std::ios::binary);
-            std::string head(4, '\0');
-            in.read(head.data(), static_cast<std::streamsize>(head.size()));
-            head.resize(static_cast<size_t>(in.gcount()));
-            in.clear();
-            in.seekg(0);
-            if (!is_wide_xml(head))
-            {
-                return collada_depth_error(collada_depth(in), path);
-            }
-            std::ostringstream bytes;
-            bytes << in.rdbuf();
-            std::string text = std::move(bytes).str();
-            make_utf8(text);
-            std::istringstream document(std::move(text));
-            return collada_depth_error(collada_depth(document), path);
-        }
-
         // A zip entry name as Assimp's archive reader keys it: '/' separators, no leading '.' or
         // '/', and "dir/../" folded. nullopt where Assimp's folding throws, which fails the import.
         std::optional<std::string> archive_key(std::string name)
@@ -1000,21 +904,48 @@ namespace importer::assimp
             return entry(archive_key(name));
         }
 
-        std::string collada_archive_error(const std::string &path)
+        std::string collada_error(Document &document)
         {
-            std::optional<std::string> document = collada_archive_document(path);
-            if (!document)
+            std::istream &in = document.text();
+            std::string head(4, '\0');
+            in.read(head.data(), static_cast<std::streamsize>(head.size()));
+            head.resize(static_cast<size_t>(in.gcount()));
+            if (!is_wide_xml(head))
             {
-                return "the manifest in '" + path + "' names no <dae_root> document";
+                return collada_depth_error(collada_depth(document.text()), document.path());
             }
-            make_utf8(*document);
-            std::istringstream in(std::move(*document));
-            return collada_depth_error(collada_depth(in), path);
+            std::ostringstream bytes;
+            bytes << document.text().rdbuf();
+            std::string text = std::move(bytes).str();
+            make_utf8(text);
+            std::istringstream utf8(std::move(text));
+            return collada_depth_error(collada_depth(utf8), document.path());
         }
     } // namespace
 
-    std::string precheck(std::string_view extension, const std::string &path)
+    std::optional<Document> open_document(std::string_view extension, const std::string &path, std::string &error)
     {
+        if (extension == ".amf")
+        {
+            std::string text = unzipped_amf(path);
+            return text.empty() ? Document(path) : Document(path, std::move(text));
+        }
+        if (extension == ".zae")
+        {
+            std::optional<std::string> text = collada_archive_document(path);
+            if (!text)
+            {
+                error = "the manifest in '" + path + "' names no <dae_root> document";
+                return std::nullopt;
+            }
+            return Document(path, std::move(*text));
+        }
+        return Document(path);
+    }
+
+    std::string precheck(std::string_view extension, Document &document)
+    {
+        const std::string &path = document.path();
         if (extension == ".bvh" || extension == ".csm")
         {
             const std::string format = extension == ".bvh" ? "BVH" : "CSM";
@@ -1026,18 +957,13 @@ namespace importer::assimp
         }
         if (extension == ".amf")
         {
-            const std::unique_ptr<std::istream> in = open_amf(path);
             // XML allows UTF-16 and UTF-32, but AMF exporters write UTF-8 and the texture check
             // reads bytes.
-            if (amf_is_wide(*in))
+            if (amf_is_wide(document.text()))
             {
                 return "'" + path + "' is AMF in UTF-16 or UTF-32, which is unsupported; save it as UTF-8";
             }
-            const std::string problem = amf_texture_problem(*in, path);
-            if (!problem.empty())
-            {
-                return problem;
-            }
+            return amf_texture_problem(document.text(), path);
         }
         if (extension == ".ter" && !terragen_grid_fits_file(path))
         {
@@ -1059,14 +985,10 @@ namespace importer::assimp
         {
             return "triangle vertex index in '" + path + "' exceeds the vertex count";
         }
-        if (extension == ".zae")
-        {
-            return collada_archive_error(path);
-        }
         // Assimp reads Collada from .xml too, which the check recognizes by its document element.
-        if (extension == ".dae" || extension == ".xml")
+        if (extension == ".dae" || extension == ".zae" || extension == ".xml")
         {
-            return collada_file_error(path);
+            return collada_error(document);
         }
         return {};
     }

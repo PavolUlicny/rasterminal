@@ -2,6 +2,7 @@
 
 #include "src/import/context.h"
 #include "src/import/formats/assimp_3mf_scan.h"
+#include "src/import/formats/assimp_collada_scan.h"
 #include "src/scene/scene.h"
 
 #include <cstdint>
@@ -29,14 +30,14 @@ namespace importer::assimp
     // extension. Never fails: an unreadable texture keeps no reference.
     //
     // Importer templates that stand in for a mesh with no material are not emitted, so
-    // geometry maps meshes that carry one to no material. `collada`: Assimp's Collada importer
-    // read the file, whatever its extension. `zero_alpha_opaque`: the importer reports an
-    // absent diffuse alpha as 0. `three_mf_textures` gives the sampling of a 3MF texture by the
-    // name of its material.
+    // geometry maps meshes that carry one to no material. `collada_scan` is what the file states
+    // when Assimp's Collada importer read it, whatever its extension, else null. `zero_alpha_opaque`: the importer
+    // reports an absent diffuse alpha as 0. `three_mf_textures` gives the sampling of a 3MF texture by the name of its
+    // material.
     [[nodiscard]] MaterialMap read_materials(
         const aiScene &scene,
         const std::string &extension,
-        bool collada,
+        const ColladaMaterials *collada_scan,
         ImportContext &ctx,
         scene::Scene &out,
         bool zero_alpha_opaque = false,

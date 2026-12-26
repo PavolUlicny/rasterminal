@@ -8,6 +8,7 @@
 #include "src/import/formats/assimp_collada_scan.h"
 #include "src/import/formats/assimp_geometry.h"
 #include "src/import/formats/assimp_ifc_scan.h"
+#include "src/import/formats/assimp_io.h"
 #include "src/import/formats/assimp_materials.h"
 #include "src/import/formats/assimp_objects.h"
 #include "src/import/formats/assimp_ogex_scan.h"
@@ -811,12 +812,12 @@ namespace importer
             return found != units.end() ? found->second : 0.0;
         }
 
-        bool read_declared(const std::string &extension, ImportContext &ctx, Declared &out)
+        bool read_declared(const std::string &extension, assimp::Document &document, ImportContext &ctx, Declared &out)
         {
             if (extension == ".amf")
             {
                 // Assimp compares the name in lowercase and rejects the file for any other.
-                std::string unit = assimp::amf_declared_unit(ctx.path).value_or("");
+                std::string unit = assimp::amf_declared_unit(document).value_or("");
                 std::ranges::transform(
                     unit, unit.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); }
                 );
@@ -939,7 +940,14 @@ namespace importer
             return false;
         }
 
-        const std::string reason = assimp::precheck(extension, ctx.path);
+        std::string unreadable;
+        std::optional<assimp::Document> document = assimp::open_document(extension, ctx.path, unreadable);
+        if (!document)
+        {
+            ctx.fail(std::move(unreadable));
+            return false;
+        }
+        const std::string reason = assimp::precheck(extension, *document);
         if (!reason.empty())
         {
             ctx.fail(reason);
@@ -947,7 +955,7 @@ namespace importer
         }
 
         Declared declared;
-        if (!read_declared(extension, ctx, declared))
+        if (!read_declared(extension, *document, ctx, declared))
         {
             return false;
         }
@@ -955,7 +963,7 @@ namespace importer
         // SourceInfo records them and the conversion below rotates the root. Otherwise
         // Assimp's own conversion to meters and Y up stays on. The check reads the content,
         // so .xml files that hold Collada are treated alike.
-        const assimp::ColladaAsset collada_asset = assimp::collada_declared_asset(ctx.path);
+        const assimp::ColladaAsset collada_asset = assimp::collada_declared_asset(*document);
         if (collada_asset.read)
         {
             importer.SetPropertyBool(AI_CONFIG_IMPORT_COLLADA_IGNORE_UNIT_SIZE, true);
@@ -967,7 +975,7 @@ namespace importer
         assimp::ColladaNodes collada_nodes;
         if (collada_asset.read)
         {
-            collada_nodes = assimp::collada_nodes(ctx.path);
+            collada_nodes = assimp::collada_nodes(*document);
         }
 
         install_assert_handler();
@@ -1002,10 +1010,12 @@ namespace importer
 
         std::vector<std::string> &assertions = assertion_log();
         assertions.clear();
-        const std::string unzipped = extension == ".amf" ? assimp::unzipped_amf(ctx.path) : std::string();
-        const aiScene *source = unzipped.empty()
-                                    ? importer.ReadFile(ctx.path, flags)
-                                    : importer.ReadFileFromMemory(unzipped.data(), unzipped.size(), flags, "amf");
+        // Assimp unpacks a .zae archive itself, and AMF is one file without resources.
+        if (extension == ".amf" && document->unpacked())
+        {
+            importer.SetIOHandler(assimp::document_io(*document).release());
+        }
+        const aiScene *source = importer.ReadFile(ctx.path, flags);
         for (const std::string &assertion : assertions)
         {
             ctx.diagnostics.note(assertion);
@@ -1075,9 +1085,12 @@ namespace importer
         const bool material_zero_alpha_opaque = extension == ".dxf" || extension == ".irr" || extension == ".irrmesh" ||
                                                 (extension == ".3mf" && three_mf_zero_alpha_opaque);
         // Assimp reads Collada from .xml too; collada_asset recognizes it by its content.
-        const bool collada = extension == ".dae" || collada_asset.read;
+        const bool collada = extension == ".dae" || extension == ".zae" || collada_asset.read;
+        const std::optional<assimp::ColladaMaterials> collada_materials =
+            collada ? std::optional(assimp::collada_materials(*document)) : std::nullopt;
         const assimp::MaterialMap materials = assimp::read_materials(
-            *source, extension, collada, ctx, out, material_zero_alpha_opaque, declared.three_mf_textures
+            *source, extension, collada_materials ? &*collada_materials : nullptr, ctx, out, material_zero_alpha_opaque,
+            declared.three_mf_textures
         );
 
         MeshTable table;

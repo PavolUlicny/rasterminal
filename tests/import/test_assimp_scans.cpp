@@ -5,6 +5,7 @@
 #include "src/import/formats/assimp_collada_scan.h"
 #include "src/import/formats/assimp_ifc_scan.h"
 #include "src/import/formats/assimp_ogex_scan.h"
+#include "src/import/formats/assimp_scan.h"
 #include "src/import/formats/assimp_x3d_scan.h"
 #include "tests/import/assimp_models.h"
 
@@ -18,6 +19,18 @@
 namespace
 {
     using assimp_models::kOgexZupTriangle;
+
+    importer::assimp::ColladaAsset collada_declared_asset(const std::string &path)
+    {
+        importer::assimp::Document document(path);
+        return importer::assimp::collada_declared_asset(document);
+    }
+
+    importer::assimp::ColladaNodes collada_nodes(const std::string &path)
+    {
+        importer::assimp::Document document(path);
+        return importer::assimp::collada_nodes(document);
+    }
 } // namespace
 
 TEST(assimp_scan, ogex_finds_up_axis_after_a_long_comment)
@@ -223,7 +236,7 @@ TEST(assimp_scan, collada_asset_reads_unit_and_up_axis)
         tmp_path("rasterminal_collada_bare_unit.dae"),
         "<COLLADA><asset><unit/><up_axis>Z_UP</up_axis></asset><library_geometries/></COLLADA>"
     );
-    const importer::assimp::ColladaAsset bare_asset = importer::assimp::collada_declared_asset(bare.path);
+    const importer::assimp::ColladaAsset bare_asset = collada_declared_asset(bare.path);
     ASSERT_EQ(bare_asset.meters_per_unit, 0.0);
     ASSERT_EQ(bare_asset.up, 'z');
 
@@ -231,7 +244,7 @@ TEST(assimp_scan, collada_asset_reads_unit_and_up_axis)
         tmp_path("rasterminal_collada_stated_unit.dae"),
         R"(<COLLADA><asset><unit name="centimeter" meter="0.01"/><up_axis>X_UP</up_axis></asset></COLLADA>)"
     );
-    const importer::assimp::ColladaAsset stated_asset = importer::assimp::collada_declared_asset(stated.path);
+    const importer::assimp::ColladaAsset stated_asset = collada_declared_asset(stated.path);
     ASSERT_TRUE(stated_asset.read);
     ASSERT_EQ(stated_asset.meters_per_unit, 0.01);
     ASSERT_EQ(stated_asset.up, 'x');
@@ -242,14 +255,14 @@ TEST(assimp_scan, collada_asset_reads_unit_and_up_axis)
         R"(<COLLADA><asset><unit meter="0.0100000000000000000"/><!-- [ -->)"
         R"(<up_axis><![CDATA[Z_UP]]></up_axis></asset></COLLADA>)"
     );
-    const importer::assimp::ColladaAsset escaped_asset = importer::assimp::collada_declared_asset(escaped.path);
+    const importer::assimp::ColladaAsset escaped_asset = collada_declared_asset(escaped.path);
     ASSERT_TRUE(escaped_asset.read);
     ASSERT_EQ(escaped_asset.meters_per_unit, 0.01);
     ASSERT_EQ(escaped_asset.up, 'z');
 
     // Without a readable <asset>, Assimp keeps converting the file itself.
     const TmpFile other(tmp_path("rasterminal_collada_not.dae"), "<X3D><Scene/></X3D>");
-    ASSERT_FALSE(importer::assimp::collada_declared_asset(other.path).read);
+    ASSERT_FALSE(collada_declared_asset(other.path).read);
 }
 
 // Assimp reads only the <asset> children of a <COLLADA> document element; markup in a comment,
@@ -261,7 +274,7 @@ TEST(assimp_scan, collada_asset_comes_from_the_document_element)
         "<!-- <COLLADA><asset><up_axis>Z_UP</up_axis></asset></COLLADA> -->"
         "<COLLADA><asset><up_axis>X_UP</up_axis></asset></COLLADA>"
     );
-    const importer::assimp::ColladaAsset commented_asset = importer::assimp::collada_declared_asset(commented.path);
+    const importer::assimp::ColladaAsset commented_asset = collada_declared_asset(commented.path);
     ASSERT_TRUE(commented_asset.read);
     ASSERT_EQ(commented_asset.up, 'x');
 
@@ -269,14 +282,14 @@ TEST(assimp_scan, collada_asset_comes_from_the_document_element)
         tmp_path("rasterminal_collada_wrapped_root.dae"),
         "<X3D><COLLADA><asset><up_axis>Z_UP</up_axis></asset></COLLADA></X3D>"
     );
-    ASSERT_FALSE(importer::assimp::collada_declared_asset(wrapped.path).read);
+    ASSERT_FALSE(collada_declared_asset(wrapped.path).read);
 
     const TmpFile nested(
         tmp_path("rasterminal_collada_nested_asset.dae"),
         "<COLLADA><library_geometries><geometry><asset><up_axis>Z_UP</up_axis></asset></geometry>"
         "</library_geometries></COLLADA>"
     );
-    ASSERT_FALSE(importer::assimp::collada_declared_asset(nested.path).read);
+    ASSERT_FALSE(collada_declared_asset(nested.path).read);
 }
 
 // Assimp names each aiCamera after the node that instances the camera, using the node's id in
@@ -313,8 +326,7 @@ TEST(assimp_scan, collada_cameras_follow_the_instancing_node)
 </COLLADA>)"
     );
 
-    const std::map<std::string, importer::assimp::ColladaCamera> cameras =
-        importer::assimp::collada_nodes(file.path).cameras;
+    const std::map<std::string, importer::assimp::ColladaCamera> cameras = collada_nodes(file.path).cameras;
     ASSERT_EQ(cameras.size(), size_t{ 4 });
     ASSERT_EQ(cameras.count("twocams"), size_t{ 0 });
 
@@ -361,8 +373,7 @@ TEST(assimp_scan, collada_skeleton_roots_follow_the_instancing_node)
 </COLLADA>)"
     );
 
-    const std::map<std::string, std::optional<std::string>> skeletons =
-        importer::assimp::collada_nodes(file.path).skeletons;
+    const std::map<std::string, std::optional<std::string>> skeletons = collada_nodes(file.path).skeletons;
     ASSERT_EQ(skeletons.size(), size_t{ 3 });
     ASSERT_TRUE(skeletons.at("body") == std::optional<std::string>("hips"));
     ASSERT_FALSE(skeletons.at("pair").has_value());

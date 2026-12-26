@@ -15,10 +15,15 @@
 #include <ios>
 #include <iosfwd>
 #include <istream>
+#include <limits>
+#include <memory>
 #include <optional>
+#include <sstream>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include "miniz.h"
 #include "pugixml.hpp"
@@ -177,6 +182,50 @@ namespace importer::assimp
         }
     } // namespace
 
+    Document::Document(std::string path)
+        : path_(std::move(path)), in_(std::make_unique<std::ifstream>(platform::utf8_path(path_), std::ios::binary))
+    {
+    }
+
+    Document::Document(std::string path, std::string unpacked)
+        : path_(std::move(path)), in_(std::make_unique<std::istringstream>(std::move(unpacked))), unpacked_(true)
+    {
+    }
+
+    std::istream &Document::text()
+    {
+        in_->clear();
+        in_->seekg(0);
+        return *in_;
+    }
+
+    bool is_wide_xml(std::string_view head)
+    {
+        // pugixml's UTF-16 and UTF-32 cases; UTF-32 LE starts like UTF-16 LE.
+        constexpr std::array<std::string_view, 6> kWide = {
+            std::string_view("\xFE\xFF", 2), std::string_view("\xFF\xFE", 2),     std::string_view("\0<", 2),
+            std::string_view("<\0", 2),      std::string_view("\0\0\xFE\xFF", 4), std::string_view("\0\0\0<", 4),
+        };
+        return std::ranges::any_of(kWide, [&](std::string_view prefix) { return head.starts_with(prefix); });
+    }
+
+    void make_utf8(std::string &document)
+    {
+        if (!is_wide_xml(document))
+        {
+            return;
+        }
+        pugi::xml_document parsed;
+        if (!parsed.load_buffer(document.data(), document.size()))
+        {
+            document.clear();
+            return;
+        }
+        std::ostringstream out;
+        parsed.save(out, "", pugi::format_raw, pugi::encoding_utf8);
+        document = std::move(out).str();
+    }
+
     std::string lower_extension(const std::string &path)
     {
         const size_t pos = path.find_last_of('.');
@@ -306,12 +355,12 @@ namespace importer::assimp
 
     int next_xml_tag(std::istream &in, std::string &tag)
     {
-        char c = 0;
-        while (in.get(c))
+        for (;;)
         {
-            if (c != '<')
+            in.ignore(std::numeric_limits<std::streamsize>::max(), '<');
+            if (!in.good())
             {
-                continue;
+                return 0;
             }
             char first = 0;
             if (!in.get(first))
@@ -360,16 +409,23 @@ namespace importer::assimp
             tag.clear();
             tag.push_back('<');
             tag.push_back(first);
+            // Markup-heavy files are mostly tags. The stream buffer's own reads skip the setup the
+            // stream does for every character.
+            std::streambuf &buffer = *in.rdbuf();
             char quote = 0;
-            while (in.get(c))
+            for (;;)
             {
+                const int next = buffer.sbumpc();
+                if (next == std::char_traits<char>::eof())
+                {
+                    in.setstate(std::ios::eofbit | std::ios::failbit);
+                    return -1;
+                }
+                const auto c = static_cast<char>(next);
                 tag.push_back(c);
                 if (quote != 0)
                 {
-                    if (c == quote)
-                    {
-                        quote = 0;
-                    }
+                    quote = c == quote ? '\0' : quote;
                 }
                 else if (c == '"' || c == '\'')
                 {
@@ -377,16 +433,10 @@ namespace importer::assimp
                 }
                 else if (c == '>')
                 {
-                    break;
+                    return 1;
                 }
             }
-            if (!in && c != '>')
-            {
-                return -1;
-            }
-            return 1;
         }
-        return 0;
     }
 
     bool read_document_element(std::istream &in, std::string_view name, pugi::xml_document &document)

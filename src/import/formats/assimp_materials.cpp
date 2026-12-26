@@ -1099,7 +1099,7 @@ namespace importer::assimp
     MaterialMap read_materials(
         const aiScene &scene,
         const std::string &extension,
-        bool collada,
+        const ColladaMaterials *collada_scan,
         ImportContext &ctx,
         scene::Scene &out,
         bool zero_alpha_opaque,
@@ -1191,18 +1191,17 @@ namespace importer::assimp
         store.any_uv_channel = any_uv_channel;
         store.amf_origin = extension == ".amf";
 
-        ColladaMaterials collada_scan;
+        const bool collada = collada_scan != nullptr;
         if (collada)
         {
-            collada_scan = collada_materials(ctx.path);
-            if (collada_scan.inverted_transparency)
+            if (collada_scan->inverted_transparency)
             {
                 ctx.diagnostics.note(
                     "Collada <transparency> read as opacity: most effects state it near 0, as older exporters write "
                     "an opaque material"
                 );
             }
-            if (collada_scan.decimal_comma)
+            if (collada_scan->decimal_comma)
             {
                 ctx.diagnostics.note("Collada effect values written with a decimal comma, read as a decimal point");
             }
@@ -1289,10 +1288,14 @@ namespace importer::assimp
                 );
             }
 
-            const auto effect = collada_scan.materials.find(material.name);
+            const ColladaEffect *effect = nullptr;
+            if (collada)
+            {
+                const auto found = collada_scan->materials.find(material.name);
+                effect = found != collada_scan->materials.end() ? &found->second : nullptr;
+            }
             Values values = read_values(
-                source, extension, collada, zero_alpha_opaque,
-                effect != collada_scan.materials.end() ? &effect->second : nullptr, collada_scan.inverted_transparency,
+                source, extension, collada, zero_alpha_opaque, effect, collada && collada_scan->inverted_transparency,
                 ctx
             );
             if (material_sidedness[i] != scene::Sidedness::Unstated)
@@ -1458,20 +1461,19 @@ namespace importer::assimp
             }
             TextureSource opacity = texture(aiTextureType_OPACITY);
             scene::Channel opacity_channel = scene::Channel::Default;
-            if (collada && effect != collada_scan.materials.end() && effect->second.transparent_texture &&
-                opacity.valid)
+            if (effect != nullptr && effect->transparent_texture && opacity.valid)
             {
-                if (collada_counts_from_zero(effect->second))
+                if (collada_counts_from_zero(*effect))
                 {
                     // The opacity there is 1 - transparency x texel, and a scene opacity map
                     // only multiplies its factor.
                     ctx.diagnostics.note(
-                        "material '" + material.name + "': Collada <transparent opaque=\"" + effect->second.opaque +
+                        "material '" + material.name + "': Collada <transparent opaque=\"" + effect->opaque +
                         "\"> texture cannot be stored as an opacity map, dropped"
                     );
                     opacity = {};
                 }
-                else if (effect->second.opaque != "RGB_ONE")
+                else if (effect->opaque != "RGB_ONE")
                 {
                     opacity_channel = scene::Channel::A;
                 }

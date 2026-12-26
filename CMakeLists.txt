@@ -845,6 +845,7 @@ rasterminal_module(import
     src/import/formats/fbx_objects.cpp
     src/import/formats/fbx_animation.cpp
     src/import/formats/assimp_scan.cpp
+    src/import/formats/assimp_io.cpp
     src/import/formats/assimp_prechecks.cpp
     src/import/formats/assimp_3mf_scan.cpp
     src/import/formats/assimp_ac3d_scan.cpp

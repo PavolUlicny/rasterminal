@@ -3,7 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iosfwd>
+#include <istream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,6 +19,35 @@ namespace importer::assimp
     // File, archive and XML reading shared by the prechecks and the readers that recover what
     // Assimp drops from a file. They read without building a whole document, so a large model
     // costs one pass over its text.
+
+    // The text of a model: its file, or a document unpacked from it once for every reader.
+    class Document
+    {
+      public:
+        explicit Document(std::string path);
+        Document(std::string path, std::string unpacked);
+
+        // The model's file, also when the text came out of it.
+        [[nodiscard]] const std::string &path() const noexcept { return path_; }
+        [[nodiscard]] bool unpacked() const noexcept { return unpacked_; }
+
+        // The text from its start, in a failed state when the file cannot be read. All calls share
+        // one stream, so a call moves the readers of an earlier one.
+        [[nodiscard]] std::istream &text();
+
+      private:
+        std::string path_;
+        std::unique_ptr<std::istream> in_;
+        bool unpacked_ = false;
+    };
+
+    // Whether pugixml, which Assimp's XML readers use, would read a document that starts with
+    // `head` as UTF-16 or UTF-32: a byte order mark, or '<' as a wide character.
+    [[nodiscard]] bool is_wide_xml(std::string_view head);
+
+    // The scans read bytes, so this rewrites a UTF-16 or UTF-32 document as UTF-8 for them.
+    // Emptied when it does not parse.
+    void make_utf8(std::string &document);
 
     // The extension of `path`, lowercase with its dot; empty when it has none.
     [[nodiscard]] std::string lower_extension(const std::string &path);

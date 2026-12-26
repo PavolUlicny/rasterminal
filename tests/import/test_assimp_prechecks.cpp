@@ -2,11 +2,13 @@
 #include "tests/loader_util.h"
 
 #include "src/import/formats/assimp_prechecks.h"
+#include "src/import/formats/assimp_scan.h"
 #include "tests/import/assimp_models.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -17,9 +19,16 @@ namespace
     using assimp_models::kAmfTexturedTriangle;
     using assimp_models::kMd5MeshTriangle;
 
+    std::string reason_for(std::string_view extension, const std::string &path)
+    {
+        std::string error;
+        std::optional<importer::assimp::Document> document = importer::assimp::open_document(extension, path, error);
+        return document ? importer::assimp::precheck(extension, *document) : error;
+    }
+
     void expect_reason(std::string_view extension, const std::string &path, const std::string &expected)
     {
-        const std::string reason = importer::assimp::precheck(extension, path);
+        const std::string reason = reason_for(extension, path);
         if (reason != expected)
         {
             ASSERT_FAIL(
@@ -31,7 +40,7 @@ namespace
 
     void expect_accepted(std::string_view extension, const std::string &path)
     {
-        const std::string reason = importer::assimp::precheck(extension, path);
+        const std::string reason = reason_for(extension, path);
         if (!reason.empty())
         {
             ASSERT_FAIL("precheck(\"" + std::string(extension) + "\", \"" + path + "\") rejected: " + reason);

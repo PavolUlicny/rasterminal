@@ -1601,6 +1601,33 @@ TEST(assimp_scene, collada_archive_depth)
     ASSERT_TRUE(rootless_result.error == "the manifest in '" + rootless + "' names no <dae_root> document");
 }
 
+// The scans that recover what Assimp drops read the archive's document, so both forms agree.
+TEST(assimp_scene, collada_archive_matches_its_document)
+{
+    const std::vector<ColladaMaterial> materials = {
+        { "glass", "", R"(<diffuse><color>1 0 0 1</color></diffuse>
+        <transparent opaque="A_ONE"><color>1 1 1 1</color></transparent><transparency><float>0</float></transparency>)" }
+    };
+    std::string document = collada_with_materials(materials);
+    const std::string asset = "<asset><unit meter=\"0.01\"/><up_axis>Z_UP</up_axis></asset>";
+    const size_t open = document.find("<asset");
+    ASSERT_TRUE(open != std::string::npos);
+    const size_t close = document.find("</asset>", open);
+    ASSERT_TRUE(close != std::string::npos);
+    document.replace(open, close + std::string("</asset>").size() - open, asset);
+
+    const scene::Scene plain = import_scene_ok("rasterminal_assimp_same_dae", document, ".dae");
+    const scene::Scene zipped =
+        import_scene_ok("rasterminal_assimp_same_zae", zip_archive({ { "model.dae", document } }, true), ".zae");
+    ASSERT_NEAR(plain.source.meters_per_unit, 0.01, 1e-9);
+    ASSERT_NEAR(zipped.source.meters_per_unit, 0.01, 1e-9);
+    ASSERT_EQ(zipped.source.up, scene::Axis::PosZ);
+    ASSERT_EQ(plain.materials.size(), size_t{ 1 });
+    ASSERT_EQ(zipped.materials.size(), size_t{ 1 });
+    ASSERT_EQ(plain.materials[0].base_color.w, 1.0f);
+    ASSERT_EQ(zipped.materials[0].base_color.w, 1.0f);
+}
+
 TEST(assimp_scene, collada_phong)
 {
     const TempModel image("rasterminal_assimp_phong.png", "");
@@ -1959,6 +1986,18 @@ TEST(assimp_scene, amf_in_a_zip_archive)
     ASSERT_FALSE(import_path(other.path()).ok);
 }
 
+// Assimp's errors carry the name it read the file by.
+TEST(assimp_scene, errors_in_a_zipped_amf_name_the_archive)
+{
+    const TempModel broken(
+        "rasterminal_assimp_amf_broken.amf", zip_archive({ { "a.amf", "<amf><object></amf>" } }, true)
+    );
+    const importer::ImportResult result = import_path(broken.path());
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error.find("$$$") == std::string::npos);
+    ASSERT_TRUE(result.error.find(broken.path()) != std::string::npos);
+}
+
 TEST(assimp_scene, amf_raw_embedded_texture)
 {
     scene::Scene scene = import_scene_ok("rasterminal_assimp_amf_texture", kAmfTexturedTriangle, ".amf");
@@ -2025,8 +2064,9 @@ TEST(assimp_scene, default_material_templates_map_to_none)
 
     importer::ImportContext ctx;
     scene::Scene out;
+    const importer::assimp::ColladaMaterials unread;
     const std::vector<uint32_t> invented_map =
-        importer::assimp::read_materials(invented, ".dae", true, ctx, out).by_material;
+        importer::assimp::read_materials(invented, ".dae", &unread, ctx, out).by_material;
     ASSERT_TRUE(out.materials.empty());
     ASSERT_EQ(invented_map.size(), size_t{ 1 });
     ASSERT_EQ(invented_map[0], scene::NONE);
@@ -2043,7 +2083,7 @@ TEST(assimp_scene, default_material_templates_map_to_none)
 
     scene::Scene kept;
     const std::vector<uint32_t> authored_map =
-        importer::assimp::read_materials(authored, ".x", false, ctx, kept).by_material;
+        importer::assimp::read_materials(authored, ".x", nullptr, ctx, kept).by_material;
     ASSERT_EQ(kept.materials.size(), size_t{ 1 });
     ASSERT_EQ(authored_map[0], uint32_t{ 0 });
     ASSERT_NEAR(kept.materials[0].phong.value_or(scene::Phong{}).diffuse.x, 1.0f, 1e-6f);
@@ -2081,7 +2121,7 @@ TEST(assimp_scene, phong_keys_are_read_as_authored)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    (void)importer::assimp::read_materials(source, ".3ds", false, ctx, out);
+    (void)importer::assimp::read_materials(source, ".3ds", nullptr, ctx, out);
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -2117,7 +2157,7 @@ TEST(assimp_scene, twosided_and_refracti_are_stated_only_when_present)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    (void)importer::assimp::read_materials(source, ".3ds", false, ctx, out);
+    (void)importer::assimp::read_materials(source, ".3ds", nullptr, ctx, out);
 
     ASSERT_EQ(out.materials.size(), size_t{ 3 });
     ASSERT_EQ(out.materials[0].sidedness, scene::Sidedness::Double);
@@ -2140,7 +2180,7 @@ TEST(assimp_scene, zero_refracti_leaves_the_ior_unset)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    (void)importer::assimp::read_materials(source, ".3ds", false, ctx, out);
+    (void)importer::assimp::read_materials(source, ".3ds", nullptr, ctx, out);
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     ASSERT_NEAR(out.materials[0].ior, 1.5f, 0.0f);
@@ -2178,7 +2218,7 @@ TEST(assimp_scene, texture_state_the_scene_drops_is_noted)
     importer::ImportResult result;
     importer::ImportContext ctx;
     scene::Scene out;
-    (void)importer::assimp::read_materials(source, ".lwo", false, ctx, out);
+    (void)importer::assimp::read_materials(source, ".lwo", nullptr, ctx, out);
     result.diagnostics = ctx.diagnostics;
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
@@ -2229,7 +2269,7 @@ TEST(assimp_scene, diffuse_factor_beside_a_texture_follows_the_format)
 
         importer::ImportContext ctx;
         scene::Scene out;
-        (void)importer::assimp::read_materials(source, entry.extension, false, ctx, out);
+        (void)importer::assimp::read_materials(source, entry.extension, nullptr, ctx, out);
 
         ASSERT_EQ(out.materials.size(), size_t{ 1 });
         const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -2253,7 +2293,7 @@ TEST(assimp_scene, textured_default_material_is_kept)
     importer::ImportContext ctx;
     scene::Scene out;
     const std::vector<uint32_t> material_map =
-        importer::assimp::read_materials(source, ".mdl", false, ctx, out).by_material;
+        importer::assimp::read_materials(source, ".mdl", nullptr, ctx, out).by_material;
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     ASSERT_EQ(material_map[0], uint32_t{ 0 });
@@ -2295,7 +2335,7 @@ TEST(assimp_scene, uv_channels_beyond_one_open_the_texture_gate)
     importer::ImportContext ctx;
     scene::Scene out;
     const std::vector<uint32_t> material_map =
-        importer::assimp::read_materials(source, ".x", false, ctx, out).by_material;
+        importer::assimp::read_materials(source, ".x", nullptr, ctx, out).by_material;
 
     ASSERT_EQ(material_map[0], uint32_t{ 0 });
     const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -2325,7 +2365,7 @@ TEST(assimp_scene, uv_channel_disagreement_follows_the_first_mesh)
     importer::ImportContext ctx;
     scene::Scene out;
     const std::vector<uint32_t> material_map =
-        importer::assimp::read_materials(source, ".x", false, ctx, out).by_material;
+        importer::assimp::read_materials(source, ".x", nullptr, ctx, out).by_material;
 
     ASSERT_EQ(material_map[0], uint32_t{ 0 });
     const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -2425,7 +2465,7 @@ TEST(assimp_scene, unlit_diffuse_texture_reaches_the_base_color_slot)
     importer::ImportContext ctx;
     scene::Scene out;
     const std::vector<uint32_t> material_map =
-        importer::assimp::read_materials(source, ".nff", false, ctx, out).by_material;
+        importer::assimp::read_materials(source, ".nff", nullptr, ctx, out).by_material;
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     const scene::Material &material = out.materials[0];
@@ -3549,7 +3589,7 @@ TEST(assimp_scene, three_mf_texture_tile_style_and_filter)
 
     importer::ImportContext ctx;
     scene::Scene out;
-    (void)importer::assimp::read_materials(source, ".3mf", false, ctx, out, false, model.textures);
+    (void)importer::assimp::read_materials(source, ".3mf", nullptr, ctx, out, false, model.textures);
 
     ASSERT_EQ(out.materials.size(), size_t{ 1 });
     const scene::Phong phong = out.materials[0].phong.value_or(scene::Phong{});
@@ -3785,7 +3825,7 @@ TEST(assimp_scene, sidedness_copy_keeps_the_replaced_color)
     importer::ImportContext ctx;
     ctx.path = file.path();
     scene::Scene out;
-    const importer::assimp::MaterialMap map = importer::assimp::read_materials(source, ".x3d", false, ctx, out);
+    const importer::assimp::MaterialMap map = importer::assimp::read_materials(source, ".x3d", nullptr, ctx, out);
     importer::restore_replaced_factors(out, ctx.replaced_factors);
 
     ASSERT_EQ(map.by_mesh.size(), size_t{ 2 });
@@ -3827,7 +3867,7 @@ TEST(assimp_scene, unmatched_x3d_geometry_that_is_all_solid_is_single_sided)
     importer::ImportContext ctx;
     ctx.path = file.path();
     scene::Scene out;
-    const importer::assimp::MaterialMap map = importer::assimp::read_materials(source, ".x3d", false, ctx, out);
+    const importer::assimp::MaterialMap map = importer::assimp::read_materials(source, ".x3d", nullptr, ctx, out);
 
     ASSERT_EQ(map.by_mesh.size(), size_t{ 2 });
     for (const uint32_t index : map.by_mesh)

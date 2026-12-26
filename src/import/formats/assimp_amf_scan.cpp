@@ -1,17 +1,10 @@
 #include "src/import/formats/assimp_amf_scan.h"
 
 #include "src/import/formats/assimp_scan.h"
-#include "src/platform/path.h"
 
-#include <fstream>
-#include <ios>
-#include <istream>
-#include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
-#include <utility>
 
 #include "pugixml.hpp"
 
@@ -24,21 +17,10 @@ namespace importer::assimp
         );
     }
 
-    std::unique_ptr<std::istream> open_amf(const std::string &path)
+    std::optional<std::string> amf_declared_unit(Document &document)
     {
-        std::string text = unzipped_amf(path);
-        if (!text.empty())
-        {
-            return std::make_unique<std::istringstream>(std::move(text));
-        }
-        return std::make_unique<std::ifstream>(platform::utf8_path(path), std::ios::binary);
-    }
-
-    std::optional<std::string> amf_declared_unit(const std::string &path)
-    {
-        const std::unique_ptr<std::istream> in = open_amf(path);
         pugi::xml_document element;
-        if (!*in || !read_document_element(*in, "amf", element))
+        if (!read_document_element(document.text(), "amf", element))
         {
             return std::nullopt;
         }

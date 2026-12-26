@@ -8,10 +8,12 @@
 
 namespace importer::assimp
 {
+    class Document;
+
     // What a Collada file declares in its <asset> block: the unit in meters (0 when the file
     // states none) and the up axis 'x', 'y' or 'z' (Collada defaults to Y up). `read` is false
     // when the block could not be found in the file's first megabyte as UTF-8 text (UTF-16
-    // files, archives); the importer then leaves Assimp's own unit and axis conversion on.
+    // files); the importer then leaves Assimp's own unit and axis conversion on.
     struct ColladaAsset
     {
         bool read = false;
@@ -19,7 +21,7 @@ namespace importer::assimp
         char up = 'y';
     };
 
-    [[nodiscard]] ColladaAsset collada_declared_asset(const std::string &path);
+    [[nodiscard]] ColladaAsset collada_declared_asset(Document &source);
 
     // A Collada camera's optics, from <optics><technique_common>. Angles are in degrees, as
     // Collada states them, and xmag and ymag are the half extents it calls magnifications. An
@@ -52,7 +54,7 @@ namespace importer::assimp
         std::map<std::string, std::optional<std::string>> skeletons;
     };
 
-    [[nodiscard]] ColladaNodes collada_nodes(const std::string &path);
+    [[nodiscard]] ColladaNodes collada_nodes(Document &source);
 
     // What a Collada material's effect states in its profile_COMMON.
     struct ColladaEffect
@@ -85,5 +87,5 @@ namespace importer::assimp
     };
 
     // Empty when the file cannot be read.
-    [[nodiscard]] ColladaMaterials collada_materials(const std::string &path);
+    [[nodiscard]] ColladaMaterials collada_materials(Document &source);
 } // namespace importer::assimp
