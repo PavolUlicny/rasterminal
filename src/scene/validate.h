@@ -39,9 +39,9 @@ namespace scene
     //   from the mesh's target count.
     // - Splat attributes with the wrong component count or non-finite values, a negative
     //   scale, a rotation whose length is more than 1e-4 from 1, or an opacity outside [0, 1].
-    // - Joint indices past the skin's joint count for any node that binds the mesh, and inverse
-    //   bind matrices whose count is neither zero nor the joint count. A primitive with joint
-    //   sets under a Blended skin without a one-component "skin:dq_weight".
+    // - Joint indices past the skin's joint count for any node that binds the mesh, unless their
+    //   weight is zero, and inverse bind matrices whose count is neither zero nor the joint count.
+    //   A primitive with joint sets under a Blended skin without a one-component "skin:dq_weight".
     // - Animations with only one end of a playback range, a range that is not finite, or one
     //   that ends before it starts.
     // - Animation samplers with unsorted or non-finite times, zero components, or a value count
@@ -55,7 +55,11 @@ namespace scene
     //   dimension, or whose pixel size differs from width * height * texel size.
     // - LOD groups whose thresholds are neither empty nor one fewer than the levels, that list
     //   a node twice, or whose thresholds are negative or out of order: rising for Distance,
-    //   falling for ScreenCoverage, one way or the other for Unspecified.
+    //   falling for ScreenCoverage, one way or the other for Unspecified. Groups that share levels
+    //   in a way that draws more than 65536 nodes and 16 times the scene's count.
+    // - Perspective cameras whose field of view is outside (0, pi) or whose aspect ratio is
+    //   negative; orthographic ones whose magnifications are not positive; clip planes out of
+    //   order. An image-based light with a negative or non-finite intensity.
     // - A Phong or SpecularGlossiness material without its block.
     [[nodiscard]] std::string validate(const Scene &scene);
 
