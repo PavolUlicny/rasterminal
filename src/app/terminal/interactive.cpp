@@ -60,6 +60,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <exception>
+#include <filesystem>
 #include <future>
 #include <memory>
 #include <optional>
@@ -67,6 +68,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -1109,7 +1111,16 @@ namespace app
                 fields.n = name->first_unused(fields, 1, viewer::name_taken);
                 const std::string target = name->expand(fields);
                 std::string error;
-                const bool saved = output::write_png(image, target, error);
+                // Writing to a FIFO waits for its reader, and one that goes away kills the process.
+                std::error_code ignored;
+                const std::filesystem::file_status status =
+                    std::filesystem::status(platform::utf8_path(target), ignored);
+                const bool special = std::filesystem::exists(status) && !std::filesystem::is_regular_file(status);
+                if (special)
+                {
+                    error = "not a regular file";
+                }
+                const bool saved = !special && output::write_png(image, target, error);
                 // A screenshot usually renders far more pixels than the screen.
                 m_backend->release_targets();
                 if (saved)
