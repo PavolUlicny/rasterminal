@@ -112,7 +112,7 @@ namespace viewer
         // Another file, or the same one again, replaced the scene. `camera` and `input` are its
         // launch camera and frame input (viewer::launch_input with this state's look); the look,
         // the HUD and the clocks' settings stay. A new file starts from them. A reload keeps the
-        // camera, the up axis, the held keys and the animation, variant and scene camera chosen,
+        // camera, the up axis, the held keys, a headlight `L` set and the animation, variant and scene camera chosen,
         // where the scene still has them.
         void replace_scene(
             const scene::Scene &scene, const LaunchCamera &camera, const frame::FrameInput &input, bool reload
@@ -241,7 +241,8 @@ namespace viewer
         // The headlight is on because nothing else lights the scene (viewer::automatic_headlight),
         // until `L` turns it off.
         bool m_headlight_automatic;
-        bool m_headlight_option; // --headlight
+        bool m_headlight_option;          // --headlight
+        bool m_headlight_toggled = false; // `L` chose it, which a reload keeps
         bool m_hud;
         bool m_fps;
         bool m_help = false;

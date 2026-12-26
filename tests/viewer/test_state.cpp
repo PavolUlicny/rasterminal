@@ -558,6 +558,27 @@ TEST(viewer_state, the_automatic_headlight_shows_until_l_turns_it_off)
     ASSERT_FALSE(chosen.hud(std::nullopt).headlight_automatic);
 }
 
+// A reload can add or remove the lights that decide the automatic headlight, but keeps the user's.
+TEST(viewer_state, a_reload_decides_the_automatic_headlight_again)
+{
+    frame::FrameInput lit;
+    frame::FrameInput dark;
+    dark.headlight = true;
+    viewer::State state(viewer::Settings{}, lit, viewer::LaunchCamera{}, {}, viewer::KITTY_BACKGROUND);
+    state.replace_scene({}, viewer::LaunchCamera{}, dark, true);
+    ASSERT_TRUE(state.frame_input().headlight);
+    ASSERT_TRUE(state.hud(std::nullopt).headlight_automatic);
+    state.replace_scene({}, viewer::LaunchCamera{}, lit, true);
+    ASSERT_FALSE(state.frame_input().headlight);
+
+    state.apply(viewer::Action::ToggleHeadlight, Clock::now());
+    state.replace_scene({}, viewer::LaunchCamera{}, lit, true);
+    ASSERT_TRUE(state.frame_input().headlight);
+    ASSERT_FALSE(state.hud(std::nullopt).headlight_automatic);
+    state.replace_scene({}, viewer::LaunchCamera{}, lit, false);
+    ASSERT_FALSE(state.frame_input().headlight);
+}
+
 // Arrows turn the scene the way the arrow points, 15 degrees a press.
 TEST(viewer_state, arrows_orbit_like_a_drag)
 {

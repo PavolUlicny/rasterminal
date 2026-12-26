@@ -280,6 +280,11 @@ namespace viewer
             m_input.time = input.time;
             m_playing = m_play_on_open;
             m_input.variant = input.variant;
+            m_headlight_toggled = false;
+        }
+        if (!m_headlight_toggled)
+        {
+            // The file's own lights decide the automatic one.
             m_input.headlight = input.headlight;
             m_headlight_automatic = input.headlight && !m_headlight_option;
         }
@@ -349,6 +354,7 @@ namespace viewer
         case Action::ToggleHeadlight:
             m_input.headlight = !m_input.headlight;
             m_headlight_automatic = false;
+            m_headlight_toggled = true;
             changes.render = true;
             return changes;
         case Action::NextStyle:
