@@ -441,13 +441,15 @@ def transmission():
 
 
 def layers():
-    """Material layers in a 3 by 3 grid and a row of 4 in front of a checkered wall, under two lights.
+    """Material layers in a 3 by 3 grid, a row of 4 and two columns of 3 in front of a checkered wall.
 
     Rows from the top: a coat over a bumpy base, a bumpy coat over a smooth base, a coated blend quad;
     a rough coat over glass, a textured coat over a colored reflectance, colored specular on glass; a
     coated metal, a dielectric without specular and a coated emitter; a bumpy brushed metal, a filmed
-    glass, coated velvet, and sheen, film and anisotropy at once. No mesh has tangents. The camera has
-    no far plane.
+    glass, coated velvet, and sheen, film and anisotropy at once. On the left a coated and sheened leaf, a
+    coated cup of diffuse transmission and a blended leaf; on the right a coated and filmed prism, glass that also
+    transmits diffuse light, and a brushed half metal that does. No mesh has tangents. Two lights stand before
+    and behind the materials. The camera has no far plane.
     """
     g = Gltf()
     checker = [[(230, 230, 230, 255) if (x // 4 + y // 4) % 2 else (40, 40, 40, 255) for x in range(32)]
@@ -481,7 +483,16 @@ def layers():
     def brushed(strength, rotation=0.0, **rest):
         return {"KHR_materials_anisotropy": {"anisotropyStrength": strength, "anisotropyRotation": rotation, **rest}}
 
+    def leaf(factor, color=(1.0, 1.0, 1.0), **rest):
+        return {"KHR_materials_diffuse_transmission": {"diffuseTransmissionFactor": factor,
+                                                       "diffuseTransmissionColorFactor": list(color), **rest}}
+
+    def volume(color, distance):
+        return {"KHR_materials_volume": {"thicknessFactor": 0.6, "attenuationColor": list(color),
+                                         "attenuationDistance": distance}}
+
     glass = {"KHR_materials_transmission": {"transmissionFactor": 1.0}}
+    half_glass = {"KHR_materials_transmission": {"transmissionFactor": 0.5}}
     wall = g.material("wall", roughness=0.8, doubleSided=False)
     g.doc["materials"][wall]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": wall_texture}
     quads = [
@@ -516,11 +527,32 @@ def layers():
         g.material("all_three", (0.6, 0.5, 0.4, 1.0), metallic=0.8, roughness=0.35,
                    extensions={**sheen((0.1, 0.2, 0.4), 0.5), **film(350.0), **brushed(0.8, 0.8)}),
     ]
+    side_quads = [
+        g.material("coated_leaf", (0.1, 0.4, 0.05, 1.0), roughness=0.6, doubleSided=True, extensions={
+            **leaf(0.8, (0.5, 1.0, 0.2), diffuseTransmissionTexture=ramps), **sheen((0.3, 0.3, 0.5), 0.5),
+            **coat(0.6, 0.2)}),
+        g.material("blended_leaf", (0.7, 0.3, 0.1, 0.6), roughness=0.7, doubleSided=True, alphaMode="BLEND",
+                   extensions=leaf(1.0, (1.0, 0.6, 0.2))),
+    ]
+    side_balls = [
+        g.material("coated_cup", (0.9, 0.85, 0.8, 1.0), roughness=0.5, extensions={
+            **leaf(0.7), **volume((0.9, 0.5, 0.3), 0.5), **coat(roughness=0.1)}),
+        g.material("coated_prism", roughness=0.05, extensions={
+            **glass, **volume((0.7, 0.9, 1.0), 1.0), "KHR_materials_dispersion": {"dispersion": 5.0},
+            **film(300.0), **coat(0.7, 0.05)}),
+        g.material("milk_glass", (0.9, 0.95, 1.0, 1.0), roughness=0.1, extensions={
+            **half_glass, **leaf(0.6, (1.0, 0.8, 0.6)), **volume((0.6, 0.8, 1.0), 0.8),
+            "KHR_materials_dispersion": {"dispersion": 3.0}}),
+        g.material("brushed_half_metal", (0.8, 0.6, 0.5, 1.0), metallic=0.5, roughness=0.4, extensions={
+            **leaf(1.0, (1.0, 0.3, 0.2)), **brushed(0.8, 0.5)}),
+    ]
+    columns = [side_quads[0], side_balls[0], side_quads[1], *side_balls[1:]]
     g.mesh("wall", [g.flat(quad(0.0, 0.0, -2.0, 11.0, 11.0), wall)])
     places = [((i % 3 - 1) * 2.0, 3.0 - i // 3 * 2.0) for i in range(9)] + [(i * 1.7 - 2.55, -3.0) for i in range(4)]
-    for m, (cx, cy) in zip(quads + balls + row_quads + row_balls, places):
+    places += [(i // 3 * 8.0 - 4.0, 3.0 - i % 3 * 2.0) for i in range(6)]
+    for m, (cx, cy) in zip(quads + balls + row_quads + row_balls + columns, places):
         name = g.doc["materials"][m]["name"]
-        if m in balls + row_balls:
+        if m in balls + row_balls + side_balls:
             rings, segments = 12, 24
             pos, nrm, idx = uv_sphere(0.7, rings, segments)
             pos = [c + (cx, cy, 0.0)[k % 3] for k, c in enumerate(pos)]
@@ -529,8 +561,9 @@ def layers():
         else:
             g.mesh(name, [g.flat(quad(cx, cy, 0.0, 1.4, 1.4), m)])
     g.doc["extensionsUsed"] = ["KHR_lights_punctual", "KHR_materials_anisotropy", "KHR_materials_clearcoat",
-                               "KHR_materials_ior", "KHR_materials_iridescence", "KHR_materials_sheen",
-                               "KHR_materials_specular", "KHR_materials_transmission"]
+                               "KHR_materials_diffuse_transmission", "KHR_materials_dispersion", "KHR_materials_ior",
+                               "KHR_materials_iridescence", "KHR_materials_sheen", "KHR_materials_specular",
+                               "KHR_materials_transmission", "KHR_materials_volume"]
     g.doc["extensions"] = {"KHR_lights_punctual": {"lights": [
         {"name": "front", "type": "point", "color": [1.0, 0.95, 0.9], "intensity": 40.0},
         {"name": "back", "type": "point", "color": [0.7, 0.8, 1.0], "intensity": 20.0}]}}
@@ -540,6 +573,191 @@ def layers():
                          "perspective": {"yfov": 0.9, "znear": 0.1, "aspectRatio": 1.0}}]
     g.node({"name": "camera", "translation": [0.0, 0.0, 8.5], "camera": 0})
     return g.encode()
+
+
+def turned(positions, normals, around_x, around_y, at):
+    """Positions and normals turned about X, then Y, and moved by `at`."""
+    cx, sx, cy, sy = math.cos(around_x), math.sin(around_x), math.cos(around_y), math.sin(around_y)
+
+    def turn(values, move):
+        out = []
+        for x, y, z in zip(*[iter(values)] * 3):
+            y, z = cx * y - sx * z, sx * y + cx * z
+            out += [cy * x + sy * z + move[0], y + move[1], cy * z - sy * x + move[2]]
+        return out
+
+    return turn(positions, at), turn(normals, (0.0, 0.0, 0.0))
+
+
+def dispersion():
+    """Glass that splits light in front of thin lines, in a 3 by 2 grid.
+
+    From the top left: a smooth tilted slab, a ball and a slab whose volume tints red and blue apart; a rough
+    slab, a weakly dispersing one, and a slab behind an opaque box that its rays hit. The camera has no far plane.
+    """
+    g = Gltf()
+    lines = [[(235, 235, 235, 255) if x % 16 == 3 or y % 16 == 11 else (15, 15, 18, 255) for x in range(128)]
+             for y in range(128)]
+    wall = g.material("wall", roughness=1.0, doubleSided=False, extensions={"KHR_materials_unlit": {}})
+    g.doc["materials"][wall]["pbrMetallicRoughness"]["baseColorTexture"] = {
+        "index": g.png_texture(png_rgba(128, 128, lines))}
+
+    def prism(name, strength, thickness, roughness=0.0, **volume):
+        return g.material(name, roughness=roughness, extensions={
+            "KHR_materials_transmission": {"transmissionFactor": 1.0},
+            "KHR_materials_volume": {"thicknessFactor": thickness, **volume},
+            "KHR_materials_dispersion": {"dispersion": strength}})
+
+    cases = [
+        prism("smooth", 6.0, 1.2),
+        prism("ball", 3.0, 1.4),
+        prism("tinted", 6.0, 1.2, attenuationColor=[0.3, 0.8, 0.4], attenuationDistance=1.0),
+        prism("rough", 10.0, 1.2, 0.15),
+        prism("weak", 0.6, 1.2),
+        prism("behind", 6.0, 1.2),
+    ]
+    solid = g.material("solid", (0.9, 0.5, 0.1, 1.0), roughness=0.8)
+    g.mesh("wall", [g.flat(quad(0.0, 0.0, -1.5, 9.0, 9.0), wall)])
+    for i, m in enumerate(cases):
+        at = ((i % 3 - 1) * 2.0, 1.0 - i // 3 * 2.0, 0.0)
+        name = g.doc["materials"][m]["name"]
+        if name == "ball":
+            pos, nrm, idx = uv_sphere(0.8, 24, 48)
+            pos, nrm = turned(pos, nrm, 0.0, 0.0, at)
+        else:
+            pos, nrm, idx = box(0.0, 0.0, 0.0, 1.5, 1.5, 0.2)
+            pos, nrm = turned(pos, nrm, 0.5, 0.6, at)
+        prims = [g.primitive(pos, nrm, idx, m)]
+        if name == "behind":
+            prims.append(g.primitive(*box(at[0] - 0.4, at[1] - 0.2, 0.9, 0.3, 0.6, 0.2), solid))
+        g.mesh(name, prims)
+    g.doc["extensionsUsed"] = ["KHR_materials_dispersion", "KHR_materials_transmission", "KHR_materials_unlit",
+                               "KHR_materials_volume"]
+    g.doc["cameras"] = [{"type": "perspective",
+                         "perspective": {"yfov": 0.8, "znear": 0.1, "aspectRatio": 1.0}}]
+    g.node({"name": "camera", "translation": [0.0, 0.0, 5.0], "camera": 0})
+    return g.encode()
+
+
+def glowing():
+    """Shapes that light passes through, lit from behind by a sun, a spot and a point light, over a floor.
+
+    From the left: a closed shell, a masked two-sided sheet and a shell in the shadow of an opaque board.
+    """
+    g = Gltf()
+    holes = [[(255, 255, 255, 0 if (x // 2 + y // 2) % 2 else 255) for x in range(8)] for y in range(8)]
+    mask = {"index": g.png_texture(png_rgba(8, 8, holes))}
+
+    def through(factor, color):
+        return {"KHR_materials_diffuse_transmission": {"diffuseTransmissionFactor": factor,
+                                                       "diffuseTransmissionColorFactor": color}}
+
+    floor = g.material("floor", (0.3, 0.3, 0.3, 1.0), roughness=0.9)
+    shell = g.material("shell", (0.4, 0.35, 0.3, 1.0), roughness=0.8, extensions=through(0.9, [1.0, 0.7, 0.4]))
+    sheet = g.material("sheet", (0.3, 0.5, 0.2, 1.0), roughness=0.8, alphaMode="MASK", doubleSided=True,
+                       extensions=through(0.8, [0.5, 0.9, 0.2]))
+    g.doc["materials"][sheet]["pbrMetallicRoughness"]["baseColorTexture"] = mask
+    board = g.material("board", (0.4, 0.4, 0.8, 1.0), roughness=0.9)
+    g.mesh("floor", [g.primitive([-5.0, 0.0, -5.0, 5.0, 0.0, -5.0, 5.0, 0.0, 5.0, -5.0, 0.0, 5.0],
+                                 [0.0, 1.0, 0.0] * 4, [0, 2, 1, 0, 3, 2], floor)])
+    for name, x in (("left", -2.2), ("right", 2.2)):
+        pos, nrm, idx = uv_sphere(0.8, 24, 48)
+        pos = [c + (x, 0.8, 0.0)[k % 3] for k, c in enumerate(pos)]
+        g.mesh(name, [g.primitive(pos, nrm, idx, shell)])
+    g.mesh("sheet", [g.flat(quad(0.0, 1.0, 0.0, 1.6, 1.8), sheet)])
+    g.mesh("board", [g.primitive(*box(2.9, 0.9, -1.4, 1.2, 1.8, 0.1), board)])
+    g.doc["extensionsUsed"] = ["KHR_lights_punctual", "KHR_materials_diffuse_transmission"]
+    g.doc["extensions"] = {"KHR_lights_punctual": {"lights": [
+        {"name": "sun", "type": "directional", "color": [1.0, 0.95, 0.85], "intensity": 1.0},
+        {"name": "spot", "type": "spot", "color": [0.7, 0.8, 1.0], "intensity": 15.0,
+         "spot": {"innerConeAngle": 0.6, "outerConeAngle": 0.8}},
+        {"name": "lamp", "type": "point", "color": [1.0, 0.6, 0.5], "intensity": 8.0}]}}
+
+    def lit_from(light, at, down, around):
+        # Lights shine along -Z: about X down from the horizon, then about Y.
+        a, b = down / 2.0, around / 2.0
+        turn = [math.cos(b) * -math.sin(a), math.sin(b) * math.cos(a), math.sin(b) * math.sin(a),
+                math.cos(b) * math.cos(a)]
+        g.node({"name": g.doc["extensions"]["KHR_lights_punctual"]["lights"][light]["name"],
+                "translation": list(at), "rotation": [round(c, 6) for c in turn],
+                "extensions": {"KHR_lights_punctual": {"light": light}}})
+
+    lit_from(0, (0.0, 4.0, -4.0), 0.7, math.pi - 0.3)
+    lit_from(1, (0.0, 3.5, -3.5), 0.7, math.pi)
+    lit_from(2, (3.8, 2.0, -3.2), 0.0, 0.0)
+    g.doc["cameras"] = [{"type": "perspective",
+                         "perspective": {"yfov": 0.8, "znear": 0.1, "aspectRatio": 1.0}}]
+    # Looks down by 0.35 rad.
+    g.node({"name": "camera", "translation": [0.0, 3.0, 6.5],
+            "rotation": [round(-math.sin(0.175), 6), 0.0, 0.0, round(math.cos(0.175), 6)], "camera": 0})
+    return g.encode()
+
+
+def rough_diffuse_fbx():
+    """Three matte spheres of one mesh, of diffuse roughness 0, 0.5 and 1 in 3ds Max's physical material.
+
+    A sun shines past the viewer's shoulder, where rough surfaces look flat.
+    """
+    pos, nrm, idx = uv_sphere(1.0, 16, 32)
+
+    def array(kind, values, form):
+        return f"{kind}: *{len(values)} {{\n\t\t\ta: {','.join(form(v) for v in values)}\n\t\t}}"
+
+    def real(value):
+        return f"{value + 0.0:.6f}".replace("-0.000000", "0.000000")
+
+    # The last index of a polygon is stored inverted.
+    polygons = [~i if k % 3 == 2 else i for k, i in enumerate(idx)]
+    connections = []
+    mesh = 1
+    objects = [f"""\tGeometry: {mesh}, "Geometry::ball", "Mesh" {{
+\t\t{array("Vertices", pos, real)}
+\t\t{array("PolygonVertexIndex", polygons, str)}
+\t\tLayerElementNormal: 0 {{
+\t\t\tMappingInformationType: "ByVertice"
+\t\t\tReferenceInformationType: "Direct"
+\t\t\t{array("Normals", nrm, real)}
+\t\t}}
+\t}}
+\tNodeAttribute: 2, "NodeAttribute::sun", "Light" {{
+\t\tProperties70:  {{
+\t\t\tP: "LightType", "enum", "", "",1
+\t\t\tP: "Intensity", "Number", "", "A",200
+\t\t}}
+\t}}
+\tModel: 3, "Model::sun", "Light" {{
+\t\tProperties70:  {{
+\t\t\tP: "Lcl Rotation", "Lcl Rotation", "", "A",70,20,0
+\t\t}}
+\t}}
+"""]
+    for number, roughness in enumerate((0.0, 0.5, 1.0), 1):
+        model, material = number * 10, number * 10 + 1
+        objects.append(f"""\tModel: {model}, "Model::ball{number}", "Mesh" {{
+\t\tProperties70:  {{
+\t\t\tP: "Lcl Translation", "Lcl Translation", "", "A",{number * 2.2 - 4.4:.1f},0,0
+\t\t}}
+\t}}
+\tMaterial: {material}, "Material::rough{number}", "" {{
+\t\tShadingModel: "unknown"
+\t\tProperties70:  {{
+\t\t\tP: "3dsMax", "Compound", "", ""
+\t\t\tP: "3dsMax|ClassIDa", "int", "Integer", "",1030429932
+\t\t\tP: "3dsMax|ClassIDb", "int", "Integer", "",-559038463
+\t\t\tP: "3dsMax|Parameters", "Compound", "", ""
+\t\t\tP: "3dsMax|Parameters|base_weight", "Float", "", "A",1
+\t\t\tP: "3dsMax|Parameters|base_color", "ColorAndAlpha", "", "A",0.5,0.35,0.3,1
+\t\t\tP: "3dsMax|Parameters|reflectivity", "Float", "", "A",0
+\t\t\tP: "3dsMax|Parameters|roughness", "Float", "", "A",1
+\t\t\tP: "3dsMax|Parameters|diff_roughness", "Float", "", "A",{roughness}
+\t\t}}
+\t}}
+""")
+        connections += [f'\tC: "OO",{a},{b}\n' for a, b in ((model, 0), (mesh, model), (material, model))]
+    connections += ['\tC: "OO",3,0\n', '\tC: "OO",2,3\n']
+    text = ("; FBX 7.5.0 project file\nFBXHeaderExtension:  {\n\tFBXVersion: 7500\n}\nObjects:  {\n" +
+            "".join(objects) + "}\nConnections:  {\n" + "".join(connections) + "}\n")
+    return text.encode()
 
 
 # The additive fixtures each hold a lit panel and, in front of it and offset up and right, a flare
@@ -896,6 +1114,9 @@ FIXTURES = {
     "spot_wide.gltf": spot_wide,
     "transmission.gltf": transmission,
     "layers.gltf": layers,
+    "dispersion.gltf": dispersion,
+    "glowing.gltf": glowing,
+    "rough_diffuse.fbx": rough_diffuse_fbx,
     "additive/glow.lwo": additive_lwo,
     "additive/glow.mdl": additive_mdl,
     MD3_ROOT + MD3_MODEL + "glow.md3": additive_md3,

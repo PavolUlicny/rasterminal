@@ -81,7 +81,7 @@ VARIANTS = (
     Variant("back-faces-kept", ("--no-cull",)),
     Variant("back-faces-highlighted", ("--backface-highlight",)),
     Variant("textures-off", ("--no-textures",)),
-    Variant("shadows", ("--shadows",), ("LightsPunctualLamp", "spot_wide")),
+    Variant("shadows", ("--shadows",), ("LightsPunctualLamp", "spot_wide", "glowing")),
     # The ground only catches shadows, so without them it draws nothing.
     Variant("ground-color", ("--ground", "--shadows", "--background", "color")),
     Variant("ground-gradient", ("--ground", "--shadows", "--background", "gradient")),
