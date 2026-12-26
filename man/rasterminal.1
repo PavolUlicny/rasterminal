@@ -214,7 +214,7 @@ otherwise, default is the built-in one, none turns it off. A path loads an
 equirectangular image in a format \-\-formats lists. Default: auto.
 .TP
 \fB\-\-\%environment\-intensity\fR \fIFACTOR\fR
-Environment brightness, 0 or more. Default: 1.
+Environment brightness, from 0 to 1000000. Default: 1.
 .TP
 \fB\-\-\%environment\-rotation\fR \fIDEGREES\fR
 Environment rotation around the up axis. Default: 0.
@@ -235,7 +235,7 @@ Catch shadows on a ground under the model. Default: off.
 Screen-space ambient occlusion. Default: off.
 .TP
 \fB\-\-\%exposure\fR \fIEV\fR
-Exposure in EV. Default: 0.
+Exposure in EV, from \-32 to 32. Default: 0.
 .TP
 \fB\-\-\%tone\-mapping\fR \fIOPERATOR\fR
 Tone mapping operator. Values: khronos-neutral, agx, aces, none. Default:
@@ -337,7 +337,7 @@ the HUD notes them, and those that come while the viewer has the terminal print
 when it exits. Default: off.
 .TP
 \fB\-\-\%max\-anisotropy\fR \fIN\fR
-Cap anisotropic texture filtering at N (1 turns it off). Default: 8.
+Cap anisotropic texture filtering at N, from 1 to 8 (1 turns it off). Default: 8.
 .SH KEYS
 Lines \fBkey.\fR\fIaction\fR \fB=\fR \fIkey\fR in the configuration file
 rebind these keys; see \fBCONFIGURATION\fR.

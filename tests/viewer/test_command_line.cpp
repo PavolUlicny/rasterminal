@@ -288,7 +288,9 @@ TEST(viewer_command_line, numbers)
     ASSERT_EQ(settings_of({ "--spin-speed", "0" }).spin_speed, 0.0);
     expect_error({ "--spin-speed", "-1" }, "--spin-speed: '-1' is not 0 or more");
     ASSERT_EQ(settings_of({ "--environment-intensity", "0" }).environment_intensity, 0.0);
-    expect_error({ "--environment-intensity", "-0.5" }, "--environment-intensity: '-0.5' is not 0 or more");
+    expect_error({ "--environment-intensity", "-0.5" }, "--environment-intensity: '-0.5' is not from 0 to 1000000");
+    expect_error({ "--environment-intensity", "1e39" }, "--environment-intensity: '1e39' is not from 0 to 1000000");
+    expect_error({ "--exposure", "129" }, "--exposure: '129' is not from -32 to 32");
     ASSERT_EQ(settings_of({ "--animation-time", "0" }).animation_time.value_or(-1.0), 0.0);
     expect_error({ "--animation-time", "-1" }, "--animation-time: '-1' is not 0 or more");
 
@@ -312,37 +314,35 @@ TEST(viewer_command_line, numbers)
 // infinity and NaN as words, and a nonzero value that rounds to zero is out of range.
 TEST(viewer_command_line, number_grammar)
 {
-    const auto exposure = [](std::string_view text) { return settings_of({ "--exposure", text }).exposure; };
-    ASSERT_EQ(exposure("1."), 1.0);
-    ASSERT_EQ(exposure(".5"), 0.5);
-    ASSERT_EQ(exposure("-.5"), -0.5);
-    ASSERT_EQ(exposure("00012"), 12.0);
-    ASSERT_EQ(exposure("1E+2"), 100.0);
-    ASSERT_EQ(exposure("0.1"), 0.1);
-    ASSERT_EQ(exposure("0e999999"), 0.0);
+    const auto yaw = [](std::string_view text) { return settings_of({ "--yaw", text }).yaw; };
+    ASSERT_EQ(yaw("1."), 1.0);
+    ASSERT_EQ(yaw(".5"), 0.5);
+    ASSERT_EQ(yaw("-.5"), -0.5);
+    ASSERT_EQ(yaw("00012"), 12.0);
+    ASSERT_EQ(yaw("1E+2"), 100.0);
+    ASSERT_EQ(yaw("0.1"), 0.1);
+    ASSERT_EQ(yaw("0e999999"), 0.0);
     // Past the exact fast path: 23 is above the largest exact power of ten, and the digits
     // exceed a 64-bit significand. Both must still round once from the text.
-    ASSERT_EQ(exposure("1e23"), 1e23);
-    ASSERT_EQ(exposure("123456789012345678901234567890"), 123456789012345678901234567890.0);
-    ASSERT_EQ(exposure("1.7976931348623157e308"), 1.7976931348623157e308);
-    ASSERT_TRUE(exposure("4.9e-324") > 0.0);
+    ASSERT_EQ(yaw("1e23"), 1e23);
+    ASSERT_EQ(yaw("123456789012345678901234567890"), 123456789012345678901234567890.0);
+    ASSERT_EQ(yaw("1.7976931348623157e308"), 1.7976931348623157e308);
+    ASSERT_TRUE(yaw("4.9e-324") > 0.0);
 
     for (const std::string_view bad :
          { "+1", "+inf", "0x10", "0x1p3", "-0x1",  "1 ",    "\t1",    "1\n",  ".",        "-",    "--1", "-+1", "e5",
            "1e", "1e+",  "1e-",  "._5",   "1_000", "1.5.2", "infity", "nan(", "nan(a-b)", "nan)", "1d",  "1f" })
     {
-        expect_error({ "--exposure", bad }, "--exposure: '" + std::string(bad) + "' is not a number");
+        expect_error({ "--yaw", bad }, "--yaw: '" + std::string(bad) + "' is not a number");
     }
     for (const std::string_view non_finite :
          { "INF", "-inf", "Infinity", "-INFINITY", "NaN", "-nan", "nan()", "NAN(abc_123)" })
     {
-        expect_error(
-            { "--exposure", non_finite }, "--exposure: '" + std::string(non_finite) + "' is not a finite number"
-        );
+        expect_error({ "--yaw", non_finite }, "--yaw: '" + std::string(non_finite) + "' is not a finite number");
     }
     for (const std::string_view huge : { "-1e999", "1e99999999999", "2e-324", "1e-400", "-1e-400", "0.0001e-320" })
     {
-        expect_error({ "--exposure", huge }, "--exposure: '" + std::string(huge) + "' is out of range");
+        expect_error({ "--yaw", huge }, "--yaw: '" + std::string(huge) + "' is out of range");
     }
 }
 

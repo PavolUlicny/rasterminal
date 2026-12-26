@@ -272,6 +272,8 @@ TEST(launch, look_takes_every_setting)
     ASSERT_EQ(look.environment, 0u);
     ASSERT_EQ(look.environment_intensity, 0.25f);
     ASSERT_NEAR(look.environment_rotation, std::numbers::pi / 2.0, 1e-6);
+    settings.environment_rotation = 1e300; // past what a float holds
+    ASSERT_TRUE(std::isfinite(viewer::launch_look(settings, viewer::KITTY_DEFAULTS).environment_rotation));
     ASSERT_TRUE(look.shadows);
     ASSERT_TRUE(look.ground);
     ASSERT_TRUE(look.ao);

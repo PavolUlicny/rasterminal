@@ -443,7 +443,7 @@ namespace viewer
                 .kind = ValueKind::Number,
                 .default_text = "1",
                 .value_name = "FACTOR",
-                .help = "Environment brightness, 0 or more.",
+                .help = "Environment brightness, from 0 to 1000000.",
                 .section = LIGHTING,
             },
             OptionInfo{
@@ -496,7 +496,7 @@ namespace viewer
                 .kind = ValueKind::Number,
                 .default_text = "0",
                 .value_name = "EV",
-                .help = "Exposure in EV.",
+                .help = "Exposure in EV, from -32 to 32.",
                 .section = LIGHTING,
             },
             OptionInfo{
@@ -762,7 +762,7 @@ namespace viewer
                 .kind = ValueKind::Integer,
                 .default_text = "8",
                 .value_name = "N",
-                .help = "Cap anisotropic texture filtering at N (1 turns it off).",
+                .help = "Cap anisotropic texture filtering at N, from 1 to 8 (1 turns it off).",
                 .section = DEVELOPER,
             },
         };

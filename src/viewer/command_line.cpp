@@ -875,7 +875,7 @@ namespace viewer
             s.environment = read_environment(a);
             return {};
         case Option::EnvironmentIntensity:
-            return read_number(a, NON_NEGATIVE, s.environment_intensity);
+            return read_number(a, Range{ .min = 0, .max = 1'000'000 }, s.environment_intensity);
         case Option::EnvironmentRotation:
             return read_number(a, std::nullopt, s.environment_rotation);
         case Option::SceneLights:
@@ -894,7 +894,7 @@ namespace viewer
             s.ao = on;
             return {};
         case Option::Exposure:
-            return read_number(a, std::nullopt, s.exposure);
+            return read_number(a, Range{ .min = -32, .max = 32 }, s.exposure);
         case Option::ToneMapping:
             return read_word(a, s.tone_mapping);
         case Option::Background:

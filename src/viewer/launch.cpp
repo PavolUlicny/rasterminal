@@ -245,7 +245,7 @@ namespace viewer
         out.point_shape = settings.point_shape;
 
         out.environment_intensity = static_cast<float>(settings.environment_intensity);
-        out.environment_rotation = static_cast<float>(radians(settings.environment_rotation));
+        out.environment_rotation = static_cast<float>(radians(std::remainder(settings.environment_rotation, 360.0)));
 
         out.background = settings.background;
         out.background_colors = background_colors(settings.background_color, settings.background, defaults.backgrounds);
