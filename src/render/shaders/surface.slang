@@ -184,7 +184,8 @@ float3 clip_of(Clip clip, float3 p)
 // Barycentrics from the homogeneous edge functions (Olano and Greer 1997): with clip corners c,
 // lambda_i = (c_j x c_k) . (ndc x, ndc y, 1), and b = lambda / sum(lambda) is perspective-correct
 // without dividing by w. The determinant c_0 . (c_1 x c_2) has the sign of the screen-space area
-// for corners in front of the eye and for orthographic views alike.
+// for corners in front of the eye and for orthographic views alike, at the scales reconstruct.h's
+// clip_edges states.
 Corners corners_of(Clip clip, float3 p0, float3 p1, float3 p2, uint2 pixel)
 {
     const float3 c0 = clip_of(clip, p0);

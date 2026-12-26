@@ -47,7 +47,9 @@ namespace reconstruct
     // three vertex indices: E_k(x, y) = edge[k] . (x, y, 1) at NDC (x, y), and the
     // perspective-correct barycentric of vertex k is E_k / (E_0 + E_1 + E_2), behind the eye too.
     // Returns 1 when the triangle winds counterclockwise in NDC and -1 otherwise: the sign of the
-    // determinant of those vertices.
+    // determinant of those vertices. The determinant is a product of three of them, so it holds from
+    // about 1e-13 to 3e12 scene units. Beyond that it leaves float's range, the sign goes wrong and the
+    // backends may light a triangle from different sides.
     inline float clip_edges(const ShadeInstance &in, const uint32_t *index, float edge[3][3]) noexcept
     {
         float clip[3][3];

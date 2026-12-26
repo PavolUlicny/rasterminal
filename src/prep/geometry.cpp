@@ -584,6 +584,8 @@ namespace prep
                         }
                         else
                         {
+                            // Quadratic in the directions of the faces at one point: a cone of 40000
+                            // sides takes seconds at its tip, and ordinary meshes have a few.
                             for (size_t a = 0; a < class_count; ++a)
                             {
                                 const FaceClass &ca = s.classes[a];

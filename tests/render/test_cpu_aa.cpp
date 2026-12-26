@@ -521,7 +521,7 @@ namespace
         return image;
     }
 
-    // The tables of FXAA's encoded word (shading.h) for level `k`.
+    // The tables of FXAA's encoded word (data/output.h) for level `k`.
     struct WordTables
     {
         std::vector<int32_t> rg = std::vector<int32_t>(render::cpu::WORD_RG_TABLE.buckets());
