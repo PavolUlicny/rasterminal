@@ -452,11 +452,11 @@ namespace app
         {
             frame::FrameInput &input = launched->input;
             std::string bytes;
-            const uint32_t total = report.warmup + report.frames;
-            for (uint32_t i = 0; i < total; ++i)
+            const uint64_t total = uint64_t{ report.warmup } + report.frames;
+            for (uint64_t i = 0; i < total; ++i)
             {
                 const bool measured = i >= report.warmup;
-                const uint32_t step = measured ? i - report.warmup : 0;
+                const uint32_t step = measured ? static_cast<uint32_t>(i - report.warmup) : 0;
                 camera.orbit.yaw = start_yaw + (2.0 * std::numbers::pi * step / report.frames);
                 input.camera = viewer::free_camera(camera);
                 input.time = playing ? start_time + (step * FRAME_SECONDS) : start_time;
