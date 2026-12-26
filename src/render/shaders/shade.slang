@@ -359,7 +359,7 @@ float3 stretched_reflection(Frame f, Surface s)
         const float weight = arc_weight(arc, s.stretch, s.n, h, l);
         sum += environment_along(f, l, arc.roughness) * weight;
         total += weight;
-        arc = arc_next(arc);
+        arc.at = arc_next(arc);
     }
     return sum / total;
 }

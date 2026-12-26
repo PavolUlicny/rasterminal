@@ -84,17 +84,20 @@ inline real stretched_lobe(Stretch s, real3 l, real3 h, real n_dot_l, real n_dot
     return distribution * select(positive, 0.5f / select(positive, sum, 1.0f), 0.0f);
 }
 
+struct ArcAngle
+{
+    real sine;
+    real cosine;
+};
+
 // The stretched lobe's image of the environment is a sum of blurred reflections. Their half vectors lie in the plane of
 // the normal and the tangent at even angles from the normal, so the reflections lie on half a circle, the whole
 // streak. The blur is the roughness across.
 struct Arc
 {
-    real3 v; // toward the eye, turned to the surface's front where the normal faces away
-    // The current half vector's angle to the normal, and the step to the next.
-    real sine;
-    real cosine;
-    real step_sine;
-    real step_cosine;
+    real3 v;       // toward the eye, turned to the surface's front where the normal faces away
+    ArcAngle at;   // from the normal to the current half vector
+    ArcAngle step; // from each half vector to the next
     real count;     // whole, 1 to 32
     real roughness; // what every reflection is blurred for
     real narrow;    // the lobe's falloff along the arc
@@ -127,25 +130,27 @@ inline Arc arc_of(Stretch s, real3 n, real3 v)
     a.count = select(single, 1.0f, min(floor((high - low) * PI / gap) + 1.0f, 32.0f));
     const real turn = (high - low) / a.count;
     const real first = select(single, 0.0f, low + (0.5f * turn));
-    a.sine = sine_of_half_turns(first);
-    a.cosine = cosine_of_turns(0.5f * first);
-    a.step_sine = sine_of_half_turns(turn);
-    a.step_cosine = cosine_of_turns(0.5f * turn);
+    a.at.sine = sine_of_half_turns(first);
+    a.at.cosine = cosine_of_turns(0.5f * first);
+    a.step.sine = sine_of_half_turns(turn);
+    a.step.cosine = cosine_of_turns(0.5f * turn);
     return a;
 }
 
-inline Arc arc_next(Arc a)
+// The next half vector's angle, to assign to `at`. Intel's Windows driver recurses without end when it compiles a loop that
+// assigns the whole Arc.
+inline ArcAngle arc_next(Arc a)
 {
-    const real sine = (a.sine * a.step_cosine) + (a.cosine * a.step_sine);
-    a.cosine = (a.cosine * a.step_cosine) - (a.sine * a.step_sine);
-    a.sine = sine;
-    return a;
+    ArcAngle next;
+    next.sine = (a.at.sine * a.step.cosine) + (a.at.cosine * a.step.sine);
+    next.cosine = (a.at.cosine * a.step.cosine) - (a.at.sine * a.step.sine);
+    return next;
 }
 
 // The unit half vector and the direction it reflects the eye to.
 inline real3 arc_half(Arc a, Stretch s, real3 n)
 {
-    return (n * a.cosine) + (s.tangent * a.sine);
+    return (n * a.at.cosine) + (s.tangent * a.at.sine);
 }
 inline real3 arc_light(Arc a, real3 h)
 {
@@ -156,9 +161,9 @@ inline real3 arc_light(Arc a, real3 h)
 // visibility and N.L, up to a factor that all share. It is above 0 for at least one of an arc's reflections.
 inline real arc_weight(Arc a, Stretch s, real3 n, real3 h, real3 l)
 {
-    const real secant = 1.0f / max(a.cosine, 1e-3f);
+    const real secant = 1.0f / max(a.at.cosine, 1e-3f);
     const real secant2 = secant * secant;
-    const real w = 1.0f + (a.sine * a.sine * secant2 * a.narrow);
+    const real w = 1.0f + (a.at.sine * a.at.sine * secant2 * a.narrow);
     const real n_dot_l = max(dot(n, l), 1e-4f);
     const real x = s.along * dot(s.tangent, l);
     const real y = s.across * dot(s.bitangent, l);

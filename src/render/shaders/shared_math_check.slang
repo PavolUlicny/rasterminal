@@ -99,7 +99,7 @@ float3 arc_mean(Stretch s, float3 v)
         const float weight = float(i) < arc.count ? arc_weight(arc, s, n, h, l) : 0.0;
         sum += l * weight;
         total += weight;
-        arc = arc_next(arc);
+        arc.at = arc_next(arc);
     }
     return sum / total;
 }

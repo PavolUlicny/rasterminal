@@ -179,7 +179,7 @@ namespace render::cpu::HWY_NAMESPACE
                     scalar::select(arc.count > static_cast<float>(i), scalar::arc_weight(arc, s, n, h, l), 0.0f);
                 sum = sum + (l * weight);
                 total = total + weight;
-                arc = scalar::arc_next(arc);
+                arc.at = scalar::arc_next(arc);
             }
             return sum / total;
         }
@@ -220,7 +220,7 @@ namespace render::cpu::HWY_NAMESPACE
                     wide::select(arc.count > static_cast<float>(i), wide::arc_weight(arc, s, n, h, l), 0.0f);
                 sum = sum + (l * weight);
                 total = total + weight;
-                arc = wide::arc_next(arc);
+                arc.at = wide::arc_next(arc);
             }
             return sum / total;
         }

@@ -88,7 +88,7 @@ namespace shading
             const f32v weight = simd::select(i < arc.count, wide::arc_weight(arc, stretch, normal, h, l), f32v(0.0f));
             sum = sum + (environment_along(in, l, arc.roughness) * weight);
             total = total + weight;
-            arc = wide::arc_next(arc);
+            arc.at = wide::arc_next(arc);
         }
         return sum / total;
     }
