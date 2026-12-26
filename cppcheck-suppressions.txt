@@ -30,6 +30,8 @@ missingInclude:src/render/cpu/simd/begin.h
 
 // MikkTSpace calls these through the function pointers in its interface struct.
 unusedFunction:src/prep/mikktspace.cpp
+// Assimp calls these through the virtual functions of its file interfaces.
+unusedFunction:src/import/formats/assimp_io.cpp
 
 // The Windows shared-memory stub makes the kitty presenter's shared-memory check appear constant.
 unmatchedSuppression:src/output/kitty/kitty_presenter.cpp
