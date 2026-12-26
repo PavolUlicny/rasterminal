@@ -15,7 +15,7 @@
 // its surface hook stores as State and what its lobe and image hooks add up as Sums. Adding a layer is its texture
 // slots in LayerSlot, their kinds in slot_kind and its values in ValueRow (data/materials.h), its block's conversion in
 // scene/shade_inputs.cpp, a hook struct here and its row in LayerTable. Needs: data/frame.h, data/materials.h,
-// data/scene.h, data/tile.h, src/frame/frame_desc.h, Needs: src/prep/environment.h, src/prep/material.h,
+// data/scene.h, data/tile.h, src/frame/frame_desc.h, src/prep/environment.h, src/prep/material.h,
 // src/scene/types.h, <algorithm>, <type_traits>
 
 #include "src/render/cpu/shade/attributes.h"    // IWYU pragma: export
@@ -38,6 +38,17 @@ namespace shading
         const Hit &hit;
         const TangentFrame &tangents;
     };
+
+    constexpr uint32_t layer_bit(prep::Layer layer)
+    {
+        return 1U << static_cast<uint32_t>(layer);
+    }
+
+    // Whether the lanes' program has `layer`.
+    inline bool has_layer(const LayerInputs &in, prep::Layer layer) noexcept
+    {
+        return (in.batch.program->layer_mask & layer_bit(layer)) != 0;
+    }
 
     // One light at the lanes: its unit direction from the surface, and its radiance there with the
     // falloff and the shadow.
@@ -191,6 +202,8 @@ namespace shading
         struct State
         {
             wide::RoughDiffuse diffuse;
+
+            State() noexcept : diffuse{ real3(0.0f), real3(0.0f), real3(0.0f), f32v(0.0f) } {}
         };
 
         template <class Layers> static void surface(const LayerInputs &in, const Surface &s, Layers &layers) noexcept
@@ -250,9 +263,9 @@ namespace shading
         }
     };
 
-    // The world length of the refracted ray `d` through a volume of the lanes' thickness, which the
+    // The world length of the way along unit `d` through a volume of the lanes' thickness, which the
     // draw-instance's transform scales.
-    inline f32v refracted_length(const TriangleLanes &t, const f32v &thickness, const real3 &d) noexcept
+    inline f32v length_through(const TriangleLanes &t, const f32v &thickness, const real3 &d) noexcept
     {
         real3 cofactor[3];
         f32v row[3];
@@ -266,6 +279,23 @@ namespace shading
         // that the cofactors hold divides out.
         const f32v determinant = ((row[0] * cofactor[0].x) + (row[1] * cofactor[0].y)) + (row[2] * cofactor[0].z);
         return wide::world_thickness(thickness, cofactor[0], cofactor[1], cofactor[2], determinant, d);
+    }
+
+    // A ray refracted through the volume: camera-relative from the surface to the volume's far side, and the
+    // share of light the volume lets through along it.
+    struct Crossing
+    {
+        real3 ray;
+        real3 attenuation;
+    };
+
+    inline Crossing
+    crossing_at(const LayerInputs &in, const Surface &s, const f32v &thickness, const f32v &ior) noexcept
+    {
+        const real3 d = wide::refraction_direction(s.normal, in.hit.toward_eye, ior);
+        const f32v path = length_through(in.triangles, thickness, d);
+        const real4 medium = in.evaluated.row(ValueRow::Attenuation);
+        return { d * path, wide::volume_attenuation(rgb(medium), medium.w, path) };
     }
 
     // The medium behind the surface, whose thickness and attenuation transmission reads.
@@ -287,11 +317,42 @@ namespace shading
         template <class Layers> static void surface(const LayerInputs &in, const Surface &s, Layers &layers) noexcept
         {
             layers.thickness = in.evaluated.scaled(in.evaluated.row(ValueRow::LayerScalars).x, LayerSlot::Thickness);
-            const real3 d = wide::refraction_direction(s.normal, in.hit.toward_eye, s.ior);
-            const f32v path = refracted_length(in.triangles, layers.thickness, d);
-            const real4 medium = in.evaluated.row(ValueRow::Attenuation);
-            layers.ray = d * path;
-            layers.attenuation = wide::volume_attenuation(rgb(medium), medium.w, path);
+            // Diffuse transmission crosses along the normal, not along a refracted ray.
+            if (has_layer(in, prep::Layer::Transmission))
+            {
+                const Crossing crossing = crossing_at(in, s, layers.thickness, s.ior);
+                layers.ray = crossing.ray;
+                layers.attenuation = crossing.attenuation;
+            }
+        }
+    };
+
+    // Red and blue light refract at iors of their own, so each takes its own ray through the volume. Green keeps
+    // the material's.
+    struct DispersionHooks
+    {
+        static constexpr prep::Layer LAYER = prep::Layer::Dispersion;
+        static constexpr prep::Hooks HOOKS{ .surface = true };
+
+        struct State
+        {
+            real3 red_ray; // as VolumeHooks::State::ray
+            real3 blue_ray;
+
+            State() noexcept : red_ray(0.0f), blue_ray(0.0f) {}
+        };
+
+        template <class Layers> static void surface(const LayerInputs &in, const Surface &s, Layers &layers) noexcept
+        {
+            const f32v spread = wide::dispersion_spread(s.ior, in.evaluated.row(ValueRow::LayerScalars).z);
+            // From a strength of 40 on red stops at the ior of a vacuum. What lies beyond red in the spectrum
+            // passes it from 20 on, which no real material reaches.
+            const Crossing red = crossing_at(in, s, layers.thickness, simd::max(s.ior - spread, f32v(1.0f)));
+            const Crossing blue = crossing_at(in, s, layers.thickness, s.ior + spread);
+            layers.red_ray = red.ray;
+            layers.blue_ray = blue.ray;
+            layers.attenuation.x = red.attenuation.x;
+            layers.attenuation.z = blue.attenuation.z;
         }
     };
 
@@ -306,6 +367,8 @@ namespace shading
         struct State
         {
             real3 through; // the share of the light on the far side that comes through
+
+            State() noexcept : through(0.0f) {}
         };
         struct Sums
         {
@@ -323,9 +386,9 @@ namespace shading
             layers.through = e.tinted(rgb(values), LayerSlot::DiffuseTransmissionColor) *
                              (factor * layers.diffuse_weight * (1.0f - s.metallic));
             layers.diffuse_weight = layers.diffuse_weight * (1.0f - factor);
-            if ((in.batch.program->layer_mask & (1U << static_cast<uint32_t>(prep::Layer::Volume))) != 0)
+            if (has_layer(in, prep::Layer::Volume))
             {
-                const f32v depth = refracted_length(in.triangles, layers.thickness, s.normal);
+                const f32v depth = length_through(in.triangles, layers.thickness, s.normal);
                 const real4 medium = in.evaluated.row(ValueRow::Attenuation);
                 layers.through = layers.through * wide::volume_attenuation(rgb(medium), medium.w, depth);
             }
@@ -490,7 +553,7 @@ namespace shading
         requires requires { typename Layer::State; }
     struct StateOf<Layer, true> : Layer::State
     {
-        StateOf() noexcept {}
+        StateOf() noexcept {} // NOLINT(hicpp-use-equals-default,modernize-use-equals-default)
     };
     template <class Layer, bool In> struct SumsOf
     {
@@ -499,13 +562,8 @@ namespace shading
         requires requires { typename Layer::Sums; }
     struct SumsOf<Layer, true> : Layer::Sums
     {
-        SumsOf() noexcept {}
+        SumsOf() noexcept {} // NOLINT(hicpp-use-equals-default,modernize-use-equals-default)
     };
-
-    constexpr uint32_t layer_bit(prep::Layer layer)
-    {
-        return 1U << static_cast<uint32_t>(layer);
-    }
 
     template <class... Row> struct LayerTable
     {
@@ -525,30 +583,26 @@ namespace shading
         // What the surface hooks of the set store, with neutral values where the lights or another layer read
         // them without the layer.
         template <uint32_t Compiled>
+        // NOLINTNEXTLINE(misc-multiple-inheritance): each base holds one layer's data
         struct State : std::conditional_t<Compiled != 0, CoreState, NoState>,
                        StateOf<Row, (Compiled & layer_bit(Row::LAYER)) != 0>...
         {
             static_assert(
-                (Compiled & (layer_bit(prep::Layer::Transmission) | layer_bit(prep::Layer::DiffuseTransmission))) ==
-                        0 ||
+                (Compiled & (layer_bit(prep::Layer::Transmission) | layer_bit(prep::Layer::Dispersion) |
+                             layer_bit(prep::Layer::DiffuseTransmission))) == 0 ||
                     (Compiled & layer_bit(prep::Layer::Volume)) != 0,
-                "both kinds of transmission read the volume's state"
+                "dispersion and both kinds of transmission read the volume's state"
             );
 
             explicit State(const Surface &s) noexcept : std::conditional_t<Compiled != 0, CoreState, NoState>(s) {}
         };
 
         // What the light and the result hooks of the set build up.
+        // NOLINTNEXTLINE(misc-multiple-inheritance): as State
         template <uint32_t Compiled> struct Sent : SentBase, SumsOf<Row, (Compiled & layer_bit(Row::LAYER)) != 0>...
         {
-            Sent() noexcept {}
+            Sent() noexcept {} // NOLINT(hicpp-use-equals-default,modernize-use-equals-default)
         };
-
-        // Whether the program of `in` has the layer of `L`.
-        template <class L> static bool runs(const LayerInputs &in) noexcept
-        {
-            return (in.batch.program->layer_mask & layer_bit(L::LAYER)) != 0;
-        }
 
         // Each calls the hooks that run in table order.
         template <uint32_t Compiled>
@@ -558,7 +612,7 @@ namespace shading
             {
                 if constexpr (L::HOOKS.surface && (Compiled & layer_bit(L::LAYER)) != 0)
                 {
-                    if (runs<L>(in))
+                    if (has_layer(in, L::LAYER))
                     {
                         L::surface(in, s, layers);
                     }
@@ -580,7 +634,7 @@ namespace shading
             {
                 if constexpr (L::HOOKS.lobe && (Compiled & layer_bit(L::LAYER)) != 0)
                 {
-                    if (runs<L>(in))
+                    if (has_layer(in, L::LAYER))
                     {
                         L::lobe(in, s, layers, incident, sent);
                     }
@@ -597,7 +651,7 @@ namespace shading
             {
                 if constexpr (L::HOOKS.image && (Compiled & layer_bit(L::LAYER)) != 0)
                 {
-                    if (runs<L>(in))
+                    if (has_layer(in, L::LAYER))
                     {
                         L::image(in, s, layers, sent);
                     }
@@ -613,7 +667,7 @@ namespace shading
             {
                 if constexpr (L::HOOKS.result && (Compiled & layer_bit(L::LAYER)) != 0)
                 {
-                    if (runs<L>(in))
+                    if (has_layer(in, L::LAYER))
                     {
                         L::result(in, layers, sent);
                     }
@@ -637,6 +691,7 @@ namespace shading
         DiffuseRoughnessHooks,
         TransmissionHooks,
         VolumeHooks,
+        DispersionHooks,
         DiffuseTransmissionHooks,
         SheenHooks,
         ClearcoatHooks,
@@ -653,13 +708,14 @@ namespace shading
     inline constexpr uint32_t ANISOTROPY_LAYER = layer_bit(prep::Layer::Anisotropy);
     inline constexpr uint32_t DIFFUSE_ROUGHNESS_LAYER = layer_bit(prep::Layer::DiffuseRoughness);
     inline constexpr uint32_t TRANSMISSION_LAYER = layer_bit(prep::Layer::Transmission);
+    inline constexpr uint32_t DISPERSION_LAYER = layer_bit(prep::Layer::Dispersion);
     inline constexpr uint32_t SHEEN_LAYER = layer_bit(prep::Layer::Sheen);
     inline constexpr uint32_t DIFFUSE_TRANSMISSION_LAYER = layer_bit(prep::Layer::DiffuseTransmission);
     // The layers an opaque or masked material can have.
-    inline constexpr uint32_t OPAQUE_LAYERS = ALL_LAYERS & ~TRANSMISSION_LAYER;
+    inline constexpr uint32_t OPAQUE_LAYERS = ALL_LAYERS & ~TRANSMISSION_LAYER & ~DISPERSION_LAYER;
     // The layers that few materials have: the sets without them keep them from slowing the others. An opaque
     // material has a volume only with diffuse transmission.
-    inline constexpr uint32_t RARE_LAYERS = DIFFUSE_ROUGHNESS_LAYER | DIFFUSE_TRANSMISSION_LAYER;
+    inline constexpr uint32_t RARE_LAYERS = DIFFUSE_ROUGHNESS_LAYER | DISPERSION_LAYER | DIFFUSE_TRANSMISSION_LAYER;
     inline constexpr uint32_t COMMON_LAYERS = ALL_LAYERS & ~RARE_LAYERS;
     inline constexpr uint32_t COMMON_OPAQUE_LAYERS = OPAQUE_LAYERS & ~RARE_LAYERS & ~layer_bit(prep::Layer::Volume);
 } // namespace shading

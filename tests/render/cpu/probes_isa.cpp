@@ -716,6 +716,25 @@ namespace render::cpu::HWY_NAMESPACE
                     }
                 );
                 break;
+            case SharedFn::DispersionSpread:
+                scalar_n<2>(a, [](X x) { return scalar::dispersion_spread(x[0], x[1]); });
+                break;
+            case SharedFn::SpectrumSampling:
+                scalar_n<1>(
+                    a,
+                    [](X x)
+                    {
+                        const auto count = scalar::spectrum_count(x[0]);
+                        return real3(count, scalar::spectrum_lod(x[0], count), scalar::spectrum_share(x[0]));
+                    }
+                );
+                break;
+            case SharedFn::SpectrumColor:
+                scalar_n<2>(a, [](X x) { return scalar::spectrum_color(scalar::spectrum_position(x[0], x[1])); });
+                break;
+            case SharedFn::SpectrumOffset:
+                scalar_n<3>(a, [](X x) { return scalar::spectrum_offset(x[0], x[1], x[2]); });
+                break;
             }
         }
 
@@ -1225,6 +1244,25 @@ namespace render::cpu::HWY_NAMESPACE
                         );
                     }
                 );
+                break;
+            case SharedFn::DispersionSpread:
+                wide_n<2>(a, [](X x) SIMD_LAMBDA { return wide::dispersion_spread(x[0], x[1]); });
+                break;
+            case SharedFn::SpectrumSampling:
+                wide_n<1>(
+                    a,
+                    [](X x) SIMD_LAMBDA
+                    {
+                        const auto count = wide::spectrum_count(x[0]);
+                        return real3(count, wide::spectrum_lod(x[0], count), wide::spectrum_share(x[0]));
+                    }
+                );
+                break;
+            case SharedFn::SpectrumColor:
+                wide_n<2>(a, [](X x) SIMD_LAMBDA { return wide::spectrum_color(wide::spectrum_position(x[0], x[1])); });
+                break;
+            case SharedFn::SpectrumOffset:
+                wide_n<3>(a, [](X x) SIMD_LAMBDA { return wide::spectrum_offset(x[0], x[1], x[2]); });
                 break;
             }
         }

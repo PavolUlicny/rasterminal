@@ -449,6 +449,21 @@ void evaluate(uint3 id: SV_DispatchThreadID)
     case 95:
         r = rough_diffuse_radiance(rough_diffuse_of(arg3(i, 0), arg(i, 3), arg(i, 4)), arg3(i, 5), arg3(i, 8));
         break;
+    case 96:
+        r.x = dispersion_spread(arg(i, 0), arg(i, 1));
+        break;
+    case 97:
+    {
+        const float count = spectrum_count(arg(i, 0));
+        r = float3(count, spectrum_lod(arg(i, 0), count), spectrum_share(arg(i, 0)));
+        break;
+    }
+    case 98:
+        r = spectrum_color(spectrum_position(arg(i, 0), arg(i, 1)));
+        break;
+    case 99:
+        r.x = spectrum_offset(arg(i, 0), arg(i, 1), arg(i, 2));
+        break;
     default:
         break;
     }

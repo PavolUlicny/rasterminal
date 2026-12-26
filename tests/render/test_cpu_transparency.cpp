@@ -1413,7 +1413,7 @@ TEST(cpu_transparency, transmission_planes)
     const Measured plain_only = measure(plain, plain);
     const Measured with_glass = measure(through, plain);
     ASSERT_EQ(
-        with_glass.frames[0] - plain_only.frames[0], (render::cpu::FRAGMENT_PLANES - render::cpu::LAYER_PLANES) *
+        with_glass.frames[0] - plain_only.frames[0], (render::cpu::GLASS_PLANES - render::cpu::LAYER_PLANES) *
                                                          (render::cpu::TILE_PIXELS + render::cpu::MAX_LANES) *
                                                          sizeof(float)
     );
@@ -1555,7 +1555,7 @@ TEST(cpu_transparency, transmission_arena_limit)
     ASSERT_FALSE(truncated);
     static_cast<void>(render_capped(through, row.bytes(render::cpu::LAYER_PLANES), truncated));
     ASSERT_TRUE(truncated);
-    const std::vector<uint8_t> fits = render_capped(through, row.bytes(render::cpu::FRAGMENT_PLANES), truncated);
+    const std::vector<uint8_t> fits = render_capped(through, row.bytes(render::cpu::GLASS_PLANES), truncated);
     ASSERT_FALSE(truncated);
     ASSERT_TRUE(fits == render_capped(through, 0, truncated));
 }

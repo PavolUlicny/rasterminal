@@ -58,8 +58,8 @@ namespace render::cpu
         TileRunner &operator=(TileRunner &&) = delete;
 
         // Starts over for a new scene: each slot may hold `arena_bytes` of transparent fragments,
-        // which need every FragmentPlane when a material transmits.
-        void new_scene(uint64_t arena_bytes, bool transmission);
+        // which need more of FragmentPlane when a material transmits, and all of it when one disperses.
+        void new_scene(uint64_t arena_bytes, const prep::TransmissionFacts &transmission);
 
         // Frees everything the slots hold.
         void release_memory();

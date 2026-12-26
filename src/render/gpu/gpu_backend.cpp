@@ -297,10 +297,10 @@ namespace render
                 m_visibility.clear_frame();
                 m_shadows.release();
                 m_transparency.release();
-                m_transmission_scene = scene.transmission.present;
-                m_transparency.set_transmission(m_transmission_scene);
+                m_transmission = scene.transmission;
+                m_transparency.set_scene(m_transmission);
                 m_refraction.release();
-                m_refraction.set_scene(scene.transmission);
+                m_refraction.set_scene(m_transmission);
                 m_wire.release();
                 m_growths = 0;
                 m_needed = 0;
@@ -452,8 +452,9 @@ namespace render
                     .lists = blend ? std::span<const gpu::Access>(lists) : std::span<const gpu::Access>(),
                     .first_row = 0,
                     .rows = view.render_height,
-                    .transmission = m_transmission_scene,
+                    .transmission = m_transmission.present,
                     .refract = refract,
+                    .disperse = m_transmission.dispersion,
                     .backdrop = m_refraction.buffer(),
                 };
                 m_post.prepare(width, height, post.fxaa, post.background.mode == BackgroundMode::Transparent);
@@ -868,10 +869,10 @@ namespace render
             gpu::Post m_post;
             gpu::Refraction m_refraction;
             gpu::PoolReport *m_report;
-            bool m_blend_scene = false;        // a material of the uploaded scene is blend class
-            bool m_transmission_scene = false; // and some of those are transmissive
-            uint64_t m_needed = 0;             // nodes the last frame needed
-            uint32_t m_growths = 0;            // of the pool since the upload
+            bool m_blend_scene = false;             // a material of the uploaded scene is blend class
+            prep::TransmissionFacts m_transmission; // of those that are transmissive
+            uint64_t m_needed = 0;                  // nodes the last frame needed
+            uint32_t m_growths = 0;                 // of the pool since the upload
             gpu::TextureHandle m_pixels;
             gpu::BufferHandle m_readback;
             uint32_t m_capacity_width = 0; // of the output-size images

@@ -44,7 +44,9 @@ struct State
 // beyond the node. Its color_rg holds the surface radiance S as RGB9E5 and color_ba the
 // background weight's red and green as halves; x here holds the weight's blue as a half in the low
 // bits, the blur's unorm8 code in bits 16 to 23 and the coverage's in bits 24 to 31, and y the
-// screen offset in render pixels as halves.
+// screen offset in render pixels as halves. In scenes with dispersion as many entries again follow
+// the pool's, which hold how far red light's offset (x) and blue light's (y) lie from that one, as
+// halves too: whole offsets of red and blue would round away most of their distance.
 [[vk::binding(28, 0)]] RWStructuredBuffer<uint2> node_extras;
 
 // A transmission node's radiance, background weight and coverage.

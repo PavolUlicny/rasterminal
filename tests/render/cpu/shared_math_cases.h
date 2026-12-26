@@ -957,6 +957,43 @@ namespace shared_math_cases
         { 1.0f, 3.75f, 11.0f },
         { 1.0f, 1.0f, 0.0f },
     } };
+    // ior and dispersion.
+    constexpr std::array<Domain, 2> SPREAD_DOMAINS = { { { 0.0, 3.0, false }, { 0.0, 20.0, false } } };
+    constexpr std::array<Input, 3> SPREAD_EDGES = { { { 1.5f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } } };
+    constexpr std::array<Domain, 1> SPAN_DOMAINS = { { { 0.01, 4000.0, true } } };
+    // Both ends of the fade, each count's last span and the first of the next, and where the blur starts.
+    constexpr std::array<Input, 11> SPAN_EDGES = { {
+        { 0.0f },
+        { 0.25f },
+        { 0.5f },
+        { 8.0f },
+        { 8.001f },
+        { 12.0f },
+        { 16.0f },
+        { 20.0f },
+        { 20.001f },
+        { 24.0f },
+        { 48.0f },
+    } };
+    // A sample's number and the count.
+    constexpr std::array<Domain, 2> SAMPLE_DOMAINS = { { { 0.0, 7.0, false }, { 8.0, 24.0, false } } };
+    constexpr std::array<Input, 4> SAMPLE_EDGES = { {
+        { 0.0f, 8.0f },
+        { 7.0f, 8.0f },
+        { 11.0f, 24.0f },
+        { 23.0f, 24.0f },
+    } };
+    // red, blue and the position.
+    constexpr std::array<Domain, 3> SPECTRUM_DOMAINS = { {
+        { -100.0, 100.0, false },
+        { -100.0, 100.0, false },
+        { -2.0, 2.0, false },
+    } };
+    constexpr std::array<Input, 3> SPECTRUM_EDGES = { {
+        { -3.0f, 5.0f, -1.0f },
+        { -3.0f, 5.0f, 0.0f },
+        { -3.0f, 5.0f, 1.0f },
+    } };
     // A level-0 position, a level and the level's size.
     constexpr std::array<Domain, 3> POSITION_DOMAINS = { {
         { -4.0, 4100.0, false },
@@ -1349,9 +1386,9 @@ namespace shared_math_cases
     // GPU bounds: the largest errors lavapipe, RADV, NVIDIA and KosmicKrisp showed, rounded up by
     // about half, except log2's, which is Vulkan's stated precision (2^-21 absolute in [0.5, 2],
     // 3 ulp elsewhere).
-    inline const std::array<Case, 96> &cases()
+    inline const std::array<Case, 100> &cases()
     {
-        static const std::array<Case, 96> all = { {
+        static const std::array<Case, 100> all = { {
             { SharedFn::SrgbEncode,
               "srgb_encode",
               1,
@@ -2086,6 +2123,40 @@ namespace shared_math_cases
               0.0,
               ROUGH_RADIANCE_EDGES,
               5e-7,
+              0.0 },
+            { SharedFn::DispersionSpread,
+              "dispersion_spread",
+              2,
+              1,
+              {},
+              SPREAD_DOMAINS,
+              1.5e-7,
+              1e-6,
+              SPREAD_EDGES,
+              1.5e-7,
+              1e-6 },
+            { SharedFn::SpectrumSampling,
+              "spectrum_sampling",
+              1,
+              3,
+              {},
+              SPAN_DOMAINS,
+              2e-6,
+              0.0,
+              SPAN_EDGES,
+              2e-6,
+              0.0 },
+            { SharedFn::SpectrumColor, "spectrum_color", 2, 3, {}, SAMPLE_DOMAINS, 4e-7, 0.0, SAMPLE_EDGES, 4e-7, 0.0 },
+            { SharedFn::SpectrumOffset,
+              "spectrum_offset",
+              3,
+              1,
+              {},
+              SPECTRUM_DOMAINS,
+              5e-5,
+              0.0,
+              SPECTRUM_EDGES,
+              5e-5,
               0.0 },
         } };
         return all;
@@ -3154,6 +3225,22 @@ namespace shared_math_cases
             const double footprint = 1.0 + (width_scale * (std::exp2(10.0 * roughness) - 1.0));
             return std::clamp(std::log2(footprint) - (std::log2(5.0 / 3.0) / 2.0), 0.0, top);
         }
+        inline DColor spectrum_sampling(double span)
+        {
+            const double count = std::clamp(4.0 * std::ceil(span / 4.0), 8.0, 24.0);
+            return { count, std::max(std::log2(span / count), 0.0), std::clamp((span - 0.25) / 0.25, 0.0, 1.0) };
+        }
+        inline DColor spectrum_color(double i, double count)
+        {
+            const double t = (4.0 * (i + 0.5) / count) - 2.0;
+            const auto tent = [t](double center) { return std::max(1.0 - std::abs(t - center), 0.0); };
+            return { tent(-1.0), tent(0.0), tent(1.0) };
+        }
+        // Lagrange's polynomial through the three offsets.
+        inline double spectrum_offset(double red, double blue, double t)
+        {
+            return (red * t * (t - 1.0) / 2.0) + (blue * t * (t + 1.0) / 2.0);
+        }
         inline double backdrop_position(double p, int level, double size)
         {
             return std::clamp((std::ldexp(p + 0.5, -level)) - 0.5, 0.0, size - 1.0);
@@ -3347,6 +3434,14 @@ namespace shared_math_cases
             return reference::unorm10x3_unpack(in);
         case SharedFn::BackdropLod:
             return { reference::backdrop_lod(x[0], x[1], x[2]), 0.0, 0.0 };
+        case SharedFn::DispersionSpread:
+            return { std::max(x[0] - 1.0, 0.0) * x[1] / 40.0, 0.0, 0.0 };
+        case SharedFn::SpectrumSampling:
+            return reference::spectrum_sampling(x[0]);
+        case SharedFn::SpectrumColor:
+            return reference::spectrum_color(x[0], x[1]);
+        case SharedFn::SpectrumOffset:
+            return { reference::spectrum_offset(x[0], x[1], x[2]), 0.0, 0.0 };
         case SharedFn::BackdropPosition:
             return { reference::backdrop_position(x[0], static_cast<int>(in[1]), x[2]), 0.0, 0.0 };
         case SharedFn::BackdropBilinear:

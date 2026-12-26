@@ -1,5 +1,6 @@
 #include "tests/random.h"
 #include "tests/render/cpu/backdrop_checks.h"
+#include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/cpu/test_arena.h"
 #include "tests/test.h"
 
@@ -21,6 +22,7 @@
 #include <random>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace
@@ -35,6 +37,7 @@ namespace
     using render::cpu::TILE_SIZE;
     using render::cpu::checks::TestArena;
     using Color = std::array<double, 3>;
+    namespace ref = shared_math_cases::reference;
 
     // A tile at the right edge of a frame that ends COLUMNS pixels into it.
     constexpr uint32_t TILE_X = 32;
@@ -170,6 +173,14 @@ namespace
                         f.values.at(static_cast<size_t>(FragmentPlane::OffsetY)) = shifts ? shift() : 0.0f;
                         f.values.at(static_cast<size_t>(FragmentPlane::Blur)) =
                             static_cast<float>(random() % 4U == 0 ? R_MIN + (random() % 3U) : random() % R_MIN);
+                        // Spreads up to 8 pixels, a third of them none. The factor keeps samples off the halfway
+                        // points between pixels, where rounding picks the depth.
+                        const float spread = random() % 3U == 0 ? 0.0f : 1.0f;
+                        for (const FragmentPlane plane :
+                             { FragmentPlane::RedX, FragmentPlane::RedY, FragmentPlane::BlueX, FragmentPlane::BlueY })
+                        {
+                            f.values.at(static_cast<size_t>(plane)) = spread * 0.7183f * shift();
+                        }
                     }
                     for (size_t p = 0; p < f.values.size(); ++p)
                     {
@@ -203,6 +214,75 @@ namespace
         float refracting_depth = 0.0f;
     };
 
+    // The backdrop `x` and `y` pixels away from a pixel, whose own takes its place where the content there lies
+    // in front of the glass.
+    std::pair<Color, Color> seen(const TestBackdrop &backdrop, uint32_t column, uint32_t row, double x, double y)
+    {
+        const double px = std::clamp(column + x, 0.0, WIDTH - 1.0);
+        const double py = std::clamp(row + y, 0.0, TILE_SIZE - 1.0);
+        const auto index = [](double at_x, double at_y)
+        { return (static_cast<size_t>(at_y) * WIDTH) + static_cast<size_t>(at_x); };
+        const size_t here = index(column, row);
+        if (backdrop.depth.at(index(std::floor(px + 0.5), std::floor(py + 0.5))) != 0.0f)
+        {
+            return { backdrop.radiance.at(here), backdrop.transmittance.at(here) };
+        }
+        std::pair<Color, Color> out;
+        for (const double dy : { 0.0, 1.0 })
+        {
+            for (const double dx : { 0.0, 1.0 })
+            {
+                const size_t at =
+                    index(std::min(std::floor(px) + dx, WIDTH - 1.0), std::min(std::floor(py) + dy, TILE_SIZE - 1.0));
+                const double w =
+                    std::abs(1.0 - dx - (px - std::floor(px))) * std::abs(1.0 - dy - (py - std::floor(py)));
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    out.first[c] += w * backdrop.radiance.at(at)[c];
+                    out.second[c] += w * backdrop.transmittance.at(at)[c];
+                }
+            }
+        }
+        return out;
+    }
+
+    // What dispersing glass shows, spread from red's offset to blue's.
+    std::pair<Color, Color> spread(const TestBackdrop &backdrop, const Fragment &glass, uint32_t column, uint32_t row)
+    {
+        const double x = glass.at(FragmentPlane::OffsetX);
+        const double y = glass.at(FragmentPlane::OffsetY);
+        const std::pair<Color, Color> green = seen(backdrop, column, row, x, y);
+        const std::array red = { glass.at(FragmentPlane::RedX), glass.at(FragmentPlane::RedY) };
+        const std::array blue = { glass.at(FragmentPlane::BlueX), glass.at(FragmentPlane::BlueY) };
+        const auto [count, lod, share] = ref::spectrum_sampling(std::hypot(blue[0] - red[0], blue[1] - red[1]));
+        std::pair<Color, Color> out;
+        for (size_t c = 0; c < 3; ++c)
+        {
+            out.first[c] = (1.0 - share) * green.first[c];
+            out.second[c] = (1.0 - share) * green.second[c];
+        }
+        for (int i = 0; share > 0.0 && i < static_cast<int>(count); ++i)
+        {
+            const double t = (4.0 * (i + 0.5) / count) - 2.0;
+            const auto [light, through] = seen(
+                backdrop, column, row, x + ref::spectrum_offset(red[0], blue[0], t),
+                y + ref::spectrum_offset(red[1], blue[1], t)
+            );
+            const Color color = ref::spectrum_color(i, count);
+            for (size_t c = 0; c < 3; ++c)
+            {
+                out.first[c] += share * (4.0 / count) * color[c] * light[c];
+                out.second[c] += share * (4.0 / count) * color[c] * through[c];
+            }
+        }
+        return out;
+    }
+
+    bool shows_backdrop(Resolve mode)
+    {
+        return mode == Resolve::Refract || mode == Resolve::Disperse;
+    }
+
     // The resolve of one pixel in double: `list` sorted, over radiance l and transmittance t.
     Pixel resolved(
         const std::vector<Fragment> &list,
@@ -234,7 +314,7 @@ namespace
                 (shift >= 0.0625 || f.at(FragmentPlane::Blur) >= R_MIN))
             {
                 glass = &f;
-                if (mode == Resolve::Refract)
+                if (shows_backdrop(mode))
                 {
                     break;
                 }
@@ -258,35 +338,24 @@ namespace
                                                               : 1.0;
             }
         }
-        if (mode == Resolve::Refract && glass != nullptr)
+        if (shows_backdrop(mode) && glass != nullptr)
         {
             const double a = glass->at(FragmentPlane::Alpha);
             const size_t here = (size_t{ row } * WIDTH) + column;
-            const auto moved = [](uint32_t from, double by, uint32_t size)
-            { return static_cast<size_t>(std::clamp(from + by, 0.0, size - 1.0)); };
-            // The offsets that are not whole are below half a pixel, and a sample there mixes the
-            // two texels.
-            const double fraction = glass->at(FragmentPlane::OffsetX) == 0.03125 && column + 1 < WIDTH ? 0.03125 : 0.0;
-            const size_t there = (moved(row, glass->at(FragmentPlane::OffsetY), TILE_SIZE) * WIDTH) +
-                                 moved(column, glass->at(FragmentPlane::OffsetX), WIDTH);
-            const bool in_front = backdrop.depth.at(there) != 0.0f;
+            const auto [shown_l, shown_t] =
+                mode == Resolve::Disperse
+                    ? spread(backdrop, *glass, column, row)
+                    : seen(backdrop, column, row, glass->at(FragmentPlane::OffsetX), glass->at(FragmentPlane::OffsetY));
             const Color color = glass->color(FragmentPlane::Red);
             const Color weight = glass->color(FragmentPlane::WeightR);
             out.dim = 0.0;
             for (size_t c = 0; c < 3; ++c)
             {
-                const auto sampled = [&](const std::vector<Color> &texels)
-                {
-                    const double at = texels.at(there)[c];
-                    return fraction == 0.0 ? at : at + (fraction * (texels.at(there + 1)[c] - at));
-                };
                 const double here_l = backdrop.radiance.at(here)[c];
                 const double here_t = backdrop.transmittance.at(here)[c];
-                const double shown_l = in_front ? here_l : sampled(backdrop.radiance);
-                const double shown_t = in_front ? here_t : sampled(backdrop.transmittance);
                 out.l[c] =
-                    light[c] + (through[c] * ((a * color[c]) + ((1.0 - a) * here_l) + (a * weight[c] * shown_l)));
-                out.t[c] = through[c] * (((1.0 - a) * here_t) + (a * weight[c] * shown_t));
+                    light[c] + (through[c] * ((a * color[c]) + ((1.0 - a) * here_l) + (a * weight[c] * shown_l[c])));
+                out.t[c] = through[c] * (((1.0 - a) * here_t) + (a * weight[c] * shown_t[c]));
                 out.dim += through[c] * ((1.0 - a) + (a * weight[c])) / 3.0;
             }
             return out;
@@ -340,7 +409,7 @@ TEST(cpu_runs, resolve_matches_a_double_reference)
             }
         }
         const render::cpu::TileJob job{ .x = TILE_X, .y = 0, .depth = depth.data(), .instance = instance.data() };
-        for (const Resolve mode : { Resolve::Layers, Resolve::Backdrop, Resolve::Refract })
+        for (const Resolve mode : { Resolve::Layers, Resolve::Backdrop, Resolve::Refract, Resolve::Disperse })
         {
             std::vector<float> first_level;
             for (const Kernels *level : render::cpu::available_kernels())

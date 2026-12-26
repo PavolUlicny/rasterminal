@@ -66,6 +66,8 @@ static const uint SUPERSAMPLE = FIXED_SUPERSAMPLE;
 // the backdrop that refracting nodes show.
 [vk::constant_id(5)] const bool TRANSMISSION = false;
 [vk::constant_id(6)] const bool REFRACT = false;
+// Whether some of those nodes disperse.
+[vk::constant_id(7)] const bool DISPERSE = false;
 static const uint OVERLAY_PACKED = 1;
 static const uint OVERLAY_VIEW = 2;
 
@@ -288,10 +290,23 @@ struct Covered
     float dim;
 };
 
+// What a node of device depth `depth` shows of the backdrop at render position `q`, blurred to level `lod`:
+// the pixel's own, `here`, where the content at `q` lies in front of the node.
+BackdropTexel seen_through(BackdropFrame f, BackdropLevel base, BackdropTexel here, float depth, float2 q, float lod)
+{
+    const BackdropTexel there = backdrop_sample(q, lod, f.built_top);
+    const uint2 nearest = uint2(clamp(floor(q + 0.5), float2(0.0, 0.0), float2(base.width - 1, base.height - 1)));
+    const float g = depth_guard(depth, backdrop_depth(f, nearest), f.terms, f.eps_scale, f.eps_offset);
+    BackdropTexel out;
+    out.radiance = lerp(here.radiance, there.radiance, g);
+    out.transmittance = lerp(here.transmittance, there.transmittance, g);
+    return out;
+}
+
 // The refracting node `j` over the backdrop, behind the fragments in front of it (`front`): j's
 // own light, then the backdrop at the pixel through what j does not cover and, through what it
-// covers, the backdrop at j's offset blurred by its roughness. The offset sample gives way to the
-// pixel's own where the backdrop's content there lies in front of j.
+// covers, the backdrop at j's offset blurred by its roughness, spread over a spectrum where j
+// disperses.
 Covered refracted(uint2 pixel, ListComposite front)
 {
     const uint j = front.refracting;
@@ -304,16 +319,36 @@ Covered refracted(uint2 pixel, ListComposite front)
     const float lod = backdrop_lod(roughness, f.width_scale, float(f.chain_top));
     const float2 q = float2(pixel) + unpackHalf2x16ToFloat(extras.y);
     const BackdropTexel here = backdrop_texel(base, pixel.x, pixel.y);
-    const BackdropTexel there = backdrop_sample(q, lod, f.built_top);
-    const uint2 nearest = uint2(clamp(floor(q + 0.5), float2(0.0, 0.0), float2(base.width - 1, base.height - 1)));
-    const float g =
-        depth_guard(asfloat(node.depth), backdrop_depth(f, nearest), f.terms, f.eps_scale, f.eps_offset);
-    const float3 shifted_l = lerp(here.radiance, there.radiance, g);
-    const float3 shifted_t = lerp(here.transmittance, there.transmittance, g);
+    const float depth = asfloat(node.depth);
+    BackdropTexel seen = seen_through(f, base, here, depth, q, lod);
+    if (DISPERSE)
+    {
+        const uint2 ends = node_extras[states[0].capacity + j];
+        const float2 red = unpackHalf2x16ToFloat(ends.x);
+        const float2 blue = unpackHalf2x16ToFloat(ends.y);
+        const float span = length(blue - red);
+        const float share = spectrum_share(span);
+        if (share > 0.0)
+        {
+            const float count = spectrum_count(span);
+            const float level = max(lod, spectrum_lod(span, count));
+            seen.radiance *= 1.0 - share;
+            seen.transmittance *= 1.0 - share;
+            for (float i = 0.0; i < count; i += 1.0)
+            {
+                const float at = spectrum_position(i, count);
+                const float2 offset = float2(spectrum_offset(red.x, blue.x, at), spectrum_offset(red.y, blue.y, at));
+                const BackdropTexel part = seen_through(f, base, here, depth, q + offset, level);
+                const float3 weight = spectrum_color(at) * (share * (4.0 / count));
+                seen.radiance += weight * part.radiance;
+                seen.transmittance += weight * part.transmittance;
+            }
+        }
+    }
     const float a = layer.a;
     Covered out;
-    out.l = front.lf + (front.tf * ((a * layer.s) + ((1.0 - a) * here.radiance) + (a * layer.w * shifted_l)));
-    out.t = front.tf * (((1.0 - a) * here.transmittance) + (a * layer.w * shifted_t));
+    out.l = front.lf + (front.tf * ((a * layer.s) + ((1.0 - a) * here.radiance) + (a * layer.w * seen.radiance)));
+    out.t = front.tf * (((1.0 - a) * here.transmittance) + (a * layer.w * seen.transmittance));
     const float3 through = front.tf * ((1.0 - a) + (a * layer.w));
     out.dim = (through.x + through.y + through.z) / 3.0;
     return out;

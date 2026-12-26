@@ -44,11 +44,19 @@ namespace render::cpu
         OffsetX,
         OffsetY,
         Blur,
+        // Scenes with dispersion only: how far the offsets of red and blue light lie from that one, as half
+        // floats too.
+        RedX,
+        RedY,
+        BlueX,
+        BlueY,
         Count
     };
     inline constexpr size_t FRAGMENT_PLANES = static_cast<size_t>(FragmentPlane::Count);
     // Those of scenes without transmission.
     inline constexpr size_t LAYER_PLANES = static_cast<size_t>(FragmentPlane::WeightR);
+    // Those of scenes with transmission but no dispersion.
+    inline constexpr size_t GLASS_PLANES = static_cast<size_t>(FragmentPlane::RedX);
 
     // The alpha of masked glass below its cutoff, which composites as no fragment.
     inline constexpr float NO_FRAGMENT = -1.0f;
@@ -62,7 +70,7 @@ namespace render::cpu
     struct FragmentArena
     {
         // Each has MAX_LANES floats past fragment_room, which stores of whole vectors run into.
-        // Null for those only scenes with transmission have, elsewhere.
+        // Null for those that the scene does not need.
         std::array<float *, FRAGMENT_PLANES> planes{};
         FragmentRun *runs = nullptr;
         uint32_t fragment_room = 0;
@@ -95,5 +103,7 @@ namespace render::cpu
         // The second run: the fragments in front of the first refracting one as layers, then that
         // one over FrameInputs::backdrop; pixels without one as Layers.
         Refract,
+        // The second run in scenes with dispersion.
+        Disperse,
     };
 } // namespace render::cpu

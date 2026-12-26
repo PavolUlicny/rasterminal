@@ -780,6 +780,7 @@ namespace render::cpu
             const auto transmission =
                 prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission);
             const auto volume = prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume);
+            const auto split = prep::layer_params<prep::DispersionParams>(material, table, prep::Layer::Dispersion);
             const auto film = prep::layer_params<prep::IridescenceParams>(material, table, prep::Layer::Iridescence);
             const auto anisotropy =
                 prep::layer_params<prep::AnisotropyParams>(material, table, prep::Layer::Anisotropy);
@@ -804,7 +805,7 @@ namespace render::cpu
             set(ValueRow::Anisotropy, { anisotropy.strength, anisotropy.cosine, anisotropy.sine },
                 static_cast<float>(anisotropy.rule));
             set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
-            set(ValueRow::LayerScalars, { volume.thickness, transmission.factor, 0.0f }, rough.roughness);
+            set(ValueRow::LayerScalars, { volume.thickness, transmission.factor, split.dispersion }, rough.roughness);
             set(ValueRow::DiffuseTransmission, { through.color[0], through.color[1], through.color[2] },
                 through.factor);
             set(ValueRow::Sheen, { sheen.color[0], sheen.color[1], sheen.color[2] }, sheen.roughness);

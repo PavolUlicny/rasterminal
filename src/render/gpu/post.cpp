@@ -62,6 +62,7 @@ namespace render::gpu
         constexpr uint32_t SHADED_CONSTANT = 4;
         constexpr uint32_t TRANSMISSION_CONSTANT = 5;
         constexpr uint32_t REFRACT_CONSTANT = 6;
+        constexpr uint32_t DISPERSE_CONSTANT = 7;
 
         constexpr uint32_t GROUP_SIZE = 8;  // post.slang's and fxaa.slang's numthreads per axis
         constexpr uint32_t NOISE_SIZE = 64; // post.slang's NOISE_SIZE
@@ -98,17 +99,18 @@ namespace render::gpu
         bool wire,
         bool shaded,
         bool transmission,
-        bool refract
+        bool refract,
+        bool disperse
     )
     {
         const auto kind = static_cast<uint32_t>(overlay);
         size_t key = ((((((size_t{ supersample } - 1) * 2) + (fxaa ? 1 : 0)) * 2) + (lists ? 1 : 0)) * 3) + kind;
         key = (((((key * 2) + (wire ? 1 : 0)) * 2) + (shaded ? 1 : 0)) * 2) + (transmission ? 1 : 0);
-        key = (key * 2) + (refract ? 1 : 0);
+        key = (((key * 2) + (refract ? 1 : 0)) * 2) + (disperse ? 1 : 0);
         PipelineHandle &made = m_pipelines.at(key);
         if (made.index == 0)
         {
-            const std::array<SpecConstant, 7> constants = {
+            const std::array<SpecConstant, 8> constants = {
                 SpecConstant{ .id = SUPERSAMPLE_CONSTANT, .value = supersample },
                 SpecConstant{ .id = FXAA_CONSTANT, .value = fxaa ? 1U : 0U },
                 SpecConstant{ .id = OVERLAY_CONSTANT, .value = kind },
@@ -116,6 +118,7 @@ namespace render::gpu
                 SpecConstant{ .id = SHADED_CONSTANT, .value = shaded ? 1U : 0U },
                 SpecConstant{ .id = TRANSMISSION_CONSTANT, .value = transmission ? 1U : 0U },
                 SpecConstant{ .id = REFRACT_CONSTANT, .value = refract ? 1U : 0U },
+                SpecConstant{ .id = DISPERSE_CONSTANT, .value = disperse ? 1U : 0U },
             };
             made = m_device->create_pipeline(ComputePipelineDesc{ .shader =
                                                                       lists ? shaders::post_transparent : shaders::post,
@@ -252,8 +255,10 @@ namespace render::gpu
         {
             accesses.push_back({ .buffer = frame.backdrop, .usage = Usage::StorageRead });
         }
-        const PipelineHandle chosen =
-            pipeline(n, frame.fxaa, lists, frame.overlay, wire, frame.shaded, lists && frame.transmission, refract);
+        const PipelineHandle chosen = pipeline(
+            n, frame.fxaa, lists, frame.overlay, wire, frame.shaded, lists && frame.transmission, refract,
+            refract && frame.disperse
+        );
         return Pass{ .name = "post",
                      .accesses = std::move(accesses),
                      .record = [pipeline = chosen, push, columns = frame.width / n](Commands &c)

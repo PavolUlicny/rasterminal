@@ -270,6 +270,7 @@ TEST(cpu_programs, layers)
                             .attenuation_distance = 3.0f,
                             .attenuation_color = { 0.1f, 0.2f, 0.3f } }
     );
+    add_layer(scene, 2, prep::Layer::Dispersion, prep::DispersionParams{ 4.0f });
     add_layer(
         scene, 3, prep::Layer::Specular,
         prep::SpecularParams{ .color_texture = {}, .weight_texture = {}, .f0 = { 0.1f, 0.2f, 0.3f }, .weight = 0.75f }
@@ -307,6 +308,7 @@ TEST(cpu_programs, layers)
     ASSERT_EQ(row(1, render::cpu::ValueRow::LayerScalars).at(1), 0.5f);
     ASSERT_TRUE(row(2, render::cpu::ValueRow::Attenuation) == (std::array{ 0.1f, 0.2f, 0.3f, 3.0f }));
     ASSERT_EQ(row(2, render::cpu::ValueRow::LayerScalars).at(0), 2.0f);
+    ASSERT_EQ(row(2, render::cpu::ValueRow::LayerScalars).at(2), 4.0f);
     ASSERT_TRUE(row(3, render::cpu::ValueRow::Specular) == (std::array{ 0.1f, 0.2f, 0.3f, 0.75f }));
     ASSERT_TRUE(row(4, render::cpu::ValueRow::Clearcoat) == (std::array{ 0.5f, 0.25f, 0.125f, 2.0f }));
     ASSERT_TRUE(row(4, render::cpu::ValueRow::ClearcoatColor) == (std::array{ 0.1f, 0.2f, 0.3f, 0.0f }));

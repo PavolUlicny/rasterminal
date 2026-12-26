@@ -122,6 +122,10 @@ namespace render::cpu::checks
         RoughDiffuseEven,
         RoughShIrradiance,
         RoughDiffuseRadiance,
+        DispersionSpread,
+        SpectrumSampling, // count, lod and share of a span
+        SpectrumColor,    // of sample i of a count
+        SpectrumOffset,
     };
 
     // Input channels for the widest function, rough_sh_irradiance: nine coefficients and two directions.

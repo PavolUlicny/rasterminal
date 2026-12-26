@@ -75,7 +75,7 @@ namespace render::cpu::HWY_NAMESPACE
         // One fragment at each of the lanes `on`, all of one blend mode.
         struct Layer
         {
-            BlendMode mode;
+            BlendMode mode{};
             m32v on;
             f32v depth;
             f32v alpha;
@@ -85,7 +85,20 @@ namespace render::cpu::HWY_NAMESPACE
             f32v offset_x;
             f32v offset_y;
             f32v blur;
+            // Of transmission in scenes with dispersion.
+            wide::real2 red;
+            wide::real2 blue;
+
+            // Written out: GCC builds a generated constructor for the baseline, which then calls those of the
+            // vectors.
+            Layer() noexcept {} // NOLINT(hicpp-use-equals-default,modernize-use-equals-default)
         };
+
+        // The modes that show the backdrop through glass.
+        constexpr bool shows_backdrop(Resolve mode) noexcept
+        {
+            return mode == Resolve::Refract || mode == Resolve::Disperse;
+        }
 
         // The layer of blend mode `mode` at the lanes `on`, each plane's values from `value(plane)`.
         // It reads the refraction's planes only where `Mode` does.
@@ -110,12 +123,29 @@ namespace render::cpu::HWY_NAMESPACE
                 layer.offset_y = value(FragmentPlane::OffsetY);
                 layer.blur = value(FragmentPlane::Blur);
             }
+            if constexpr (Mode == Resolve::Disperse)
+            {
+                layer.red = { value(FragmentPlane::RedX), value(FragmentPlane::RedY) };
+                layer.blue = { value(FragmentPlane::BlueX), value(FragmentPlane::BlueY) };
+            }
         }
+
+        // The offsets of red and blue light from green's of a walk's refracting layer.
+        struct GlassEnds
+        {
+            wide::real2 glass_red{ f32v(0.0f), f32v(0.0f) };
+            wide::real2 glass_blue{ f32v(0.0f), f32v(0.0f) };
+
+            GlassEnds() noexcept {} // NOLINT(hicpp-use-equals-default,modernize-use-equals-default): as Walk's
+        };
+        struct NoGlassEnds
+        {
+        };
 
         // What the front-to-back walk has composited at each pixel of a group: the light the layers
         // add, what they let through, and the depth of the nearest, 0 for none. The rest is the
         // first refracting layer of the lanes `refracting`, and 0 in the others.
-        struct Walk
+        template <Resolve Mode> struct Walk : std::conditional_t<Mode == Resolve::Disperse, GlassEnds, NoGlassEnds>
         {
             real3 light{ 0.0f };
             real3 through{ 1.0f };
@@ -154,10 +184,10 @@ namespace render::cpu::HWY_NAMESPACE
         // Puts `layer` behind what `w` holds: a blend layer adds T a c to the light and scales T by
         // 1 - a, an additive one adds T a c, a multiply one scales T by lerp(1, c, a), and a
         // transmission one with radiance c and background weight W adds T a c and scales T by
-        // (1 - a) + a W. The first refracting layer of a pixel ends its walk in the Refract mode,
-        // and in the Backdrop mode what lies behind it starts over.
+        // (1 - a) + a W. The first refracting layer of a pixel ends its walk in the modes that
+        // show the backdrop, and in the Backdrop mode what lies behind it starts over.
         template <Resolve Mode>
-        RASTERMINAL_ALWAYS_INLINE void composite(Walk &w, const Layer &layer, uint32_t r_min) noexcept
+        RASTERMINAL_ALWAYS_INLINE void composite(Walk<Mode> &w, const Layer &layer, uint32_t r_min) noexcept
         {
             const bool glass = layer.mode == BlendMode::Transmission;
             m32v on = layer.on;
@@ -186,8 +216,15 @@ namespace render::cpu::HWY_NAMESPACE
                         w.glass_y = simd::select(found, layer.offset_y, w.glass_y);
                         w.glass_blur = simd::select(found, layer.blur, w.glass_blur);
                     }
+                    if constexpr (Mode == Resolve::Disperse)
+                    {
+                        w.glass_red = { simd::select(found, layer.red.x, w.glass_red.x),
+                                        simd::select(found, layer.red.y, w.glass_red.y) };
+                        w.glass_blue = { simd::select(found, layer.blue.x, w.glass_blue.x),
+                                         simd::select(found, layer.blue.y, w.glass_blue.y) };
+                    }
                 }
-                if constexpr (Mode == Resolve::Refract)
+                if constexpr (shows_backdrop(Mode))
                 {
                     on = on & ~w.refracting;
                 }
@@ -222,10 +259,10 @@ namespace render::cpu::HWY_NAMESPACE
         // The refracting glass of the lanes `w.refracting` over the backdrop, under the layers in
         // front, as post.slang's refracted: the glass's own light, the backdrop at the pixel through
         // what the glass does not cover and, through what it covers, the backdrop at its offset
-        // blurred by its roughness. The offset sample gives way to the pixel's own where the
-        // backdrop's content there lies in front of the glass. The group starts at the render pixel
-        // (x, y).
-        Shown refracted(const Backdrop &b, const Walk &w, uint32_t x, uint32_t y) noexcept
+        // blurred by its roughness, spread over a spectrum where the glass disperses. A sample gives way to
+        // the pixel's own where the backdrop's content there lies in front of the glass. The group starts at
+        // the render pixel (x, y).
+        template <Resolve Mode> Shown refracted(const Backdrop &b, const Walk<Mode> &w, uint32_t x, uint32_t y) noexcept
         {
             const BackdropLevel &base = b.levels[0];
             const i32v column = simd::lane_indices() + static_cast<int32_t>(x);
@@ -238,28 +275,64 @@ namespace render::cpu::HWY_NAMESPACE
             const i32v at =
                 simd::select(w.refracting, column + static_cast<int32_t>(base.offset + (y * base.stride)), i32v(0));
             const BackdropTexel here = backdrop_texel(b.texels, at);
-            const BackdropTexel there = backdrop_sample(b.texels, b.levels.data(), b.built_top, qx, qy, lod);
             const auto nearest = [](const f32v &q, uint32_t size) SIMD_LAMBDA {
                 return simd::trunc_to_i32(
                     wide::clamp(simd::floor(q + 0.5f), f32v(0.0f), f32v(static_cast<float>(size - 1)))
                 );
             };
-            const f32v depth_b = simd::gather(
-                b.depth, (nearest(qy, base.height) * static_cast<int32_t>(b.depth_stride)) + nearest(qx, base.width)
-            );
             const wide::real4 terms(
                 f32v(b.guard.terms[0]), f32v(b.guard.terms[1]), f32v(b.guard.terms[2]), f32v(b.guard.terms[3])
             );
-            const f32v g =
-                wide::depth_guard(w.glass_depth, depth_b, terms, f32v(b.guard.eps_scale), f32v(b.guard.eps_offset));
-            const real3 light = wide::lerp(here.radiance, there.radiance, g);
-            const real3 through = wide::lerp(here.transmittance, there.transmittance, g);
+            const auto seen_through = [&](const f32v &px, const f32v &py, const f32v &level)
+                                          SIMD_LAMBDA -> BackdropTexel
+            {
+                const BackdropTexel there = backdrop_sample(b.texels, b.levels.data(), b.built_top, px, py, level);
+                const f32v depth_b = simd::gather(
+                    b.depth, (nearest(py, base.height) * static_cast<int32_t>(b.depth_stride)) + nearest(px, base.width)
+                );
+                const f32v g =
+                    wide::depth_guard(w.glass_depth, depth_b, terms, f32v(b.guard.eps_scale), f32v(b.guard.eps_offset));
+                return { wide::lerp(here.radiance, there.radiance, g),
+                         wide::lerp(here.transmittance, there.transmittance, g) };
+            };
+            // NOLINTNEXTLINE(misc-const-correctness): Disperse changes it
+            BackdropTexel shown = seen_through(qx, qy, lod);
+            if constexpr (Mode == Resolve::Disperse)
+            {
+                // Lanes without refracting glass have no span.
+                const wide::real2 &red = w.glass_red;
+                const wide::real2 &blue = w.glass_blue;
+                const f32v dx = blue.x - red.x;
+                const f32v dy = blue.y - red.y;
+                const f32v span = simd::sqrt((dx * dx) + (dy * dy));
+                const f32v share = wide::spectrum_share(span);
+                const m32v split = share > 0.0f;
+                if (simd::any(split))
+                {
+                    const f32v count = wide::spectrum_count(span);
+                    const f32v level = simd::max(lod, wide::spectrum_lod(span, count));
+                    shown = { shown.radiance * (1.0f - share), shown.transmittance * (1.0f - share) };
+                    // Lanes with fewer samples than the others give the rest no weight.
+                    for (f32v i(0.0f); simd::any(split & (i < count)); i = i + 1.0f)
+                    {
+                        const f32v position = wide::spectrum_position(i, count);
+                        const BackdropTexel part = seen_through(
+                            qx + wide::spectrum_offset(red.x, blue.x, position),
+                            qy + wide::spectrum_offset(red.y, blue.y, position), level
+                        );
+                        const f32v weight = simd::select(i < count, share * (4.0f / count), f32v(0.0f));
+                        const real3 color = wide::spectrum_color(position) * weight;
+                        shown = { shown.radiance + (color * part.radiance),
+                                  shown.transmittance + (color * part.transmittance) };
+                    }
+                }
+            }
             const f32v open = 1.0f - w.glass_alpha;
             const real3 weight = w.glass_alpha * w.glass_weight;
             const real3 seen = w.through * (open + weight);
-            return { w.light +
-                         (w.through * ((w.glass_alpha * w.glass_color) + (open * here.radiance) + (weight * light))),
-                     w.through * ((open * here.transmittance) + (weight * through)),
+            return { w.light + (w.through *
+                                ((w.glass_alpha * w.glass_color) + (open * here.radiance) + (weight * shown.radiance))),
+                     w.through * ((open * here.transmittance) + (weight * shown.transmittance)),
                      (seen.x + seen.y + seen.z) * (1.0f / 3.0f) };
         }
 
@@ -302,7 +375,7 @@ namespace render::cpu::HWY_NAMESPACE
             uint32_t lane,
             ResolveScratch::Entry *pixel,
             uint32_t r_min,
-            Walk &w
+            Walk<Mode> &w
         ) noexcept
         {
             using Entry = ResolveScratch::Entry;
@@ -353,7 +426,7 @@ namespace render::cpu::HWY_NAMESPACE
             uint32_t count,
             const ResolveScratch &scratch,
             uint32_t r_min,
-            Walk &w
+            Walk<Mode> &w
         ) noexcept
         {
             const float *depths = arena[FragmentPlane::Depth];
@@ -467,7 +540,7 @@ namespace render::cpu::HWY_NAMESPACE
                 {
                     continue;
                 }
-                Walk w;
+                Walk<Mode> w;
                 walk_group<Mode>(arena, scratch.order + start[g], count, scratch, r_min, w);
                 seen = seen | w.refracting;
 
@@ -485,11 +558,11 @@ namespace render::cpu::HWY_NAMESPACE
                     // The second run composites the tiles of these pixels again.
                     shown.dim = simd::select(w.refracting, f32v(1.0f), shown.dim);
                 }
-                if constexpr (Mode == Resolve::Refract)
+                if constexpr (shows_backdrop(Mode))
                 {
                     if (simd::any(w.refracting))
                     {
-                        const Shown glass = refracted(
+                        const Shown glass = refracted<Mode>(
                             *frame.backdrop, w, tile.x + static_cast<uint32_t>(at % TILE_SIZE),
                             tile.y + static_cast<uint32_t>(at / TILE_SIZE)
                         );
@@ -535,6 +608,8 @@ namespace render::cpu::HWY_NAMESPACE
             return resolve<Resolve::Backdrop>(frame, tile, arena, scratch, planes);
         case Resolve::Refract:
             return resolve<Resolve::Refract>(frame, tile, arena, scratch, planes);
+        case Resolve::Disperse:
+            return resolve<Resolve::Disperse>(frame, tile, arena, scratch, planes);
         }
         return resolve<Resolve::Layers>(frame, tile, arena, scratch, planes);
     }

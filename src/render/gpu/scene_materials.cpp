@@ -35,13 +35,14 @@ namespace render::gpu
         static_assert(offsetof(prep::TextureSlot, transform) == 8 && offsetof(prep::TextureSlot, channel) == 32);
         // LAYER_WORDS in src/render/shaders/layers/layers.slang, and the hooks it calls, in
         // prep::Layer order.
-        constexpr std::array<uint32_t, 10> SHADER_LAYER_WORDS = { 24, 24, 15, 11, 11, 15, 24, 24, 36, 10 };
-        constexpr std::array<prep::Hooks, 10> SHADER_LAYER_HOOKS = {
+        constexpr std::array<uint32_t, 11> SHADER_LAYER_WORDS = { 24, 24, 15, 11, 11, 15, 1, 24, 24, 36, 10 };
+        constexpr std::array<prep::Hooks, 11> SHADER_LAYER_HOOKS = {
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true, .lobe = true },
+            prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true },
             prep::Hooks{ .surface = true, .lobe = true, .result = true },
             prep::Hooks{ .surface = true, .lobe = true, .result = true },
@@ -391,7 +392,8 @@ namespace render::gpu
 
     uint32_t opaque_layers(std::span<const prep::Material> materials)
     {
-        constexpr uint32_t transmission = 1U << static_cast<uint32_t>(prep::Layer::Transmission);
+        constexpr uint32_t transmission = (1U << static_cast<uint32_t>(prep::Layer::Transmission)) |
+                                          (1U << static_cast<uint32_t>(prep::Layer::Dispersion));
         constexpr uint32_t volume = 1U << static_cast<uint32_t>(prep::Layer::Volume);
         uint32_t layers = 0;
         for (const prep::Material &m : materials)

@@ -10,6 +10,7 @@
 
 #include "src/frame/frame_desc.h"
 #include "src/platform/expected.h"
+#include "src/prep/material.h"
 #include "src/render/backend.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
@@ -36,14 +37,18 @@ namespace render::gpu
     // transparent.slang's Node: depth bits, next, color as four halves in two words, draw-instance
     // index, primitive index with the blend mode in its top two bits.
     inline constexpr uint64_t NODE_BYTES = 24;
-    // A node_extras entry of transparent_lists.slang: a transmission node's third background weight,
-    // blur and coverage, and its screen offset.
-    inline constexpr uint64_t NODE_EXTRAS_BYTES = 8;
-    // Per render pixel while the scene has blend draws: the head pointer and the pool's starting
-    // node per four pixels, with its extras in scenes with transmission.
-    [[nodiscard]] constexpr uint32_t transparency_bytes_per_pixel(bool transmission)
+    // What transparent_lists.slang's node_extras holds per node: in scenes with transmission a node's third
+    // background weight, blur and coverage, and its screen offset, and with dispersion the offsets of red and
+    // blue light too.
+    [[nodiscard]] constexpr uint64_t node_extras_bytes(const prep::TransmissionFacts &facts)
     {
-        return 4 + static_cast<uint32_t>((NODE_BYTES + (transmission ? NODE_EXTRAS_BYTES : 0)) / 4);
+        return (facts.present ? 8U : 0U) + (facts.dispersion ? 8U : 0U);
+    }
+    // Per render pixel while the scene has blend draws: the head pointer and the pool's starting
+    // node per four pixels, with its extras.
+    [[nodiscard]] constexpr uint32_t transparency_bytes_per_pixel(const prep::TransmissionFacts &facts)
+    {
+        return 4 + static_cast<uint32_t>((NODE_BYTES + node_extras_bytes(facts)) / 4);
     }
     // The append stops counting nodes near this; the backend reads a count at or above it as at
     // least this many. The pool stays below it, so such a count always overflows the pool.
@@ -103,12 +108,11 @@ namespace render::gpu
         Transparency(Transparency &&) = delete;
         Transparency &operator=(Transparency &&) = delete;
 
-        // Frees the pool and the head pointers. Call when the scene changes, then set_transmission.
+        // Frees the pool and the head pointers. Call when the scene changes, then set_scene.
         void release();
-        // Whether the scene has transmissive materials, whose nodes keep extras beside the pool.
-        // Call after release.
-        void set_transmission(bool transmission) { m_transmission = transmission; }
-        [[nodiscard]] uint32_t bytes_per_pixel() const { return transparency_bytes_per_pixel(m_transmission); }
+        // What the scene's materials transmit, whose nodes keep extras beside the pool. Call after release.
+        void set_scene(const prep::TransmissionFacts &facts) { m_facts = facts; }
+        [[nodiscard]] uint32_t bytes_per_pixel() const { return transparency_bytes_per_pixel(m_facts); }
 
         // Writes the indirect commands of `frame`'s blend draws and returns whether there are
         // any. With some, it creates or grows the pool and the head pointers for the render size
@@ -153,9 +157,9 @@ namespace render::gpu
         uint64_t m_command_capacity = 0; // bytes
 
         BufferHandle m_pool;
-        BufferHandle m_extras;   // with m_transmission, NODE_EXTRAS_BYTES per pool node
+        BufferHandle m_extras;   // node_extras_bytes per pool node, if any
         uint64_t m_capacity = 0; // nodes
-        bool m_transmission = false;
+        prep::TransmissionFacts m_facts;
         BufferHandle m_heads;
         uint64_t m_head_capacity = 0; // pixels
         bool m_heads_filled = false;

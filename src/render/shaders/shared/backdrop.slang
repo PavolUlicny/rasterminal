@@ -148,6 +148,49 @@ inline real backdrop_lod(real roughness, real width_scale, real top)
     return clamp(log2(footprint) - BACKDROP_TENT_LOD, 0.0f, top);
 }
 
+// Dispersion spreads what lies behind a pixel over a spectrum: position -1 is the offset that red light takes, 0
+// green's and 1 blue's. Each color reaches from the one before to the one after, so the spectrum goes from -2 to 2.
+// Its samples are summed rather than one read per color, which would split a thin line into three.
+
+// How many samples a distance of `span` pixels from red's offset to blue's takes: multiples of 4, at which the
+// weights of every color add up to a quarter of the count.
+inline real spectrum_count(real span)
+{
+    return clamp(floor(span * -0.25f) * -4.0f, 8.0f, 24.0f);
+}
+
+// The backdrop level whose texels are half as far apart as those samples, from a pixel on.
+inline real spectrum_lod(real span, real count)
+{
+    return log2(max(span / count, 1.0f));
+}
+
+// How much of the spread to show: spans up to a quarter of a pixel read the backdrop once, and those from half a
+// pixel on take the samples alone.
+inline real spectrum_share(real span)
+{
+    return saturate((span - 0.25f) * 4.0f);
+}
+
+inline real spectrum_position(real i, real count)
+{
+    return ((i + 0.5f) * (4.0f / count)) - 2.0f;
+}
+
+// How much red, green and blue light there is at a position.
+inline real3 spectrum_color(real position)
+{
+    const real3 color = real3(
+        saturate(1.0f - abs(position + 1.0f)), saturate(1.0f - abs(position)), saturate(1.0f - abs(position - 1.0f)));
+    return color;
+}
+
+// The offset at a position along one axis, from green's: through `red` at -1, 0 and `blue` at 1.
+inline real spectrum_offset(real red, real blue, real position)
+{
+    return position * (((blue - red) * 0.5f) + (position * ((red + blue) * 0.5f)));
+}
+
 // The view depth along the view axis of device depth `depth` under a projection whose terms
 // (a, b, c, e) give it as (a depth + b) / (c depth + e).
 inline real backdrop_view_depth(real depth, real4 terms)

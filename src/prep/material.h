@@ -89,6 +89,7 @@ namespace prep
         DiffuseRoughness,
         Transmission,
         Volume,
+        Dispersion,
         DiffuseTransmission,
         Sheen,
         Clearcoat,
@@ -167,6 +168,13 @@ namespace prep
         std::array<float, 3> attenuation_color = { 1.0f, 1.0f, 1.0f }; // linear, in [0, 1]
     };
 
+    // KHR_materials_dispersion: how strongly the volume splits light into colors, present only above 0 where the
+    // material refracts, with a volume and an ior above 1.
+    struct DispersionParams
+    {
+        float dispersion = 0.0f; // 20 over the Abbe number
+    };
+
     // KHR_materials_diffuse_transmission: the share of the diffuse light that goes through to the other side,
     // present only with a factor above 0.
     struct DiffuseTransmissionParams
@@ -234,6 +242,7 @@ namespace prep
         LayerInfo{ Layer::Transmission, "transmission", block_words<TransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true } },
         LayerInfo{ Layer::Volume, "volume", block_words<VolumeParams>(), Hooks{ .surface = true } },
+        LayerInfo{ Layer::Dispersion, "dispersion", block_words<DispersionParams>(), Hooks{ .surface = true } },
         LayerInfo{ Layer::DiffuseTransmission, "diffuse transmission", block_words<DiffuseTransmissionParams>(),
                    Hooks{ .surface = true, .lobe = true, .result = true } },
         LayerInfo{ Layer::Sheen, "sheen", block_words<SheenParams>(),
@@ -296,8 +305,9 @@ namespace prep
     // (variants can switch any of them in).
     struct TransmissionFacts
     {
-        bool present = false; // some material has BlendMode::Transmission
-        bool volume = false;  // and some of those the Volume layer
+        bool present = false;    // some material has BlendMode::Transmission
+        bool volume = false;     // and some of those the Volume layer
+        bool dispersion = false; // and some of those the Dispersion layer
         // The largest backdrop blur, roughness * clamp(2 ior - 2, 0, 1), with the roughness
         // before shading's floor and at its material's largest roughness texel.
         float max_blur = 0.0f;

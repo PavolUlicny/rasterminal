@@ -165,10 +165,10 @@ namespace render::gpu
         // Layer blocks find their textures through the texture table, so frames with textures off
         // shade with a texture count of 0 instead.
         [[nodiscard]] BufferHandle records(bool textures) const { return textures ? m_records : m_untextured; }
-        // The features the opaque pass shades: every material's but the transmission and volume
-        // layers. With `blend`, those of the blend class materials, which transparent fragments
-        // shade. Variants switch materials at runtime, so each covers every material it may
-        // shade, drawn or not.
+        // The features the opaque pass shades: every material's but transmission, dispersion and
+        // the volumes that only those read. With `blend`, those of the blend class materials,
+        // which transparent fragments shade. Variants switch materials at runtime, so each covers
+        // every material it may shade, drawn or not.
         [[nodiscard]] ShadeFeatures features(bool textures, bool blend) const
         {
             return m_features.at((textures ? 0U : 2U) + (blend ? 1U : 0U));

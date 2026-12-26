@@ -379,16 +379,24 @@ namespace refraction_cases
         return changed;
     }
 
-    // A refracting slab between blend layers over a two-colored wall: three nodes per pixel, with
-    // the backdrop holding the layer behind the slab.
-    inline prep::PreparedScene refracting_stack()
+    // A refracting slab, which splits light where `dispersion` is above 0, between blend layers over a
+    // two-colored wall: three nodes per pixel, with the backdrop holding the layer behind the slab.
+    inline prep::PreparedScene refracting_stack(double dispersion = 0.0)
     {
         prep::PreparedScene scene;
         add_wall(scene, -4.0, 0.5, { 0.25, 0.5, 0.75 }, { 0.75, 0.5, 0.25 });
         scene.meshes.push_back(square(-3.0));
         scene.materials.push_back(glass({ 1.0, 0.25, 0.25 }, 0.5, BlendMode::Blend));
         scene.meshes.push_back(square(-2.0));
-        scene.materials.push_back(with_volume(dielectric({ 0.75, 1.0, 0.75 }, 0.6), 2.0, scene));
+        prep::Material slab = with_volume(dielectric({ 0.75, 1.0, 0.75 }, 0.6), 2.0, scene);
+        if (dispersion > 0.0)
+        {
+            render_test::add_layer(
+                slab, prep::Layer::Dispersion, prep::DispersionParams{ static_cast<float>(dispersion) }, scene
+            );
+            scene.transmission.dispersion = true;
+        }
+        scene.materials.push_back(slab);
         scene.meshes.push_back(square(-1.5));
         scene.materials.push_back(glass({ 0.25, 0.25, 1.0 }, 0.25, BlendMode::Blend));
         platform::ThreadPool pool(1);

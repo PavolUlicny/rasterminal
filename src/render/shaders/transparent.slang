@@ -58,6 +58,10 @@ void append_transmission(Frame f, Material m, float4 position, uint instance, ui
     const uint weight_b = packHalf2x16(float2(shaded.weight.z, 0.0));
     node_extras[index] =
         uint2(weight_b | (unorm8_of(shaded.blur) << 16) | (unorm8_of(a) << 24), packHalf2x16(shaded.offset));
+    if ((SCENE_LAYERS & (1u << LAYER_DISPERSION)) != 0)
+    {
+        node_extras[states[0].capacity + index] = uint2(packHalf2x16(shaded.red), packHalf2x16(shaded.blue));
+    }
 }
 
 void append_node(float4 position, uint instance, uint primitive)

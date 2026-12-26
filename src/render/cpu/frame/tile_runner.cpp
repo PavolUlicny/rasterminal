@@ -1,6 +1,7 @@
 #include "src/render/cpu/frame/tile_runner.h"
 
 #include "src/platform/thread_pool.h"
+#include "src/prep/material.h"
 #include "src/render/backend.h"
 #include "src/render/cpu/data/fragments.h"
 #include "src/render/cpu/data/frame.h"
@@ -162,12 +163,13 @@ namespace render::cpu
                  .wire_draw_count = front_end.wire_draws().size() };
     }
 
-    void TileRunner::new_scene(uint64_t arena_bytes, bool transmission)
+    void TileRunner::new_scene(uint64_t arena_bytes, const prep::TransmissionFacts &transmission)
     {
         // The slots' arenas hold the old scene's deepest tile.
         release_memory();
         m_arena_bytes = arena_bytes;
-        m_fragment_planes = transmission ? FRAGMENT_PLANES : LAYER_PLANES;
+        m_fragment_planes =
+            transmission.dispersion ? FRAGMENT_PLANES : (transmission.present ? GLASS_PLANES : LAYER_PLANES);
     }
 
     void TileRunner::release_memory()
@@ -368,7 +370,7 @@ namespace render::cpu
             {
                 blend.depth = tinted[Plane::DepthFloor];
                 refracting_floor(inputs, tile, blend.depth);
-                mode = Resolve::Refract;
+                mode = m_fragment_planes == FRAGMENT_PLANES ? Resolve::Disperse : Resolve::Refract;
             }
             else if (job.plan->refracts)
             {

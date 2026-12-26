@@ -47,6 +47,7 @@ float layer_scalar(LayerInputs in, uint slot, uint value)
 #include "layers/diffuse_roughness.slang"
 #include "layers/transmission.slang"
 #include "layers/volume.slang"
+#include "layers/dispersion.slang"
 #include "layers/diffuse_transmission.slang"
 #include "layers/sheen.slang"
 #include "layers/clearcoat.slang"
@@ -65,6 +66,7 @@ struct LayerValues
     float transmission;
     float thickness;
     uint volume; // the volume's block
+    uint dispersion; // and the dispersion's
     DiffuseTransmission diffuse_transmission;
     Sheen sheen;
     Clearcoat clearcoat;
@@ -78,15 +80,17 @@ static const uint LAYER_ANISOTROPY = 2;
 static const uint LAYER_DIFFUSE_ROUGHNESS = 3;
 static const uint LAYER_TRANSMISSION = 4;
 static const uint LAYER_VOLUME = 5;
-static const uint LAYER_DIFFUSE_TRANSMISSION = 6;
-static const uint LAYER_SHEEN = 7;
-static const uint LAYER_CLEARCOAT = 8;
-static const uint LAYER_LIGHTMAP = 9;
-static const uint LAYER_WORDS[10] = { SPECULAR_WORDS,          IRIDESCENCE_WORDS,
-                                      ANISOTROPY_WORDS,        DIFFUSE_ROUGHNESS_WORDS,
-                                      TRANSMISSION_WORDS,      VOLUME_WORDS,
-                                      DIFFUSE_TRANSMISSION_WORDS, SHEEN_WORDS,
-                                      CLEARCOAT_WORDS,         LIGHTMAP_WORDS };
+static const uint LAYER_DISPERSION = 6;
+static const uint LAYER_DIFFUSE_TRANSMISSION = 7;
+static const uint LAYER_SHEEN = 8;
+static const uint LAYER_CLEARCOAT = 9;
+static const uint LAYER_LIGHTMAP = 10;
+static const uint LAYER_WORDS[11] = { SPECULAR_WORDS,     IRIDESCENCE_WORDS,
+                                      ANISOTROPY_WORDS,   DIFFUSE_ROUGHNESS_WORDS,
+                                      TRANSMISSION_WORDS, VOLUME_WORDS,
+                                      DISPERSION_WORDS,   DIFFUSE_TRANSMISSION_WORDS,
+                                      SHEEN_WORDS,        CLEARCOAT_WORDS,
+                                      LIGHTMAP_WORDS };
 
 // The first word of `layer`'s block: the blocks of the material's layers follow each other from
 // its offset in prep::Layer order, as prep::layer_block finds them.
@@ -114,6 +118,7 @@ LayerValues fetch_layers(LayerInputs in)
     values.transmission = 0.0;
     values.thickness = 0.0;
     values.volume = 0;
+    values.dispersion = 0;
     values.diffuse_transmission.color = float3(0.0, 0.0, 0.0);
     values.diffuse_transmission.factor = 0.0;
     values.sheen.color = float3(0.0, 0.0, 0.0);
@@ -144,6 +149,10 @@ LayerValues fetch_layers(LayerInputs in)
     {
         values.volume = layer_block(in, LAYER_VOLUME);
         values.thickness = volume_fetch(in, values.volume);
+    }
+    if (has_layer(in.mask, LAYER_DISPERSION))
+    {
+        values.dispersion = layer_block(in, LAYER_DISPERSION);
     }
     if (has_layer(in.mask, LAYER_DIFFUSE_TRANSMISSION))
     {
@@ -190,6 +199,10 @@ void surface_hooks(LayerValues values, inout Surface s)
     if (has_layer(values.mask, LAYER_VOLUME))
     {
         volume_surface_hook(values.volume, values.thickness, s);
+    }
+    if (has_layer(values.mask, LAYER_DISPERSION))
+    {
+        dispersion_surface_hook(values.dispersion, s);
     }
     if (has_layer(values.mask, LAYER_DIFFUSE_TRANSMISSION))
     {

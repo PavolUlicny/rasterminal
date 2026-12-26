@@ -76,6 +76,8 @@ namespace render::gpu
         // The frame built the refraction backdrop (Refraction) in `backdrop`, which refracting
         // nodes show.
         bool refract = false;
+        // Some of those disperse: the scene has materials that do.
+        bool disperse = false;
         BufferHandle backdrop;
     };
 
@@ -108,7 +110,7 @@ namespace render::gpu
 
       private:
         // The post variant by supersample factor, FXAA, fragment lists, overlay, Wireframe lines,
-        // whether shading ran, transmission nodes and the backdrop, created on first use.
+        // whether shading ran, transmission nodes, the backdrop and dispersion, created on first use.
         [[nodiscard]] PipelineHandle pipeline(
             uint32_t supersample,
             bool fxaa,
@@ -117,11 +119,12 @@ namespace render::gpu
             bool wire,
             bool shaded,
             bool transmission,
-            bool refract
+            bool refract,
+            bool disperse
         );
 
         Device *m_device;
-        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3 * 2 * 2 * 2 * 2> m_pipelines{};
+        std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3 * 2 * 2 * 2 * 2 * 2> m_pipelines{};
         PipelineHandle m_fxaa;
         TextureHandle m_noise;
         TextureHandle m_plane;

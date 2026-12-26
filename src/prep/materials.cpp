@@ -686,6 +686,7 @@ namespace prep
                         { material.diffuse_roughness != 0.0f, "diffuse roughness" },
                         { material.transmission.has_value(), "transmission" },
                         { material.volume.has_value(), "volume" },
+                        { material.dispersion != 0.0f, "dispersion" },
                         { material.diffuse_transmission.has_value(), "diffuse transmission" },
                         { material.sheen.has_value(), "sheen" },
                         { material.clearcoat.has_value(), "clearcoat" },
@@ -1039,6 +1040,7 @@ namespace prep
                 {
                     volume(*material.volume, out, sets, refracts, through > 0.0f);
                 }
+                dispersion(material, out);
                 if (material.diffuse_transmission && through > 0.0f)
                 {
                     diffuse_transmission(*material.diffuse_transmission, through, out, sets);
@@ -1047,7 +1049,6 @@ namespace prep
                 clearcoat(material, out, sets);
                 const std::pair<bool, const char *> ignored[] = {
                     { material.subsurface.has_value(), "subsurface" },
-                    { material.dispersion != 0.0f, "dispersion" },
                     { material.thin_walled, "thin walled" },
                 };
                 for (const auto &[present, name] : ignored)
@@ -1267,6 +1268,23 @@ namespace prep
                 out.double_sided = false;
                 TransmissionFacts &facts = m_out.transmission;
                 facts.volume = facts.volume || refracts;
+            }
+
+            // Only a refracted ray that crosses a medium can split.
+            void dispersion(const scene::Material &material, Material &out)
+            {
+                const float strength = non_negative(material.dispersion, 0.0f, "dispersion");
+                if (strength <= 0.0f)
+                {
+                    return;
+                }
+                if (!has_layer(out, Layer::Transmission) || !has_layer(out, Layer::Volume) || out.ior <= 1.0f)
+                {
+                    m_notes.add("dispersion needs transmission, thickness and an ior above 1, ignored", m_current);
+                    return;
+                }
+                add_layer(out, Layer::Dispersion, DispersionParams{ strength });
+                m_out.transmission.dispersion = true;
             }
 
             void sheen(const scene::Material &material, Material &out, UvNumbers &sets)

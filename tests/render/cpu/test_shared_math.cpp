@@ -1367,6 +1367,44 @@ TEST(shared_math, world_thickness_under_rotated_scale_mirroring_and_a_flattened_
     }
 }
 
+// At every count the samples hold as much red as green and blue, and the mean position of each color's is where
+// its light goes.
+TEST(shared_math, spectrum_is_balanced)
+{
+    for (const Kernels *k : render::cpu::available_kernels())
+    {
+        for (const bool wide : { false, true })
+        {
+            for (const int count : { 8, 12, 16, 20, 24 })
+            {
+                std::vector<Input> in;
+                in.reserve(static_cast<size_t>(count));
+                for (int i = 0; i < count; ++i)
+                {
+                    in.push_back({ static_cast<float>(i), static_cast<float>(count) });
+                }
+                std::array<double, 3> sum{};
+                std::array<double, 3> moment{};
+                const std::vector<Color> got = colors(*k, wide, SharedFn::SpectrumColor, in);
+                for (size_t i = 0; i < got.size(); ++i)
+                {
+                    const double t = (4.0 * (static_cast<double>(i) + 0.5) / count) - 2.0;
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        sum.at(c) += static_cast<double>(got[i].at(c));
+                        moment.at(c) += static_cast<double>(got[i].at(c)) * t;
+                    }
+                }
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    ASSERT_NEAR(sum.at(c), count / 4.0, 1e-5);
+                    ASSERT_NEAR(moment.at(c) / sum.at(c), static_cast<double>(c) - 1.0, 1e-5);
+                }
+            }
+        }
+    }
+}
+
 TEST(shared_math, depth_guard_under_each_projection)
 {
     // A node 10 units away and samples of content behind it, eps/2 and 2 eps in front of it, and

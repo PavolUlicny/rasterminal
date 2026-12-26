@@ -192,6 +192,7 @@ struct Surface
     float attenuation_distance;
     float3 attenuation_color;
     float3 attenuation;
+    float spread; // dispersion_spread of the volume
     // The share of the diffuse light from the far side that comes through, a volume's attenuation included.
     float3 through;
     float remainder; // dielectric_remainder at the eye, on surfaces with either kind of transmission
@@ -636,6 +637,9 @@ struct Shaded
     float3 weight;
     float2 offset;
     float blur;
+    // Where dispersion splits it, the offsets of red and blue light from that one, which is green's.
+    float2 red;
+    float2 blue;
 };
 
 Clip clip_of_frame(Frame f)
@@ -804,19 +808,48 @@ float transmission_at(Frame f, Triangle t, Material m)
     return transmission_fetch(layers, layer_block(layers, LAYER_TRANSMISSION));
 }
 
+// A ray refracted through the volume: camera-relative from the surface to the volume's far side, and the
+// share of light the volume lets through along it.
+struct Crossing
+{
+    float3 ray;
+    float3 attenuation;
+};
+
+Crossing crossing_at(Surface s, float ior, Cofactors cofactors, float determinant)
+{
+    const float3 d = refraction_direction(s.n, s.v, ior);
+    const float path =
+        world_thickness(s.thickness, cofactors.rows[0], cofactors.rows[1], cofactors.rows[2], determinant, d);
+    Crossing out;
+    out.ray = d * path;
+    out.attenuation = volume_attenuation(s.attenuation_color, s.attenuation_distance, path);
+    return out;
+}
+
+// How far a refracted ray moves what lies behind the surface.
+struct Refraction
+{
+    float2 offset;
+    bool ahead; // whether the ray ends in front of the eye
+};
+
 // The render-pixel offset from camera-relative point `p` to `p + ray` on screen: 0 when the ray's
 // end is at or behind the eye's plane, and kept within twice the render's larger side.
-float2 refraction_offset(Frame f, float3 p, float3 ray)
+Refraction refraction_offset(Frame f, float3 p, float3 ray)
 {
+    Refraction out;
+    out.offset = float2(0.0, 0.0);
     const Clip clip = clip_of_frame(f);
     const float3 entry = clip_of(clip, p);
     const float3 exit = clip_of(clip, p + ray);
-    if (!(exit.z > entry.z * 1e-3))
+    out.ahead = exit.z > entry.z * 1e-3;
+    if (out.ahead)
     {
-        return float2(0.0, 0.0);
+        const float limit = 2.0 * max(clip.size.x, clip.size.y);
+        out.offset = clamp(pixel_of(exit, clip.size) - pixel_of(entry, clip.size), -limit, limit);
     }
-    const float limit = 2.0 * max(clip.size.x, clip.size.y);
-    return clamp(pixel_of(exit, clip.size) - pixel_of(entry, clip.size), -limit, limit);
+    return out;
 }
 
 // The reconstructed surface shaded as its material, the frame's lights and the frame's style say.
@@ -838,6 +871,8 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     out.weight = float3(0.0, 0.0, 0.0);
     out.offset = float2(0.0, 0.0);
     out.blur = 0.0;
+    out.red = float2(0.0, 0.0);
+    out.blue = float2(0.0, 0.0);
     // The Solid and Unlit styles show transmission as the style's color over the background tinted
     // by the albedo they show, unrefracted.
     if (lit && FRAME_STYLE == STYLE_SOLID)
@@ -937,6 +972,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     s.attenuation_distance = 0.0;
     s.attenuation_color = float3(1.0, 1.0, 1.0);
     s.attenuation = float3(1.0, 1.0, 1.0);
+    s.spread = 0.0;
     s.through = float3(0.0, 0.0, 0.0);
     s.remainder = 1.0;
     s.sheen_color = float3(0.0, 0.0, 0.0);
@@ -951,8 +987,12 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     const bool diffuses = has_layer(fetched.mask, LAYER_DIFFUSE_TRANSMISSION);
     // Only draws of such materials are, so other pipelines drop the test.
     const bool lifted = diffuses && (t.draw.flags & DRAW_LIFTED) != 0;
-    // The refracted ray through the volume to its far side, camera-relative; 0 on thin surfaces.
+    const bool disperses = has_layer(fetched.mask, LAYER_DISPERSION);
+    // The refracted ray through the volume to its far side, camera-relative; 0 on thin surfaces. Where the
+    // volume disperses, red and blue light have their own.
     float3 ray = float3(0.0, 0.0, 0.0);
+    float3 red_ray = float3(0.0, 0.0, 0.0);
+    float3 blue_ray = float3(0.0, 0.0, 0.0);
     if ((transmissive || diffuses) && has_layer(fetched.mask, LAYER_VOLUME))
     {
         const Cofactors cofactors = cofactors_of(instance);
@@ -960,11 +1000,20 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
         const float determinant = dot(instance.rows[0].xyz, cofactors.rows[0]);
         if (transmissive)
         {
-            const float3 d = refraction_direction(s.n, s.v, s.ior);
-            const float path = world_thickness(
-                s.thickness, cofactors.rows[0], cofactors.rows[1], cofactors.rows[2], determinant, d);
-            ray = d * path;
-            s.attenuation = volume_attenuation(s.attenuation_color, s.attenuation_distance, path);
+            const Crossing green = crossing_at(s, s.ior, cofactors, determinant);
+            ray = green.ray;
+            s.attenuation = green.attenuation;
+            if (disperses)
+            {
+                // From a strength of 40 on red stops at the ior of a vacuum. What lies beyond red in the spectrum
+                // passes it from 20 on, which no real material reaches.
+                const Crossing red = crossing_at(s, max(s.ior - s.spread, 1.0), cofactors, determinant);
+                const Crossing blue = crossing_at(s, s.ior + s.spread, cofactors, determinant);
+                red_ray = red.ray;
+                blue_ray = blue.ray;
+                s.attenuation.x = red.attenuation.x;
+                s.attenuation.z = blue.attenuation.z;
+            }
         }
         if (diffuses)
         {
@@ -1141,7 +1190,18 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     {
         const float3 tint = s.albedo * s.attenuation;
         sent.background = saturate(tint * ((1.0 - s.metallic) * s.transmission * s.remainder * occlusion));
-        out.offset = refraction_offset(f, p, ray);
+        const Refraction green = refraction_offset(f, p, ray);
+        out.offset = green.offset;
+        if (disperses)
+        {
+            const Refraction red = refraction_offset(f, p, red_ray);
+            const Refraction blue = refraction_offset(f, p, blue_ray);
+            if (red.ahead && green.ahead && blue.ahead)
+            {
+                out.red = red.offset - green.offset;
+                out.blue = blue.offset - green.offset;
+            }
+        }
         out.blur = apply_ior_to_roughness(s.roughness, s.ior);
     }
     result_hooks(fetched, s, sent);

@@ -16,6 +16,7 @@
 #include "tests/render/cpu/shared_math_cases.h"
 #include "tests/render/gpu_test.h"
 #include "tests/render/mixed_scene.h"
+#include "tests/render/dispersion_cases.h"
 #include "tests/render/refraction_cases.h"
 #include "tests/render/transmission_materials.h"
 
@@ -766,7 +767,7 @@ TEST(gpu_transparency, no_blend_draws)
 
     scene.materials.push_back(glass({ 1.0, 0.0, 0.0 }, 0.5, BlendMode::Blend));
     upload(gpu, scene);
-    ASSERT_EQ(gpu.limits().target_bytes_per_pixel, 28U + render::gpu::transparency_bytes_per_pixel(false));
+    ASSERT_EQ(gpu.limits().target_bytes_per_pixel, 28U + render::gpu::transparency_bytes_per_pixel({}));
     ASSERT_TRUE(pixels_of(gpu.render(f)) == base);
     ASSERT_EQ(report.capacity, uint64_t{ 0 });
 }
@@ -958,7 +959,7 @@ TEST(gpu_transparency, transmission_background_weight)
     ASSERT_TRUE(white.at(CX + (CX / 2), CY) == black.at(CX + (CX / 2), CY));
 }
 
-// Scenes with transmission keep each node's extras beside the pool.
+// Scenes with transmission keep each node's extras beside the pool, and those with dispersion twice as many.
 TEST(gpu_transparency, transmission_extras)
 {
     const GpuBackend owned;
@@ -966,15 +967,19 @@ TEST(gpu_transparency, transmission_extras)
     prep::PreparedScene scene;
     scene.meshes = { square(-2.0) };
     scene.materials = { glass({ 1.0, 0.0, 0.0 }, 0.5, BlendMode::Blend) };
-    upload(gpu, scene);
-    const uint64_t without = gpu.limits().target_bytes_per_pixel;
-    scene.materials.push_back(transmissive(unlit({ 0.5, 0.5, 0.5 }), 0.5, prep::AlphaClass::Opaque, scene));
-    upload(gpu, scene);
-    ASSERT_EQ(
-        gpu.limits().target_bytes_per_pixel - without,
-        uint64_t{ render::gpu::transparency_bytes_per_pixel(true) - render::gpu::transparency_bytes_per_pixel(false) }
-    );
-    ASSERT_EQ(render::gpu::transparency_bytes_per_pixel(true), 4U + 8U);
+    const auto bytes = [&gpu, &scene]
+    {
+        upload(gpu, scene);
+        return gpu.limits().target_bytes_per_pixel;
+    };
+    const uint32_t without = bytes();
+    prep::Material splitting = with_volume(unlit({ 0.5, 0.5, 0.5 }), 1.0, scene);
+    scene.materials.push_back(splitting);
+    ASSERT_EQ(bytes(), without + 2 + render::BACKDROP_BYTES_PER_PIXEL);
+    render_test::add_layer(splitting, prep::Layer::Dispersion, prep::DispersionParams{ 1.0f }, scene);
+    scene.transmission.dispersion = true;
+    scene.materials.back() = splitting;
+    ASSERT_EQ(bytes(), without + 4 + render::BACKDROP_BYTES_PER_PIXEL);
 }
 
 // A smooth slab with a volume shows the backdrop where its refracted ray leaves, projected to the
@@ -1020,36 +1025,39 @@ TEST(gpu_transparency, refraction_masked_out_glass)
 
 // A refracting frame over the starting pool grows it and renders again; capped below its nodes, it
 // renders in strips, resolving every strip's backdrop before any post samples it across strips.
-// Each image equals the grown pool's.
+// Each image equals the grown pool's. Dispersion adds 8 bytes to each node's extras.
 TEST(gpu_transparency, refraction_growth_and_strips)
 {
-    const prep::PreparedScene scene = refracting_stack();
-    const frame::FrameDesc f = refracting_frame(scene);
-    Pixels whole;
+    for (const double dispersion : { 0.0, 10.0 })
     {
+        const prep::PreparedScene scene = refracting_stack(dispersion);
+        const frame::FrameDesc f = refracting_frame(scene);
+        Pixels whole;
+        {
+            render::gpu::PoolReport report;
+            const GpuBackend owned({ .report = &report });
+            upload(*owned, scene);
+            whole = pixels_of(owned->render(f));
+            ASSERT_EQ(report.growths, 1U);
+            ASSERT_TRUE(ran(*owned, "backdrop mips"));
+            ASSERT_TRUE(pixels_of(owned->render(f)) == whole);
+            ASSERT_EQ(report.growths, 1U);
+        }
         render::gpu::PoolReport report;
-        const GpuBackend owned({ .report = &report });
-        upload(*owned, scene);
-        whole = pixels_of(owned->render(f));
-        ASSERT_EQ(report.growths, 1U);
-        ASSERT_TRUE(ran(*owned, "backdrop mips"));
-        ASSERT_TRUE(pixels_of(owned->render(f)) == whole);
-        ASSERT_EQ(report.growths, 1U);
-    }
-    render::gpu::PoolReport report;
-    // 1536 nodes with their extras, 32 bytes each. At 3 nodes a pixel a 32-row strip needs 6144 and is
-    // halved twice.
-    const GpuBackend owned({ .pool_limit = 2048 * render::gpu::NODE_BYTES, .report = &report });
-    render::Backend &gpu = *owned;
-    upload(gpu, scene);
-    for (int frame = 0; frame < 2; ++frame)
-    {
-        const Pixels image = pixels_of(gpu.render(f));
-        ASSERT_EQ(report.capacity, uint64_t{ 1536 });
-        ASSERT_TRUE(report.strips > 1U);
-        ASSERT_FALSE(report.truncated);
-        ASSERT_EQ(report.needed, uint64_t{ WIDTH } * HEIGHT * 3);
-        ASSERT_TRUE(image == whole);
+        // 1536 nodes with their extras. At 3 nodes a pixel a 32-row strip needs 6144 and is halved twice.
+        const uint64_t node = render::gpu::NODE_BYTES + (dispersion > 0.0 ? 16 : 8);
+        const GpuBackend owned({ .pool_limit = 1536 * node, .report = &report });
+        render::Backend &gpu = *owned;
+        upload(gpu, scene);
+        for (int frame = 0; frame < 2; ++frame)
+        {
+            const Pixels image = pixels_of(gpu.render(f));
+            ASSERT_EQ(report.capacity, uint64_t{ 1536 });
+            ASSERT_TRUE(report.strips > 1U);
+            ASSERT_FALSE(report.truncated);
+            ASSERT_EQ(report.needed, uint64_t{ WIDTH } * HEIGHT * 3);
+            ASSERT_TRUE(image == whole);
+        }
     }
 }
 
@@ -1129,6 +1137,42 @@ TEST(gpu_transparency, refraction_blur_threshold)
 {
     const GpuBackend owned;
     refraction_cases::blur_threshold(*owned);
+}
+
+TEST(gpu_transparency, dispersion_spectrum)
+{
+    const GpuBackend owned;
+    dispersion_cases::spectrum(*owned);
+}
+
+TEST(gpu_transparency, dispersion_unrelated_blur)
+{
+    const GpuBackend owned;
+    dispersion_cases::unrelated_blur(*owned);
+}
+
+TEST(gpu_transparency, dispersion_lights)
+{
+    const GpuBackend owned;
+    dispersion_cases::lights(*owned);
+}
+
+TEST(gpu_transparency, dispersion_beside_plain_glass)
+{
+    const GpuBackend owned;
+    dispersion_cases::beside_plain_glass(*owned);
+}
+
+TEST(gpu_transparency, dispersion_in_front)
+{
+    const GpuBackend owned;
+    dispersion_cases::in_front(*owned);
+}
+
+TEST(gpu_transparency, dispersion_behind_the_eye)
+{
+    const GpuBackend owned;
+    dispersion_cases::behind_the_eye(*owned);
 }
 
 // A mirrored instance of a volume refracts as the unmirrored one: its winding flips back before

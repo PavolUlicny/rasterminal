@@ -164,7 +164,7 @@ namespace render::cpu
         Iridescence,         // factor, the film's ior, its least and largest thickness in nanometers
         Anisotropy,          // strength, the direction's cosine and sine, scene::AnisotropyRule
         Attenuation,         // the volume's color and distance in world units, 0 for infinity
-        LayerScalars,        // the volume's thickness in mesh units, transmission factor, 0, diffuse roughness
+        LayerScalars,        // the volume's thickness in mesh units, transmission factor, dispersion, diffuse roughness
         DiffuseTransmission, // linear color, factor
         Sheen,               // linear color, roughness
         Clearcoat,           // factor, roughness, F0, normal scale

@@ -88,7 +88,14 @@ namespace render
         const uint32_t max_code = backdrop_code(facts.max_blur);
         plan.refract = facts.volume || max_code >= plan.r_min;
         const double lod = backdrop_code_lod(max_code, plan.width_scale, plan.chain_top);
-        plan.built_top = lod >= static_cast<double>(BACKDROP_MIN_LOD) ? static_cast<uint32_t>(std::ceil(lod)) : 0;
+        if (facts.dispersion)
+        {
+            plan.built_top = plan.chain_top;
+        }
+        else if (lod >= static_cast<double>(BACKDROP_MIN_LOD))
+        {
+            plan.built_top = static_cast<uint32_t>(std::ceil(lod));
+        }
         return plan;
     }
 

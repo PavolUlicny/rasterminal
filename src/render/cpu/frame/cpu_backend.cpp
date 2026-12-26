@@ -129,13 +129,7 @@ namespace render
                 m_queries.clear();
                 m_query_tile = NO_TILE;
                 m_shade.upload(scene, cpu::memory_budget(platform::memory_limit()), m_pool, progress);
-                m_tiles.new_scene(
-                    arena_share(m_pool.concurrency(), m_arena_bytes),
-                    std::ranges::any_of(
-                        scene.materials,
-                        [](const prep::Material &m) { return m.blend_mode == prep::BlendMode::Transmission; }
-                    )
-                );
+                m_tiles.new_scene(arena_share(m_pool.concurrency(), m_arena_bytes), scene.transmission);
                 m_can_refract = scene.transmission.can_refract();
                 release_backdrop();
                 m_scene = &scene;

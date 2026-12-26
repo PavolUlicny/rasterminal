@@ -113,7 +113,7 @@ namespace render::gpu
         {
             limit = std::min(limit, m_pool_limit);
         }
-        const uint64_t node = NODE_BYTES + (m_transmission ? NODE_EXTRAS_BYTES : 0);
+        const uint64_t node = NODE_BYTES + node_extras_bytes(m_facts);
         // Each buffer stays within the device's largest; the cap counts both.
         const uint64_t buffer_nodes = info.max_buffer_bytes / NODE_BYTES;
         return std::max<uint64_t>(std::min({ limit / node, buffer_nodes, MAX_NODES }), 1);
@@ -121,7 +121,7 @@ namespace render::gpu
 
     uint64_t Transparency::bytes() const
     {
-        const uint64_t node = NODE_BYTES + (m_transmission ? NODE_EXTRAS_BYTES : 0);
+        const uint64_t node = NODE_BYTES + node_extras_bytes(m_facts);
         return (m_capacity * node) + (m_head_capacity * sizeof(uint32_t)) + sizeof(State);
     }
 
@@ -167,10 +167,10 @@ namespace render::gpu
         m_pool = m_device->create_buffer(
             { .size = nodes * NODE_BYTES, .usage = { .storage = true }, .name = "transparent nodes" }
         );
-        if (m_transmission)
+        if (const uint64_t extras = node_extras_bytes(m_facts); extras > 0)
         {
             m_extras = m_device->create_buffer(
-                { .size = nodes * NODE_EXTRAS_BYTES, .usage = { .storage = true }, .name = "transparent node extras" }
+                { .size = nodes * extras, .usage = { .storage = true }, .name = "transparent node extras" }
             );
             m_device->bind_storage_buffer(NODE_EXTRAS_BINDING, m_extras);
         }
@@ -322,7 +322,7 @@ namespace render::gpu
         {
             append.accesses.push_back({ .buffer = m_indices, .usage = Usage::Index });
         }
-        if (m_transmission)
+        if (m_facts.present)
         {
             append.accesses.push_back({ .buffer = m_extras, .usage = Usage::StorageWrite });
         }
@@ -362,7 +362,7 @@ namespace render::gpu
         std::vector<Access> out = { { .buffer = m_state, .usage = Usage::StorageRead },
                                     { .buffer = m_heads, .usage = Usage::StorageReadWrite },
                                     { .buffer = m_pool, .usage = Usage::StorageRead } };
-        if (m_transmission)
+        if (m_facts.present)
         {
             out.push_back({ .buffer = m_extras, .usage = Usage::StorageRead });
         }

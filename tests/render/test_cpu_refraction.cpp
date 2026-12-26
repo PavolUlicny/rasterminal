@@ -14,6 +14,7 @@
 #include "tests/parity/image_diff.h"
 #include "tests/render/environments.h"
 #include "tests/render/gpu_test.h"
+#include "tests/render/dispersion_cases.h"
 #include "tests/render/refraction_cases.h"
 
 #include <cmath>
@@ -151,25 +152,68 @@ TEST(cpu_refraction, blur_threshold)
     refraction_cases::blur_threshold(*cpu_backend(pool));
 }
 
+TEST(cpu_refraction, dispersion_spectrum)
+{
+    platform::ThreadPool pool(4);
+    dispersion_cases::spectrum(*cpu_backend(pool));
+}
+
+TEST(cpu_refraction, dispersion_unrelated_blur)
+{
+    platform::ThreadPool pool(4);
+    dispersion_cases::unrelated_blur(*cpu_backend(pool));
+}
+
+TEST(cpu_refraction, dispersion_lights)
+{
+    platform::ThreadPool pool(4);
+    dispersion_cases::lights(*cpu_backend(pool));
+}
+
+TEST(cpu_refraction, dispersion_beside_plain_glass)
+{
+    platform::ThreadPool pool(4);
+    dispersion_cases::beside_plain_glass(*cpu_backend(pool));
+}
+
+TEST(cpu_refraction, dispersion_in_front)
+{
+    platform::ThreadPool pool(4);
+    dispersion_cases::in_front(*cpu_backend(pool));
+}
+
+TEST(cpu_refraction, dispersion_behind_the_eye)
+{
+    platform::ThreadPool pool(4);
+    dispersion_cases::behind_the_eye(*cpu_backend(pool));
+}
+
 // A refracting tile whose fragments outgrow a capped arena composites in bands of rows, in both
 // runs over the tiles, and gives the uncapped image: three nodes a pixel give a tile 3072
 // fragments, and the cap holds a quarter of them.
 TEST(cpu_refraction, bands)
 {
-    const prep::PreparedScene scene = refraction_cases::refracting_stack();
-    const frame::FrameDesc f = refraction_cases::refracting_frame(scene);
     platform::ThreadPool pool(4);
-    const std::unique_ptr<render::Backend> whole = cpu_backend(pool);
-    upload(*whole, scene);
-    const Pixels want = pixels_of(whole->render(f));
-    ASSERT_TRUE(refraction_cases::has_pass(*whole, "backdrop mips"));
-    const render::cpu::ArenaRoom quarter{ .fragments = 768, .runs = 120 };
-    const std::unique_ptr<render::Backend> capped = cpu_backend(pool, quarter.bytes(render::cpu::FRAGMENT_PLANES));
-    upload(*capped, scene);
-    for (int frame = 0; frame < 2; ++frame)
+    Pixels undispersed;
+    for (const double dispersion : { 0.0, 10.0 })
     {
-        ASSERT_TRUE(pixels_of(capped->render(f)) == want);
-        ASSERT_FALSE(capped->stats().truncated);
+        const prep::PreparedScene scene = refraction_cases::refracting_stack(dispersion);
+        const frame::FrameDesc f = refraction_cases::refracting_frame(scene);
+        const std::unique_ptr<render::Backend> whole = cpu_backend(pool);
+        upload(*whole, scene);
+        const Pixels want = pixels_of(whole->render(f));
+        ASSERT_TRUE(refraction_cases::has_pass(*whole, "backdrop mips"));
+        ASSERT_FALSE(want == undispersed);
+        undispersed = want;
+        const render::cpu::ArenaRoom quarter{ .fragments = 768, .runs = 120 };
+        const size_t planes = dispersion > 0.0 ? render::cpu::FRAGMENT_PLANES : render::cpu::GLASS_PLANES;
+        const std::unique_ptr<render::Backend> capped = cpu_backend(pool, quarter.bytes(planes));
+        upload(*capped, scene);
+        for (int frame = 0; frame < 2; ++frame)
+        {
+            ASSERT_TRUE(pixels_of(capped->render(f)) == want);
+            ASSERT_FALSE(capped->stats().truncated);
+        }
     }
 }
 
@@ -215,7 +259,7 @@ TEST(cpu_refraction, threads)
 }
 
 // Refracting scenes on the GPU backend, within the parity limits: the refracting stack, its
-// supersampled view and the occluded scene.
+// supersampled view, the stack with dispersion and the occluded scene.
 TEST(cpu_refraction, gpu_agreement)
 {
     const gpu_test::GpuBackend gpu;
@@ -229,6 +273,8 @@ TEST(cpu_refraction, gpu_agreement)
     supersampled.view.render_width = WIDTH * 3;
     supersampled.view.render_height = HEIGHT * 3;
     cases.emplace_back(stack, supersampled);
+    const prep::PreparedScene split = refraction_cases::refracting_stack(10.0);
+    cases.emplace_back(split, refraction_cases::refracting_frame(split));
     prep::PreparedScene occluded = occluded_scene(pool);
     const frame::FrameDesc occluded_view = occluded_frame(occluded, true);
     cases.emplace_back(std::move(occluded), occluded_view);

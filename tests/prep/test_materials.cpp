@@ -805,6 +805,7 @@ TEST(prep_materials, clearcoat)
     full.diffuse_roughness = 1.0f;
     full.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
     full.volume = scene::Volume{ .thickness = 1.0f };
+    full.dispersion = 0.5f;
     full.diffuse_transmission = scene::DiffuseTransmission{ .factor = 0.5f };
     full.sheen = scene::Sheen{ .color = { 1.0f, 1.0f, 1.0f } };
     full.lightmap_texture = ref(packed);
@@ -1002,7 +1003,6 @@ TEST(prep_materials, anisotropy)
     expect_notes(result, expected);
 }
 
-// A sheen needs a color that is not black. Its values stay in [0, 1].
 TEST(prep_materials, diffuse_roughness)
 {
     scene::Scene s;
@@ -1125,6 +1125,70 @@ TEST(prep_materials, diffuse_transmission)
     ASSERT_EQ(params(both, 4).factor, 1.0f);
 }
 
+// Dispersion needs a refracted ray inside a medium: transmission, a volume and an ior above 1.
+TEST(prep_materials, dispersion)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    const auto prism = [](const char *name, float strength)
+    {
+        scene::Material m = named(name);
+        m.alpha_mode = scene::AlphaMode::Opaque;
+        m.ior = 1.5f;
+        m.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
+        m.volume = scene::Volume{ .thickness = 1.0f };
+        m.dispersion = strength;
+        return m;
+    };
+    scene::Material opaque = prism("opaque", 0.5f);
+    opaque.transmission.reset();
+    // Its volume serves the diffuse light, which does not refract.
+    scene::Material cup = prism("cup", 0.5f);
+    cup.transmission.reset();
+    cup.diffuse_transmission = scene::DiffuseTransmission{ .factor = 1.0f };
+    scene::Material thin = prism("thin", 0.5f);
+    thin.volume.reset();
+    scene::Material flat = prism("flat", 0.5f);
+    flat.volume = scene::Volume{};
+    scene::Material air = prism("air", 0.5f);
+    air.ior = 1.0f;
+    scene::Material mirror = prism("mirror", 0.5f);
+    mirror.ior = 0.0f;
+    const std::vector<scene::Material> without = { prism("none", 0.0f),
+                                                   prism("negative", -1.0f),
+                                                   prism("unset", std::numeric_limits<float>::quiet_NaN()),
+                                                   opaque,
+                                                   cup,
+                                                   thin,
+                                                   flat,
+                                                   air,
+                                                   mirror };
+    s.materials = without;
+    const prep::MaterialResult none = prep::prepare_materials(s, nullptr);
+    for (const prep::Material &m : none.materials)
+    {
+        ASSERT_FALSE(prep::has_layer(m, prep::Layer::Dispersion));
+    }
+    ASSERT_TRUE(none.transmission.volume);
+    ASSERT_FALSE(none.transmission.dispersion);
+    const std::vector<std::string> expected = {
+        "material 'negative': dispersion below 0, clamped",
+        "material 'unset': dispersion is not finite, default used",
+        "material 'opaque': volume needs transmission, ignored",
+        "materials 'opaque', 'cup', 'thin', 'flat', 'air', 'mirror': dispersion needs transmission, thickness and "
+        "an ior above 1, ignored",
+    };
+    expect_notes(none, expected);
+
+    // Values above 1 are allowed.
+    s.materials.push_back(prism("prism", 2.5f));
+    const prep::MaterialResult split = prep::prepare_materials(s, nullptr);
+    ASSERT_EQ(block_of<prep::DispersionParams>(split, s.materials.size(), prep::Layer::Dispersion).dispersion, 2.5f);
+    ASSERT_TRUE(split.transmission.dispersion);
+    expect_notes(split, expected);
+}
+
+// A sheen needs a color that is not black. Its values stay in [0, 1].
 TEST(prep_materials, sheen)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -1193,6 +1257,7 @@ TEST(prep_materials, metallic_roughness_layers)
     sg.specular_glossiness.emplace();
     sg.alpha_mode = scene::AlphaMode::Opaque;
     sg.volume = scene::Volume{ .thickness = 1.0f };
+    sg.dispersion = 0.5f;
     sg.diffuse_transmission = scene::DiffuseTransmission{ .factor = 1.0f };
     sg.specular.emplace();
     sg.iridescence.emplace();
@@ -1216,6 +1281,7 @@ TEST(prep_materials, metallic_roughness_layers)
         "material 'sg': anisotropy needs the metallic-roughness model, ignored",
         "material 'sg': diffuse roughness needs the metallic-roughness model, ignored",
         "material 'sg': volume needs the metallic-roughness model, ignored",
+        "material 'sg': dispersion needs the metallic-roughness model, ignored",
         "material 'sg': diffuse transmission needs the metallic-roughness model, ignored",
         "material 'sg': sheen needs the metallic-roughness model, ignored",
         "material 'sg': clearcoat needs the metallic-roughness model, ignored",
@@ -1307,14 +1373,12 @@ TEST(prep_materials, unsupported_extension_notes)
     scene::Material fancy;
     fancy.alpha_mode = scene::AlphaMode::Opaque;
     fancy.subsurface.emplace();
-    fancy.dispersion = 0.1f;
     fancy.thin_walled = true;
     s.materials = { smoky, fancy };
 
     const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
     const std::vector<std::string> expected = {
         "materials 'smoky', #1: subsurface is not supported yet, ignored",
-        "material #1: dispersion is not supported yet, ignored",
         "material #1: thin walled is not supported yet, ignored",
     };
     expect_notes(result, expected);

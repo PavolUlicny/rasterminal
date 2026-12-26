@@ -49,6 +49,9 @@ namespace render::cpu::HWY_NAMESPACE
             real3 color;
             f32v alpha;
             Glass glass;
+
+            // Written out, as Glass's.
+            FragmentColor() noexcept {} // NOLINT(hicpp-use-equals-default,modernize-use-equals-default)
         };
 
         // The 8-bit code of `x` in [0, 1], as the GPU rounds it: NaN gives 0.
@@ -177,7 +180,9 @@ namespace render::cpu::HWY_NAMESPACE
             const Evaluated evaluated(frame, batch, triangles, bary, slots);
             FragmentColor out;
             out.alpha = opacity_of(evaluated, bary, triangles);
-            out.glass = { real3(0.0f), { f32v(0.0f), f32v(0.0f) }, f32v(0.0f) };
+            out.glass.weight = real3(0.0f);
+            out.glass.offset = { f32v(0.0f), f32v(0.0f) };
+            out.glass.blur = f32v(0.0f);
             if (program.multiply)
             {
                 out.color = base_color_of(evaluated, bary, triangles);
@@ -197,8 +202,9 @@ namespace render::cpu::HWY_NAMESPACE
             return out;
         }
 
+        // `disperses`: whether the fragments' red and blue offsets are set.
         void store_fragments(
-            const FragmentArena &arena, const Targets &targets, const FragmentColor &f, bool transmits
+            const FragmentArena &arena, const Targets &targets, const FragmentColor &f, bool transmits, bool disperses
         ) noexcept
         {
             const auto store = [&](FragmentPlane plane, const f32v &value) SIMD_LAMBDA
@@ -218,6 +224,16 @@ namespace render::cpu::HWY_NAMESPACE
                 store(FragmentPlane::OffsetX, round_to_half(f.glass.offset.x));
                 store(FragmentPlane::OffsetY, round_to_half(f.glass.offset.y));
                 store(FragmentPlane::Blur, unorm8_code(f.glass.blur));
+                if (arena[FragmentPlane::RedX] != nullptr)
+                {
+                    const wide::real2 none(f32v(0.0f), f32v(0.0f));
+                    const wide::real2 red = disperses ? f.glass.red : none;
+                    const wide::real2 blue = disperses ? f.glass.blue : none;
+                    store(FragmentPlane::RedX, round_to_half(red.x));
+                    store(FragmentPlane::RedY, round_to_half(red.y));
+                    store(FragmentPlane::BlueX, round_to_half(blue.x));
+                    store(FragmentPlane::BlueY, round_to_half(blue.y));
+                }
             }
         }
 
@@ -352,7 +368,8 @@ namespace render::cpu::HWY_NAMESPACE
                         set_centers(frame, x, y, batch);
                         store_fragments(
                             arena, Targets(lanes.target.data(), batch.covered),
-                            fragment_color<Style>(frame, tile, batch, triangles), program.transmits
+                            fragment_color<Style>(frame, tile, batch, triangles), program.transmits,
+                            Style == ShadeStyle::Pbr && (program.layer_mask & DISPERSION_LAYER) != 0
                         );
                     }
                 }

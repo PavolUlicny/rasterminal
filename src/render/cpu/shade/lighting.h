@@ -43,7 +43,7 @@ namespace shading
         {
             return layers.diffuse_weight;
         }
-        return f32v(1.0f);
+        return 1.0f;
     }
 
     template <uint32_t Compiled> bool is_stretched(const LayerInputs &in) noexcept
@@ -421,6 +421,20 @@ namespace shading
         real3 weight;
         wide::real2 offset;
         f32v blur;
+        // The offsets of red and blue light from that one, which is green's. Set only where the program has
+        // dispersion.
+        wide::real2 red;
+        wide::real2 blue;
+
+        // Written out: GCC builds a generated constructor for the baseline, which then calls those of the vectors.
+        Glass() noexcept {} // NOLINT(hicpp-use-equals-default,modernize-use-equals-default)
+    };
+
+    // How far a refracted ray moves what lies behind the surface, in render pixels.
+    struct Refraction
+    {
+        wide::real2 offset;
+        m32v ahead; // whether the ray ends in front of the eye
     };
 
     // The render-pixel position of homogeneous 2D clip point (x, y, w), y down.
@@ -432,7 +446,7 @@ namespace shading
     // The render-pixel offset from camera-relative point `p` to `p + ray` on screen, kept within
     // twice the render's larger side. It is 0 where the end's clip w is not above a thousandth of
     // the start's, so the end never projects from at or behind the eye.
-    inline wide::real2 refraction_offset(const FrameInputs &f, const real3 &p, const real3 &ray) noexcept
+    inline Refraction refraction_offset(const FrameInputs &f, const real3 &p, const real3 &ray) noexcept
     {
         const auto clip = [&f](const real3 &q) SIMD_LAMBDA
         {
@@ -448,8 +462,9 @@ namespace shading
         const wide::real2 a = pixel_of(entry, width, height);
         const wide::real2 b = pixel_of(exit, width, height);
         const m32v ahead = exit.z > (entry.z * 1e-3f);
-        return { simd::select(ahead, wide::clamp(b.x - a.x, -limit, limit), f32v(0.0f)),
-                 simd::select(ahead, wide::clamp(b.y - a.y, -limit, limit), f32v(0.0f)) };
+        return { { simd::select(ahead, wide::clamp(b.x - a.x, -limit, limit), f32v(0.0f)),
+                   simd::select(ahead, wide::clamp(b.y - a.y, -limit, limit), f32v(0.0f)) },
+                 ahead };
     }
 
     // The share the specular lobe leaves of the light that comes through from behind, from the BRDF table with
@@ -468,14 +483,31 @@ namespace shading
     }
 
     template <uint32_t Compiled>
-    Glass glass_of(
-        const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers, const f32v &remainder
+    void refract(
+        const LayerInputs &in, const Surface &s, const LayerState<Compiled> &layers, const f32v &remainder, Glass &glass
     ) noexcept
     {
         const real3 tint = s.base_color * layers.attenuation;
-        return { wide::saturate(tint * ((1.0f - s.metallic) * layers.transmission * remainder * s.occlusion)),
-                 refraction_offset(in.frame, in.hit.position, layers.ray),
-                 wide::apply_ior_to_roughness(s.roughness, s.ior) };
+        const Refraction green = refraction_offset(in.frame, in.hit.position, layers.ray);
+        glass.weight = wide::saturate(tint * ((1.0f - s.metallic) * layers.transmission * remainder * s.occlusion));
+        glass.offset = green.offset;
+        glass.blur = wide::apply_ior_to_roughness(s.roughness, s.ior);
+        if constexpr ((Compiled & DISPERSION_LAYER) != 0)
+        {
+            if ((in.batch.program->layer_mask & DISPERSION_LAYER) != 0)
+            {
+                const Refraction red = refraction_offset(in.frame, in.hit.position, layers.red_ray);
+                const Refraction blue = refraction_offset(in.frame, in.hit.position, layers.blue_ray);
+                const m32v split = red.ahead & green.ahead & blue.ahead;
+                const auto from_green = [&](const wide::real2 &offset) SIMD_LAMBDA -> wide::real2
+                {
+                    return { simd::select(split, offset.x - green.offset.x, f32v(0.0f)),
+                             simd::select(split, offset.y - green.offset.y, f32v(0.0f)) };
+                };
+                glass.red = from_green(red.offset);
+                glass.blue = from_green(blue.offset);
+            }
+        }
     }
 
     // The radiance of a batch whose program is lit, with the hooks of the layers `Compiled`. Where the
@@ -525,7 +557,7 @@ namespace shading
                 {
                     if (glass != nullptr)
                     {
-                        *glass = glass_of<Compiled>(in, s, layers, remainder);
+                        refract<Compiled>(in, s, layers, remainder, *glass);
                         sent.background = glass->weight;
                     }
                 }

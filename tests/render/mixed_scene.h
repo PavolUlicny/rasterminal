@@ -378,6 +378,11 @@ namespace mixed_scene
         slab = render_test::with_volume(
             slab, { .thickness = 0.7f, .attenuation_distance = 2.0f, .attenuation_color = { 0.5f, 0.9f, 0.8f } }, scene
         );
+        prep::Material prism =
+            render_test::transmissive(lit({ 1.0f, 1.0f, 1.0f }, 0.05f), 1.0f, prep::AlphaClass::Opaque, scene);
+        prism = render_test::with_volume(prism, { .thickness = 0.8f }, scene);
+        render_test::add_layer(prism, prep::Layer::Dispersion, prep::DispersionParams{ 8.0f }, scene);
+        scene.transmission.dispersion = true;
         prep::Material coated_glass =
             render_test::transmissive(lit({ 0.9f, 0.9f, 1.0f }, 0.3f), 0.8f, prep::AlphaClass::Opaque, scene);
         render_test::add_layer(
@@ -457,6 +462,7 @@ namespace mixed_scene
         put(ball, material(brushed), round, 0.2f, { -3.9f, 2.6f, -6.5f });
         put(ball, material(chalk), round, 0.2f, { 3.9f, 2.6f, -6.5f });
         put(ball, on_leaf, round, 0.2f, { -3.9f, 1.3f, -6.5f });
+        put(ball, material(prism), round, 0.2f, { -3.9f, 0.0f, -6.5f });
         put(ball, material(cup), round, 0.2f, { 3.9f, 1.3f, -6.5f });
         scene.transmission.max_blur = 0.5f;
         scene.brdf_table = prep::brdf_table(&pool);

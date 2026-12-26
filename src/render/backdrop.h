@@ -75,8 +75,9 @@ namespace render
         // Some node can refract: the scene has a volume, or its largest blur's code reaches r_min.
         bool refract = false;
         uint32_t chain_top = 0;
-        // The last level built: the largest blur's lod rounded up, 0 when it is below
-        // BACKDROP_MIN_LOD. A node whose code rounds above the scene's largest still finds it.
+        // The last level built: the chain's with dispersion, whose samples may lie any distance apart, else
+        // the largest blur's lod rounded up, 0 when it is below BACKDROP_MIN_LOD. A node whose code rounds above the
+        // scene's largest still finds it.
         uint32_t built_top = 0;
         float width_scale = 0.0f;
         uint32_t r_min = 256;

@@ -1838,7 +1838,7 @@ TEST(gpu_shading, opaque_layers)
     };
     using enum prep::Layer;
     prep::Material glass;
-    glass.layer_mask = of({ Transmission, Volume, Sheen });
+    glass.layer_mask = of({ Transmission, Volume, Dispersion, Sheen });
     prep::Material cup;
     cup.layer_mask = of({ Volume, DiffuseTransmission });
     prep::Material both;

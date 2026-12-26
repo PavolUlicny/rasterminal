@@ -180,6 +180,11 @@ TEST(backdrop, plan)
     ASSERT_TRUE(volume.refract);
     ASSERT_EQ(volume.built_top, 0U);
 
+    // Dispersion blurs along the spectrum, whatever the roughness.
+    prep::TransmissionFacts split = facts(true, 0.0f);
+    split.dispersion = true;
+    ASSERT_EQ(render::plan_backdrop(split, 1024, 576).built_top, 10U);
+
     // A 1 x 1 frame has no level to blur into, so only a volume refracts there.
     ASSERT_FALSE(render::plan_backdrop(facts(false, 1.0f), 1, 1).refract);
     const render::BackdropPlan single = render::plan_backdrop(facts(true, 1.0f), 1, 1);

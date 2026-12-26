@@ -76,6 +76,13 @@ inline real3 refraction_direction(real3 n, real3 v, real ior)
     return select(refracts, t * rsqrt(select(refracts, dot(t, t), 1.0f)), real3(0.0f, 0.0f, 0.0f));
 }
 
+// KHR_materials_dispersion: how far below the material's ior the red light's lies, and how far above it the blue
+// light's.
+inline real dispersion_spread(real ior, real dispersion)
+{
+    return max(ior - 1.0f, 0.0f) * 0.025f * dispersion;
+}
+
 // The world length of a ray along unit `d` through `thickness` units of the instance's local space:
 // thickness / |M^-1 d| for the instance's 3x3 M, written with M's cofactor matrix (rows cof0 to
 // cof2) and determinant as thickness |det| / |cof^T d|, which stays finite where M flattens an
