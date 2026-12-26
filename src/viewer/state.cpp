@@ -247,6 +247,7 @@ namespace viewer
     {
         take_scene(scene);
         m_scene_pose.reset();
+        m_cycle_from = scene::NONE;
         m_clock_from.reset();
         m_launch = camera;
         // An index into this scene's environments.
@@ -471,6 +472,7 @@ namespace viewer
         {
             if (action == Action::Reset)
             {
+                select_scene_camera(m_launch.scene_camera);
                 m_camera = m_launch;
                 m_held = 0;
             }
@@ -521,6 +523,8 @@ namespace viewer
 
     void State::relaunch(const LaunchCamera &camera)
     {
+        // Taken about the old up axis.
+        m_scene_pose.reset();
         m_launch = camera;
         const bool in_first_person = m_camera.first_person;
         const uint32_t scene_camera = m_camera.scene_camera;
@@ -534,11 +538,26 @@ namespace viewer
     {
         // The free camera sits after the last scene camera in the ring.
         const auto count = static_cast<int64_t>(m_scene_cameras.size());
-        const int64_t current = m_camera.scene_camera == scene::NONE ? count : m_camera.scene_camera;
-        const int64_t next = (current + step + count + 1) % (count + 1);
-        m_camera.scene_camera = next == count ? scene::NONE : static_cast<uint32_t>(next);
-        // The pose belongs to the camera shown before; the next frame brings the new one's.
-        m_scene_pose.reset();
+        const uint32_t shown = m_camera.scene_camera != scene::NONE ? m_camera.scene_camera : m_cycle_from;
+        const int64_t current = shown == scene::NONE ? count : shown;
+        int64_t next = (current + step + count + 1) % (count + 1);
+        if (next == count && m_camera.scene_camera == scene::NONE && count != 0)
+        {
+            // The free camera a spin or walk took over is on screen already.
+            next = step > 0 ? 0 : count - 1;
+        }
+        select_scene_camera(next == count ? scene::NONE : static_cast<uint32_t>(next));
+    }
+
+    void State::select_scene_camera(uint32_t index)
+    {
+        m_cycle_from = scene::NONE;
+        if (index != m_camera.scene_camera)
+        {
+            // The pose belongs to the camera shown before; the next frame brings the new one's.
+            m_scene_pose.reset();
+        }
+        m_camera.scene_camera = index;
     }
 
     bool State::move_first_person(Action action, const Pointer &pointer)
@@ -719,18 +738,16 @@ namespace viewer
         if (m_clock_from && now > *m_clock_from)
         {
             const double seconds = std::chrono::duration<double>(now - *m_clock_from).count();
-            if (m_spin)
+            if (m_spin && m_spin_rate != 0.0 && take_over_scene_camera())
             {
-                leave_scene_camera();
                 Orbit &o = m_camera.orbit;
                 spin(o, m_spin_rate * seconds);
                 // Hours of spin would otherwise grow the yaw until the step loses precision.
                 o.yaw = std::remainder(o.yaw, 2.0 * PI);
                 commit_camera();
             }
-            if (walking())
+            if (walking() && take_over_scene_camera())
             {
-                leave_scene_camera();
                 walk(m_held, seconds);
                 commit_camera();
             }
@@ -743,8 +760,24 @@ namespace viewer
         m_clock_from = now;
     }
 
+    bool State::take_over_scene_camera()
+    {
+        const uint32_t index = m_camera.scene_camera;
+        if (index != scene::NONE)
+        {
+            if (!m_scene_pose)
+            {
+                return false;
+            }
+            leave_scene_camera();
+            m_cycle_from = index;
+        }
+        return true;
+    }
+
     void State::leave_scene_camera()
     {
+        m_cycle_from = scene::NONE;
         const uint32_t index = m_camera.scene_camera;
         if (index == scene::NONE)
         {

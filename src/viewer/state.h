@@ -180,7 +180,12 @@ namespace viewer
         // The cameras, animations and variants of `scene` that the state keeps.
         void take_scene(const scene::Scene &scene);
         [[nodiscard]] bool walking() const noexcept { return m_camera.first_person && m_held != 0; }
+        // Makes scene camera `index`, or the free camera for NONE, the active one.
+        void select_scene_camera(uint32_t index);
         void leave_scene_camera();
+        // For the clock, which turns or walks from the scene camera's pose once a frame has
+        // brought it; false until then.
+        [[nodiscard]] bool take_over_scene_camera();
         // Puts m_camera into the frame input; true when the frame changes.
         bool commit_camera();
         [[nodiscard]] double aspect() const noexcept;
@@ -209,7 +214,10 @@ namespace viewer
         LaunchCamera m_launch;
         std::vector<scene::Camera> m_scene_cameras;
         std::vector<std::string> m_variant_names;
-        std::optional<ScenePose> m_scene_pose;
+        std::optional<ScenePose> m_scene_pose; // of m_camera.scene_camera
+        // The scene camera a spin or walk started from, where C goes on; NONE when the free
+        // camera came another way.
+        uint32_t m_cycle_from = scene::NONE;
         std::optional<BackgroundColor> m_background_color; // --background-color
         BackgroundDefaults m_backgrounds;
 

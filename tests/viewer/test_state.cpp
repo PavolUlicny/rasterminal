@@ -1057,6 +1057,82 @@ TEST(viewer_state, camera_input_then_applies_to_the_free_orbit)
     assert_vec_near(up(camera_of(state)), up(camera_of(expected)), 1e-9);
 }
 
+// C shows each scene camera for a frame and the spin goes on from its pose. The app passes the
+// pose after the frame.
+TEST(viewer_state, scene_cameras_cycle_while_spinning)
+{
+    viewer::Settings settings;
+    settings.spin = true;
+    viewer::State state(
+        settings, frame::FrameInput{}, framed_camera(),
+        with_cameras({ scene_camera(scene::Projection::Perspective), scene_camera(scene::Projection::Perspective) }),
+        viewer::KITTY_BACKGROUND
+    );
+    state.set_output_size(160, 90);
+    Clock::time_point now{};
+    state.start_frame(now);
+    const auto next_frame = [&]
+    {
+        now += std::chrono::milliseconds(1);
+        state.start_frame(now);
+        return state.frame_input().scene_camera;
+    };
+    const auto pose_at = [](double x)
+    { return viewer::ScenePose{ { x, 0.0, 5.0 }, { 0.0, 0.0, 1.0 }, { 0.0, 1.0, 0.0 } }; };
+
+    for (const uint32_t camera : { 0U, 1U })
+    {
+        state.apply(viewer::Action::NextCamera, now);
+        ASSERT_EQ(next_frame(), camera);
+        const double x = camera == 0 ? 20.0 : -20.0;
+        state.set_scene_pose(pose_at(x));
+        ASSERT_EQ(next_frame(), scene::NONE);
+        ASSERT_NEAR(camera_of(state).position.x, x, 0.1);
+    }
+    // The free camera is on screen already, so C passes over it.
+    state.apply(viewer::Action::NextCamera, now);
+    ASSERT_EQ(next_frame(), 0U);
+}
+
+// A spin at speed 0 turns nothing, so it takes no scene camera away.
+TEST(viewer_state, a_still_spin_keeps_the_scene_camera)
+{
+    viewer::Settings settings;
+    settings.spin = true;
+    settings.spin_speed = 0.0;
+    viewer::LaunchCamera camera = framed_camera();
+    camera.scene_camera = 0;
+    viewer::State state(
+        settings, frame::FrameInput{}, camera, with_cameras({ scene_camera(scene::Projection::Perspective) }),
+        viewer::KITTY_BACKGROUND
+    );
+    state.set_scene_pose(scene_pose());
+    state.start_frame(Clock::time_point{});
+    state.start_frame(Clock::time_point{ std::chrono::seconds(1) });
+    ASSERT_EQ(state.frame_input().scene_camera, 0U);
+}
+
+// The camera R returns to has another pose than the one on screen.
+TEST(viewer_state, reset_while_spinning_waits_for_the_launch_camera)
+{
+    viewer::Settings settings;
+    settings.spin = true;
+    viewer::LaunchCamera camera = framed_camera();
+    camera.scene_camera = 0;
+    viewer::State state(
+        settings, frame::FrameInput{}, camera,
+        with_cameras({ scene_camera(scene::Projection::Perspective), scene_camera(scene::Projection::Perspective) }),
+        viewer::KITTY_BACKGROUND
+    );
+    const Clock::time_point start{};
+    state.apply(viewer::Action::NextCamera, start);
+    state.start_frame(start);
+    state.set_scene_pose({ { -50.0, 0.0, 5.0 }, { 0.0, 0.0, 1.0 }, { 0.0, 1.0, 0.0 } });
+    state.apply(viewer::Action::Reset, start);
+    state.start_frame(start + std::chrono::milliseconds(1));
+    ASSERT_EQ(state.frame_input().scene_camera, 0U);
+}
+
 // With the sphere's center behind the eye, the pivot goes the sphere's radius ahead.
 TEST(viewer_state, scene_camera_facing_away_pivots_at_the_radius)
 {
@@ -1445,6 +1521,7 @@ TEST(viewer_state, walking_leaves_the_scene_camera)
     );
     state.apply(viewer::Action::NextCamera, Clock::now());
     ASSERT_EQ(state.frame_input().scene_camera, 0U);
+    state.set_scene_pose(scene_pose());
     state.hold(viewer::Action::MoveForward, true);
     state.start_frame(Clock::time_point{});
     state.start_frame(Clock::time_point{} + std::chrono::milliseconds(100));
