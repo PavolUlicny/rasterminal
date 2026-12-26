@@ -34,7 +34,7 @@ namespace importer::gltf
         {
             out.name = json_text(source.name);
             read_passthrough(data, source.extras, source.extensions, source.extensions_count, out.extras);
-            out.uri = json_text(source.uri);
+            std::string uri = json_text(source.uri);
             out.mime_type = json_text(source.mime_type);
             const std::string path = indexed_path("image", index);
 
@@ -49,15 +49,15 @@ namespace importer::gltf
                 out.bytes.assign(bytes, bytes + source.buffer_view->size);
                 return;
             }
-            if (out.uri.empty())
+            if (uri.empty())
             {
                 ctx.diagnostics.note(path + ": no source");
                 return;
             }
-            if (is_data_uri(out.uri))
+            if (is_data_uri(uri))
             {
                 DataUri decoded;
-                if (!decode_data_uri(out.uri, decoded))
+                if (!decode_data_uri(uri, decoded))
                 {
                     ctx.diagnostics.note(path + ": malformed data URI");
                     return;
@@ -69,7 +69,8 @@ namespace importer::gltf
                 out.bytes = std::move(decoded.bytes);
                 return;
             }
-            out.path = ctx.resources.resolve(percent_decode(out.uri), ctx.diagnostics);
+            out.path = ctx.resources.resolve(percent_decode(uri), ctx.diagnostics);
+            out.uri = std::move(uri);
         }
 
         scene::Wrap wrap_mode(cgltf_wrap_mode mode) noexcept

@@ -1707,7 +1707,7 @@ TEST(gltf_scene, images_from_every_source)
     ASSERT_TRUE(registered.images[0].path.empty());
     ASSERT_TRUE(registered.images[0].mime_type == "image/png");
     ASSERT_TRUE(registered.images[0].bytes == buffer_png);
-    ASSERT_TRUE(registered.images[1].uri == data_uri);
+    ASSERT_TRUE(registered.images[1].uri.empty());
     ASSERT_TRUE(registered.images[1].mime_type == "image/png");
     ASSERT_TRUE(registered.images[1].bytes == data_png);
     ASSERT_TRUE(registered.images[2].uri == "tex/my%20image.png");
@@ -5012,6 +5012,7 @@ TEST(gltf_scene, data_uri_images)
             ASSERT_FAIL(std::string("import failed for ") + uri + ": " + result.error);
         }
         ASSERT_TRUE(result.scene.images[0].levels.empty());
+        ASSERT_TRUE(result.scene.images[0].uri.empty());
     }
 }
 

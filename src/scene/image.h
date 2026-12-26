@@ -64,7 +64,7 @@ namespace scene
     struct Image
     {
         std::string name;
-        std::string uri;            // as authored, for diagnostics; empty for buffer-view data
+        std::string uri;            // as authored, for diagnostics; empty for glTF data inside the file
         std::string path;           // resolved file to read; empty when `bytes` holds the data
         std::vector<uint8_t> bytes; // embedded data: GLB buffer view, data: URI, FBX content
         std::string mime_type;      // authored hint only; decoders choose by content
