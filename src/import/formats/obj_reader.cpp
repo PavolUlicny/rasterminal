@@ -90,16 +90,21 @@ namespace importer::obj
             }
         };
 
-        void count_skipped(std::vector<Skipped> &skipped, std::string_view keyword, uint64_t count, bool known)
+        // `index` holds each keyword's place in `skipped`.
+        void count_skipped(
+            std::vector<Skipped> &skipped,
+            std::unordered_map<std::string, size_t> &index,
+            std::string_view keyword,
+            uint64_t count,
+            bool known
+        )
         {
-            const auto found =
-                std::ranges::find_if(skipped, [&](const Skipped &entry) { return entry.keyword == keyword; });
-            if (found != skipped.end())
+            const auto [found, inserted] = index.try_emplace(std::string(keyword), skipped.size());
+            if (inserted)
             {
-                found->count += count;
-                return;
+                skipped.push_back(Skipped{ std::string(keyword), 0, known });
             }
-            skipped.push_back(Skipped{ std::string(keyword), count, known });
+            skipped[found->second].count += count;
         }
 
         // What one piece of the file holds, with indices and names local to it.
@@ -120,6 +125,7 @@ namespace importer::obj
             Names materials;
             std::vector<std::string> libraries;
             std::vector<Skipped> skipped;
+            std::unordered_map<std::string, size_t> skipped_index;
             LocalState current; // kind and attributes unused
             uint32_t smoothing = kInherit;
             bool smoothing_stated = false;
@@ -509,7 +515,7 @@ namespace importer::obj
                     return true;
                 }
                 const bool known = std::ranges::find(kKnownSkipped, keyword) != kKnownSkipped.end() || keyword == "csh";
-                count_skipped(chunk_.skipped, keyword, 1, known);
+                count_skipped(chunk_.skipped, chunk_.skipped_index, keyword, 1, known);
                 return true;
             }
 
@@ -815,7 +821,7 @@ namespace importer::obj
                 out_.libraries.insert(out_.libraries.end(), chunk.libraries.begin(), chunk.libraries.end());
                 for (const Skipped &skipped : chunk.skipped)
                 {
-                    count_skipped(out_.skipped, skipped.keyword, skipped.count, skipped.known);
+                    count_skipped(out_.skipped, skipped_, skipped.keyword, skipped.count, skipped.known);
                 }
                 out_.smoothing = out_.smoothing || chunk.smoothing_stated;
                 out_.weights = out_.weights || chunk.weights;
@@ -848,6 +854,7 @@ namespace importer::obj
             std::unordered_map<std::string, uint32_t> objects_;
             std::unordered_map<std::string, uint32_t> groups_;
             std::unordered_map<std::string, uint32_t> materials_;
+            std::unordered_map<std::string, size_t> skipped_;
             std::unordered_map<ElementState, uint32_t, StateHash<ElementState>> states_;
             uint64_t line_ = 1;
         };
