@@ -373,13 +373,15 @@ namespace render::cpu
                 most_elements = std::max(most_elements, std::min(pass->elements, pass->per_chunk));
             }
         }
-        // For the largest chunk, since the pool hands chunks to slots in no fixed order.
+        // For the largest chunk, since the pool hands chunks to slots in no fixed order, and a slot may
+        // get its first one after several frames.
         m_scratch.resize(pool.concurrency());
         for (Scratch &scratch : m_scratch)
         {
             scratch.xy.resize(RING_VERTICES * 2);
             scratch.depth.resize(RING_VERTICES);
             scratch.reached.resize(std::max(scratch.reached.size(), most_elements));
+            scratch.cursor.reserve(size_t{ m_frame.tiles_x } * m_tiles_y);
         }
         // Every pass's chunks in one call, so the later passes' chunks do not wait for the last of
         // an earlier one.
