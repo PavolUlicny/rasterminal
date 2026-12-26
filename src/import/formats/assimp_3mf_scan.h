@@ -1,5 +1,7 @@
 #pragma once
 
+#include "src/import/formats/assimp_hierarchy.h"
+
 #include <map>
 #include <optional>
 #include <string>
@@ -35,6 +37,7 @@ namespace importer::assimp
         ThreeMfZeroAlpha zero_alpha = ThreeMfZeroAlpha::Opaque;
         std::optional<std::string> unit;
         std::map<std::string, ThreeMfTexture> textures;
+        HierarchyExtent hierarchy; // its components, those in other model parts included
     };
 
     [[nodiscard]] ThreeMfModel three_mf_model(const std::string &path);

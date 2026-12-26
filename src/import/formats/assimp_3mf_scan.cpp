@@ -1,5 +1,6 @@
 #include "src/import/formats/assimp_3mf_scan.h"
 
+#include "src/import/formats/assimp_hierarchy.h"
 #include "src/import/formats/assimp_scan.h"
 
 #include <algorithm>
@@ -42,7 +43,15 @@ namespace importer::assimp
         );
         std::string root = found != relationships_list.end() ? found->attribute("Target").as_string() : "";
         root.erase(0, std::min(root.find_first_not_of('/'), size_t{ 2 }));
-        const std::string model = read_entry(root);
+        const auto read_part = [&read_entry](const std::string &name)
+        {
+            std::string part = read_entry(name);
+            make_utf8(part);
+            return part;
+        };
+        const std::string model = read_part(root);
+        out.hierarchy =
+            three_mf_hierarchy(root, [&](const std::string &name) { return name == root ? model : read_part(name); });
         std::istringstream markup(model);
         if (pugi::xml_document element; read_document_element(markup, "model", element))
         {

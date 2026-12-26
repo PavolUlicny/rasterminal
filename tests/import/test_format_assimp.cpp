@@ -1998,6 +1998,34 @@ TEST(assimp_scene, errors_in_a_zipped_amf_name_the_archive)
     ASSERT_TRUE(result.error.find(broken.path()) != std::string::npos);
 }
 
+// Assimp follows references by recursion, so each of these overflowed the stack.
+TEST(assimp_scene, reference_cycles_are_rejected)
+{
+    const std::string shape = "<Shape><Box/></Shape>";
+    const std::string x3d = R"(<X3D><Scene><Group DEF="a">)" + shape + R"(<Group USE="a"/></Group></Scene></X3D>)";
+    const TempModel group("rasterminal_assimp_cycle.x3d", x3d);
+    ASSERT_TRUE(
+        import_path(group.path()).error == "X3D nodes in '" + group.path() + "' instance each other in a cycle"
+    );
+
+    std::string package = three_mf_package("#FF0000", { "#00FF00" });
+    const std::string mesh = "<mesh>";
+    // Stored entries hold the text as it is; the checksum is not read back.
+    const size_t at = package.find(mesh);
+    ASSERT_TRUE(at != std::string::npos);
+    const size_t end = package.find("</mesh>", at) + std::string("</mesh>").size();
+    std::string components = R"(<components><component objectid="2"/></components>)";
+    components.resize(end - at, ' ');
+    package.replace(at, end - at, components);
+    for (const char *extension : { ".3mf", ".xml" })
+    {
+        const TempModel object(std::string("rasterminal_assimp_cycle_object") + extension, package);
+        ASSERT_TRUE(
+            import_path(object.path()).error == "3MF nodes in '" + object.path() + "' instance each other in a cycle"
+        );
+    }
+}
+
 TEST(assimp_scene, amf_raw_embedded_texture)
 {
     scene::Scene scene = import_scene_ok("rasterminal_assimp_amf_texture", kAmfTexturedTriangle, ".amf");

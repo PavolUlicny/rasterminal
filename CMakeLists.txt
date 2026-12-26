@@ -845,6 +845,7 @@ rasterminal_module(import
     src/import/formats/fbx_objects.cpp
     src/import/formats/fbx_animation.cpp
     src/import/formats/assimp_scan.cpp
+    src/import/formats/assimp_hierarchy.cpp
     src/import/formats/assimp_io.cpp
     src/import/formats/assimp_prechecks.cpp
     src/import/formats/assimp_3mf_scan.cpp
@@ -1214,6 +1215,7 @@ if(RASTERMINAL_BUILD_TESTS)
     tests/import/test_format_gltf.cpp
     tests/import/test_gltf_json.cpp
     tests/import/test_format_fbx.cpp
+    tests/import/test_assimp_hierarchy.cpp
     tests/import/test_assimp_prechecks.cpp
     tests/import/test_assimp_scans.cpp
     tests/import/test_format_assimp.cpp

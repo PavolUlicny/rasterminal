@@ -1,12 +1,12 @@
 #include "src/import/formats/assimp_prechecks.h"
 
+#include "src/import/formats/assimp_3mf_scan.h"
 #include "src/import/formats/assimp_amf_scan.h"
+#include "src/import/formats/assimp_hierarchy.h"
 #include "src/import/formats/assimp_scan.h"
 #include "src/platform/path.h"
-#include "src/platform/stack_thread.h"
 
 #include <algorithm>
-#include <array>
 #include <cerrno>
 #include <cctype>
 #include <cstddef>
@@ -20,14 +20,11 @@
 #include <istream>
 #include <limits>
 #include <map>
-#include <memory>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include "pugixml.hpp"
 
@@ -366,9 +363,9 @@ namespace importer::assimp
             return is_wide_xml(head);
         }
 
-        // AMF multiplies texture dimensions in 32 bits and infers a missing depth by division.
-        // Says what is wrong with the file at `path`, whose XML `in` holds, or nothing.
-        std::string amf_texture_problem(std::istream &in, const std::string &path)
+        // What is wrong with the file at `path`, whose XML `in` holds, or nothing. Assimp multiplies
+        // AMF texture dimensions in 32 bits and infers a missing depth by division.
+        std::string amf_problem(std::istream &in, const std::string &path)
         {
             in.seekg(0, std::ios::end);
             const std::streamoff size = in.tellg();
@@ -377,19 +374,37 @@ namespace importer::assimp
             {
                 return {};
             }
+            AmfHierarchy hierarchy;
             std::string tag;
             for (;;)
             {
                 const int result = next_xml_tag(in, tag);
                 if (result <= 0)
                 {
-                    return result == 0 ? std::string() : "'" + path + "' is not an AMF file: its XML is malformed";
+                    return result == 0 ? hierarchy_error(hierarchy.extent(), "AMF", path)
+                                       : "'" + path + "' is not an AMF file: its XML is malformed";
                 }
+                hierarchy.read_tag(tag);
                 if (opens_element(tag, "texture") && !amf_texture_dimensions_fit(tag, static_cast<uintmax_t>(size)))
                 {
                     return "declared texture size in '" + path + "' exceeds the file size";
                 }
             }
+        }
+
+        HierarchyExtent amf_hierarchy(std::istream &in)
+        {
+            std::string tag;
+            if (next_xml_tag(in, tag) != 1 || !opens_element(tag, "amf"))
+            {
+                return {};
+            }
+            AmfHierarchy hierarchy;
+            while (next_xml_tag(in, tag) == 1)
+            {
+                hierarchy.read_tag(tag);
+            }
+            return hierarchy.extent();
         }
 
         struct LineHead
@@ -568,271 +583,6 @@ namespace importer::assimp
             return in.eof();
         }
 
-        // Assimp's Collada loader builds its node tree by recursion: a level for the visual scene,
-        // each <node> nested in it and each node an <instance_node> brings in, and references can
-        // form a cycle. A level took 1.2 KiB of stack in GCC Release builds, 32-bit and 64-bit,
-        // and 2.9 KiB in a GCC Debug build with ASan; at COLLADA_LEVEL_BYTES a level, which
-        // leaves room for other compilers, the deepest tree accepted fills half the load stack.
-        constexpr size_t MAX_COLLADA_DEPTH = 2048;
-        constexpr size_t COLLADA_LEVEL_BYTES = 4096;
-        static_assert(MAX_COLLADA_DEPTH * COLLADA_LEVEL_BYTES * 2 <= platform::LOAD_STACK_BYTES);
-
-        // One tag of a Collada document as the hierarchy walk sees it.
-        struct ColladaTag
-        {
-            std::string_view name;
-            bool closing = false;
-            bool empty = false;
-        };
-
-        bool is_scene_node(const ColladaTag &tag)
-        {
-            return tag.name == "node" || tag.name == "visual_scene";
-        }
-
-        // Calls `visit` with each tag after the <COLLADA> document element and the scene nodes
-        // open around it, innermost last, until the document element closes. False when the
-        // document is not Collada or its markup is malformed, which Assimp reports itself.
-        bool walk_collada(
-            std::istream &in, const std::function<void(const std::string &, const ColladaTag &, size_t)> &visit
-        )
-        {
-            std::string tag;
-            if (next_xml_tag(in, tag) != 1 || !opens_element(tag, "COLLADA") || tag[tag.size() - 2] == '/')
-            {
-                return false;
-            }
-            std::vector<bool> open; // each open element: whether it is a scene node
-            size_t open_nodes = 0;
-            for (;;)
-            {
-                const int result = next_xml_tag(in, tag);
-                ColladaTag parsed;
-                if (result <= 0 || !xml_tag(tag, parsed.name, parsed.closing, parsed.empty))
-                {
-                    return false;
-                }
-                if (parsed.closing)
-                {
-                    if (open.empty())
-                    {
-                        return true;
-                    }
-                    if (open.back())
-                    {
-                        open_nodes--;
-                    }
-                    open.pop_back();
-                    continue;
-                }
-                visit(tag, parsed, open_nodes);
-                if (!parsed.empty)
-                {
-                    const bool scene_node = is_scene_node(parsed);
-                    open.push_back(scene_node);
-                    if (scene_node)
-                    {
-                        open_nodes++;
-                    }
-                }
-            }
-        }
-
-        // The key an <instance_node> inside a scene node names, which Assimp resolves to the
-        // node or visual scene with that id, else to one with that name.
-        std::optional<std::string> instance_key(const std::string &tag, const ColladaTag &parsed, size_t open_nodes)
-        {
-            if (parsed.name != "instance_node" || open_nodes == 0)
-            {
-                return std::nullopt;
-            }
-            std::optional<std::string> url = xml_attribute(tag, "url");
-            if (!url || !url->starts_with('#'))
-            {
-                return std::nullopt;
-            }
-            return url->substr(1);
-        }
-
-        struct ColladaDepth
-        {
-            size_t levels = 0;
-            bool cycle = false;
-        };
-
-        // The longest chain of recursion levels from any scene node: each scene node is a level
-        // with edges to its children and to a vertex per key it references, which has edges to
-        // every node the key may resolve to. Assimp leaves a missing id or name empty and names a
-        // visual scene without one "Scene", and a key reaching several nodes counts each.
-        ColladaDepth collada_reference_depth(std::istream &in, const std::set<std::string> &referenced)
-        {
-            std::map<std::string, uint32_t, std::less<>> keys;
-            for (const std::string &key : referenced)
-            {
-                keys.emplace(key, static_cast<uint32_t>(keys.size()));
-            }
-            std::vector<std::pair<uint32_t, uint32_t>> children;   // parent node, child node
-            std::vector<std::pair<uint32_t, uint32_t>> references; // node, key
-            std::vector<std::pair<uint32_t, uint32_t>> resolves;   // key, node
-            std::vector<uint32_t> open;                            // the open scene nodes' vertices
-            uint32_t nodes = 0;
-            const bool read = walk_collada(
-                in,
-                [&](const std::string &tag, const ColladaTag &parsed, size_t open_nodes)
-                {
-                    // Drops the scene nodes that closed since the previous tag.
-                    open.resize(open_nodes);
-                    if (const std::optional<std::string> key = instance_key(tag, parsed, open_nodes))
-                    {
-                        references.emplace_back(open.back(), keys.at(*key));
-                    }
-                    if (!is_scene_node(parsed))
-                    {
-                        return;
-                    }
-                    const uint32_t vertex = nodes++;
-                    if (!open.empty())
-                    {
-                        children.emplace_back(open.back(), vertex);
-                    }
-                    const std::string fallback = parsed.name == "visual_scene" ? "Scene" : "";
-                    for (const std::string &key :
-                         { xml_attribute(tag, "id").value_or(""), xml_attribute(tag, "name").value_or(fallback) })
-                    {
-                        if (const auto found = keys.find(key); found != keys.end())
-                        {
-                            resolves.emplace_back(found->second, vertex);
-                        }
-                    }
-                    if (!parsed.empty)
-                    {
-                        open.push_back(vertex);
-                    }
-                }
-            );
-            if (!read)
-            {
-                return {};
-            }
-
-            // Key k is vertex nodes + k; adjacency in compressed rows.
-            const size_t vertices = size_t{ nodes } + keys.size();
-            std::vector<uint32_t> first(vertices + 1, 0);
-            std::vector<std::pair<uint32_t, uint32_t>> edges = std::move(children);
-            for (const auto &[node, key] : references)
-            {
-                edges.emplace_back(node, nodes + key);
-            }
-            for (const auto &[key, node] : resolves)
-            {
-                edges.emplace_back(nodes + key, node);
-            }
-            for (const auto &edge : edges)
-            {
-                first[edge.first + 1]++;
-            }
-            for (size_t v = 0; v < vertices; ++v)
-            {
-                first[v + 1] += first[v];
-            }
-            std::vector<uint32_t> targets(edges.size());
-            std::vector<uint32_t> fill(first.begin(), first.end() - 1);
-            for (const auto &edge : edges)
-            {
-                targets[fill[edge.first]++] = edge.second;
-            }
-
-            // Depth-first, without recursion: a vertex reached again while it is on the stack
-            // closes a cycle.
-            enum class State : uint8_t
-            {
-                New,
-                Open,
-                Done,
-            };
-            std::vector<State> state(vertices, State::New);
-            std::vector<size_t> depth(vertices, 0);
-            std::vector<std::pair<uint32_t, uint32_t>> stack; // vertex, next edge
-            ColladaDepth out;
-            for (uint32_t root = 0; root < vertices; ++root)
-            {
-                if (state[root] != State::New)
-                {
-                    continue;
-                }
-                state[root] = State::Open;
-                stack.emplace_back(root, first[root]);
-                while (!stack.empty())
-                {
-                    auto &[vertex, edge] = stack.back();
-                    if (edge < first[vertex + 1])
-                    {
-                        const uint32_t next = targets[edge++];
-                        if (state[next] == State::Open)
-                        {
-                            return { .levels = 0, .cycle = true };
-                        }
-                        if (state[next] == State::New)
-                        {
-                            state[next] = State::Open;
-                            stack.emplace_back(next, first[next]);
-                        }
-                        continue;
-                    }
-                    size_t below = 0;
-                    for (uint32_t e = first[vertex]; e < first[vertex + 1]; ++e)
-                    {
-                        below = std::max(below, depth[targets[e]]);
-                    }
-                    depth[vertex] = below + (vertex < nodes ? 1 : 0);
-                    out.levels = std::max(out.levels, depth[vertex]);
-                    state[vertex] = State::Done;
-                    stack.pop_back();
-                }
-            }
-            return out;
-        }
-
-        // The deepest recursion Assimp's Collada hierarchy would take for the document in `in`,
-        // which must be seekable; zero levels when it is not Collada.
-        ColladaDepth collada_depth(std::istream &in)
-        {
-            std::set<std::string> referenced;
-            size_t nesting = 0;
-            const bool read = walk_collada(
-                in,
-                [&](const std::string &tag, const ColladaTag &parsed, size_t open_nodes)
-                {
-                    if (std::optional<std::string> key = instance_key(tag, parsed, open_nodes))
-                    {
-                        referenced.insert(std::move(*key));
-                    }
-                    nesting = std::max(nesting, open_nodes + (is_scene_node(parsed) ? 1 : 0));
-                }
-            );
-            if (!read || referenced.empty())
-            {
-                return { .levels = read ? nesting : 0, .cycle = false };
-            }
-            in.clear();
-            in.seekg(0);
-            return collada_reference_depth(in, referenced);
-        }
-
-        std::string collada_depth_error(const ColladaDepth &depth, const std::string &path)
-        {
-            if (depth.cycle)
-            {
-                return "Collada nodes in '" + path + "' instance each other in a cycle";
-            }
-            if (depth.levels > MAX_COLLADA_DEPTH)
-            {
-                return "Collada node hierarchy in '" + path + "' is " + std::to_string(depth.levels) +
-                       " levels deep, past the supported maximum of " + std::to_string(MAX_COLLADA_DEPTH);
-            }
-            return {};
-        }
-
         // A zip entry name as Assimp's archive reader keys it: '/' separators, no leading '.' or
         // '/', and "dir/../" folded. nullopt where Assimp's folding throws, which fails the import.
         std::optional<std::string> archive_key(std::string name)
@@ -904,7 +654,9 @@ namespace importer::assimp
             return entry(archive_key(name));
         }
 
-        std::string collada_error(Document &document)
+        // The error of `hierarchy` on the document, which it reads as UTF-8.
+        std::string
+        document_hierarchy_error(HierarchyExtent (*hierarchy)(std::istream &), const char *format, Document &document)
         {
             std::istream &in = document.text();
             std::string head(4, '\0');
@@ -912,14 +664,14 @@ namespace importer::assimp
             head.resize(static_cast<size_t>(in.gcount()));
             if (!is_wide_xml(head))
             {
-                return collada_depth_error(collada_depth(document.text()), document.path());
+                return hierarchy_error(hierarchy(document.text()), format, document.path());
             }
             std::ostringstream bytes;
             bytes << document.text().rdbuf();
             std::string text = std::move(bytes).str();
             make_utf8(text);
             std::istringstream utf8(std::move(text));
-            return collada_depth_error(collada_depth(utf8), document.path());
+            return hierarchy_error(hierarchy(utf8), format, document.path());
         }
     } // namespace
 
@@ -963,7 +715,7 @@ namespace importer::assimp
             {
                 return "'" + path + "' is AMF in UTF-16 or UTF-32, which is unsupported; save it as UTF-8";
             }
-            return amf_texture_problem(document.text(), path);
+            return amf_problem(document.text(), path);
         }
         if (extension == ".ter" && !terragen_grid_fits_file(path))
         {
@@ -985,10 +737,27 @@ namespace importer::assimp
         {
             return "triangle vertex index in '" + path + "' exceeds the vertex count";
         }
-        // Assimp reads Collada from .xml too, which the check recognizes by its document element.
-        if (extension == ".dae" || extension == ".zae" || extension == ".xml")
+        if (extension == ".x3d" || extension == ".x3db")
         {
-            return collada_error(document);
+            return document_hierarchy_error(x3d_hierarchy, "X3D", document);
+        }
+        if (extension == ".dae" || extension == ".zae")
+        {
+            return document_hierarchy_error(collada_hierarchy, "Collada", document);
+        }
+        // Assimp picks the reader of an .xml file by its content.
+        if (extension == ".xml")
+        {
+            std::string problem = document_hierarchy_error(collada_hierarchy, "Collada", document);
+            if (problem.empty())
+            {
+                problem = document_hierarchy_error(amf_hierarchy, "AMF", document);
+            }
+            if (problem.empty())
+            {
+                problem = hierarchy_error(three_mf_model(path).hierarchy, "3MF", path);
+            }
+            return problem;
         }
         return {};
     }

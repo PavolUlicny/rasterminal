@@ -1,7 +1,6 @@
 #include "src/import/formats/assimp_collada_scan.h"
 
 #include "src/import/formats/assimp_scan.h"
-#include "src/platform/path.h"
 
 #include <algorithm>
 #include <array>
@@ -9,7 +8,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <fstream>
 #include <ios>
 #include <iosfwd>
 #include <iterator>

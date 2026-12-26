@@ -7,6 +7,7 @@
 #include "src/import/formats/assimp_animation.h"
 #include "src/import/formats/assimp_collada_scan.h"
 #include "src/import/formats/assimp_geometry.h"
+#include "src/import/formats/assimp_hierarchy.h"
 #include "src/import/formats/assimp_ifc_scan.h"
 #include "src/import/formats/assimp_io.h"
 #include "src/import/formats/assimp_materials.h"
@@ -833,6 +834,12 @@ namespace importer
             else if (extension == ".3mf")
             {
                 assimp::ThreeMfModel model = assimp::three_mf_model(ctx.path);
+                std::string problem = assimp::hierarchy_error(model.hierarchy, "3MF", ctx.path);
+                if (!problem.empty())
+                {
+                    ctx.fail(std::move(problem));
+                    return false;
+                }
                 out.three_mf_zero_alpha = model.zero_alpha;
                 const auto defined = [&ctx](
                                          const std::string &id, const char *field, const std::string &value,
