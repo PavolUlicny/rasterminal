@@ -186,8 +186,15 @@ namespace importer::ply
                         begin_++;
                         consumed_++;
                         any = true;
-                        if (c == '\n')
+                        // The first line settles whether a lone CR ends lines, as Rhino writes
+                        // them. A binary body can start with an LF byte that is data.
+                        if (c == '\r' && !line_end_known_ && (!ensure(1) || *peek() != '\n'))
                         {
+                            cr_ends_lines_ = true;
+                        }
+                        if (c == '\n' || (c == '\r' && cr_ends_lines_))
+                        {
+                            line_end_known_ = true;
                             if (!line.empty() && line.back() == '\r')
                             {
                                 line.pop_back();
@@ -294,6 +301,8 @@ namespace importer::ply
             size_t begin_ = 0;
             size_t end_ = 0;
             uint64_t consumed_ = 0;
+            bool line_end_known_ = false;
+            bool cr_ends_lines_ = false;
         };
 
         bool parse_header(Stream &stream, Header &header, uint64_t &body_offset, std::string &error)
@@ -336,6 +345,7 @@ namespace importer::ply
                     error = line_reason(line_number, "header is larger than 1 MB");
                     return false;
                 }
+                line.erase(0, std::min(line.find_first_not_of(" \t"), line.size()));
                 if (line.empty())
                 {
                     continue;

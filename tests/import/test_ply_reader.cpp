@@ -254,6 +254,40 @@ TEST(ply_reader, empty_header_lines_are_ignored)
     ASSERT_EQ(parsed.columns[0][0].value(0), 2.5);
 }
 
+TEST(ply_reader, indented_header_lines)
+{
+    const TmpFile file(
+        tmp_path("ply_indented.ply"),
+        "ply\n format ascii 1.0\n \t \n\telement vertex 1\n  property float x\n\tend_header\n2.5\n"
+    );
+    const ply::File parsed = read_ok(file.path);
+    ASSERT_TRUE(parsed.header.ignored_lines.empty());
+    ASSERT_EQ(parsed.columns[0][0].value(0), 2.5);
+}
+
+// Rhino ends header lines with a lone CR. The first body byte is an LF, which belongs to the
+// value and not to the line end before it.
+TEST(ply_reader, carriage_returns_end_header_lines)
+{
+    const std::string header = "ply\rformat binary_little_endian 1.0\rcomment by Rhino\relement vertex 2\r"
+                               "property uchar x\rend_header\r";
+    const TmpFile file(tmp_path("ply_cr.ply"), header + "\n\r");
+    const ply::File parsed = read_ok(file.path);
+    ASSERT_EQ(parsed.header.comments.size(), 1U);
+    ASSERT_EQ(parsed.columns[0][0].value(0), 10.0);
+    ASSERT_EQ(parsed.columns[0][0].value(1), 13.0);
+
+    // After a CR LF line a lone CR is part of the text, and a binary body may start with one.
+    const TmpFile mixed(
+        tmp_path("ply_crlf_body_cr.ply"), "ply\r\nformat binary_little_endian 1.0\r\ncomment a\rb\r\n"
+                                          "element vertex 2\r\nproperty uchar x\r\nend_header\r\n\r\n"
+    );
+    const ply::File kept = read_ok(mixed.path);
+    ASSERT_TRUE(kept.header.comments == (std::vector<std::string>{ "a\rb" }));
+    ASSERT_EQ(kept.columns[0][0].value(0), 13.0);
+    ASSERT_EQ(kept.columns[0][0].value(1), 10.0);
+}
+
 TEST(ply_reader, type_names)
 {
     const char *const properties[] = {
