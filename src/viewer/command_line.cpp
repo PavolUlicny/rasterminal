@@ -906,11 +906,11 @@ namespace viewer
         case Option::Camera:
             return read_auto_item(a, s.camera);
         case Option::View:
-            return read_word(a, s.view);
+            return read_word(a, s.view.emplace());
         case Option::Yaw:
             return read_number(a, std::nullopt, s.yaw);
         case Option::Pitch:
-            return read_number(a, std::nullopt, s.pitch);
+            return read_number(a, std::nullopt, s.pitch.emplace());
         case Option::Zoom:
             return read_number(a, POSITIVE, s.zoom);
         case Option::CameraPosition:

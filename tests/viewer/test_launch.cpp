@@ -158,6 +158,23 @@ TEST(launch, view_then_yaw_pitch_and_zoom)
     ASSERT_NEAR(top->orbit.pitch, -std::numbers::pi / 2.0, EPS);
 }
 
+// A standard view is exact; only the view nobody chose is tilted.
+TEST(launch, a_chosen_view_has_no_default_tilt)
+{
+    viewer::Settings settings;
+    const auto pitch = [&]
+    {
+        const auto camera = viewer::launch_camera(settings, scene::Scene{}, bounds_at({}, 3.0), ASPECT);
+        ASSERT_TRUE(camera.has_value());
+        return camera->orbit.pitch;
+    };
+    ASSERT_NEAR(pitch(), radians(-17.2), EPS);
+    settings.view = viewer::View::Front;
+    ASSERT_NEAR(pitch(), 0.0, EPS);
+    settings.pitch = 12.0;
+    ASSERT_NEAR(pitch(), radians(12.0), EPS);
+}
+
 // The exact camera comes last: it replaces the view, the angles and a scene camera.
 TEST(launch, exact_camera_applies_last)
 {

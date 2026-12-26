@@ -183,9 +183,9 @@ namespace viewer
 
         // Camera
         std::optional<ItemRef> camera; // unset: auto
-        View view = View::Front;
-        double yaw = 0.0;     // degrees
-        double pitch = -17.2; // degrees
+        std::optional<View> view;      // unset: the front, tilted down
+        double yaw = 0.0;              // degrees
+        std::optional<double> pitch;   // degrees; unset: 0 with a view, else launch_camera's tilt
         double zoom = 1.0;
         std::optional<dvec3> camera_position;
         std::optional<dvec3> camera_target;

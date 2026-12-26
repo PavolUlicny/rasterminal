@@ -121,7 +121,6 @@ TEST(viewer_command_line, defaults_match_the_help)
 {
     const viewer::Settings s;
     ASSERT_EQ(s.yaw, documented("yaw").yaw);
-    ASSERT_EQ(s.pitch, documented("pitch").pitch);
     ASSERT_EQ(s.zoom, documented("zoom").zoom);
     ASSERT_EQ(s.fov, documented("fov").fov);
     ASSERT_EQ(s.output_fps, documented("output-fps").output_fps);
@@ -141,7 +140,7 @@ TEST(viewer_command_line, defaults_match_the_help)
     // Measured, auto and "the file's default" stay unset.
     ASSERT_FALSE(s.fxaa || s.ao || s.edge_color || s.background_color || s.supersample || s.sixel_colors);
     ASSERT_FALSE(s.threads || s.gpu || s.camera || s.variant || s.screenshot_size || s.bench);
-    ASSERT_FALSE(s.animation_time.has_value());
+    ASSERT_FALSE(s.animation_time || s.view || s.pitch);
     ASSERT_TRUE(s.environment.source == viewer::EnvironmentSource::Auto);
     ASSERT_TRUE(s.animation.select == viewer::AnimationSelect::Default);
 }
@@ -294,7 +293,7 @@ TEST(viewer_command_line, numbers)
     expect_error({ "--animation-time", "-1" }, "--animation-time: '-1' is not 0 or more");
 
     // Unbounded numbers take any finite value; a value that starts with a dash is still a value.
-    ASSERT_EQ(settings_of({ "--pitch", "-30" }).pitch, -30.0);
+    ASSERT_EQ(settings_of({ "--pitch", "-30" }).pitch.value_or(0.0), -30.0);
     ASSERT_EQ(settings_of({ "--yaw=1e3" }).yaw, 1000.0);
     ASSERT_EQ(settings_of({ "--animation-speed", "-2.5" }).animation_speed, -2.5);
     ASSERT_EQ(settings_of({ "--exposure", "-3" }).exposure, -3.0);

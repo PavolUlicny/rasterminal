@@ -564,7 +564,7 @@ namespace viewer
                 .option = Option::Pitch,
                 .name = "pitch",
                 .kind = ValueKind::Number,
-                .default_text = "-17.2",
+                .default_text = "0 with --view, else -17.2",
                 .value_name = "DEGREES",
                 .help = "Tilt up or down, applied after --view.",
                 .section = CAMERA,

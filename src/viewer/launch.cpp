@@ -29,6 +29,9 @@ namespace viewer
 {
     namespace
     {
+        // Tilts the front view down enough to see the top of a model.
+        constexpr double DEFAULT_PITCH = -17.2; // degrees
+
         // Without these the model keeps the file's own pose until a key plays or steps an animation.
         bool wants_animation(const Settings &settings)
         {
@@ -177,8 +180,8 @@ namespace viewer
         o.pivot = center;
         o.distance = frame_distance(out.scene_radius, out.yfov, aspect);
         out.ymag = frame_ymag(out.scene_radius, aspect);
-        set_view(o, standard_view(settings.view));
-        orbit(o, radians(settings.yaw), radians(settings.pitch));
+        set_view(o, standard_view(settings.view.value_or(View::Front)));
+        orbit(o, radians(settings.yaw), radians(settings.pitch.value_or(settings.view ? 0.0 : DEFAULT_PITCH)));
         o.distance /= settings.zoom;
         out.ymag /= settings.zoom;
 
