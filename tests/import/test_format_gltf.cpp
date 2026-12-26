@@ -4358,6 +4358,25 @@ TEST(gltf_scene, primitive_without_position_is_skipped)
     ASSERT_TRUE(has_note(result, "mesh 0 primitive 0: no POSITION attribute, skipped"));
 }
 
+TEST(gltf_scene, morph_weights_go_with_the_last_skipped_primitive)
+{
+    std::vector<uint8_t> bin;
+    put_floats(bin, { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f });
+    const std::string json = R"({"asset":{"version":"2.0"},"nodes":[{"mesh":0},{"mesh":1,"weights":[0.25]}],)"
+                             R"("meshes":[{"weights":[0.5],"primitives":[)"
+                             R"({"attributes":{"POSITION":0},"targets":[{"POSITION":0}]}]},)"
+                             R"({"weights":[0.5],"primitives":[)"
+                             R"({"attributes":{"NORMAL":0},"targets":[{"NORMAL":0}]}]}],)"
+                             R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],)"
+                             R"("bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36}]})";
+    const importer::ImportResult result = import_glb("skipped_primitive_with_weights", json, bin);
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.meshes[0].morph_weights.size(), size_t{ 1 });
+    ASSERT_TRUE(result.scene.meshes[1].primitives.empty());
+    ASSERT_TRUE(result.scene.meshes[1].morph_weights.empty());
+    ASSERT_TRUE(result.scene.nodes[1].morph_weights.empty());
+}
+
 TEST(gltf_scene, attribute_component_counts_follow_the_semantic)
 {
     const auto expect_error =

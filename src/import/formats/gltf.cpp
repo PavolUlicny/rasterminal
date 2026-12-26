@@ -470,6 +470,11 @@ namespace importer
             {
                 return false;
             }
+            scene::Node &node = out.nodes[i];
+            if (node.mesh != scene::NONE && out.meshes[node.mesh].primitives.empty())
+            {
+                node.morph_weights.clear();
+            }
         }
         if (!drop_cyclic_lod_groups(*data, out, ctx))
         {

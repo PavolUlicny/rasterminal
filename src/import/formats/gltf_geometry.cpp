@@ -1470,6 +1470,11 @@ namespace importer::gltf
                 out.primitives.push_back(std::move(primitive));
             }
         }
+        // Skipped primitives take their morph targets with them.
+        if (out.primitives.empty())
+        {
+            out.morph_weights.clear();
+        }
         return true;
     }
 } // namespace importer::gltf
