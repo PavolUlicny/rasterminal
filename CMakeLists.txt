@@ -256,6 +256,15 @@ function(rasterminal_add_assimp)
   set(ASSIMP_BUILD_GLTF_IMPORTER OFF)
   set(ASSIMP_BUILD_FBX_IMPORTER OFF)
   add_subdirectory(vendor/assimp EXCLUDE_FROM_ALL)
+  # Assimp asks for this Clang warning by the C++ compiler alone, and zlib may build with a C
+  # compiler that rejects it.
+  foreach(target IN ITEMS assimp zlibstatic)
+    get_target_property(options ${target} COMPILE_OPTIONS)
+    if(options)
+      list(REMOVE_ITEM options -Wunsafe-buffer-usage)
+      set_target_properties(${target} PROPERTIES COMPILE_OPTIONS "${options}")
+    endif()
+  endforeach()
   rasterminal_disable_ipo(assimp)
   rasterminal_disable_ipo(zlibstatic)
   # zlib undefines _FILE_OFFSET_BITS, and glibc rejects the _TIME_BITS=64 that Ubuntu's 32-bit
