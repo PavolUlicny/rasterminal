@@ -417,13 +417,12 @@ namespace scene
             std::vector<uint8_t> is_level(node_count, 0);
             for (size_t i = 0; i < node_count; ++i)
             {
-                if (!s_.nodes[i].lod)
+                if (const auto &lod = s_.nodes[i].lod)
                 {
-                    continue;
-                }
-                for (const uint32_t level : s_.nodes[i].lod->levels)
-                {
-                    is_level[level] = level != i ? uint8_t{ 1 } : is_level[level];
+                    for (const uint32_t level : lod->levels)
+                    {
+                        is_level[level] = level != i ? uint8_t{ 1 } : is_level[level];
+                    }
                 }
             }
             // The most nodes that drawing each node can draw, once it is Done.

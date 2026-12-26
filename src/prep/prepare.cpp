@@ -11,6 +11,7 @@
 #include "src/prep/texture_mips.h"
 #include "src/prep/textures.h"
 #include "src/scene/scene.h"
+#include "src/scene/types.h"
 
 #include <cstddef>
 #include <cstdint>

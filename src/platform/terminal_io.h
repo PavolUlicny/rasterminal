@@ -503,9 +503,8 @@ namespace platform
         {
             return TermColor::TrueColor;
         }
-        const bool truecolor = std::any_of(
-            std::begin(detail::TRUECOLOR_TERMS), std::end(detail::TRUECOLOR_TERMS),
-            [term](const char *name) { return detail::icontains(term, name); }
+        const bool truecolor = std::ranges::any_of(
+            detail::TRUECOLOR_TERMS, [term](const char *name) { return detail::icontains(term, name); }
         );
         return truecolor ? TermColor::TrueColor : TermColor::Palette256;
     }

@@ -17,7 +17,7 @@
 #include <system_error>
 #include <vector>
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -176,7 +176,7 @@ TEST(png, write_replaces_the_target)
     ASSERT_EQ(entries, size_t{ 1 });
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 TEST(png, write_through_a_symlink_replaces_the_file_it_names)
 {
     const TempDir dir("symlink");

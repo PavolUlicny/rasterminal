@@ -367,10 +367,10 @@ TEST(gpu_memory, targets_stay_in_the_budget)
     };
     const uint64_t none = gpu->limits({}).target_bytes;
     const uint64_t per_pixel = gpu->limits({}).target_bytes_per_pixel;
-    ASSERT_EQ(bytes_after(1920, 200), none + (1920 * 200 * per_pixel));
-    ASSERT_EQ(bytes_after(200, 1920), none + (1920 * 200 * per_pixel));
+    ASSERT_EQ(bytes_after(1920, 200), none + (per_pixel * 1920 * 200));
+    ASSERT_EQ(bytes_after(200, 1920), none + (per_pixel * 1920 * 200));
     // Within the budget they keep the larger size.
-    ASSERT_EQ(bytes_after(400, 200), none + (400 * 1920 * per_pixel));
+    ASSERT_EQ(bytes_after(400, 200), none + (per_pixel * 400 * 1920));
 }
 
 // Below what the geometry, the reserve and 1 by 1 textures need, the upload fails and says how

@@ -45,7 +45,6 @@ namespace
     using shadow_cases::rendered_maps;
     using shadow_cases::Shot;
     using shadow_cases::sphere;
-    using shadow_cases::spot;
     using shadow_cases::to_float;
 } // namespace
 
