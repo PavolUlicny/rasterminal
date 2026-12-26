@@ -354,8 +354,8 @@ TEST(prep_textures, shared_cutoffs_use_their_mean)
     const prep::TextureResult mean = prepare(s, { middle });
     ASSERT_TRUE(both.images[0].texels == mean.images[0].texels);
     ASSERT_TRUE(
-        both.notes ==
-        std::vector<std::string>{ "image #0: alpha cutoffs 0.3, 0.7 share it, mips keep coverage for their mean 0.5" }
+        both.notes == std::vector<std::string>{ "image #0: alpha cutoffs over their materials' alpha factors 0.3, 0.7 "
+                                                "share it, mips keep coverage for their mean 0.5" }
     );
 }
 

@@ -441,7 +441,8 @@ namespace prep
 
         std::string shared_cutoff_note(const scene::Scene &scene, const ImageJob &job)
         {
-            std::string line = describe(scene.images[job.image], job.image) + ": alpha cutoffs ";
+            std::string line =
+                describe(scene.images[job.image], job.image) + ": alpha cutoffs over their materials' alpha factors ";
             for (size_t i = 0; i < job.cutoffs.size(); ++i)
             {
                 line += (i == 0 ? "" : ", ") + number(job.cutoffs[i]);
