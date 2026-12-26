@@ -16,7 +16,7 @@ namespace render::gpu
     // [[texture(index)]]; every other role is a buffer at [[buffer(index)]].
     enum class MetalRole : uint8_t
     {
-        StorageBuffer, // set 0, `binding` 0 to 31
+        StorageBuffer, // set 0, `binding` 0 to 30
         StorageImage,  // set 0, `binding` 32 to 47
         // Set 1 binding 0. A shader declares the table once per texture kind, and each declaration
         // is its own buffer of MTLResourceIDs.

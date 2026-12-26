@@ -39,7 +39,7 @@ namespace render::gpu
         static_assert(sizeof(AoFrame) == 192);
 
         constexpr uint32_t GROUP_SIZE = 8; // ao.slang's numthreads per axis
-        // ao.slang's TABLE_SAMPLE_NOISE and TABLE_DIRECTIONS, in 32-bit words.
+        // ao.slang's TABLE_SAMPLE_NOISE and TABLE_DIRECTIONS, in 32-bit words from the table's start.
         constexpr uint32_t TABLE_SAMPLE_NOISE = AO_NOISE_COUNT;
         constexpr uint32_t TABLE_DIRECTIONS = 2 * AO_NOISE_COUNT;
         // Image copies into a buffer start on a multiple of four bytes.
@@ -117,15 +117,14 @@ namespace render::gpu
         {
             m_device->destroy(texture);
         }
-        for (const BufferHandle buffer : { m_frame, m_table, m_readback })
+        for (const BufferHandle buffer : { m_data, m_readback })
         {
             m_device->destroy(buffer);
         }
         m_normals = {};
         m_raw = {};
         m_final = {};
-        m_frame = {};
-        m_table = {};
+        m_data = {};
         m_readback = {};
         m_width = 0;
         m_height = 0;
@@ -194,18 +193,16 @@ namespace render::gpu
             release();
             create_targets(view.render_width, view.render_height);
         }
-        if (m_frame.index == 0)
+        if (m_data.index == 0)
         {
-            m_frame =
-                m_device->create_buffer({ .size = sizeof(AoFrame), .usage = { .storage = true }, .name = "ao frame" });
             const std::vector<uint32_t> table = table_of(m_options.counts.slices);
-            m_table = m_device->create_buffer(
-                { .size = std::span(table).size_bytes(), .usage = { .storage = true }, .name = "ao table" }
+            const std::span<const std::byte> bytes = std::as_bytes(std::span(table));
+            m_data = m_device->create_buffer(
+                { .size = sizeof(AoFrame) + bytes.size(), .usage = { .storage = true }, .name = "ao data" }
             );
-            m_device->write_buffer(m_table, 0, std::as_bytes(std::span(table)));
+            m_device->write_buffer(m_data, sizeof(AoFrame), bytes);
         }
-        m_device->bind_storage_buffer(AO_FRAME_BINDING, m_frame);
-        m_device->bind_storage_buffer(AO_TABLE_BINDING, m_table);
+        m_device->bind_storage_buffer(AO_DATA_BINDING, m_data);
 
         AoFrame values;
         values.clip = clip_rows(view);
@@ -222,11 +219,11 @@ namespace render::gpu
         const bool orthographic = view.projection_kind == scene::Projection::Orthographic;
         values.values = { view.projection.m[0][0], frame.ao_radius, orthographic ? 1.0f : 0.0f, 0.0f };
         values.size = { view.render_width, view.render_height, 0, 0 };
-        m_device->write_buffer(m_frame, 0, std::as_bytes(std::span(&values, 1)));
+        m_device->write_buffer(m_data, 0, std::as_bytes(std::span(&values, 1)));
 
         const SceneGeometry &geometry = *inputs.geometry;
         m_prepass_reads = { { .texture = inputs.ids, .usage = Usage::StorageRead },
-                            { .buffer = m_frame, .usage = Usage::StorageRead },
+                            { .buffer = m_data, .usage = Usage::StorageRead },
                             { .buffer = inputs.instances, .usage = Usage::StorageRead },
                             { .buffer = inputs.draws, .usage = Usage::StorageRead },
                             { .buffer = inputs.instance_draws, .usage = Usage::StorageRead } };
@@ -261,14 +258,13 @@ namespace render::gpu
         passes.push_back(Pass{ .name = "ao prepass", .accesses = std::move(prepass), .record = dispatch(m_prepared) });
         passes.push_back(Pass{ .name = "ao main",
                                .accesses = { depth,
-                                             { .buffer = m_frame, .usage = Usage::StorageRead },
-                                             { .buffer = m_table, .usage = Usage::StorageRead },
+                                             { .buffer = m_data, .usage = Usage::StorageRead },
                                              { .texture = m_normals, .usage = Usage::StorageRead },
                                              { .texture = m_raw, .usage = Usage::StorageWrite } },
                                .record = dispatch(m_main) });
         passes.push_back(Pass{ .name = "ao denoise",
                                .accesses = { depth,
-                                             { .buffer = m_frame, .usage = Usage::StorageRead },
+                                             { .buffer = m_data, .usage = Usage::StorageRead },
                                              { .texture = m_normals, .usage = Usage::StorageRead },
                                              { .texture = m_raw, .usage = Usage::StorageRead },
                                              { .texture = m_final, .usage = Usage::StorageWrite } },

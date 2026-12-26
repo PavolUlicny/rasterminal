@@ -46,7 +46,7 @@ struct BuildJob
     uint count;    // triangles in the block
     uint offset;   // the write pass: the block's first segment
 };
-[[vk::binding(31, 0)]] StructuredBuffer<BuildJob> build_jobs;
+[[vk::binding(24, 0)]] StructuredBuffer<BuildJob> build_jobs;
 
 struct BuildPush
 {

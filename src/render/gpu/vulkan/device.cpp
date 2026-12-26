@@ -344,16 +344,17 @@ namespace render::gpu::vulkan
 
         std::vector<VkDescriptorSetLayoutBinding> storage;
         storage.reserve(STORAGE_BUFFER_BINDINGS + STORAGE_IMAGE_BINDINGS);
-        for (uint32_t b = 0; b < STORAGE_BUFFER_BINDINGS + STORAGE_IMAGE_BINDINGS; b++)
+        const auto declare = [&storage](uint32_t first, uint32_t count, VkDescriptorType type)
         {
-            storage.push_back({
-                .binding = b,
-                .descriptorType = b < FIRST_STORAGE_IMAGE_BINDING ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
-                                                                  : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                .descriptorCount = 1,
-                .stageFlags = VK_SHADER_STAGE_ALL,
-            });
-        }
+            for (uint32_t b = first; b < first + count; b++)
+            {
+                storage.push_back(
+                    { .binding = b, .descriptorType = type, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_ALL }
+                );
+            }
+        };
+        declare(0, STORAGE_BUFFER_BINDINGS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+        declare(FIRST_STORAGE_IMAGE_BINDING, STORAGE_IMAGE_BINDINGS, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
         // Passes use some bindings only; the rest may stay unwritten.
         const std::vector<VkDescriptorBindingFlags> storage_flags(
             storage.size(), VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT

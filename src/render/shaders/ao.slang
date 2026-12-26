@@ -24,10 +24,11 @@ typealias sreal = float;
 // gpu::NO_GEOMETRY and gpu::DEPTH_SLOT.
 static const uint NO_GEOMETRY = 0xFFFFFFFF;
 static const uint DEPTH_SLOT = 0;
-// The table's word offsets (gpu::Ao): the 4x4 noise indices, the sample noise per index, then
-// the slice directions.
-static const uint TABLE_SAMPLE_NOISE = 16;
-static const uint TABLE_DIRECTIONS = 32;
+// The word offsets in ao_data after its AoFrame (gpu::Ao): the 4x4 noise indices, the sample
+// noise per index, then the slice directions.
+static const uint TABLE_NOISE_INDICES = 48;
+static const uint TABLE_SAMPLE_NOISE = TABLE_NOISE_INDICES + 16;
+static const uint TABLE_DIRECTIONS = TABLE_NOISE_INDICES + 32;
 // The main pass's counts (gpu::AoCounts).
 [vk::constant_id(0)] const uint AO_SLICES = 2;
 [vk::constant_id(1)] const uint AO_STEPS = 4;
@@ -44,8 +45,7 @@ struct AoFrame
 };
 
 [[vk::binding(4, 0)]] ByteAddressBuffer normals;
-[[vk::binding(23, 0)]] StructuredBuffer<AoFrame> ao_frames;
-[[vk::binding(24, 0)]] ByteAddressBuffer ao_table;
+[[vk::binding(23, 0)]] ByteAddressBuffer ao_data; // an AoFrame, then the table
 // gpu::ID_BINDING, AO_NORMAL_BINDING, AO_RAW_BINDING and AO_BINDING.
 #ifdef RASTERMINAL_METAL
 // Metal has no read-write rg32ui texture, and Slang no read-only storage image type (Slang #8768),
@@ -101,7 +101,7 @@ uint code_of(float value)
 [numthreads(8, 8, 1)]
 void ao_prepass(uint3 id: SV_DispatchThreadID)
 {
-    const AoFrame f = ao_frames[0];
+    const AoFrame f = ao_data.Load<AoFrame>(0);
     if (id.x >= f.size.x || id.y >= f.size.y)
     {
         return;
@@ -166,7 +166,7 @@ void ao_prepass(uint3 id: SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void ao_main(uint3 id: SV_DispatchThreadID)
 {
-    const AoFrame f = ao_frames[0];
+    const AoFrame f = ao_data.Load<AoFrame>(0);
     if (id.x >= f.size.x || id.y >= f.size.y)
     {
         return;
@@ -188,14 +188,14 @@ void ao_main(uint3 id: SV_DispatchThreadID)
     const float r = min(effect / pixel_size, AO_MAX_RADIUS_PIXELS);
     const float min_share = AO_MIN_STEP_PIXELS / r;
     const float3 n = normal_at(pixel);
-    const uint index = ao_table.Load(((uint(pixel.y) % 4) * 4 + (uint(pixel.x) % 4)) * 4);
-    const float sample_noise = asfloat(ao_table.Load((TABLE_SAMPLE_NOISE + index) * 4));
+    const uint index = ao_data.Load((TABLE_NOISE_INDICES + (uint(pixel.y) % 4) * 4 + (uint(pixel.x) % 4)) * 4);
+    const float sample_noise = asfloat(ao_data.Load((TABLE_SAMPLE_NOISE + index) * 4));
     const int2 size = int2(f.size.xy);
 
     float sum = 0.0;
     for (uint slice = 0; slice < AO_SLICES; ++slice)
     {
-        const float2 cs = asfloat(ao_table.Load2((TABLE_DIRECTIONS + ((index * AO_SLICES) + slice) * 2) * 4));
+        const float2 cs = asfloat(ao_data.Load2((TABLE_DIRECTIONS + ((index * AO_SLICES) + slice) * 2) * 4));
         const float3 dir = float3(cs.x, cs.y, 0.0);
         const float3 ortho = dir - (dot(dir, v) * v);
         const float3 axis = normalize(cross(ortho, v));
@@ -249,7 +249,7 @@ void ao_main(uint3 id: SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void ao_denoise(uint3 id: SV_DispatchThreadID)
 {
-    const AoFrame f = ao_frames[0];
+    const AoFrame f = ao_data.Load<AoFrame>(0);
     if (id.x >= f.size.x || id.y >= f.size.y)
     {
         return;

@@ -22,8 +22,7 @@
 namespace render::gpu
 {
     // Set 0 bindings of ao.slang; shade.slang reads AO_BINDING.
-    inline constexpr uint32_t AO_FRAME_BINDING = 23;
-    inline constexpr uint32_t AO_TABLE_BINDING = 24;
+    inline constexpr uint32_t AO_DATA_BINDING = 23;
     inline constexpr uint32_t AO_NORMAL_BINDING = FIRST_STORAGE_IMAGE_BINDING + 3;
     inline constexpr uint32_t AO_RAW_BINDING = FIRST_STORAGE_IMAGE_BINDING + 4;
     inline constexpr uint32_t AO_BINDING = FIRST_STORAGE_IMAGE_BINDING + 5;
@@ -115,8 +114,7 @@ namespace render::gpu
         TextureHandle m_normals;
         TextureHandle m_raw;
         TextureHandle m_final;
-        BufferHandle m_frame;
-        BufferHandle m_table;
+        BufferHandle m_data;     // an AoFrame, then the table
         BufferHandle m_readback; // raw then final codes, with a report only
         uint32_t m_width = 0;
         uint32_t m_height = 0;

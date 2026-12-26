@@ -83,9 +83,10 @@ namespace render::gpu
         bool pulled_triangles = false;
     };
 
-    // Set 0 bindings: storage buffers take 0 to 31, storage images 32 to 47.
-    inline constexpr uint32_t STORAGE_BUFFER_BINDINGS = 32;
-    inline constexpr uint32_t FIRST_STORAGE_IMAGE_BINDING = STORAGE_BUFFER_BINDINGS;
+    // Set 0 bindings: storage buffers take 0 to 30, storage images 32 to 47. MoltenVK allows
+    // no more storage buffers in a shader stage.
+    inline constexpr uint32_t STORAGE_BUFFER_BINDINGS = 31;
+    inline constexpr uint32_t FIRST_STORAGE_IMAGE_BINDING = 32;
     inline constexpr uint32_t STORAGE_IMAGE_BINDINGS = 16;
     // Every pipeline shares one push constant range of this size, the minimum Vulkan guarantees.
     inline constexpr uint32_t MAX_PUSH_CONSTANT_BYTES = 128;

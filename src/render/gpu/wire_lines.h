@@ -20,7 +20,7 @@ namespace render::gpu
     // Set 0 bindings of wire_lines.slang; post.slang reads WIRE_BINDING.
     inline constexpr uint32_t WIRE_FRAME_BINDING = 27;
     inline constexpr uint32_t WIRE_SEGMENTS_BINDING = 30;
-    inline constexpr uint32_t WIRE_JOBS_BINDING = 31;
+    inline constexpr uint32_t WIRE_JOBS_BINDING = 24;
     inline constexpr uint32_t WIRE_BINDING = FIRST_STORAGE_IMAGE_BINDING + 9;
     // Per render pixel while frames are Wireframe ones: the R16F coverage.
     inline constexpr uint32_t WIRE_BYTES_PER_PIXEL = 2;

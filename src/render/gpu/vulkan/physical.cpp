@@ -55,7 +55,7 @@ namespace render::gpu::vulkan
 
         // The first baseline requirement the device lacks, or an empty string, and whether it has
         // dynamic rendering. Order follows how useful the name is to a user: version, queue,
-        // extensions, then features.
+        // extensions, features, then limits and formats.
         std::string check_baseline(Physical &p, const std::vector<VkExtensionProperties> &extensions)
         {
             if (p.api_version < VK_API_VERSION_1_2)
@@ -121,6 +121,19 @@ namespace render::gpu::vulkan
             if (!p.dynamic_rendering && !p.separate_depth_layouts)
             {
                 return "dynamicRendering";
+            }
+
+            // MoltenVK reports 31 storage buffers for every Mac, the fewest of the drivers tested.
+            const VkPhysicalDeviceLimits &limits = p.limits;
+            if (std::min(limits.maxPerStageDescriptorStorageBuffers, limits.maxDescriptorSetStorageBuffers) <
+                STORAGE_BUFFER_BINDINGS)
+            {
+                return std::to_string(STORAGE_BUFFER_BINDINGS) + " storage buffers per shader stage";
+            }
+            if (std::min(limits.maxPerStageDescriptorStorageImages, limits.maxDescriptorSetStorageImages) <
+                STORAGE_IMAGE_BINDINGS)
+            {
+                return std::to_string(STORAGE_IMAGE_BINDINGS) + " storage images per shader stage";
             }
 
             VkFormatProperties depth{};
