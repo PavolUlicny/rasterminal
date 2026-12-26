@@ -15,6 +15,8 @@
 
 #ifdef _WIN32
 #include "src/platform/control.h"
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cwchar>
@@ -497,8 +499,14 @@ namespace
         {
             return false;
         }
-        DWORD pending = 0;
-        return GetNumberOfConsoleInputEvents(console.input, &pending) != 0 && pending == 0;
+        // Restoring the output mode can leave a window size record on Windows 10, which shells skip.
+        std::array<INPUT_RECORD, 32> left = {};
+        DWORD count = 0;
+        return PeekConsoleInputW(console.input, left.data(), static_cast<DWORD>(left.size()), &count) != 0 &&
+               std::none_of(
+                   left.begin(), left.begin() + count, [](const INPUT_RECORD &record)
+                   { return record.EventType == KEY_EVENT || record.EventType == MOUSE_EVENT; }
+               );
     }
 
     int run_console_control_host()
