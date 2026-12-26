@@ -149,6 +149,10 @@ namespace texture
         const f32v mvx = c.dt_dx * height;
         const f32v muy = c.ds_dy * width;
         const f32v mvy = c.dt_dy * height;
+        // The specification's lengths of the two derivatives stand in for the axes of the footprint's
+        // ellipse, which GPUs use. The two agree unless a surface tilts about a diagonal of the
+        // screen, where these read up to half a level sharper or, with anisotropy, blurrier. The
+        // true axes cost 7% of a textured frame.
         const f32v rho_x = simd::sqrt((mux * mux) + (mvx * mvx));
         const f32v rho_y = simd::sqrt((muy * muy) + (mvy * mvy));
         const f32v rho_max = simd::max(rho_x, rho_y);
