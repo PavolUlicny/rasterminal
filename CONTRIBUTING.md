@@ -135,16 +135,16 @@ header-only dependency links nothing. CI runs it.
 | Module | Holds | Uses |
 | --- | --- | --- |
 | `math` | Vectors, matrices, projections, bounds, camera math | |
-| `platform` | The OS interfaces: threads, files, terminal I/O, memory, shared memory | `math` |
+| `platform` | The OS interfaces: threads, files, terminal I/O, memory, shared memory | |
 | `scene` | The scene loaders fill, and its validation | `math` |
 | `import` | Format loaders and image decoders into a `scene::Scene`, environment images | `scene`, `platform`, `math` |
 | `prep` | The prepared scene the backends upload: geometry, materials, textures, environments | `scene`, `platform`, `math` |
 | `frame` | The scene runtime: hierarchy, animation, deformation, each frame's description | `prep`, `scene`, `platform`, `math` |
 | `render` | `render::Backend`, its CPU and GPU implementations and their shaders | `frame`, `prep`, `scene`, `platform`, `math` |
-| `terminal` | The terminal session, its queries, input parsing, colors | `platform`, `math` |
-| `output` | Presenters that turn an image into terminal graphics, and PNG files | `terminal`, `platform`, `math`, and `src/render/image.h` |
-| `ui` | HUD and help screen layout in cells | `terminal`, `platform`, `math` |
-| `input` | Key bindings, and input events mapped to actions | `terminal`, `platform`, `math` |
+| `terminal` | The terminal session, its queries, input parsing, colors | `platform` |
+| `output` | Presenters that turn an image into terminal graphics, and PNG files | `terminal`, `platform`, and `src/render/image.h` |
+| `ui` | HUD and help screen layout in cells | `terminal` |
+| `input` | Key bindings, and input events mapped to actions | `terminal`, `platform` |
 | `viewer` | Options, the config file, viewer state, HUD content, launch settings | `ui`, `terminal`, `frame`, `prep`, `import`, `scene`, `platform`, `math` |
 | `app` | The executable, in `src/app/terminal/` | every module |
 

@@ -806,7 +806,6 @@ rasterminal_module(platform
   SOURCES src/platform/thread_pool.cpp src/platform/config_path.cpp src/platform/memory.cpp
     src/platform/limits.cpp
     src/platform/stack_thread.cpp
-  USES math
   LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB} ${RASTERMINAL_FOLDER_LIBS})
 rasterminal_module(scene
   SOURCES src/scene/validate.cpp
@@ -955,11 +954,11 @@ if(RASTERMINAL_GPU)
   endif()
   # VMA's implementation is vendored code: its warnings are not ours.
   set_source_files_properties(src/render/gpu/vulkan/vma.cpp
+    PROPERTIES COMPILE_OPTIONS "$<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>")
 # basisu's headers ask for it: the transcoder reads blocks through pointers to other types. clang-cl
 # never assumes strict aliasing.
 set_property(SOURCE vendor/basisu/basisu_impl.cpp APPEND PROPERTY
   COMPILE_OPTIONS "$<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-strict-aliasing>")
-    PROPERTIES COMPILE_OPTIONS "$<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>")
   # Without it, create_gpu_backend reports that the build has no GPU backend.
   set_property(SOURCE src/render/gpu/gpu_backend.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASTERMINAL_GPU)
 endif()
@@ -1045,8 +1044,7 @@ rasterminal_module(terminal
     src/terminal/kitty_query.cpp
     src/terminal/session.cpp
     src/terminal/viewport.cpp
-  USES platform math
-  LIBS rasterminal_vendor rasterminal_c)
+  USES platform)
 rasterminal_module(output
   SOURCES
     src/output/blocks/blocks.cpp
@@ -1057,19 +1055,19 @@ rasterminal_module(output
     src/output/sixel/sixel.cpp
     src/output/sixel/sixel_palette.cpp
     src/output/sixel/sixel_presenter.cpp
-  USES terminal platform math
+  USES terminal platform
   LIBS rasterminal_vendor rasterminal_c)
 rasterminal_module(ui
   SOURCES
     src/ui/help.cpp
     src/ui/hud.cpp
     src/ui/terminal_cells.cpp
-  USES terminal platform math)
+  USES terminal)
 rasterminal_module(input
   SOURCES
     src/input/bindings.cpp
     src/input/mapper.cpp
-  USES terminal platform math)
+  USES terminal platform)
 rasterminal_module(viewer
   SOURCES
     src/viewer/options.cpp
