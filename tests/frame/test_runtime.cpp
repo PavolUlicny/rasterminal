@@ -1,3 +1,4 @@
+#include "tests/math_helpers.h"
 #include "tests/test.h"
 
 #include "tests/loader_util.h"
@@ -1043,7 +1044,7 @@ TEST(frame, free_camera_view_and_projection_put_up_at_positive_y)
 
     // A point above the origin, camera-relative as instances are.
     const vec4 clip = desc.view.projection * (desc.view.view * vec4{ 0.0f, 1.0f, -5.0f, 1.0f });
-    const vec3 ndc = clip.perspective_divide();
+    const vec3 ndc = perspective_divide(clip);
     ASSERT_TRUE(ndc.y > 0.0f);
     ASSERT_NEAR(ndc.y, 0.2f, 1e-6f);
     ASSERT_TRUE(ndc.z > 0.0f && ndc.z < 1.0f);

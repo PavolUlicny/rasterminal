@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <numbers>
 #include <optional>
 
 struct vec2
@@ -91,13 +90,7 @@ struct vec4
     constexpr vec4 operator-(const vec4 &o) const noexcept { return { x - o.x, y - o.y, z - o.z, w - o.w }; }
     constexpr vec4 operator*(float t) const noexcept { return { x * t, y * t, z * t, w * t }; }
 
-    // Perspective divide from clip space to NDC.
     [[nodiscard]] constexpr vec3 xyz() const noexcept { return { x, y, z }; }
-    [[nodiscard]] constexpr vec3 perspective_divide() const noexcept
-    {
-        const float inv_w = 1.0f / w;
-        return { x * inv_w, y * inv_w, z * inv_w };
-    }
 };
 
 // column-major: m[col][row]
@@ -225,9 +218,4 @@ inline std::optional<mat4> inverse(const mat4 &m) noexcept
 constexpr float clamp(float v, float lo, float hi) noexcept
 {
     return v < lo ? lo : (v > hi ? hi : v);
-}
-
-constexpr float to_radians(float degrees) noexcept
-{
-    return degrees * (std::numbers::pi_v<float> / 180.0f);
 }

@@ -1,3 +1,4 @@
+#include "tests/math_helpers.h"
 #include "tests/test.h"
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"

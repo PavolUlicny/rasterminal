@@ -173,20 +173,6 @@ namespace importer
             }
         }
 
-        constexpr uint32_t output_bytes_per_texel(scene::PixelFormat format) noexcept
-        {
-            switch (format)
-            {
-            case scene::PixelFormat::RGBA8:
-                return 4;
-            case scene::PixelFormat::RGBA16:
-                return 8;
-            case scene::PixelFormat::RGBA32F:
-                return 16;
-            }
-            return 0;
-        }
-
         constexpr scene::SourceChannels stored_channels(const Format &format) noexcept
         {
             using scene::SourceChannels;
@@ -316,7 +302,7 @@ namespace importer
         {
             const SrgbTables *tables = srgb ? &srgb_tables() : nullptr;
             uint8_t *pixels = level.pixels.data();
-            const size_t texels = level.pixels.size() / output_bytes_per_texel(format);
+            const size_t texels = level.pixels.size() / scene::texel_size(format);
             for (size_t i = 0; i < texels; i++)
             {
                 switch (format)
@@ -828,7 +814,7 @@ namespace importer
         {
             const uint32_t blocks_x = (level.width + 3) / 4;
             const uint32_t blocks_y = (level.height + 3) / 4;
-            const uint32_t texel_bytes = output_bytes_per_texel(format.output);
+            const uint32_t texel_bytes = scene::texel_size(format.output);
             const uint32_t source_block_bytes = block_bytes(format.codec);
             for (uint32_t by = 0; by < blocks_y; by++)
             {
@@ -1296,7 +1282,7 @@ namespace importer
                 // On 32-bit hosts a 16384 x 8192 float level is 2 GiB, past what a vector can
                 // hold, and resize would throw length_error rather than bad_alloc.
                 if (!checked_mul(static_cast<size_t>(level.width), level.height, pixel_count) ||
-                    !checked_mul(pixel_count, output_bytes_per_texel(format.output), byte_count) ||
+                    !checked_mul(pixel_count, scene::texel_size(format.output), byte_count) ||
                     byte_count > level.pixels.max_size())
                 {
                     error = "DDS level too large";

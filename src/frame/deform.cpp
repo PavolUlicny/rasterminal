@@ -62,13 +62,6 @@ namespace frame::detail
             return dot(a, bc) < 0.0 ? -r : r;
         }
 
-        double determinant3(const dmat4 &m) noexcept
-        {
-            const std::array<double, 16> &a = m.m;
-            return (a[0] * ((a[5] * a[10]) - (a[9] * a[6]))) - (a[4] * ((a[1] * a[10]) - (a[9] * a[2]))) +
-                   (a[8] * ((a[1] * a[6]) - (a[5] * a[2])));
-        }
-
         double dot4(const dquat &a, const dquat &b) noexcept
         {
             return (a.x * b.x) + (a.y * b.y) + (a.z * b.z) + (a.w * b.w);
@@ -369,8 +362,6 @@ namespace frame::detail
             morph_tangents = morph_tangents || (!term.shape->tangents.empty() && !out.tangents.empty());
         }
         const SkinPose *skin = source.skin;
-        const bool blended = skin != nullptr && skin->method == scene::SkinningMethod::Blended &&
-                             source.dual_share.size() == count && skin->dual.size() == skin->joints.size();
         const bool dual = skin != nullptr && skin->method == scene::SkinningMethod::DualQuaternion &&
                           skin->dual.size() == skin->joints.size();
 
@@ -449,15 +440,7 @@ namespace frame::detail
                 const dvec3 n = out.normals.empty() ? dvec3{} : to_dvec3(out.normals[v]);
                 const vec4 t4 = out.tangents.empty() ? vec4{} : out.tangents[v];
                 const dvec3 t = to_dvec3(vec3{ t4.x, t4.y, t4.z });
-                Skinned r = dual ? skinner.skin_dual(v, p, n, t) : skinner.skin_linear(v, p, n, t);
-                if (blended)
-                {
-                    const auto share = static_cast<double>(source.dual_share[v]);
-                    const Skinned d = skinner.skin_dual(v, p, n, t);
-                    r.position = r.position + ((d.position - r.position) * share);
-                    r.normal = normalize(r.normal) + ((normalize(d.normal) - normalize(r.normal)) * share);
-                    r.tangent = normalize(r.tangent) + ((normalize(d.tangent) - normalize(r.tangent)) * share);
-                }
+                const Skinned r = dual ? skinner.skin_dual(v, p, n, t) : skinner.skin_linear(v, p, n, t);
                 out.positions[v] = to_vec3(r.position);
                 if (!out.normals.empty())
                 {

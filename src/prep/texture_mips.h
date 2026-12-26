@@ -27,8 +27,10 @@ namespace prep
     // Non-finite values become 0.
     [[nodiscard]] uint8_t srgb8(float linear);
 
-    // Round to nearest even; overflow becomes infinity.
+    // The largest finite half.
     inline constexpr float HALF_MAX = 65504.0f;
+
+    // Round to nearest even; overflow becomes infinity.
     [[nodiscard]] uint16_t float_to_half(float value);
     [[nodiscard]] float half_to_float(uint16_t half);
 

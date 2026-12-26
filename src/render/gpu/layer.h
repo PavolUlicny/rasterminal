@@ -172,6 +172,11 @@ namespace render::gpu
         D32Float,
     };
 
+    [[nodiscard]] constexpr bool integer_format(Format format) noexcept
+    {
+        return format == Format::R8Uint || format == Format::R32Uint || format == Format::RG32Uint;
+    }
+
     enum class TextureKind : uint8_t
     {
         Flat, // 2D

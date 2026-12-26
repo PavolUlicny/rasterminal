@@ -3,6 +3,7 @@
 #include "src/math/linalg.h"
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
+#include "src/prep/texture_mips.h"
 #include "src/scene/image.h"
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
@@ -39,11 +40,6 @@ namespace prep
         {
             const float r = (ior - 1.0f) / (ior + 1.0f);
             return r * r;
-        }
-
-        float srgb_to_linear(float c)
-        {
-            return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
         }
 
         Channel resolve_channel(scene::Channel channel, Channel slot_default)
@@ -121,24 +117,10 @@ namespace prep
             return 1;
         }
 
-        size_t texel_bytes(scene::PixelFormat format)
-        {
-            switch (format)
-            {
-            case scene::PixelFormat::RGBA8:
-                return 4;
-            case scene::PixelFormat::RGBA16:
-                return 8;
-            case scene::PixelFormat::RGBA32F:
-                return 16;
-            }
-            return 4;
-        }
-
         Coverage scan_rows(const scene::Image &image, Channel channel, size_t first, size_t last)
         {
             const scene::ImageLevel &level = image.levels.front();
-            const size_t stride = texel_bytes(image.format);
+            const size_t stride = scene::texel_size(image.format);
             const size_t row_bytes = static_cast<size_t>(level.width) * stride;
             bool any_empty = false;
             for (size_t y = first; y < last; ++y)
@@ -197,7 +179,7 @@ namespace prep
                 }
             }
             const scene::ImageLevel &level = image.levels.front();
-            const size_t row_bytes = static_cast<size_t>(level.width) * texel_bytes(image.format);
+            const size_t row_bytes = static_cast<size_t>(level.width) * scene::texel_size(image.format);
             if (row_bytes == 0)
             {
                 return Coverage::Opaque;
@@ -261,7 +243,7 @@ namespace prep
         float max_rows(const scene::Image &image, Channel channel, size_t first, size_t last)
         {
             const scene::ImageLevel &level = image.levels.front();
-            const size_t stride = texel_bytes(image.format);
+            const size_t stride = scene::texel_size(image.format);
             const size_t row_bytes = static_cast<size_t>(level.width) * stride;
             float out = 0.0f;
             for (size_t y = first; y < last && out < 1.0f; ++y)
@@ -293,7 +275,7 @@ namespace prep
                 return 1.0f;
             }
             const scene::ImageLevel &level = image.levels.front();
-            const size_t row_bytes = static_cast<size_t>(level.width) * texel_bytes(image.format);
+            const size_t row_bytes = static_cast<size_t>(level.width) * scene::texel_size(image.format);
             if (row_bytes == 0)
             {
                 return 1.0f;

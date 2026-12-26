@@ -20,6 +20,21 @@ namespace scene
         RGBA32F, // HDR sources and BC6H
     };
 
+    // Bytes per texel.
+    [[nodiscard]] constexpr uint32_t texel_size(PixelFormat format) noexcept
+    {
+        switch (format)
+        {
+        case PixelFormat::RGBA8:
+            return 4;
+        case PixelFormat::RGBA16:
+            return 8;
+        case PixelFormat::RGBA32F:
+            return 16;
+        }
+        return 0;
+    }
+
     // The channels the encoded file stores. Decoding widens every layout to RGBA; this says what
     // the RGBA holds, so a consumer can tell authored alpha from the opaque fill and two
     // independent channels from gray and alpha.

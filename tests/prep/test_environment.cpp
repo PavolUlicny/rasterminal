@@ -1,4 +1,5 @@
 #include "tests/test.h"
+#include "tests/prep/spherical_harmonics_helpers.h"
 
 #include "src/import/environment.h"
 #include "src/import/import.h"
@@ -497,7 +498,7 @@ TEST(environment, constant_environment)
     }
     for (const vec3 &n : PRINCIPAL)
     {
-        assert_near(prep::irradiance_at(env.irradiance, n), c * PI, 1e-3f * PI * c.z);
+        assert_near(prep_test::irradiance_at(env.irradiance, n), c * PI, 1e-3f * PI * c.z);
     }
     assert_near(env.light_color, {}, 0.0f);
     assert_near(env.light_direction, { 0.0f, 1.0f, 0.0f }, 0.0f);
@@ -525,7 +526,7 @@ TEST(environment, single_bright_texel_aims_the_light)
     const vec3 target = texel_direction(128, 64, 80, 20);
     ASSERT_TRUE(dot(env.light_direction, target) > 0.99f);
     ASSERT_TRUE(env.light_color.x > 0.0f);
-    const prep::Sh9 light = prep::directional_sh(env.light_direction, env.light_color);
+    const prep::Sh9 light = prep_test::directional_sh(env.light_direction, env.light_color);
     const std::array<vec3, 6> normals = { {
         { 1, 0, 0 },
         { 0, -1, 0 },
@@ -536,8 +537,8 @@ TEST(environment, single_bright_texel_aims_the_light)
     } };
     for (const vec3 &n : normals)
     {
-        const vec3 whole = prep::irradiance_at(env.irradiance, n);
-        const vec3 parts = prep::irradiance_at(env.ambient, n) + prep::irradiance_at(light, n);
+        const vec3 whole = prep_test::irradiance_at(env.irradiance, n);
+        const vec3 parts = prep_test::irradiance_at(env.ambient, n) + prep_test::irradiance_at(light, n);
         assert_near(parts, whole, 1e-4f * std::max(1.0f, whole.x));
     }
 }
@@ -557,9 +558,9 @@ TEST(environment, the_derived_light_leaves_the_sky_to_the_ambient_part)
                        (std::cos(std::numbers::pi * 12.0 / 64.0) - std::cos(std::numbers::pi * 13.0 / 64.0));
     const auto color = static_cast<double>(env.light_color.x);
     ASSERT_TRUE(color > 0.9 * sun && color < 1.2 * sun);
-    const vec3 up = prep::irradiance_at(env.ambient, { 0.0f, 1.0f, 0.0f });
+    const vec3 up = prep_test::irradiance_at(env.ambient, { 0.0f, 1.0f, 0.0f });
     ASSERT_TRUE(up.x > 0.8f * PI && up.x < 1.05f * PI);
-    const vec3 toward = prep::irradiance_at(env.ambient, env.light_direction);
+    const vec3 toward = prep_test::irradiance_at(env.ambient, env.light_direction);
     ASSERT_TRUE(toward.x > 0.0f);
 }
 

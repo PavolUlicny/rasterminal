@@ -92,20 +92,6 @@ namespace prep
             return out;
         }
 
-        size_t source_texel_size(scene::PixelFormat format)
-        {
-            switch (format)
-            {
-            case scene::PixelFormat::RGBA8:
-                return 4;
-            case scene::PixelFormat::RGBA16:
-                return 8;
-            case scene::PixelFormat::RGBA32F:
-                return 16;
-            }
-            return 4;
-        }
-
         float component(const uint8_t *texel, size_t index, scene::PixelFormat format)
         {
             switch (format)
@@ -278,7 +264,7 @@ namespace prep
         std::vector<float> channel_plane(const scene::Image &source, Channel channel, platform::ThreadPool *pool)
         {
             const scene::ImageLevel &top = source.levels.front();
-            const size_t stride = source_texel_size(source.format);
+            const size_t stride = scene::texel_size(source.format);
             std::vector<float> plane(size_t{ top.width } * top.height);
             for_rows(
                 pool, top.height, top.width,
@@ -395,7 +381,7 @@ namespace prep
             out.linear = true;
             const scene::ImageLevel &top = source.levels.front();
             lay_out_levels(out, top.width, top.height);
-            const size_t stride = source_texel_size(source.format);
+            const size_t stride = scene::texel_size(source.format);
             for_rows(
                 pool, top.height, top.width,
                 [&](size_t first, size_t end)

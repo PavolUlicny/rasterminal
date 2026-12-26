@@ -7,6 +7,7 @@
 #include "src/prep/material.h"
 #include "src/prep/materials.h"
 #include "src/prep/prepared_scene.h"
+#include "src/prep/texture_mips.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -100,11 +101,6 @@ namespace prep
         bool is_zero(const vec3 &v)
         {
             return v.x == 0.0f && v.y == 0.0f && v.z == 0.0f;
-        }
-
-        float srgb_to_linear(float c)
-        {
-            return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
         }
 
         uint16_t unorm16(float v)

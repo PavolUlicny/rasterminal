@@ -77,7 +77,6 @@ namespace frame::detail
         // Null: morphs only, and the streams stay in the mesh's space (relative to `origin`).
         // Otherwise the streams are in world orientation, relative to the skin's anchor.
         const SkinPose *skin = nullptr;
-        std::span<const float> dual_share; // Blended: one per vertex, 1 for dual quaternion
     };
 
     // Morphs, then skins, the primitive's positions, normals and tangents into `out`, resizing

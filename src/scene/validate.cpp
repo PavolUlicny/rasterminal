@@ -91,25 +91,18 @@ namespace scene
             return extent;
         }
 
-        struct TexelLayout
-        {
-            uint64_t bytes;
-            const char *name;
-        };
-
-        TexelLayout texel_layout(PixelFormat format)
+        const char *format_name(PixelFormat format)
         {
             switch (format)
             {
             case PixelFormat::RGBA8:
-                return { 4, "RGBA8" };
+                return "RGBA8";
             case PixelFormat::RGBA16:
-                return { 8, "RGBA16" };
+                return "RGBA16";
             case PixelFormat::RGBA32F:
-                return { 16, "RGBA32F" };
+                return "RGBA32F";
             }
-            // Out-of-range enum values only; every enumerator returns above.
-            return { 4, "unknown format" };
+            return "unknown format";
         }
 
         // The slot inside an optional extension block, or nullptr when the block is absent.
@@ -1113,7 +1106,7 @@ namespace scene
             for (size_t i = 0; i < s_.images.size(); ++i)
             {
                 const Image &image = s_.images[i];
-                const TexelLayout layout = texel_layout(image.format);
+                const uint64_t texel = texel_size(image.format);
                 if (!image.levels.empty() && image.source_channels == SourceChannels::Unknown)
                 {
                     return fail(at("images", i) + ".source_channels", "unknown for a decoded image");
@@ -1128,12 +1121,12 @@ namespace scene
                     }
                     // Dividing keeps width * height * texel, which can exceed 64 bits, uncomputed.
                     const uint64_t bytes = level.pixels.size();
-                    const uint64_t texels = bytes / layout.bytes;
-                    if (bytes % layout.bytes != 0 || texels % level.width != 0 || texels / level.width != level.height)
+                    const uint64_t texels = bytes / texel;
+                    if (bytes % texel != 0 || texels % level.width != 0 || texels / level.width != level.height)
                     {
                         return fail(
                             at(at("images", i) + ".levels", j),
-                            std::to_string(bytes) + " bytes for " + size + " " + layout.name
+                            std::to_string(bytes) + " bytes for " + size + " " + format_name(image.format)
                         );
                     }
                 }

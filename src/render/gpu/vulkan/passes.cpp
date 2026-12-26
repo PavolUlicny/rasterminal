@@ -19,11 +19,6 @@ namespace render::gpu::vulkan
 {
     namespace
     {
-        bool integer_format(Format format)
-        {
-            return format == Format::R8Uint || format == Format::R32Uint || format == Format::RG32Uint;
-        }
-
         VkAttachmentLoadOp load_op(LoadOp load)
         {
             switch (load)

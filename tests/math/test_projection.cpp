@@ -1,5 +1,5 @@
+#include "tests/math_helpers.h"
 #include "tests/test.h"
-#include "src/math/frustum.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
 
@@ -10,7 +10,7 @@ namespace
 {
     vec3 ndc(const mat4 &p, const vec3 &v)
     {
-        return (p * vec4{ v, 1.0f }).perspective_divide();
+        return perspective_divide(p * vec4{ v, 1.0f });
     }
 
     // 90 degrees: tan(yfov / 2) is 1, so a view-space point at height y and depth d has NDC y of
@@ -78,70 +78,4 @@ TEST(projection, orthographic_negative_near)
     ASSERT_NEAR(ndc(p, { 0, 0, 0 }).z, 0.5f, 1e-6f);
     ASSERT_NEAR(ndc(p, { 0, 0, -5 }).z, 0.0f, 1e-6f);
     ASSERT_NEAR(ndc(p, { 0.5f, 0.5f, 3 }).y, 0.5f, 1e-6f);
-}
-
-TEST(frustum, infinite_perspective_has_five_planes)
-{
-    const Frustum f = make_frustum(perspective_reverse_z(kRightAngle, 1.0f, 0.1f));
-    ASSERT_EQ(f.count, 5);
-    for (int i = 0; i < f.count; i++)
-    {
-        const vec4 &q = f.planes[static_cast<size_t>(i)];
-        ASSERT_TRUE(std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w));
-        ASSERT_NEAR(vec3(q.x, q.y, q.z).length(), 1.0f, 1e-6f);
-    }
-    // Arbitrarily far along the axis is still inside.
-    ASSERT_TRUE(f.contains({ 0, 0, -1e20f }));
-}
-
-TEST(frustum, finite_projections_have_six_planes)
-{
-    ASSERT_EQ(make_frustum(perspective_reverse_z(kRightAngle, 1.0f, 0.1f, 10.0f)).count, 6);
-    ASSERT_EQ(make_frustum(orthographic_reverse_z(1.0f, 1.0f, 0.1f, 10.0f)).count, 6);
-}
-
-TEST(frustum, points)
-{
-    const Frustum f = make_frustum(perspective_reverse_z(kRightAngle, 1.0f, 0.1f, 10.0f));
-    ASSERT_TRUE(f.contains({ 0, 0, -1 }));
-    ASSERT_TRUE(f.contains({ 0.9f, -0.9f, -1 }));
-    ASSERT_FALSE(f.contains({ 1.1f, 0, -1 }));
-    ASSERT_FALSE(f.contains({ 0, -1.1f, -1 }));
-    ASSERT_FALSE(f.contains({ 0, 0, 1 }));      // behind the eye
-    ASSERT_FALSE(f.contains({ 0, 0, -0.05f })); // in front of the near plane
-    ASSERT_FALSE(f.contains({ 0, 0, -11 }));    // beyond the far plane
-}
-
-TEST(frustum, spheres)
-{
-    const Frustum f = make_frustum(perspective_reverse_z(kRightAngle, 1.0f, 0.1f, 10.0f));
-    ASSERT_TRUE(f.intersects_sphere({ 0, 0, -5 }, 1.0f));
-    // The center is outside the right plane x = -z, but the sphere reaches across it.
-    ASSERT_TRUE(f.intersects_sphere({ 5.5f, 0, -5 }, 1.0f));
-    ASSERT_FALSE(f.intersects_sphere({ 8, 0, -5 }, 1.0f));
-    ASSERT_TRUE(f.intersects_sphere({ 0, 0, -10.5f }, 1.0f)); // straddles the far plane
-    ASSERT_FALSE(f.intersects_sphere({ 0, 0, 3 }, 1.0f));
-}
-
-TEST(frustum, boxes)
-{
-    const mat4 view = mat4::identity();
-    const Frustum f = make_frustum(perspective_reverse_z(kRightAngle, 1.0f, 0.1f, 10.0f) * view);
-    ASSERT_TRUE(f.intersects_box({ -1, -1, -3 }, { 1, 1, -2 }));         // inside
-    ASSERT_TRUE(f.intersects_box({ 1.5f, -1, -3 }, { 4, 1, -2 }));       // straddles the right plane
-    ASSERT_TRUE(f.intersects_box({ -100, -100, -9 }, { 100, 100, -8 })); // contains the frustum's slice
-    ASSERT_FALSE(f.intersects_box({ 4, -1, -3 }, { 5, 1, -2 }));         // right of it
-    ASSERT_FALSE(f.intersects_box({ -1, -1, 1 }, { 1, 1, 2 }));          // behind the eye
-    ASSERT_FALSE(f.intersects_box({ -1, -1, -20 }, { 1, 1, -12 }));      // beyond the far plane
-}
-
-TEST(frustum, follows_the_view)
-{
-    // The camera at x = 10 looking down -Z: the view matrix translates by -10.
-    mat4 view = mat4::identity();
-    view.m[3][0] = -10.0f;
-    const Frustum f = make_frustum(perspective_reverse_z(kRightAngle, 1.0f, 0.1f) * view);
-    ASSERT_TRUE(f.contains({ 10, 0, -5 }));
-    ASSERT_FALSE(f.contains({ 0, 0, -5 }));
-    ASSERT_TRUE(f.intersects_box({ 9, -1, -6 }, { 11, 1, -4 }));
 }

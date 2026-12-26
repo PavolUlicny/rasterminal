@@ -1,3 +1,4 @@
+#include "tests/math_helpers.h"
 #include "tests/test.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"

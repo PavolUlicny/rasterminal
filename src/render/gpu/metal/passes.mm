@@ -50,11 +50,6 @@ namespace render::gpu::metal
             return false;
         }
 
-        bool integer_format(Format format)
-        {
-            return format == Format::R8Uint || format == Format::R32Uint || format == Format::RG32Uint;
-        }
-
         // Doubles hold every 32-bit integer exactly.
         template <class T> MTLClearColor clear_color(const std::array<T, 4> &clear)
         {

@@ -72,8 +72,7 @@ namespace
         const scene::Skin &skin,
         const std::vector<dmat4> &world,
         scene::SkinningMethod method,
-        const dvec3 &origin = {},
-        const std::vector<float> &share = {}
+        const dvec3 &origin = {}
     )
     {
         frame::detail::SkinPose pose;
@@ -82,7 +81,6 @@ namespace
         source.primitive = &primitive;
         source.origin = origin;
         source.skin = &pose;
-        source.dual_share = share;
         frame::Deformed out;
         frame::detail::deform(source, out, nullptr);
         return out;
@@ -216,13 +214,6 @@ TEST(frame_deform, dual_quaternions_keep_volume_where_linear_collapses)
     ASSERT_NEAR(length3(dual.positions[0]), 1.0f, 1e-6f);
     ASSERT_NEAR(std::abs(dual.positions[0].z), 1.0f, 1e-6f);
     ASSERT_NEAR(std::abs(dual.normals[0].z), 1.0f, 1e-6f);
-
-    // Blended at share 0 is linear and at share 1 dual quaternion.
-    const frame::Deformed at0 = skinned(p, skin, world, scene::SkinningMethod::Blended, {}, { 0.0f });
-    assert_vec3_near(at0.positions[0], linear.positions[0], 0.0f);
-    const frame::Deformed at1 = skinned(p, skin, world, scene::SkinningMethod::Blended, {}, { 1.0f });
-    assert_vec3_near(at1.positions[0], dual.positions[0], 1e-7f);
-    assert_vec3_near(at1.normals[0], dual.normals[0], 1e-7f);
 }
 
 // Dual quaternions with a scaled joint: the stretch carries the scale, so a single joint

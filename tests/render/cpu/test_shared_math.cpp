@@ -12,6 +12,7 @@
 #include "src/render/cpu/levels.h"
 #include "tests/render/cpu/probes.h"
 #include "tests/render/cpu/shared_math_cases.h"
+#include "tests/prep/spherical_harmonics_helpers.h"
 
 #include <algorithm>
 #include <array>
@@ -828,7 +829,7 @@ TEST(shared_math, sh_irradiance_equals_prep_irradiance_at)
             const vec3 color =
                 vec3{ static_cast<float>(rng.unit()), static_cast<float>(rng.unit()), static_cast<float>(rng.unit()) } *
                 magnitude;
-            const prep::Sh9 lit = prep::directional_sh(unit_vector(), color);
+            const prep::Sh9 lit = prep_test::directional_sh(unit_vector(), color);
             for (size_t k = 0; k < sh.size(); ++k)
             {
                 sh[k] += lit[k];
@@ -856,7 +857,7 @@ TEST(shared_math, sh_irradiance_equals_prep_irradiance_at)
             const Outputs out = evaluate(entry_of(*k, wide), SharedFn::ShIrradiance, in);
             for (size_t i = 0; i < in.size(); ++i)
             {
-                const vec3 want = prep::irradiance_at(environments[i], normals[i]);
+                const vec3 want = prep_test::irradiance_at(environments[i], normals[i]);
                 const std::array<float, 3> wants = { want.x, want.y, want.z };
                 for (size_t ch = 0; ch < 3; ++ch)
                 {

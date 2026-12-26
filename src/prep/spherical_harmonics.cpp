@@ -130,45 +130,12 @@ namespace prep
         return sh_of(rows);
     }
 
-    Sh9 convolve_cosine(const Sh9 &radiance)
-    {
-        Sh9 out;
-        for (size_t k = 0; k < out.size(); ++k)
-        {
-            out[k] = radiance[k] * COSINE_LOBE[band(k)];
-        }
-        return out;
-    }
-
     Sh9 deconvolve_cosine(const Sh9 &irradiance)
     {
         Sh9 out;
         for (size_t k = 0; k < out.size(); ++k)
         {
             out[k] = irradiance[k] / COSINE_LOBE[band(k)];
-        }
-        return out;
-    }
-
-    vec3 irradiance_at(const Sh9 &radiance, const vec3 &n)
-    {
-        const Sh9 irradiance = convolve_cosine(radiance);
-        const std::array<float, 9> basis = sh_basis(n);
-        vec3 out;
-        for (size_t k = 0; k < basis.size(); ++k)
-        {
-            out += irradiance[k] * basis[k];
-        }
-        return out;
-    }
-
-    Sh9 directional_sh(const vec3 &direction, const vec3 &color)
-    {
-        const std::array<float, 9> basis = sh_basis(direction);
-        Sh9 out;
-        for (size_t k = 0; k < out.size(); ++k)
-        {
-            out[k] = color * basis[k];
         }
         return out;
     }

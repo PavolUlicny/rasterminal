@@ -97,9 +97,12 @@ constexpr dquat operator*(const dquat &a, const dquat &b) noexcept
              (a.w * b.w) - (a.x * b.x) - (a.y * b.y) - (a.z * b.z) };
 }
 
-constexpr dquat conjugate(const dquat &q) noexcept
+// Of the upper left 3x3, negative where the matrix mirrors.
+constexpr double determinant3(const dmat4 &m) noexcept
 {
-    return { -q.x, -q.y, -q.z, q.w };
+    const std::array<double, 16> &a = m.m;
+    return (a[0] * ((a[5] * a[10]) - (a[9] * a[6]))) - (a[4] * ((a[1] * a[10]) - (a[9] * a[2]))) +
+           (a[8] * ((a[1] * a[6]) - (a[5] * a[2])));
 }
 
 // A zero quaternion becomes the identity.

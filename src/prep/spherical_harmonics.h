@@ -37,20 +37,13 @@ namespace prep
 
     // Clamped-cosine convolution per band (Ramamoorthi and Hanrahan 2001, "An Efficient
     // Representation for Irradiance Environment Maps"): radiance SH times these is irradiance SH.
-    // Environment SH are stored as radiance; the factors are applied only by convolve_cosine,
-    // which irradiance_at calls, and removed by deconvolve_cosine for files that store irradiance.
+    // Environment SH are stored as radiance. Shading applies the factors, and deconvolve_cosine
+    // removes them for files that store irradiance.
     inline constexpr std::array<float, 3> COSINE_LOBE = { std::numbers::pi_v<float>,
                                                           2.0f * std::numbers::pi_v<float> / 3.0f,
                                                           std::numbers::pi_v<float> / 4.0f };
 
-    [[nodiscard]] Sh9 convolve_cosine(const Sh9 &radiance);
     [[nodiscard]] Sh9 deconvolve_cosine(const Sh9 &irradiance);
-
-    // Irradiance at the unit normal `n` from radiance SH.
-    [[nodiscard]] vec3 irradiance_at(const Sh9 &radiance, const vec3 &n);
-
-    // Radiance SH of a directional light of `color` arriving from the unit vector `direction`.
-    [[nodiscard]] Sh9 directional_sh(const vec3 &direction, const vec3 &color);
 
     struct DerivedLight
     {

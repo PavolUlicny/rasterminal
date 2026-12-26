@@ -1,3 +1,4 @@
+#include "tests/math_helpers.h"
 #include "tests/test.h"
 #include "src/math/camera.h"
 #include "src/math/dlinalg.h"
@@ -41,7 +42,7 @@ namespace
     vec3 project(const Pose &pose, const mat4 &projection, const dvec3 &world)
     {
         const dvec3 view = rotate(conjugate(pose.orientation), world - pose.position);
-        return (projection * vec4{ to_vec3(view), 1.0f }).perspective_divide();
+        return perspective_divide(projection * vec4{ to_vec3(view), 1.0f });
     }
 
     Orbit sample_orbit()

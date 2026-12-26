@@ -121,12 +121,6 @@ TEST(util, clamp_bounds)
     ASSERT_NEAR(clamp(15.0f, 0.0f, 10.0f), 10.0f, 0.0f);
 }
 
-TEST(util, to_radians)
-{
-    ASSERT_NEAR(to_radians(180.0f), 3.14159265f, 1e-5f);
-    ASSERT_NEAR(to_radians(0.0f), 0.0f, 1e-6f);
-}
-
 TEST(vec3, lerp_at_t0_returns_a)
 {
     vec3 a{ 1, 2, 3 }, b{ 4, 5, 6 };
@@ -234,24 +228,6 @@ TEST(vec3, arithmetic_operators_componentwise)
 }
 
 // vec4
-
-TEST(vec4, perspective_divide_divides_by_w)
-{
-    vec4 v{ 2.0f, 4.0f, 6.0f, 2.0f };
-    vec3 r = v.perspective_divide();
-    ASSERT_NEAR(r.x, 1.0f, 1e-6f);
-    ASSERT_NEAR(r.y, 2.0f, 1e-6f);
-    ASSERT_NEAR(r.z, 3.0f, 1e-6f);
-}
-
-TEST(vec4, perspective_divide_negative_w)
-{
-    // Negative w is well-defined: divides all components by w.
-    vec3 r = vec4{ 2.0f, 4.0f, 6.0f, -2.0f }.perspective_divide();
-    ASSERT_NEAR(r.x, -1.0f, 1e-6f);
-    ASSERT_NEAR(r.y, -2.0f, 1e-6f);
-    ASSERT_NEAR(r.z, -3.0f, 1e-6f);
-}
 
 TEST(vec4, arithmetic_operators)
 {

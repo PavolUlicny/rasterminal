@@ -60,6 +60,11 @@ namespace
           importer::load_assimp },
     };
 
+    constexpr float radians(float degrees)
+    {
+        return degrees * (std::numbers::pi_v<float> / 180.0f);
+    }
+
     importer::ImportResult import_path(const std::string &path)
     {
         return importer::import_scene(
@@ -2900,8 +2905,8 @@ TEST(assimp_scene, collada_spot_without_outer_cone_ends_at_its_falloff_angle)
     document.replace(document.find("<falloff_angle>30"), std::string("<falloff_angle>30").size(), "<falloff_angle>120");
     const scene::Scene scene = import_scene_ok("rasterminal_assimp_hard_spot", document, ".dae");
     ASSERT_EQ(scene.lights.size(), size_t{ 1 });
-    ASSERT_NEAR(scene.lights[0].inner_cone, to_radians(60.0f), 1e-6f);
-    ASSERT_NEAR(scene.lights[0].outer_cone, to_radians(60.0f), 1e-6f);
+    ASSERT_NEAR(scene.lights[0].inner_cone, radians(60.0f), 1e-6f);
+    ASSERT_NEAR(scene.lights[0].outer_cone, radians(60.0f), 1e-6f);
 }
 
 // Assimp guesses an outer cone only when the light states none of the outer angles, and names
@@ -2981,8 +2986,8 @@ TEST(assimp_scene, collada_hard_spot_cases)
         const scene::Scene scene = import_scene_ok("rasterminal_assimp_hard_spots", c.document, ".dae");
         ASSERT_EQ(scene.lights.size(), size_t{ 1 });
         const scene::Light &light = scene.lights[0];
-        const bool hard = std::abs(light.outer_cone - to_radians(60.0f)) < 1e-6f;
-        if (std::abs(light.inner_cone - to_radians(c.inner_degrees)) > 1e-5f || hard != c.hard)
+        const bool hard = std::abs(light.outer_cone - radians(60.0f)) < 1e-6f;
+        if (std::abs(light.inner_cone - radians(c.inner_degrees)) > 1e-5f || hard != c.hard)
         {
             ASSERT_FAIL(std::string("wrong cone for the ") + c.what + " case");
         }
@@ -3006,7 +3011,7 @@ TEST(assimp_scene, camera_and_light_helpers)
     ASSERT_TRUE(camera.name == "camnode");
     ASSERT_EQ(camera.projection, scene::Projection::Perspective);
     // 45 degrees is the full horizontal angle; the vertical field scales by the aspect.
-    ASSERT_NEAR(camera.yfov, 2.0f * std::atan(std::tan(to_radians(45.0f) / 2.0f) / 1.5f), 1e-6);
+    ASSERT_NEAR(camera.yfov, 2.0f * std::atan(std::tan(radians(45.0f) / 2.0f) / 1.5f), 1e-6);
     ASSERT_NEAR(camera.aspect_ratio, 1.5, 1e-9);
     ASSERT_NEAR(camera.znear, 0.1, 1e-6);
     ASSERT_NEAR(camera.zfar, 100.0, 1e-6);
@@ -3042,8 +3047,8 @@ TEST(assimp_scene, camera_and_light_helpers)
     ASSERT_NEAR(light.attenuation.value_or(vec3{}).y, 0.1f, 1e-6f);
     ASSERT_NEAR(light.attenuation.value_or(vec3{}).z, 0.01f, 1e-6f);
     // Assimp's cone angles span the full cone; the scene measures from the axis.
-    ASSERT_NEAR(light.inner_cone, to_radians(30.0f) / 2.0f, 1e-6f);
-    ASSERT_NEAR(light.outer_cone, to_radians(45.0f) / 2.0f, 1e-6f);
+    ASSERT_NEAR(light.inner_cone, radians(30.0f) / 2.0f, 1e-6f);
+    ASSERT_NEAR(light.outer_cone, radians(45.0f) / 2.0f, 1e-6f);
 
     const scene::Node &light_helper = scene.nodes[5];
     ASSERT_EQ(light_helper.parent, uint32_t{ 3 });
@@ -3063,7 +3068,7 @@ TEST(assimp_scene, camera_and_light_helpers)
     ASSERT_EQ(nff_camera.projection, scene::Projection::Perspective);
     ASSERT_NEAR(nff_camera.aspect_ratio, 800.0 / 600.0, 1e-6);
     // The NFF angle is the full horizontal field of view.
-    ASSERT_NEAR(nff_camera.yfov, 2.0f * std::atan(std::tan(to_radians(45.0f) / 2.0f) / (800.0f / 600.0f)), 1e-6);
+    ASSERT_NEAR(nff_camera.yfov, 2.0f * std::atan(std::tan(radians(45.0f) / 2.0f) / (800.0f / 600.0f)), 1e-6);
 
     const scene::Node &nff_helper = nff.nodes[2];
     ASSERT_EQ(nff_helper.parent, uint32_t{ 1 });
@@ -3102,17 +3107,17 @@ TEST(assimp_scene, collada_camera_optics_are_read_as_authored)
 
     // The authored vertical angle is exact, and the aspect follows from both half angles.
     const scene::Camera &two_angles = scene.cameras[2];
-    ASSERT_NEAR(two_angles.yfov, to_radians(40.0), 1e-6);
-    ASSERT_NEAR(two_angles.aspect_ratio, std::tan(to_radians(30.0)) / std::tan(to_radians(20.0)), 1e-6);
+    ASSERT_NEAR(two_angles.yfov, radians(40.0), 1e-6);
+    ASSERT_NEAR(two_angles.aspect_ratio, std::tan(radians(30.0)) / std::tan(radians(20.0)), 1e-6);
 
     // yfov alone leaves the horizontal extent to the viewport, which aspect 0 states.
     const scene::Camera &y_only = scene.cameras[3];
-    ASSERT_NEAR(y_only.yfov, to_radians(30.0), 1e-6);
+    ASSERT_NEAR(y_only.yfov, radians(30.0), 1e-6);
     ASSERT_NEAR(y_only.aspect_ratio, 0.0, 0.0);
 
     // A horizontal angle alone has no exact scene field, so the square view keeps it exact.
     const scene::Camera &x_only = scene.cameras[4];
-    ASSERT_NEAR(x_only.yfov, to_radians(50.0), 1e-6);
+    ASSERT_NEAR(x_only.yfov, radians(50.0), 1e-6);
     ASSERT_NEAR(x_only.aspect_ratio, 1.0, 1e-9);
 
     const scene::Camera &xmag_only = scene.cameras[5];
@@ -3123,7 +3128,7 @@ TEST(assimp_scene, collada_camera_optics_are_read_as_authored)
     // Optics the scene cannot use keep Assimp's reading.
     const scene::Camera &unusable = scene.cameras[6];
     ASSERT_EQ(unusable.projection, scene::Projection::Perspective);
-    ASSERT_NEAR(unusable.yfov, to_radians(50.0), 1e-6);
+    ASSERT_NEAR(unusable.yfov, radians(50.0), 1e-6);
 }
 
 // COLLADA puts no bound on an orthographic near plane; Assimp would turn the camera into a
@@ -3177,7 +3182,7 @@ TEST(assimp_scene, assimp_one_angle_without_an_aspect_reads_a_square_view)
     const scene::Scene scene = import_scene_ok("rasterminal_assimp_nff_one_angle", kNffOneAngle, ".nff");
 
     ASSERT_EQ(scene.cameras.size(), size_t{ 1 });
-    ASSERT_NEAR(scene.cameras[0].yfov, to_radians(45.0), 1e-6);
+    ASSERT_NEAR(scene.cameras[0].yfov, radians(45.0), 1e-6);
     ASSERT_NEAR(scene.cameras[0].aspect_ratio, 1.0, 1e-9);
 }
 

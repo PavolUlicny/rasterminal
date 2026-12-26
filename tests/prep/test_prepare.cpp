@@ -1,4 +1,5 @@
 #include "tests/test.h"
+#include "tests/prep/spherical_harmonics_helpers.h"
 
 #include "src/import/environment.h"
 #include "src/import/import.h"
@@ -346,7 +347,7 @@ TEST(prepare, environment_choices)
     ASSERT_EQ(studio.background.levels[0].height, 512u);
     ASSERT_EQ(studio.specular.levels.size(), size_t{ prep::SPECULAR_LEVELS });
     ASSERT_TRUE(studio.irradiance[0].x > 0.0f);
-    const vec3 above = prep::irradiance_at(studio.irradiance, { 0.0f, 1.0f, 0.0f });
+    const vec3 above = prep_test::irradiance_at(studio.irradiance, { 0.0f, 1.0f, 0.0f });
     ASSERT_TRUE(above.x > 0.0f && above.y > 0.0f && above.z > 0.0f);
     ASSERT_TRUE(studio.light_color.x >= 0.0f && studio.light_color.y >= 0.0f && studio.light_color.z >= 0.0f);
 

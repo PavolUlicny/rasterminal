@@ -112,13 +112,6 @@ namespace frame
             return { m.m[12], m.m[13], m.m[14] };
         }
 
-        double determinant3(const dmat4 &m) noexcept
-        {
-            const std::array<double, 16> &a = m.m;
-            return (a[0] * ((a[5] * a[10]) - (a[9] * a[6]))) - (a[4] * ((a[1] * a[10]) - (a[9] * a[2]))) +
-                   (a[8] * ((a[1] * a[6]) - (a[5] * a[2])));
-        }
-
         uint32_t material_of(const prep::PreparedPrimitive &primitive, uint32_t variant) noexcept
         {
             if (variant < primitive.variant_materials.size() && primitive.variant_materials[variant] != scene::NONE)
