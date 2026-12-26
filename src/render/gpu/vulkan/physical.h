@@ -16,11 +16,12 @@ namespace render::gpu::vulkan
         VkPhysicalDevice handle = VK_NULL_HANDLE;
         Candidate candidate;
         std::string driver;
-        uint32_t api_version = 0; // the device's version capped at the instance's
+        VkDriverId driver_id = VK_DRIVER_ID_MAX_ENUM; // left so below Vulkan 1.2
+        uint32_t api_version = 0;                     // the device's version capped at the instance's
         uint32_t queue_family = UINT32_MAX;
         bool core13 = false; // dynamic rendering and synchronization2 are core
         // Raster passes use dynamic rendering, else render passes and framebuffers, whose
-        // attachments need separate depth layouts.
+        // attachments need separate depth layouts. Also false where the driver's is broken.
         bool dynamic_rendering = false;
         bool separate_depth_layouts = false;
         // Fragment shaders read primitive ids (the Geometry capability), and indexed draws take

@@ -89,10 +89,10 @@ TEST(gpu_layer, device_reports_its_limits)
 {
     const Gpu gpu;
     ASSERT_FALSE(gpu->info().name.empty());
-    // MoltenVK, the tightest of the drivers tested, allows 287 resources per stage, of which the
-    // storage bindings take 48.
+    // Intel's Windows driver, the tightest of the drivers tested, allows 200 resources per stage, of
+    // which the storage bindings take 48.
     ASSERT_TRUE(
-        gpu->info().texture_slots >= 287 - (render::gpu::STORAGE_BUFFER_BINDINGS + render::gpu::STORAGE_IMAGE_BINDINGS)
+        gpu->info().texture_slots >= 200 - (render::gpu::STORAGE_BUFFER_BINDINGS + render::gpu::STORAGE_IMAGE_BINDINGS)
     );
     ASSERT_TRUE(gpu->info().sampler_slots >= 16);
     ASSERT_TRUE(gpu->info().max_texture_size >= 4096);

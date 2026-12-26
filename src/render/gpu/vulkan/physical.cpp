@@ -113,7 +113,10 @@ namespace render::gpu::vulkan
                     return name;
                 }
             }
-            p.dynamic_rendering = (p.core13 ? v13.dynamicRendering : dynamic.dynamicRendering) == VK_TRUE;
+            // Intel's Windows driver crashes in dynamic rendering when a pass without color targets
+            // precedes one without a depth target. Seen on 31.0.101.2114.
+            p.dynamic_rendering = (p.core13 ? v13.dynamicRendering : dynamic.dynamicRendering) == VK_TRUE &&
+                                  p.driver_id != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
             p.separate_depth_layouts = v12.separateDepthStencilLayouts == VK_TRUE;
             p.geometry_shader = core.geometryShader == VK_TRUE;
             p.full_draw_index = core.fullDrawIndexUint32 == VK_TRUE;
@@ -191,6 +194,7 @@ namespace render::gpu::vulkan
             if (has_driver_properties)
             {
                 p.driver = std::string(driver.driverName) + " " + driver.driverInfo;
+                p.driver_id = driver.driverID;
                 p.max_allocation = maintenance3.maxMemoryAllocationSize;
             }
 
