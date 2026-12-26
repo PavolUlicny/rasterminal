@@ -382,7 +382,7 @@ namespace viewer
             }
             if (files.size() > 1)
             {
-                report += "== " + path + '\n';
+                report += "== " + sanitize_controls(path) + '\n';
             }
             report += scene_report(result.scene, result.diagnostics);
             std::fputs(report.c_str(), out);
