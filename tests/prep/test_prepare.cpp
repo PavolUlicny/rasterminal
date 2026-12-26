@@ -382,34 +382,38 @@ TEST(prepare, environment_choices)
     ASSERT_TRUE(none.light_color.x == 0.0f && none.light_color.y == 0.0f && none.light_color.z == 0.0f);
 }
 
-TEST(prepare, file_ibl_follows_in_order)
+// Lights that only other scenes name are left out: each takes megabytes and a prefilter.
+TEST(prepare, the_default_scenes_light_follows)
 {
     scene::Scene s = import_ok("tests/fixtures/ibl.gltf");
     ASSERT_EQ(s.image_based_lights.size(), size_t{ 1 });
+    ASSERT_EQ(s.scenes[s.default_scene].image_based_light, 0u);
     // A second light after the file's, told apart by its intensity.
     scene::ImageBasedLight second = s.image_based_lights[0];
     second.intensity = 2.5f;
     s.image_based_lights.push_back(second);
-    const float first_intensity = s.image_based_lights[0].intensity;
+    s.scenes.push_back(s.scenes[s.default_scene]);
+    s.scenes.back().image_based_light = 1;
     std::vector<std::string> notes;
     const platform::Expected<prep::Environment, std::string> direct =
         prep::prepare_image_based_light(s, s.image_based_lights[0], nullptr, notes);
     ASSERT_TRUE(direct.has_value());
 
     platform::ThreadPool pool(4);
-    const prep::PreparedScene out = prepare_ok(std::move(s), prep::PrepareOptions{}, &pool);
-    ASSERT_EQ(out.environments.size(), size_t{ 3 });
-    ASSERT_TRUE(all_black(out.environments[0].specular));
-    ASSERT_NEAR(out.environments[1].intensity, first_intensity, 0.0);
-    ASSERT_NEAR(out.environments[2].intensity, 2.5, 0.0);
-    for (size_t i = 1; i < 3; ++i)
+    for (const bool swapped : { false, true })
     {
-        ASSERT_TRUE(out.environments[i].background.levels.empty());
-        ASSERT_TRUE(out.environments[i].specular.texels == direct->specular.texels);
+        scene::Scene copy = s;
+        copy.default_scene = swapped ? static_cast<uint32_t>(s.scenes.size() - 1) : s.default_scene;
+        const prep::PreparedScene out = prepare_ok(std::move(copy), prep::PrepareOptions{}, &pool);
+        ASSERT_EQ(out.environments.size(), size_t{ 2 });
+        ASSERT_TRUE(all_black(out.environments[0].specular));
+        ASSERT_NEAR(out.environments[1].intensity, swapped ? 2.5f : s.image_based_lights[0].intensity, 0.0);
+        ASSERT_TRUE(out.environments[1].background.levels.empty());
+        ASSERT_TRUE(out.environments[1].specular.texels == direct->specular.texels);
+        // The resampling note of the light that is used.
+        ASSERT_FALSE(out.notes.empty());
+        ASSERT_TRUE(out.notes.back().find("resampled to 256 and prefiltered") != std::string::npos);
     }
-    // Each light's resampling note, after the notes of the other stages.
-    ASSERT_TRUE(out.notes.size() >= 2);
-    ASSERT_TRUE(out.notes.back().find("resampled to 256 and prefiltered") != std::string::npos);
 }
 
 TEST(prepare, cancellation)

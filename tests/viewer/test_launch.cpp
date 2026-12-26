@@ -518,7 +518,7 @@ TEST(launch, the_default_scene_picks_its_image_based_light)
         ASSERT_FALSE(input->headlight);
         return input->look.environment;
     };
-    ASSERT_EQ(environment(), 3u); // environments[0] is the --environment one
+    ASSERT_EQ(environment(), 1u); // environments[0] is the --environment one
     settings.environment.source = viewer::EnvironmentSource::Default;
     ASSERT_EQ(environment(), 0u);
     settings.environment = { viewer::EnvironmentSource::File, "sky.hdr" };

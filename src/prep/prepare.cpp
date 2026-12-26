@@ -117,11 +117,14 @@ namespace prep
         std::vector<std::string> environment_notes;
         // [0] stays for the chosen environment, which comes last.
         out.environments.resize(1);
-        begin("image-based lights", scene.image_based_lights.size());
-        for (const scene::ImageBasedLight &light : scene.image_based_lights)
+        const uint32_t light = scene.default_scene < scene.scenes.size()
+                                   ? scene.scenes[scene.default_scene].image_based_light
+                                   : scene::NONE;
+        if (light != scene::NONE)
         {
+            begin("image-based light", 1);
             platform::Expected<Environment, std::string> prepared =
-                prepare_image_based_light(scene, light, pool, environment_notes);
+                prepare_image_based_light(scene, scene.image_based_lights[light], pool, environment_notes);
             if (!prepared)
             {
                 return Unexpected{ std::move(prepared.error()) };

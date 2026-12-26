@@ -227,8 +227,8 @@ namespace prep
         std::vector<Sampler> samplers;
         std::vector<Texture> textures;
         // [0] is the environment chosen with --environment (the built-in default unless
-        // `none`, in which case it is all zero); the file's EXT_lights_image_based follow in
-        // scene order.
+        // `none`, in which case it is all zero). [1] is the EXT_lights_image_based light of the
+        // file's default scene, where it names one.
         std::vector<Environment> environments;
         // The split-sum lookup table, 128 by 128, RG as RGBA16F. Computed once per process and
         // shared by every scene.

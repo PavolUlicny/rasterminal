@@ -268,11 +268,7 @@ namespace viewer
     {
         if (settings.environment.source == EnvironmentSource::Auto && scene.default_scene < scene.scenes.size())
         {
-            const uint32_t light = scene.scenes[scene.default_scene].image_based_light;
-            if (light != scene::NONE)
-            {
-                return 1 + light;
-            }
+            return scene.scenes[scene.default_scene].image_based_light != scene::NONE ? 1 : 0;
         }
         return 0;
     }

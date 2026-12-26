@@ -34,12 +34,11 @@ namespace prep
     // scene::validate, as import_scene's result has. Without an environment, environments[0] is
     // all zero: black radiance, SH and light, in the shape a prepared file environment has. An
     // environment error fails the call as "environment: <error>". A file image-based light that
-    // does not decode fails the whole call, since the environments after [0] are addressed by
-    // their index in the scene.
+    // the default scene names and that does not decode fails the whole call.
     //
     // The pool runs every stage, and null runs everything on the caller; the result does not
     // depend on it. `progress` may be null; it sees the stages "materials", "geometry",
-    // "textures", "image-based lights", "brdf table" and, without an environment,
+    // "textures", "image-based light", "brdf table" and, without an environment,
     // "environment", and once it is cancelled the call returns the error "cancelled" and
     // nothing else.
     [[nodiscard]] platform::Expected<PreparedScene, std::string> prepare_scene(
