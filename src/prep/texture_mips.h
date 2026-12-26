@@ -28,6 +28,7 @@ namespace prep
     [[nodiscard]] uint8_t srgb8(float linear);
 
     // Round to nearest even; overflow becomes infinity.
+    inline constexpr float HALF_MAX = 65504.0f;
     [[nodiscard]] uint16_t float_to_half(float value);
     [[nodiscard]] float half_to_float(uint16_t half);
 

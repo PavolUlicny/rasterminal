@@ -423,6 +423,56 @@ TEST(prep_textures, rgba16_read_as_srgb_becomes_linear_half)
     ASSERT_TRUE(both.images[both.textures[1].image].format == prep::TexelFormat::RGBA16);
 }
 
+// The material formulas hold for data in [0, 1], and only colors may be brighter than white.
+TEST(prep_textures, float_texels_stay_in_range)
+{
+    constexpr float INF = std::numeric_limits<float>::infinity();
+    constexpr float NOT_A_NUMBER = std::numeric_limits<float>::quiet_NaN();
+    const auto level_of = [](const std::vector<std::array<float, 4>> &texels, uint32_t side)
+    {
+        scene::ImageLevel level;
+        level.width = side;
+        level.height = side;
+        level.pixels.resize(texels.size() * sizeof(texels[0]));
+        std::memcpy(level.pixels.data(), texels.data(), level.pixels.size());
+        return level;
+    };
+    scene::Image image;
+    image.format = scene::PixelFormat::RGBA32F;
+    image.source_channels = scene::SourceChannels::RGBA;
+    image.levels.push_back(level_of(
+        { { 2.5f, -1.0f, 0.5f, 3.0f }, { INF, -INF, NOT_A_NUMBER, NOT_A_NUMBER }, {}, { 1.0f, 1.0f, 1.0f, 1.0f } }, 2
+    ));
+    const auto texel = [](const prep::PreparedImage &from, size_t level, size_t index)
+    {
+        std::array<float, 4> out = {};
+        std::memcpy(out.data(), from.texels.data() + from.levels[level].offset + (index * sizeof(out)), sizeof(out));
+        return out;
+    };
+    using Floats = std::array<float, 4>;
+    // Mips made here and the file's own.
+    for (const bool chain : { false, true })
+    {
+        if (chain)
+        {
+            image.levels.push_back(level_of({ { 4.0f, -4.0f, 0.25f, 4.0f } }, 1));
+        }
+        const prep::TextureResult result = prepare(with_image(image), { scene_use(0, true), scene_use(0, false) });
+        ASSERT_EQ(result.images.size(), size_t{ 2 });
+        const prep::PreparedImage &color = result.images[result.textures[0].image];
+        const prep::PreparedImage &data = result.images[result.textures[1].image];
+        ASSERT_TRUE((texel(color, 0, 0) == Floats{ 2.5f, 0.0f, 0.5f, 1.0f }));
+        ASSERT_TRUE((texel(color, 0, 1) == Floats{ 65504.0f, 0.0f, 0.0f, 0.0f }));
+        ASSERT_TRUE((texel(data, 0, 0) == Floats{ 1.0f, 0.0f, 0.5f, 1.0f }));
+        ASSERT_TRUE((texel(data, 0, 1) == Floats{ 1.0f, 0.0f, 0.0f, 0.0f }));
+        if (chain)
+        {
+            ASSERT_TRUE((texel(color, 1, 0) == Floats{ 4.0f, 0.0f, 0.25f, 1.0f }));
+            ASSERT_TRUE((texel(data, 1, 0) == Floats{ 1.0f, 0.0f, 0.25f, 1.0f }));
+        }
+    }
+}
+
 TEST(prep_textures, rgba8_read_as_srgb_and_linear)
 {
     scene::Scene s = with_image(flat(2, 2, { 50, 60, 70, 255 }));

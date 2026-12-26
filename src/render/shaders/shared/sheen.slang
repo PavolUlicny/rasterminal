@@ -84,8 +84,8 @@ inline real sheen_albedo(real roughness, real n_dot_v)
 }
 
 // The share of the light from below that passes a sheen of this color and albedo. The strongest channel
-// decides for all three, so the base keeps its hue.
+// decides for all three, so the base keeps its hue. An HDR color can reflect more than there is.
 inline real sheen_transmittance(real3 color, real albedo)
 {
-    return 1.0f - (max(color.x, max(color.y, color.z)) * albedo);
+    return max(1.0f - (max(color.x, max(color.y, color.z)) * albedo), 0.0f);
 }

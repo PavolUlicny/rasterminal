@@ -36,7 +36,6 @@ namespace prep
         // sets the time; the rougher levels are small and noisy, so they take more samples.
         constexpr std::array<uint32_t, SPECULAR_LEVELS - 1> PREFILTER_SAMPLES = { 64, 64, 128, 256, 512 };
         static_assert((SPECULAR_SIZE >> (SPECULAR_LEVELS - 1)) % LANES == 0, "every specular row fills whole lanes");
-        constexpr float HALF_MAX = 65504.0f;
         constexpr size_t RGBA16F_BYTES = 8;
         // Source reads per pool range.
         constexpr size_t PREFILTER_GRAIN_READS = 16384;

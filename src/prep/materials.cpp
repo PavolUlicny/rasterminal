@@ -524,8 +524,12 @@ namespace prep
 
             uint32_t use_index(const TextureUse &key, View view)
             {
-                const auto map_key =
-                    std::make_tuple(key.source, key.image, key.sampler, key.bump_scale, key.shininess, key.channel);
+                // Preparation changes the texels of the other formats for one of the two views.
+                const bool data =
+                    view == View::Linear && m_scene->images[key.image].format != scene::PixelFormat::RGBA8;
+                const auto map_key = std::make_tuple(
+                    key.source, key.image, key.sampler, key.bump_scale, key.shininess, key.channel, data
+                );
                 auto [it, inserted] = m_uses.try_emplace(map_key, static_cast<uint32_t>(m_out.textures.size()));
                 if (inserted)
                 {
@@ -1372,7 +1376,7 @@ namespace prep
             MaterialResult m_out;
             Notes m_notes;
             uint32_t m_current = 0;
-            std::map<std::tuple<TextureUse::Source, uint32_t, uint32_t, float, float, Channel>, uint32_t> m_uses;
+            std::map<std::tuple<TextureUse::Source, uint32_t, uint32_t, float, float, Channel, bool>, uint32_t> m_uses;
             std::map<std::pair<uint32_t, Channel>, Coverage> m_coverage;
             std::map<std::pair<uint32_t, Channel>, float> m_max_texel;
         };

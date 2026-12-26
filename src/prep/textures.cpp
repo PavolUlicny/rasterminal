@@ -33,8 +33,8 @@ namespace prep
         constexpr std::array<float, 3> LUMINANCE = { 0.2126f, 0.7152f, 0.0722f };
 
         // Everything a prepared image's texels depend on. Scene sources key on the image and on
-        // whether preparation decodes it from sRGB, so sRGB and linear uses of an RGBA8 image
-        // share one image while a 16-bit image read both ways becomes two.
+        // whether color slots read it where preparation treats those apart, so sRGB and linear uses
+        // of an RGBA8 image share one image while a 16-bit or float image read both ways becomes two.
         using ImageKey =
             std::tuple<TextureUse::Source, uint32_t, Channel, float, float, scene::Wrap, scene::Wrap, bool>;
 
@@ -159,6 +159,27 @@ namespace prep
             return false;
         }
 
+        // Keeps float texels in the range the material formulas hold for: [0, 1], or for the red,
+        // green and blue of `color` slots, which may be brighter than white, up to the half range.
+        // NaN becomes 0.
+        void clamp_floats(uint8_t *texels, const MipLevel &level, bool color, platform::ThreadPool *pool)
+        {
+            const size_t row_components = size_t{ level.width } * 4;
+            for_rows(
+                pool, level.height, level.width,
+                [&](size_t first, size_t end)
+                {
+                    for (size_t i = first * row_components; i < end * row_components; ++i)
+                    {
+                        float value = 0.0f;
+                        std::memcpy(&value, texels + (i * sizeof(value)), sizeof(value));
+                        value = value > 0.0f ? std::min(value, color && i % 4 != 3 ? HALF_MAX : 1.0f) : 0.0f;
+                        std::memcpy(texels + (i * sizeof(value)), &value, sizeof(value));
+                    }
+                }
+            );
+        }
+
         // Copies a scene level into `to`. Only RGBA16 read as sRGB changes on the way: it becomes
         // RGBA16F with R, G and B decoded, alpha as stored.
         void
@@ -228,6 +249,10 @@ namespace prep
                 for (size_t i = 0; i < source.levels.size(); ++i)
                 {
                     copy_level(source.levels[i], out, out.levels[i], pool);
+                    if (out.format == TexelFormat::RGBA32F)
+                    {
+                        clamp_floats(out.texels.data() + out.levels[i].offset, out.levels[i], job.srgb, pool);
+                    }
                 }
                 return out;
             }
@@ -239,6 +264,10 @@ namespace prep
             {
                 lay_out_levels(out, top.width, top.height);
                 copy_level(top, out, out.levels.front(), pool);
+            }
+            if (out.format == TexelFormat::RGBA32F)
+            {
+                clamp_floats(out.texels.data(), out.levels.front(), job.srgb, pool);
             }
             generate_mips(out, MipOptions{ .srgb = out.srgb, .coverage_cutoff = cutoff }, pool);
             return out;
@@ -456,9 +485,10 @@ namespace prep
         {
             const scene::Sampler sampler =
                 use.sampler < scene.samplers.size() ? scene.samplers[use.sampler] : scene::Sampler{};
-            const bool decoded = use.srgb && scene.images[use.image].format == scene::PixelFormat::RGBA16;
-            ImageKey key{ use.source, use.image,           Channel::R,          0.0f,
-                          0.0f,       scene::Wrap::Repeat, scene::Wrap::Repeat, decoded };
+            const bool color = use.srgb && scene.images[use.image].format != scene::PixelFormat::RGBA8;
+            ImageKey key{
+                use.source, use.image, Channel::R, 0.0f, 0.0f, scene::Wrap::Repeat, scene::Wrap::Repeat, color
+            };
             switch (use.source)
             {
             case TextureUse::Source::Scene:
