@@ -526,7 +526,7 @@ endif()
 # overrides the RelWithDebInfo and MinSizeRel defaults.
 # Release builds retain the compiler's hardening defaults. Any exception requires a repeatable
 # end-to-end benchmark and a documented security tradeoff.
-# RTTI stays on: under -fno-rtti Clang gives each catch of a standard type its own hidden
+# RTTI stays on in GNU-style builds: under -fno-rtti Clang gives each catch of a standard type its own hidden
 # type_info, which libc++ on Apple arm64 compares by address, so exceptions libc++ throws itself
 # (bad_alloc, length_error) miss `catch (const std::exception &)`.
 set(RASTERMINAL_RELEASE_OPTS

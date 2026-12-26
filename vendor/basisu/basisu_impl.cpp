@@ -9,7 +9,7 @@
 // not audit vendored code; refresh from upstream instead (see vendor/README.md).
 //
 // Configuration: upstream-default format set. rasterminal only ever transcodes to
-// cTFRGBA32 for the CPU rasterizer, so the GPU block-format targets (and their lookup
+// cTFRGBA32, which both backends sample, so the GPU block-format targets (and their lookup
 // tables) are dead code at runtime, but they are NOT compiled out. Disabling them is
 // entangled: ASTC/HDR helper code is referenced unconditionally, so a partial strip
 // fails to compile, and a minimal safe subset is fragile across compilers and brittle

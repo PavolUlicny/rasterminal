@@ -25,7 +25,7 @@ struct Node
     uint primitive; // the triangle, with prep::BlendMode in the top two bits
 };
 
-// gpu::TransparencyState: the node counter, which keeps counting past the pool, the pool's
+// The node counter, which keeps counting past the pool, the pool's
 // capacity in nodes and the row stride of the head pointers.
 struct State
 {

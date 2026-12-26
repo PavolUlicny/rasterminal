@@ -12,9 +12,6 @@
 #if !defined(__clang__)
 #pragma GCC diagnostic ignored "-Wuseless-cast"
 #endif
-#elif defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable : 4244 4245 4267)
 #endif
 
 #include "src/allocator.cpp"
@@ -39,6 +36,4 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
-#elif defined(_MSC_VER)
-#pragma warning(pop)
 #endif
