@@ -93,8 +93,8 @@ Disabled: OBJ OFF PLY FBX STL USD GLTF
 
 Project code also uses two dependencies directly. The Assimp scans in `src/import/formats/`
 read AMF, 3MF, Collada and X3D XML with the pugixml copy in `contrib/pugixml`, which CMake puts
-on the include path, so it must survive the pruning above. The 3MF and IFCZIP scans inflate
-ZIP entries with `vendor/miniz`, not with Assimp's zlib.
+on the include path, so it must survive the pruning above. The 3MF, AMF, IFCZIP
+and ZAE scans inflate ZIP entries with `vendor/miniz`, not with Assimp's zlib.
 
 Inspect the final link graph. Assimp and `zlibstatic` must come from `vendor/assimp/`,
 with no system or downloaded dependency. Keep the zlib 1.2.13 Darwin workaround in the
