@@ -245,6 +245,46 @@ TEST(validate, node_transforms_must_be_finite)
     expect_error(s, "nodes[0].instances[0]");
 }
 
+// Two groups that name the same level draw it once each. Chained, every layer doubles the nodes a
+// frame draws, so a small file could ask for 2^40.
+TEST(validate, shared_lod_levels_are_limited_by_the_nodes_they_draw)
+{
+    const auto chain = [](uint32_t layers)
+    {
+        scene::Scene s;
+        const auto add = [&s](uint32_t parent)
+        {
+            const auto index = static_cast<uint32_t>(s.nodes.size());
+            s.nodes.emplace_back();
+            s.nodes.back().parent = parent;
+            if (parent != scene::NONE)
+            {
+                s.nodes[parent].children.push_back(index);
+            }
+            return index;
+        };
+        uint32_t top = add(scene::NONE);
+        s.scenes.push_back({ .nodes = { top } });
+        s.default_scene = 0;
+        for (uint32_t layer = 0; layer < layers; ++layer)
+        {
+            const uint32_t left = add(top);
+            const uint32_t right = add(top);
+            const uint32_t shared = add(scene::NONE);
+            for (const uint32_t owner : { left, right })
+            {
+                s.nodes[owner].lod = scene::LodGroup{ .levels = { owner, shared }, .thresholds = { 1.0 } };
+            }
+            top = shared;
+        }
+        return s;
+    };
+    ASSERT_TRUE(scene::validate(chain(4)).empty());
+    ASSERT_TRUE(scene::validate(chain(12)).empty());
+    expect_error(chain(20), "nodes");
+    expect_error(chain(2000), "nodes");
+}
+
 TEST(validate, lod_groups_are_checked)
 {
     scene::LodGroup lod;

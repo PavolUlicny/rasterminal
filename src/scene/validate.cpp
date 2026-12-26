@@ -420,6 +420,21 @@ namespace scene
             };
             std::vector<Visit> state(node_count, Visit::Unseen);
             std::vector<Frame> stack;
+            // A level belongs to its group and is not drawn as a child as well (frame::detail::walk).
+            std::vector<uint8_t> is_level(node_count, 0);
+            for (size_t i = 0; i < node_count; ++i)
+            {
+                if (!s_.nodes[i].lod)
+                {
+                    continue;
+                }
+                for (const uint32_t level : s_.nodes[i].lod->levels)
+                {
+                    is_level[level] = level != i ? uint8_t{ 1 } : is_level[level];
+                }
+            }
+            // The most nodes that drawing each node can draw, once it is Done.
+            std::vector<double> drawn(node_count, 0.0);
             const auto cycle = [&](uint32_t owner, size_t level)
             {
                 return fail(
@@ -444,6 +459,17 @@ namespace scene
                     const size_t level_count = levels != nullptr ? levels->size() : 0;
                     if (top.next == child_count + level_count)
                     {
+                        double total = 1.0;
+                        for (const uint32_t child : node.children)
+                        {
+                            total += is_level[child] == 0 ? drawn[child] : 0.0;
+                        }
+                        double largest = 0.0;
+                        for (size_t j = 0; j < level_count; ++j)
+                        {
+                            largest = std::max(largest, drawn[(*levels)[j]]);
+                        }
+                        drawn[top.node] = total + largest;
                         state[top.node] = Visit::Done;
                         stack.pop_back();
                         continue;
@@ -476,6 +502,18 @@ namespace scene
                         stack.push_back({ target, 0, owner, lod_edge ? edge - child_count : 0 });
                     }
                 }
+            }
+
+            // Groups may share a level, which then draws once for each. Chained sharing multiplies.
+            constexpr double SHARED_DRAWS = 65536.0;
+            double total = 0.0;
+            for (size_t i = 0; i < node_count; ++i)
+            {
+                total += s_.nodes[i].parent == NONE && is_level[i] == 0 ? drawn[i] : 0.0;
+            }
+            if (total > SHARED_DRAWS + (16.0 * static_cast<double>(node_count)))
+            {
+                return fail("nodes", "LOD levels that groups share would draw far more nodes than the scene has");
             }
             return true;
         }
