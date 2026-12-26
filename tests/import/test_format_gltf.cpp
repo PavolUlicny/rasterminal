@@ -39,6 +39,7 @@
 
 namespace
 {
+    using gltf_test::make_glb;
     using gltf_test::make_padded_glb;
     using gltf_test::put_f32_le;
     using gltf_test::put_u16_le;
@@ -3603,6 +3604,17 @@ TEST(gltf_scene, node_transforms_keep_double_precision)
     ASSERT_TRUE(result.scene.nodes[0].local.trs.translation.y == 0.1);
     ASSERT_TRUE(result.scene.nodes[1].local.matrix.has_value());
     ASSERT_TRUE(result.scene.nodes[1].local.matrix.value_or(scene::dmat4{}).m[12] == 16777217.0);
+}
+
+// Every value our own parse supplies would be missing if it rejected the padding.
+TEST(gltf_scene, glb_json_padded_with_zero_bytes)
+{
+    std::string json = R"({"asset":{"version":"2.0"},"nodes":[{"translation":[0,0.1,0]}]})";
+    json.append(4 - (json.size() % 4), '\0');
+    const GltfFile file("zero_padded_json.glb", make_glb(json, std::vector<uint8_t>(4)));
+    const importer::ImportResult result = import_path(file.path());
+    ASSERT_TRUE(result.ok);
+    ASSERT_TRUE(result.scene.nodes[0].local.trs.translation.y == 0.1);
 }
 
 // A repeated extension key keeps its last value, as a repeated member does.

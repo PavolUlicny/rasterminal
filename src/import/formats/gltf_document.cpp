@@ -497,6 +497,12 @@ namespace importer::gltf
             }
             json = file_.data() + chunks.json_offset;
             json_size = chunks.json_size;
+            // The format pads this chunk with spaces. Some writers pad with zero bytes, which cgltf
+            // accepts and our own parser does not.
+            while (json_size > 0 && json[json_size - 1] == 0)
+            {
+                --json_size;
+            }
             bin.glb = true;
             bin.present = chunks.has_bin;
             bin.data = chunks.has_bin ? file_.data() + chunks.bin_offset : nullptr;
