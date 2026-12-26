@@ -204,6 +204,16 @@ TEST(ply_reader, header_errors)
     );
 }
 
+TEST(ply_reader, elements_may_share_property_names)
+{
+    const TmpFile file(
+        tmp_path("ply_shared_property_name.ply"),
+        "ply\nformat ascii 1.0\nelement vertex 1\nproperty uchar red\nelement face 1\nproperty uchar red\n"
+        "end_header\n1\n2\n"
+    );
+    ASSERT_EQ(read_ok(file.path).header.elements.size(), size_t{ 2 });
+}
+
 TEST(ply_reader, unknown_header_lines_are_ignored_and_recorded)
 {
     // Unknown header lines are skipped rather than rejected; the reader keeps the whole line.

@@ -17,6 +17,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -326,6 +327,7 @@ namespace importer::ply
 
             size_t line_number = 1;
             bool have_format = false;
+            std::unordered_set<std::string> property_names; // of the last element
             for (;;)
             {
                 const LineResult result = stream.read_line(line);
@@ -422,6 +424,7 @@ namespace importer::ply
                         return false;
                     }
                     header.elements.push_back(Element{ tokens[1], count, {} });
+                    property_names.clear();
                 }
                 else if (keyword == "property")
                 {
@@ -472,11 +475,7 @@ namespace importer::ply
                         }
                         property.name = tokens[2];
                     }
-                    const bool duplicate = std::ranges::any_of(
-                        element.properties,
-                        [&property](const Property &existing) { return existing.name == property.name; }
-                    );
-                    if (duplicate)
+                    if (!property_names.insert(property.name).second)
                     {
                         error = line_reason(
                             line_number, "element \"" + element.name + "\" repeats property \"" + property.name + "\""
