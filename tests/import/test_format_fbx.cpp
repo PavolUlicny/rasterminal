@@ -1825,6 +1825,27 @@ TEST(fbx_scene, curve_and_surface_points_not_finite_are_named)
     }
 }
 
+// Infinite knots leave a basis without spans.
+TEST(fbx_scene, surfaces_and_curves_without_spans_are_skipped)
+{
+    std::string objects = kCurveObjects;
+    for (const std::string knots : { "a: 0,0,1,2,2", "a: 0,0,1,1", "a: 0,0,1,1" })
+    {
+        const size_t at = objects.find(knots);
+        ASSERT_TRUE(at != std::string::npos);
+        const std::string infinite = knots.size() > 10 ? "a: -inf,-inf,-inf,-inf,-inf" : "a: -inf,-inf,-inf,-inf";
+        objects.replace(at, knots.size(), infinite);
+    }
+    const importer::ImportResult result = import_fbx("infinite_knots", objects, kCurveConnections);
+    ASSERT_TRUE(result.ok);
+    for (const char *node : { "CurveNode", "PatchNode" })
+    {
+        const std::string prefix = "node '" + std::string(node) + "': NURBS tessellation failed";
+        const std::vector<std::string> &messages = result.diagnostics.messages();
+        ASSERT_TRUE(std::ranges::any_of(messages, [&](const std::string &m) { return m.starts_with(prefix); }));
+    }
+}
+
 // ufbx generates smooth normals from every face, holes included, so a point only a hole uses
 // can make a kept face's normal NaN; with authored normals the hole's point is dropped unread.
 TEST(fbx_scene, hole_point_not_finite_is_named_when_normals_are_generated)
@@ -1943,15 +1964,15 @@ TEST(fbx_scene, per_instance_materials)
     ASSERT_TRUE(model.materials[1].name == "Blue");
 }
 
-// A by-polygon Smoothing layer: the quad is smooth and the triangle faceted.
-TEST(fbx_scene, face_smoothing_flags)
+// A by-polygon Smoothing layer holds group masks: the quad is in groups 2 and 3, the triangle in none.
+TEST(fbx_scene, face_smoothing_groups)
 {
     std::string objects = kMainObjects;
     const std::string layer = "\t\tLayer: 0 {\n";
     objects.insert(
         objects.find(layer), "\t\tLayerElementSmoothing: 0 {\n\t\t\tVersion: 102\n\t\t\tName: \"\"\n"
                              "\t\t\tMappingInformationType: \"ByPolygon\"\n\t\t\tReferenceInformationType: \"Direct\"\n"
-                             "\t\t\tSmoothing: *2 {\n\t\t\t\ta: 1,0\n\t\t\t}\n\t\t}\n"
+                             "\t\t\tSmoothing: *2 {\n\t\t\t\ta: 6,0\n\t\t\t}\n\t\t}\n"
     );
     const std::string material_element = "\t\t\tLayerElement:  {\n\t\t\t\tType: \"LayerElementMaterial\"\n";
     objects.insert(
@@ -1962,7 +1983,7 @@ TEST(fbx_scene, face_smoothing_flags)
     const scene::Mesh &mesh = mesh_for(model, 2);
     ASSERT_EQ(mesh.primitives.size(), static_cast<size_t>(2));
     ASSERT_TRUE(mesh.primitives[0].faces.smoothing_kind == scene::SmoothingKind::Masks);
-    assert_indices(mesh.primitives[0].faces.smoothing_groups, { 1 });
+    assert_indices(mesh.primitives[0].faces.smoothing_groups, { 6 });
     assert_indices(mesh.primitives[1].faces.smoothing_groups, { 0 });
 
     // Without the layer the file states no smoothing.

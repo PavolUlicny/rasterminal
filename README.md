@@ -278,7 +278,7 @@ Every library is vendored under [`vendor/`](vendor/). The [vendor README](vendor
 | [Assimp](https://github.com/assimp/assimp) | v6.0.6 | BSD-3-Clause plus bundled-component licenses | Import-only loader for formats without a native loader |
 | [cgltf](https://github.com/jkuhlmann/cgltf) | master, post-v1.15 | MIT | glTF and GLB parsing |
 | [jsmn](https://github.com/zserge/jsmn) | master, post-v1.1.0 | MIT | glTF extension JSON that cgltf does not parse |
-| [ufbx](https://github.com/ufbx/ufbx) | v0.23.1 | MIT / Unlicense | FBX parsing |
+| [ufbx](https://github.com/ufbx/ufbx) | v0.25.0 | MIT / Unlicense | FBX parsing |
 | [stb_image](https://github.com/nothings/stb) | v2.30 | MIT / Unlicense | PNG, JPEG, BMP, TGA, GIF, PSD, HDR and PNM decoding |
 | [tinyexr](https://github.com/syoyo/tinyexr) | v3.4.0 | BSD-3-Clause | OpenEXR environment images |
 | [bcdec](https://github.com/iOrange/bcdec) | v0.985 | MIT / Unlicense | BC1 to BC7 decoding for DDS textures |
