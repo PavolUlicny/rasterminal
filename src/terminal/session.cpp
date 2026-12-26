@@ -184,16 +184,20 @@ namespace terminal
             replies.multiplexer = multiplexer != platform::Multiplexer::No;
             for (;;)
             {
+                // From before the mode changes until it is back, a termination signal restores it
+                // and leaves the alternate screen the query runs on.
+                restore.arm(console, console_title, terminal.fds.out, detail::QUERY_UNDO);
                 const bool ready = platform::begin_query_mode(console);
                 if (ready)
                 {
-                    // A termination signal during the query restores the mode and leaves the
-                    // alternate screen the query runs on.
-                    restore.arm(console, console_title, terminal.fds.out, detail::QUERY_UNDO);
                     replies = query_session_terminal(terminal.fds.in, terminal.fds.out, multiplexer);
                     leave_query(replies.graphics.interrupted || replies.graphics.failed);
                 }
                 platform::end_query_mode(console);
+                if (unsent.empty())
+                {
+                    restore.disarm();
+                }
                 // Ctrl+Z through the job-control handlers stopped the query early; ask again after
                 // the stop, since nothing ties the late replies to the first query. Windows has no
                 // suspend request, which cppcheck's multi-config scan reports as constant.
@@ -468,14 +472,7 @@ namespace terminal
             platform::OutputSpan span = { bytes.data(), bytes.size() };
             platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50);
             unsent.assign(span.data, span.size);
-            if (unsent.empty())
-            {
-                restore.disarm();
-            }
-            else
-            {
-                restore.arm(console, console_title, terminal.fds.out, unsent);
-            }
+            restore.arm(console, console_title, terminal.fds.out, unsent);
         }
 
         // The rest of a stalled leave, outside the session, as the exit's last chance.
