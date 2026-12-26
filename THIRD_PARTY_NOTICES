@@ -63,7 +63,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 Assimp (https://github.com/assimp/assimp)
 ================================================================================
 
-rasterminal vendors Assimp v6.0.5 as an import-only static library. Its bundled
+rasterminal vendors Assimp v6.0.6 as an import-only static library. Its bundled
 stb_image copy is covered by the stb_image notice above. Assimp's other compiled
 bundled components are reproduced in the subsections below.
 

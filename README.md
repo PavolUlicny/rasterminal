@@ -275,7 +275,7 @@ Every library is vendored under [`vendor/`](vendor/). The [vendor README](vendor
 
 | Library | Version | License | Use |
 | --- | --- | --- | --- |
-| [Assimp](https://github.com/assimp/assimp) | v6.0.5 | BSD-3-Clause plus bundled-component licenses | Import-only loader for formats without a native loader |
+| [Assimp](https://github.com/assimp/assimp) | v6.0.6 | BSD-3-Clause plus bundled-component licenses | Import-only loader for formats without a native loader |
 | [cgltf](https://github.com/jkuhlmann/cgltf) | master, post-v1.15 | MIT | glTF and GLB parsing |
 | [jsmn](https://github.com/zserge/jsmn) | master, post-v1.1.0 | MIT | glTF extension JSON that cgltf does not parse |
 | [ufbx](https://github.com/ufbx/ufbx) | v0.23.1 | MIT / Unlicense | FBX parsing |

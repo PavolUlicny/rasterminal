@@ -20,7 +20,7 @@ cmake --build build --target check -j
 
 | Library | Version | Commit | Upstream | License |
 | --- | --- | --- | --- | --- |
-| Assimp | v6.0.5 | `392a658f9c271be965271f45e7521a1b80ea4392` | <https://github.com/assimp/assimp> | BSD-3-Clause plus bundled-component licenses |
+| Assimp | v6.0.6 | `a79ff6bbce54d3e01186a918dc6374ed55317426` | <https://github.com/assimp/assimp> | BSD-3-Clause plus bundled-component licenses |
 | stb_image | v2.30 | `31c1ad37456438565541f4919958214b6e762fb4` | <https://github.com/nothings/stb> | MIT / Unlicense, dual-licensed |
 | cgltf | master, post-v1.15 | `85cd62382dfea638278962690cf515023f33ed00` | <https://github.com/jkuhlmann/cgltf> | MIT |
 | meshoptimizer | v1.1 | `dc9d09ed83e1004aef47a1c3c597e0ec64848a37` | <https://github.com/zeux/meshoptimizer> | MIT |
@@ -48,7 +48,7 @@ plus `cmake-modules/`, `code/`, `contrib/` and `include/` shown below. Do not co
 the root `.clang-format` or `test/models-nonbsd/`; the latter has separate licenses.
 
 ```bash
-TAG=v6.0.5
+TAG=v6.0.6
 ARCHIVE=/tmp/assimp-${TAG}.tar.gz
 SOURCE=/tmp/assimp-${TAG}
 curl -fL "https://github.com/assimp/assimp/archive/refs/tags/${TAG}.tar.gz" -o "$ARCHIVE"
@@ -64,8 +64,8 @@ rm -rf vendor/assimp/contrib/{android-cmake,draco,googletest,meshlab,tinyusdz,zi
 git ls-remote https://github.com/assimp/assimp.git "refs/tags/${TAG}"
 ```
 
-Record the resolved tag commit and archive SHA-256. The v6.0.5 archive hash is
-`edf3749559c2b7d1f758ffb66fc5bec62186221e623b7f2e8969f17ee46ecb6f`.
+Record the resolved tag commit and archive SHA-256. The v6.0.6 archive hash is
+`5f7ed412b76575621df0525a762b31da5874afff352b3a890c6308db4ac7204c`.
 Review the root and retained `contrib/` licenses, then update this table, the top-level
 README and `THIRD_PARTY_NOTICES`. Retained files must match upstream byte for byte.
 Recheck every `ASSIMP_*` option because a rename can restore disabled code or dependencies.
