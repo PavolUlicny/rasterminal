@@ -1021,7 +1021,10 @@ jobs:
         run: |
           export CFLAGS="$SANITIZERS -fno-omit-frame-pointer"
           export CXXFLAGS=$CFLAGS LDFLAGS=$CFLAGS
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRASTERMINAL_PORTABLE=ON
+          # Reports need only names and lines. With -g, compiling the four largest vector files at
+          # once takes 18 GB, more than the runner has.
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRASTERMINAL_PORTABLE=ON \
+            -DCMAKE_C_FLAGS_DEBUG=-g1 -DCMAKE_CXX_FLAGS_DEBUG=-g1
 
       - name: Build
         run: cmake --build build --config Debug -j"$(nproc)" --target rasterminal rasterminal_tests rasterminal_compare
