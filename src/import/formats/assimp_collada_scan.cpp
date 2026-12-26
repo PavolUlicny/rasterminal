@@ -426,7 +426,6 @@ namespace importer::assimp
 
     namespace
     {
-        // The fields an effect states, walked in the pre-order Assimp reads profile_COMMON in.
         // The numbers of a Collada color or float, reading a decimal comma as a point. A
         // comma decides only where the text holds no point, so "0,5" is 0.5.
         std::vector<std::optional<double>> collada_numbers(std::string text, bool &decimal_comma)
@@ -446,6 +445,7 @@ namespace importer::assimp
             return values;
         }
 
+        // The fields an effect states in profile_COMMON, its shading model and its numbers.
         ColladaEffect read_collada_effect(const pugi::xml_node &effect, bool &decimal_comma)
         {
             static constexpr std::array<std::string_view, 10> kFields = {
