@@ -95,10 +95,4 @@ namespace render::cpu
         m_height = 0;
         m_slices = 0;
     }
-
-    size_t AoTargets::capacity_bytes() const
-    {
-        return (m_depth.capacity() * sizeof(float)) + (m_normal.capacity() * sizeof(uint32_t)) + m_raw.capacity() +
-               (m_directions.capacity() * sizeof(std::array<float, 2>));
-    }
 } // namespace render::cpu

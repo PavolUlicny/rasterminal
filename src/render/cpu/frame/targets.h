@@ -24,9 +24,6 @@ namespace render::cpu
         // Frees everything it holds.
         void release();
 
-        // What the planes and the direction table have allocated.
-        [[nodiscard]] size_t capacity_bytes() const;
-
       private:
         std::vector<float> m_depth;
         std::vector<uint32_t> m_normal;

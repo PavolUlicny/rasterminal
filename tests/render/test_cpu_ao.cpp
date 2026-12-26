@@ -864,13 +864,6 @@ TEST(cpu_ao, ground)
 // The planes exist only while frames render with AO; the queries work either way.
 TEST(cpu_ao, memory)
 {
-    render::cpu::AoTargets targets;
-    frame::FrameDesc f = frame_of(100, 70, 0.0f);
-    static_cast<void>(targets.fit(f, 4, 3, 3));
-    ASSERT_TRUE(targets.capacity_bytes() >= size_t{ 128 + (2 * render::cpu::AO_MARGIN) } * 70 * 9);
-    targets.release();
-    ASSERT_EQ(targets.capacity_bytes(), size_t{ 0 });
-
     const prep::PreparedScene scene = scene_of({ mesh_of(corner(4.5f)) });
     constexpr uint32_t size = 512;
     frame::FrameDesc on = frame_of(size, size, 0.5f);
