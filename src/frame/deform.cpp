@@ -332,10 +332,12 @@ namespace frame::detail
             pose.joints[j] = m;
             mirrored += determinant3(m) < 0.0 ? size_t{ 1 } : size_t{ 0 };
         }
-        pose.rest = node_world;
-        pose.rest.m[12] = 0.0;
-        pose.rest.m[13] = 0.0;
-        pose.rest.m[14] = 0.0;
+        dmat4 rest = node_world;
+        rest.m[12] = 0.0;
+        rest.m[13] = 0.0;
+        rest.m[14] = 0.0;
+        changed = changed || rest.m != pose.rest.m;
+        pose.rest = rest;
         pose.flip = 2 * mirrored > count;
         if (method == scene::SkinningMethod::Linear)
         {

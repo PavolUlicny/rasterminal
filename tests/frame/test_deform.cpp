@@ -282,4 +282,9 @@ TEST(frame_deform, pose_skin_reports_changes_and_mirrors)
     world[2] = world[1];
     ASSERT_TRUE(frame::detail::pose_skin(skin, world, 0, scene::SkinningMethod::Linear, pose));
     ASSERT_TRUE(pose.flip);
+
+    // Vertices without weights follow the node, which turns here without its joints.
+    world[0] = translate({ 3.0, 0.0, 0.0 }) * rotate_about({ 0.0, 1.0, 0.0 }, PI / 2.0);
+    ASSERT_TRUE(frame::detail::pose_skin(skin, world, 0, scene::SkinningMethod::Linear, pose));
+    ASSERT_FALSE(frame::detail::pose_skin(skin, world, 0, scene::SkinningMethod::Linear, pose));
 }

@@ -59,7 +59,8 @@ namespace frame::detail
     }
 
     // Poses `pose` for the skin bound by `node`, with world transforms `world`, skinned by
-    // `method`. Returns whether the anchor or any joint matrix differs from what `pose` held.
+    // `method`. Returns whether the anchor, the rest matrix or any joint matrix differs from what
+    // `pose` held.
     bool pose_skin(
         const scene::Skin &skin,
         std::span<const dmat4> world,
