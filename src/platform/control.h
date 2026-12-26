@@ -537,7 +537,6 @@ namespace platform
             reset_termination_handlers(handler_mask);
             if (job_control_installed)
             {
-                // Keep recording SIGTSTP during clean teardown.
                 if (signal != 0)
                 {
                     set_suspend_handler(SIG_DFL);
@@ -546,7 +545,13 @@ namespace platform
             }
             if (signal == 0)
             {
+                // The handler takes a SIGTSTP that came during the teardown. Later ones must stop the
+                // process, which can still wait for a load.
                 pthread_sigmask(SIG_SETMASK, &previous_mask, nullptr);
+                if (job_control_installed)
+                {
+                    set_suspend_handler(SIG_DFL);
+                }
                 return status;
             }
 

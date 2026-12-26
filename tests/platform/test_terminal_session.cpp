@@ -249,7 +249,9 @@ TEST(platform, finish_termination_consumes_pending_suspend_during_clean_exit)
         const int status = platform::detail::finish_termination_with_signals_blocked(
             17, previous_mask, platform::detail::termination_handler_mask
         );
-        _exit(status == 17 && platform::suspend_requested() ? 0 : 121);
+        struct sigaction action = {};
+        const bool restored = sigaction(SIGTSTP, nullptr, &action) == 0 && action.sa_handler == SIG_DFL;
+        _exit(status == 17 && platform::suspend_requested() && restored ? 0 : 121);
     }
 
     int status = 0;
