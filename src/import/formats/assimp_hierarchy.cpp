@@ -434,18 +434,18 @@ namespace importer::assimp
             bool read_file(Document &document, const std::filesystem::path &path, const Open &parent)
             {
                 const bool first = seen_.insert(path).second;
-                bool read = false;
+                bool holds_x3d = false;
                 depth_++;
                 (void)document_hierarchy(
                     [&](std::istream &in)
                     {
-                        read = read_nodes(in, path.parent_path(), parent, first);
+                        holds_x3d = read_nodes(in, path.parent_path(), parent, first);
                         return HierarchyExtent{};
                     },
                     document
                 );
                 depth_--;
-                return read;
+                return holds_x3d;
             }
 
             void read_inline(const std::string &tag, const std::filesystem::path &folder, const Open &node)

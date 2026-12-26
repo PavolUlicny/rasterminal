@@ -2051,8 +2051,7 @@ TEST(assimp_scene, x3d_reads_quoted_urls)
     // The same reader takes the strings of metadata, which may hold quotes.
     const scene::Scene scene = import_scene_ok(
         "rasterminal_assimp_x3d_meta",
-        "<X3D><Scene><MetadataString name='s' value='\"size 5\\\"\" \"a\\\\\"'/><Shape><Box/></Shape></Scene></X3D>",
-        ".x3d"
+        R"(<X3D><Scene><MetadataString name='s' value='"size 5\"" "a\\"'/><Shape><Box/></Shape></Scene></X3D>)", ".x3d"
     );
     ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
 }
@@ -2143,7 +2142,7 @@ TEST(assimp_scene, x3d_inlines_above_the_starting_folder)
     { std::ofstream(path, std::ios::binary) << "<X3D><Scene>" << body << "</Scene></X3D>"; };
     write(root / "part.x3d", "<Shape><Box/></Shape>");
     write(root / "a" / "b" / "near.x3d", "<Inline url='\"../../part.x3d\"'/>");
-    write(root / "a" / "b" / "main.x3d", "<Inline url='\"near.x3d\"'/><Inline url='\"../../part.x3d\"'/>");
+    write(root / "a" / "b" / "main.x3d", R"(<Inline url='"near.x3d"'/><Inline url='"../../part.x3d"'/>)");
     const fs::path before = fs::current_path();
     fs::current_path(root / "a" / "b");
     const importer::ImportResult result = import_path("main.x3d");

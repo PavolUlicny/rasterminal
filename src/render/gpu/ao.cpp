@@ -196,11 +196,11 @@ namespace render::gpu
         if (m_data.index == 0)
         {
             const std::vector<uint32_t> table = table_of(m_options.counts.slices);
-            const std::span<const std::byte> bytes = std::as_bytes(std::span(table));
+            const std::span<const std::byte> table_bytes = std::as_bytes(std::span(table));
             m_data = m_device->create_buffer(
-                { .size = sizeof(AoFrame) + bytes.size(), .usage = { .storage = true }, .name = "ao data" }
+                { .size = sizeof(AoFrame) + table_bytes.size(), .usage = { .storage = true }, .name = "ao data" }
             );
-            m_device->write_buffer(m_data, sizeof(AoFrame), bytes);
+            m_device->write_buffer(m_data, sizeof(AoFrame), table_bytes);
         }
         m_device->bind_storage_buffer(AO_DATA_BINDING, m_data);
 

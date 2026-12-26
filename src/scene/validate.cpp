@@ -452,8 +452,9 @@ namespace scene
                     if (top.next == child_count + level_count)
                     {
                         double total = 1.0;
-                        for (const uint32_t child : node.children)
+                        for (size_t j = 0; j < child_count; ++j)
                         {
+                            const uint32_t child = node.children[j];
                             total += is_level[child] == 0 ? drawn[child] : 0.0;
                         }
                         double largest = 0.0;
