@@ -891,6 +891,23 @@ namespace importer::gltf
                     return false;
                 }
                 out.vertices.normals = as_vec3(values);
+                // Shading takes the triangle's own normal where the vertices' are zero.
+                size_t unusable = 0;
+                for (vec3 &normal : out.vertices.normals)
+                {
+                    if (!std::isfinite(normal.x) || !std::isfinite(normal.y) || !std::isfinite(normal.z))
+                    {
+                        normal = vec3{};
+                        ++unusable;
+                    }
+                }
+                if (unusable > 0)
+                {
+                    ctx.diagnostics.note(
+                        path + ": " + std::to_string(unusable) + (unusable == 1 ? " normal is" : " normals are") +
+                        " not finite, ignored"
+                    );
+                }
             }
             if (attributes.tangent.attribute != nullptr)
             {

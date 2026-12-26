@@ -730,6 +730,29 @@ TEST(gltf_scene, tangent_w_is_a_sign)
     ASSERT_TRUE(zero.error == "mesh 0 primitive 0: TANGENT 1 has a w that is not a sign");
 }
 
+// Exporters write NaN for the normal of a triangle without area.
+TEST(gltf_scene, normals_not_finite_become_zero)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    std::vector<AttributeData> attributes(2);
+    attributes[0].attribute = "POSITION";
+    attributes[0].type = "VEC3";
+    put_floats(attributes[0].data, { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f });
+    attributes[1].attribute = "NORMAL";
+    attributes[1].type = "VEC3";
+    put_floats(attributes[1].data, { 0.0f, 0.0f, 1.0f, nan, nan, nan, 0.0f, nan, 1.0f });
+    const importer::ImportResult result = import_attributes("nan_normals", 3, attributes, {});
+    ASSERT_TRUE(result.ok);
+    const std::vector<vec3> &normals = result.scene.meshes[0].primitives[0].vertices.normals;
+    ASSERT_EQ(normals.size(), size_t{ 3 });
+    ASSERT_EQ(normals[0].z, 1.0f);
+    for (const size_t v : { size_t{ 1 }, size_t{ 2 } })
+    {
+        ASSERT_TRUE(normals[v].x == 0.0f && normals[v].y == 0.0f && normals[v].z == 0.0f);
+    }
+    ASSERT_TRUE(has_note(result, "mesh 0 primitive 0: 2 normals are not finite, ignored"));
+}
+
 TEST(gltf_scene, attribute_sets)
 {
     std::vector<AttributeData> attributes;
