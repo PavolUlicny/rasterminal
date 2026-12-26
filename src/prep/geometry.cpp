@@ -870,7 +870,7 @@ namespace prep
                     by_first.begin() + static_cast<ptrdiff_t>(start[a + 1]), want,
                     [&](uint32_t candidate, const std::pair<uint32_t, uint32_t> &w) { return rest(candidate) < w; }
                 );
-                source[t] = it[taken[*it]++];
+                source[t] = it[static_cast<ptrdiff_t>(taken[*it]++)];
             }
             indices = std::move(optimized);
             return source;
