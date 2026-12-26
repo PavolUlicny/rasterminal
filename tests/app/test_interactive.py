@@ -9,6 +9,7 @@ parent in its session is orphaned, and the kernel drops Ctrl+Z's stop for those.
 """
 
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -1375,6 +1376,39 @@ class InteractiveTest(unittest.TestCase):
         later += 5
         os.utime(model, (later, later))
         viewer.wait_for(lambda out: b"Reloaded model.gltf" in out, mark)
+        self.quit(viewer)
+
+    # The viewer may still be reading a FIFO when another load cancels it; opening one for writing
+    # succeeds once it has a reader, and closing it ends the read.
+    def end_fifo_read(self, fifo):
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            try:
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+                return
+            except OSError as error:
+                if error.errno != errno.ENXIO or time.monotonic() > deadline:
+                    raise
+            time.sleep(0.01)
+
+    # A reload that a step to another file cancels runs again when that file does not load.
+    def test_cancelled_reload_runs_again(self):
+        directory = self.model_directory(["a.gltf"])
+        (directory / "b.gltf").write_text("{")
+        model = directory / "a.gltf"
+        viewer = self.start("--graphics", "blocks", "--animation", "none", model=directory)
+        viewer.wait_frame(image_frame)
+        os.mkfifo(directory / "fifo")
+        later = time.time() + 5
+        os.utime(directory / "fifo", (later, later))
+        os.replace(directory / "fifo", model)
+        viewer.wait_for(lambda out: b"Loading a.gltf" in out)
+        mark = viewer.size()
+        viewer.send(b"]")
+        viewer.wait_for(lambda out: b"Loading b.gltf" in out, mark)
+        self.end_fifo_read(model)
+        viewer.wait_for(lambda out: b"b.gltf: " in out, mark)
+        self.end_fifo_read(model)
         self.quit(viewer)
 
     # Ctrl+P renders the view at --screenshot-size and names the file in the bar. The directory is

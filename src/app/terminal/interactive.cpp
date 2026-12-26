@@ -352,9 +352,13 @@ namespace app
                     return false;
                 }
                 poll_load(now);
-                if (!m_load && m_watch.changed(now))
+                if (!m_load)
                 {
-                    request_file(m_file, true, now);
+                    m_stale = m_watch.changed(now) || m_stale;
+                    if (m_stale)
+                    {
+                        request_file(m_file, true, now);
+                    }
                 }
                 if (m_state.expire_messages(now))
                 {
@@ -870,6 +874,10 @@ namespace app
                     return;
                 }
                 const std::unique_ptr<Load> load = std::move(m_load);
+                if (load->file == m_file && load->reload)
+                {
+                    m_stale = false;
+                }
                 m_state.set_loading(std::nullopt);
                 m_need.hud = true;
                 std::unique_ptr<prep::PreparedScene> scene;
@@ -1003,6 +1011,7 @@ namespace app
                 m_runtime = std::make_unique<frame::Runtime>(*m_scene, &m_pool);
                 m_file = load.file;
                 m_watch = load.watch;
+                m_stale = false;
                 m_session.set_title(name);
 
                 m_state.replace_scene(m_scene->metadata, launched->camera, launched->input, load.reload);
@@ -1428,6 +1437,9 @@ namespace app
             Clock::time_point m_load_poll;
             Clock::time_point m_gpu_news_after; // the earliest time for the next notice of GPU messages
             viewer::FileWatch m_watch;
+            // The file on screen changed and no reload of it has ended since; another file's load
+            // can cancel one.
+            bool m_stale = false;
             terminal::Session &m_session;
             terminal::InputReader m_reader;
             input::Mapper m_mapper;
