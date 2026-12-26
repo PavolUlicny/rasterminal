@@ -67,7 +67,10 @@ git ls-remote https://github.com/assimp/assimp.git "refs/tags/${TAG}"
 Record the resolved tag commit and archive SHA-256. The v6.0.6 archive hash is
 `5f7ed412b76575621df0525a762b31da5874afff352b3a890c6308db4ac7204c`.
 Review the root and retained `contrib/` licenses, then update this table, the top-level
-README and `THIRD_PARTY_NOTICES`. Retained files must match upstream byte for byte.
+README and `THIRD_PARTY_NOTICES`. Retained files must match upstream byte for byte, but for one
+fix from Assimp's master branch that no release has yet. `BlenderLoader.cpp` carries
+`804a00aec7b5f7ed9b633a804d97ce9e26faf6d6`, without which files with nested collections crash.
+Drop the exception with the first release that has the fix.
 Recheck every `ASSIMP_*` option because a rename can restore disabled code or dependencies.
 Keep tools, samples, tests, Draco, USD and VRML disabled; they depend on pruned or downloaded sources.
 
