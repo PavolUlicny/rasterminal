@@ -304,9 +304,9 @@ namespace render::gpu
             m_variant.flat_shading = look.flat_shading;
             break;
         }
-        // A view replaces the style's color and reads only its own inputs: the normals view the
-        // normal maps and flat shading, the others neither.
-        if (look.inspect != frame::Inspect::None)
+        // Wireframe ignores the views. In the other styles a view replaces the color and reads only its own inputs: the
+        // normals view the normal maps and flat shading, the others neither.
+        if (look.inspect != frame::Inspect::None && !wireframe)
         {
             const bool normals = look.inspect == frame::Inspect::Normals;
             m_variant.features = { .tangents = normals && opaque.tangents };

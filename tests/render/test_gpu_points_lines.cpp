@@ -777,6 +777,28 @@ TEST(gpu_points_lines, points_in_every_style)
     }
 }
 
+// Wireframe ignores the inspection views.
+TEST(gpu_points_lines, wireframe_has_no_views)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    prep::PreparedScene scene;
+    scene.meshes = { points({ { -9.5, 0.5, -3.0 } }), lines({ { 5.0, -10.0, -3.0 }, { 15.0, 10.0, -3.0 } }) };
+    scene.materials = { lit_material({ 0.5, 0.5, 0.5 }) };
+    upload(gpu, scene);
+    frame::FrameDesc f = ortho_frame();
+    f.look.style = frame::Style::Wireframe;
+    add_points(f, 0, 0, 9.0f, frame::PointShape::Sphere);
+    add_lines(f, 1, 0, 3.0f);
+    const Pixels plain = pixels_of(gpu.render(f));
+    ASSERT_FALSE(plain.black(22, 23));
+    for (const frame::Inspect view : { frame::Inspect::BaseColor, frame::Inspect::Normals, frame::Inspect::UvChecker })
+    {
+        f.look.inspect = view;
+        ASSERT_TRUE(pixels_of(gpu.render(f)).rgba == plain.rgba);
+    }
+}
+
 // Flat shading, edges and the back-face highlight are triangle features: points and lines draw the
 // same bytes with them on.
 TEST(gpu_points_lines, points_and_toggles)
