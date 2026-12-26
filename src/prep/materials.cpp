@@ -470,6 +470,7 @@ namespace prep
                     const auto [first, last] = std::ranges::unique(use.coverage_cutoffs);
                     use.coverage_cutoffs.erase(first, last);
                 }
+                split_blended();
                 m_out.notes = m_notes.format(m_scene->materials);
                 return std::move(m_out);
             }
@@ -986,7 +987,7 @@ namespace prep
             }
 
             // The texture slot opacity reads; null when the factor stands alone.
-            static const TextureSlot *source_slot(const Material &out)
+            template <typename M> static auto source_slot(M &out) -> decltype(&out.opacity_texture)
             {
                 switch (out.opacity_source)
                 {
@@ -1022,13 +1023,48 @@ namespace prep
             }
 
             // Coverage-preserving mips apply to the alpha channel, so only a mask that reads
-            // alpha asks for them.
+            // alpha asks for them. The factor scales the texel before the cutoff compares it; past 1
+            // no texel covers, and at 0 all do.
             void add_coverage(const Material &out)
             {
                 const TextureSlot *slot = source_slot(out);
-                if (slot != nullptr && source_channel(out) == Channel::A)
+                const float cutoff = out.alpha_cutoff / out.base_color.w;
+                if (slot != nullptr && source_channel(out) == Channel::A && cutoff > 0.0f && cutoff <= 1.0f)
                 {
-                    m_out.textures[slot->texture].coverage_cutoffs.push_back(out.alpha_cutoff);
+                    m_out.textures[slot->texture].coverage_cutoffs.push_back(cutoff);
+                }
+            }
+
+            // Gives blended materials their own textures of the images whose mips keep a mask's
+            // coverage.
+            void split_blended()
+            {
+                std::vector<bool> masked(m_scene->images.size(), false);
+                for (const TextureUse &use : m_out.textures)
+                {
+                    masked[use.image] = masked[use.image] || !use.coverage_cutoffs.empty();
+                }
+                std::map<uint32_t, uint32_t> split;
+                for (Material &material : m_out.materials)
+                {
+                    const AlphaClass alpha =
+                        material.blend_mode == BlendMode::Transmission ? material.coverage : material.alpha_class;
+                    TextureSlot *slot = source_slot(material);
+                    if (alpha != AlphaClass::Blend || slot == nullptr || source_channel(material) != Channel::A ||
+                        !masked[m_out.textures[slot->texture].image])
+                    {
+                        continue;
+                    }
+                    const auto [it, inserted] =
+                        split.try_emplace(slot->texture, static_cast<uint32_t>(m_out.textures.size()));
+                    if (inserted)
+                    {
+                        TextureUse use = m_out.textures[slot->texture];
+                        use.coverage_cutoffs.clear();
+                        use.blended = true;
+                        m_out.textures.push_back(std::move(use));
+                    }
+                    slot->texture = it->second;
                 }
             }
 

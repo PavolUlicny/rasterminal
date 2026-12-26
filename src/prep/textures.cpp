@@ -34,9 +34,10 @@ namespace prep
 
         // Everything a prepared image's texels depend on. Scene sources key on the image and on
         // whether color slots read it where preparation treats those apart, so sRGB and linear uses
-        // of an RGBA8 image share one image while a 16-bit or float image read both ways becomes two.
+        // of an RGBA8 image share one image while a 16-bit or float image read both ways becomes two, and on
+        // TextureUse::blended.
         using ImageKey =
-            std::tuple<TextureUse::Source, uint32_t, Channel, float, float, scene::Wrap, scene::Wrap, bool>;
+            std::tuple<TextureUse::Source, uint32_t, Channel, float, float, scene::Wrap, scene::Wrap, bool, bool>;
 
         struct ImageJob
         {
@@ -486,22 +487,20 @@ namespace prep
             const scene::Sampler sampler =
                 use.sampler < scene.samplers.size() ? scene.samplers[use.sampler] : scene::Sampler{};
             const bool color = use.srgb && scene.images[use.image].format != scene::PixelFormat::RGBA8;
-            ImageKey key{
-                use.source, use.image, Channel::R, 0.0f, 0.0f, scene::Wrap::Repeat, scene::Wrap::Repeat, color
-            };
+            ImageKey key{ use.source,          use.image,           Channel::R, 0.0f,       0.0f,
+                          scene::Wrap::Repeat, scene::Wrap::Repeat, color,      use.blended };
             switch (use.source)
             {
             case TextureUse::Source::Scene:
                 break;
             case TextureUse::Source::BumpToNormal:
                 // The Sobel filter reads across the edges as the sampler wraps.
-                key = {
-                    use.source, use.image, use.channel, use.bump_scale, 0.0f, sampler.wrap_s, sampler.wrap_t, false
-                };
+                key = { use.source,     use.image,      use.channel, use.bump_scale, 0.0f,
+                        sampler.wrap_s, sampler.wrap_t, false,       false };
                 break;
             case TextureUse::Source::ShininessToRoughness:
-                key = { use.source,    use.image,           use.channel,         0.0f,
-                        use.shininess, scene::Wrap::Repeat, scene::Wrap::Repeat, false };
+                key = { use.source,          use.image,           use.channel, 0.0f, use.shininess,
+                        scene::Wrap::Repeat, scene::Wrap::Repeat, false,       false };
                 break;
             }
             const auto [found, inserted] = job_index.try_emplace(key, static_cast<uint32_t>(jobs.size()));
@@ -510,7 +509,7 @@ namespace prep
                 ImageJob job;
                 std::tie(
                     job.source, job.image, job.channel, job.bump_scale, job.shininess, job.wrap_u, job.wrap_v,
-                    std::ignore
+                    std::ignore, std::ignore
                 ) = key;
                 jobs.push_back(std::move(job));
             }

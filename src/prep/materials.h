@@ -47,6 +47,9 @@ namespace prep
         // unique, so texture preparation can keep coverage per mip. Empty when no mask
         // material uses it.
         std::vector<float> coverage_cutoffs;
+        // Sampled by a blended material's opacity while masks sample the same image's: its mips keep
+        // the average alpha, which coverage for the masks would change.
+        bool blended = false;
     };
 
     // A UV set a material reads: a name wins when the primitive has a set of that name, else the

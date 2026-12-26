@@ -6,6 +6,7 @@
 #include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
 #include "src/prep/materials.h"
+#include "src/prep/textures.h"
 #include "src/scene/image.h"
 #include "src/scene/material.h"
 #include "src/scene/scene.h"
@@ -323,6 +324,72 @@ TEST(prep_materials, alpha_classified_from_the_data)
     const prep::TextureUse &cutout_use = result.textures[m[3].base_color_texture.texture];
     ASSERT_TRUE(cutout_use.coverage_cutoffs == std::vector<float>{ 0.5f });
     ASSERT_TRUE(result.textures[m[6].opacity_texture.texture].coverage_cutoffs.empty());
+}
+
+// Shading compares the texel times the factor with the cutoff, so coverage counts the texels above
+// the cutoff over the factor.
+TEST(prep_materials, mask_coverage_follows_the_alpha_factor)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t soft = add_texture(s, add_image(s, alpha_image({ 0, 128, 255, 60 })));
+    const auto cutoffs = [&](float cutoff, float factor)
+    {
+        scene::Material mask = named("mask");
+        mask.alpha_mode = scene::AlphaMode::Mask;
+        mask.alpha_cutoff = cutoff;
+        mask.base_color.w = factor;
+        mask.base_color_texture = ref(soft);
+        s.materials = { mask };
+        const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+        return result.textures[result.materials[1].base_color_texture.texture].coverage_cutoffs;
+    };
+    ASSERT_TRUE(cutoffs(0.3f, 0.6f) == std::vector<float>{ 0.3f / 0.6f });
+    // No texel covers past the factor, and every one does at a cutoff of 0.
+    ASSERT_TRUE(cutoffs(0.5f, 0.4f).empty());
+    ASSERT_TRUE(cutoffs(0.5f, 0.0f).empty());
+    ASSERT_TRUE(cutoffs(0.0f, 0.0f).empty());
+    ASSERT_TRUE(cutoffs(0.0f, 1.0f).empty());
+}
+
+// Coverage scales a mip's alpha, which would make a blended material of the same image more or less
+// opaque in the distance. Opaque ones do not read it.
+TEST(prep_materials, blended_materials_do_not_share_a_masks_mips)
+{
+    scene::Scene s;
+    s.source.format = "glTF";
+    const uint32_t shared = add_texture(s, add_image(s, alpha_image({ 0, 128, 255, 60 })));
+    const uint32_t alone = add_texture(s, add_image(s, alpha_image({ 0, 128, 255, 60 })));
+    const auto material = [](scene::AlphaMode mode, uint32_t texture)
+    {
+        scene::Material m = named("material");
+        m.alpha_mode = mode;
+        m.base_color_texture = ref(texture);
+        return m;
+    };
+    scene::Material glass = material(scene::AlphaMode::Blend, shared);
+    glass.transmission = scene::Transmission{ .factor = 1.0f, .texture = {} };
+    s.materials = { material(scene::AlphaMode::Blend, shared),
+                    material(scene::AlphaMode::Mask, shared),
+                    material(scene::AlphaMode::Opaque, shared),
+                    material(scene::AlphaMode::Blend, shared),
+                    glass,
+                    material(scene::AlphaMode::Blend, alone),
+                    material(scene::AlphaMode::Opaque, alone) };
+    const prep::MaterialResult result = prep::prepare_materials(s, nullptr);
+    const auto texture = [&](size_t i) { return result.materials[i + 1].base_color_texture.texture; };
+    ASSERT_EQ(texture(2), texture(1));
+    ASSERT_TRUE(texture(0) != texture(1));
+    ASSERT_EQ(texture(3), texture(0));
+    ASSERT_EQ(texture(4), texture(0));
+    ASSERT_EQ(texture(6), texture(5));
+    ASSERT_EQ(result.textures.size(), size_t{ 3 });
+
+    const prep::TextureResult textures = prep::prepare_textures(s, result, 8, nullptr, nullptr);
+    ASSERT_EQ(textures.images.size(), size_t{ 3 });
+    const prep::PreparedImage &blended = textures.images[textures.textures[texture(0)].image];
+    const prep::PreparedImage &unmasked = textures.images[textures.textures[texture(5)].image];
+    ASSERT_TRUE(blended.texels == unmasked.texels);
 }
 
 TEST(prep_materials, gltf_alpha_modes_map_directly)
