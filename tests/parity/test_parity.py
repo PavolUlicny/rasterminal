@@ -23,9 +23,11 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "app"))
 import fake_rasterminal  # noqa: E402
 import fetch_scenes  # noqa: E402
 import parity  # noqa: E402
+from support import write_png  # noqa: E402
 
 COMPARE = None
 RASTERMINAL = None
@@ -33,6 +35,8 @@ RASTERMINAL = None
 # CIE76 distance from sRGB grey 128 to black: grey is linear 0.215861, so L* = 116 *
 # cbrt(0.215861) - 16 = 53.585 with a* = b* = 0, and black is L* = 0.
 GREY_TO_BLACK = 53.585
+# A row of the 4x4 image the stand-in renders.
+GREY_ROW = bytes(fake_rasterminal.GREY) * 4
 
 
 class ParityRunnerTest(unittest.TestCase):
@@ -157,10 +161,9 @@ class ParityRunnerTest(unittest.TestCase):
 
     def test_update_references_replaces_only_failing_ones_unless_forced(self):
         self.references.mkdir()
-        close = [fake_rasterminal.GREY] * 16
-        close[3] = (130, 128, 128, 255)
-        fake_rasterminal.write_png(self.references / "bump_dome.png", 4, 4, close)
-        fake_rasterminal.write_png(self.references / "points.png", 4, 4, [(0, 0, 0, 255)] * 16)
+        close = [bytes((130, 128, 128, 255)) + GREY_ROW[4:]] + [GREY_ROW] * 3
+        write_png(self.references / "bump_dome.png", 4, close)
+        write_png(self.references / "points.png", 4, [bytes((0, 0, 0, 255)) * 4] * 4)
         within = (self.references / "bump_dome.png").read_bytes()
 
         args = ("--scene", "bump_dome", "--scene", "points", "--backends", "cpu", "--update-references")
@@ -266,7 +269,7 @@ class ParityRunnerTest(unittest.TestCase):
 
     def test_pending_scene_with_reference_is_stale(self):
         self.pend("scene points 5.4 points")
-        fake_rasterminal.write_png(self.references / "points.png", 4, 4, [fake_rasterminal.GREY] * 16)
+        write_png(self.references / "points.png", 4, [GREY_ROW] * 4)
         proc, report, _ = self.run_parity({}, "--scene", "points", "--backends", "cpu")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(self.summary(report), [("points", "", "cpu/reference", "stale pending")])
@@ -275,8 +278,7 @@ class ParityRunnerTest(unittest.TestCase):
     def test_stale_entry_fails_when_its_scene_is_not_selected(self):
         # A reference for a pending variant on a scene the run does not render.
         self.pend("scene points 5.4 points", "variant style-unlit 5.1 Unlit style")
-        fake_rasterminal.write_png(self.references / "DamagedHelmet.style-unlit.png", 4, 4,
-                                   [fake_rasterminal.GREY] * 16)
+        write_png(self.references / "DamagedHelmet.style-unlit.png", 4, [GREY_ROW] * 4)
         proc, report, _ = self.run_parity({}, "--scene", "points", "--backends", "cpu")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(self.summary(report), [("DamagedHelmet.style-unlit", "", "pending", "stale pending"),

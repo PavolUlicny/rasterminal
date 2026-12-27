@@ -19,23 +19,13 @@ A matching rule prints its `stderr`, and with `exit` exits with that code instea
 
 import json
 import os
-import struct
 import sys
-import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from support import write_png
 
 GREY = (128, 128, 128, 255)
-
-
-def write_png(path, width, height, pixels):
-    """Writes RGBA8 `pixels` (a flat list of 4-tuples) as a PNG."""
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    rows = b"".join(b"\0" + b"".join(bytes(p) for p in pixels[y * width:(y + 1) * width]) for y in range(height))
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-    with open(path, "wb") as f:
-        f.write(png)
 
 
 def contains(args, sequence):
@@ -80,7 +70,8 @@ def main():
     for rule in rules:
         for index, value in rule.get("pixels", []):
             pixels[index] = tuple(value)
-    write_png(value_of(args, "--output"), width, height, pixels)
+    write_png(value_of(args, "--output"), 4, [bytes(c for pixel in pixels[y * width:(y + 1) * width] for c in pixel)
+                                              for y in range(height)])
     return 0
 
 

@@ -8,10 +8,9 @@ binary runs under a minimal job-control shell, as under a real one: a process gr
 parent in its session is orphaned, and the kernel drops Ctrl+Z's stop for those.
 """
 
-import argparse
+import array
 import errno
 import fcntl
-import json
 import os
 import re
 import select
@@ -24,16 +23,12 @@ import tempfile
 import termios
 import threading
 import time
-import unittest
 from pathlib import Path
 
-from test_headless import moving_triangle, read_png, triangle_soup
+import support
+from support import FIXTURE, GPU_DEVICE, Gltf, moving_triangle, read_png
 
-REPO = Path(__file__).resolve().parents[2]
-FIXTURE = REPO / "tests/fixtures/spot_wide.gltf"
 TIMEOUT = 60
-
-RASTERMINAL = None
 
 SYNC_BEGIN = b"\x1b[?2026h"
 SYNC_END = b"\x1b[?2026l"
@@ -353,7 +348,7 @@ class Viewer(Terminal):
             env.pop(name, None)
         env.update(extra)
         config_args = ["--no-config"] if config is None else ["--config", str(config)]
-        command = [str(RASTERMINAL), *config_args, *map(str, args), str(model)]
+        command = [str(support.RASTERMINAL), *config_args, *map(str, args), str(model)]
         self.shell = subprocess.Popen([sys.executable, "-c", JOB_SHELL, str(report_w), str(command_r), *command],
                                       stdin=self.slave, stdout=self.slave, stderr=self.stderr, env=env,
                                       pass_fds=(report_w, command_r))
@@ -465,7 +460,7 @@ class Shell(Terminal):
     def launch(self, *args):
         """Starts the viewer as a job that reports its pid on a pipe before exec; the pid."""
         quoted = " ".join("'" + str(a).replace("'", "'\\''") + "'" for a in
-                          [RASTERMINAL, "--no-config", "--backend", "cpu", *args, FIXTURE])
+                          [support.RASTERMINAL, "--no-config", "--backend", "cpu", *args, FIXTURE])
         self.send(f"sh -c 'printf \"%s\\n\" \"$$\" >&3; exec \"$@\"' rasterminal {quoted}\n".encode())
         ready, _, _ = select.select([self.pids[0]], [], [], TIMEOUT)
         if not ready:
@@ -481,10 +476,6 @@ class Shell(Terminal):
         os.close(self.pids[0])
 
 
-def gpu_required():
-    return os.environ.get("RASTERMINAL_REQUIRE_GPU") == "1"
-
-
 def image_frame(frame):
     return UPPER_HALF in frame
 
@@ -493,7 +484,19 @@ def kitty_frame(frame):
     return b"\x1b_G" in frame and b"a=T" in frame
 
 
-class InteractiveTest(unittest.TestCase):
+def triangle_soup(count, bin_name):
+    """A glTF of `count` separate triangles in a row along +x, with its buffer in the file
+    `bin_name` beside it; returns the glTF and the buffer's bytes."""
+    points = array.array("f")
+    for i in range(count):
+        x = i * 0.001
+        points.extend((x, 0, 0, x + 0.001, 0, 0, x, 0.001, 0))
+    gltf = Gltf()
+    positions = gltf.accessor("f", points, "VEC3", True)
+    return gltf.text(bin_name, meshes=[{"primitives": [{"attributes": {"POSITION": positions}}]}]), gltf.data
+
+
+class InteractiveTest(support.BinaryTest):
     def start(self, *args, **kwargs):
         viewer = Viewer("--backend", "cpu", *args, **kwargs)
         self.addCleanup(viewer.close)
@@ -609,15 +612,14 @@ class InteractiveTest(unittest.TestCase):
         if not viewer.frames():
             result = viewer.finish()
             reason = viewer.error_text()
-            if result == "exit 1" and "no GPU backend" in reason and not gpu_required():
-                self.skipTest(reason.strip())
+            if result == "exit 1":
+                self.skip_without_gpu(1, reason)
             self.fail(f"{result}: {reason}")
         viewer.wait_frame(image_frame)
 
     # The GPU backend in the loop, on the device the environment selects (VK_DRIVER_FILES).
     def test_gpu(self):
-        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
-        viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks")
+        viewer = Viewer("--backend", "gpu", "--gpu", GPU_DEVICE, "--graphics", "blocks")
         self.addCleanup(viewer.close)
         self.wait_gpu_frame(viewer)
         self.quit(viewer)
@@ -627,13 +629,12 @@ class InteractiveTest(unittest.TestCase):
     def start_gpu(self, *args, lose_after=None, lose_after_uploads=None, **kwargs):
         """The viewer on the GPU with the RASTERMINAL_GPU_LOSE_AFTER hooks given, once it has drawn
         its first frame; skips without a device."""
-        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
         env = {}
         if lose_after is not None:
             env["RASTERMINAL_GPU_LOSE_AFTER"] = str(lose_after)
         if lose_after_uploads is not None:
             env["RASTERMINAL_GPU_LOSE_AFTER_UPLOADS"] = str(lose_after_uploads)
-        viewer = Viewer("--backend", "gpu", "--gpu", device, "--graphics", "blocks", *args, cols=160, env=env,
+        viewer = Viewer("--backend", "gpu", "--gpu", GPU_DEVICE, "--graphics", "blocks", *args, cols=160, env=env,
                         **kwargs)
         self.addCleanup(viewer.close)
         self.wait_gpu_frame(viewer)
@@ -673,12 +674,9 @@ class InteractiveTest(unittest.TestCase):
     # A loss while another file loads leaves that load to install into the new backend, rather
     # than reloading the file on screen.
     def test_device_loss_during_a_load(self):
-        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
-        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        directory = self.temporary_directory()
         (directory / "a.gltf").write_text(moving_triangle())
-        turned = json.loads(moving_triangle())
-        turned["nodes"][0]["rotation"] = [0, 0, 0.7071068, 0.7071068]
-        (directory / "b.gltf").write_text(json.dumps(turned))
+        (directory / "b.gltf").write_text(moving_triangle(rotation=[0, 0, 0.7071068, 0.7071068]))
         viewer = self.start_gpu("--animation", "none", lose_after=1, model=directory)
         mark = viewer.size()
         # One write: the file key starts the load and the turn renders, losing the device, in
@@ -695,8 +693,7 @@ class InteractiveTest(unittest.TestCase):
     # A loss while a broken file loads: that load installs nothing, so the file on screen loads
     # again into the new device once it fails.
     def test_device_loss_during_a_failing_load(self):
-        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
-        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        directory = self.temporary_directory()
         (directory / "a.gltf").write_text(moving_triangle())
         (directory / "b.gltf").write_text("{")
         viewer = self.start_gpu("--animation", "none", lose_after=1, model=directory)
@@ -711,8 +708,7 @@ class InteractiveTest(unittest.TestCase):
     # and waits for both. The file grows on disk once the viewer shows it, so only the reload is
     # slow; it outlasts the quit even on an Apple M5, which the missing "Reloaded" shows.
     def test_quit_during_device_loss_recovery(self):
-        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
-        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        directory = self.temporary_directory()
 
         def write_soup(count):
             gltf, data = triangle_soup(count, "soup.bin")
@@ -730,35 +726,29 @@ class InteractiveTest(unittest.TestCase):
         self.quit(viewer)
         self.assertNotIn(b"Reloaded", viewer.since(mark))
 
-    # The MiB of GPU memory `model` needs on `device` with its textures at their smallest, from the
-    # error a budget of 1 byte gives; each of its parts rounds up.
-    def scene_need(self, model, device):
-        proc = subprocess.run([str(RASTERMINAL), "--no-config", "--output", str(model.with_suffix(".png")),
-                               "--backend", "gpu", "--gpu", device, "--size", "16x8", str(model)],
-                              env=dict(os.environ, RASTERMINAL_GPU_MEMORY_BUDGET="1"), capture_output=True,
-                              timeout=TIMEOUT)
-        err = proc.stderr.decode(errors="replace")
-        if b"no GPU backend" in proc.stderr and not gpu_required():
-            self.skipTest(err.strip())
-        need = re.search(r"the scene needs (\d+) MiB", err)
-        self.assertIsNotNone(need, err)
+    # The MiB of GPU memory `model` needs with its textures at their smallest, from the error a budget
+    # of 1 byte gives; each of its parts rounds up.
+    def scene_need(self, model):
+        proc = self.run_binary("--output", model.with_suffix(".png"), "--backend", "gpu", "--gpu", GPU_DEVICE,
+                               "--size", "16x8", model, env={"RASTERMINAL_GPU_MEMORY_BUDGET": "1"})
+        self.skip_without_gpu(proc.returncode, proc.stderr)
+        need = re.search(r"the scene needs (\d+) MiB", proc.stderr)
+        self.assertIsNotNone(need, proc.stderr)
         return int(need.group(1))
 
     # Under --backend auto, a file the GPU cannot hold goes to a CPU backend that the bar names. The
     # budget is a's need rounded up, which b's extra geometry exceeds by more than the rounding of
     # the four parts.
     def test_upload_falls_back_to_the_cpu(self):
-        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
-        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        directory = self.temporary_directory()
         (directory / "a.gltf").write_text(moving_triangle())
         gltf, data = triangle_soup(400_000, "b.bin")
         (directory / "b.gltf").write_text(gltf)
         (directory / "b.bin").write_bytes(data)
-        device = os.environ.get("RASTERMINAL_GPU_DEVICE", "0")
-        budget = self.scene_need(directory / "a.gltf", device)
-        self.assertGreater(self.scene_need(directory / "b.gltf", device), budget + 4)
+        budget = self.scene_need(directory / "a.gltf")
+        self.assertGreater(self.scene_need(directory / "b.gltf"), budget + 4)
         env = {"RASTERMINAL_GPU_MEMORY_BUDGET": str(budget << 20)}
-        viewer = Viewer("--backend", "auto", "--gpu", device, "--graphics", "blocks", "--animation", "none",
+        viewer = Viewer("--backend", "auto", "--gpu", GPU_DEVICE, "--graphics", "blocks", "--animation", "none",
                         cols=160, env=env, model=directory)
         self.addCleanup(viewer.close)
         viewer.wait_frame(image_frame)
@@ -1068,8 +1058,7 @@ class InteractiveTest(unittest.TestCase):
     # A key.<action> line in the config file replaces the action's default key, on the help screen
     # too.
     def test_rebinding(self):
-        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
-        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        directory = self.temporary_directory()
         config = directory / "config"
         config.write_text("key.toggle-hud = z\nkey.help = f1\n")
         viewer = self.start("--graphics", "blocks", config=config)
@@ -1092,8 +1081,7 @@ class InteractiveTest(unittest.TestCase):
 
     # The bar's hints name the keys as bound.
     def test_hints_name_bound_keys(self):
-        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
-        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        directory = self.temporary_directory()
         config = directory / "config"
         config.write_text("key.help = /\nkey.toggle-play = p\n")
         model = directory / "moving.gltf"
@@ -1248,8 +1236,7 @@ class InteractiveTest(unittest.TestCase):
     # An animated file opens still, in its own pose, and the bar offers Space. A playing animation
     # draws frames by itself; Space pauses it and `.` steps one frame.
     def test_playback(self):
-        model = Path(tempfile.mkdtemp(prefix="interactive-test-")) / "moving.gltf"
-        self.addCleanup(shutil.rmtree, model.parent, ignore_errors=True)
+        model = self.temporary_directory() / "moving.gltf"
         model.write_text(moving_triangle())
         viewer = self.start("--graphics", "blocks", "--max-fps", "30", model=model)
         viewer.wait_frame(image_frame)
@@ -1267,8 +1254,7 @@ class InteractiveTest(unittest.TestCase):
 
     # --play starts the animation at launch.
     def test_play_flag(self):
-        model = Path(tempfile.mkdtemp(prefix="interactive-test-")) / "moving.gltf"
-        self.addCleanup(shutil.rmtree, model.parent, ignore_errors=True)
+        model = self.temporary_directory() / "moving.gltf"
         model.write_text(moving_triangle())
         viewer = self.start("--graphics", "blocks", "--max-fps", "30", "--play", model=model)
         viewer.wait_frame(image_frame)
@@ -1378,8 +1364,7 @@ class InteractiveTest(unittest.TestCase):
 
     def model_directory(self, names):
         """A fresh directory holding the moving triangle under each of `names`."""
-        directory = Path(tempfile.mkdtemp(prefix="interactive-test-"))
-        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        directory = self.temporary_directory()
         for name in names:
             (directory / name).write_text(moving_triangle())
         return directory
@@ -1389,9 +1374,7 @@ class InteractiveTest(unittest.TestCase):
     def test_file_keys(self):
         directory = self.model_directory(["a.gltf", "notes.txt"])
         # Turned, so its frame differs from the first file's.
-        turned = json.loads(moving_triangle())
-        turned["nodes"][0]["rotation"] = [0, 0, 0.7071068, 0.7071068]
-        (directory / "b.gltf").write_text(json.dumps(turned))
+        (directory / "b.gltf").write_text(moving_triangle(rotation=[0, 0, 0.7071068, 0.7071068]))
         viewer = self.start("--graphics", "blocks", "--animation", "none", model=directory)
         first = viewer.wait_frame(image_frame)
         viewer.wait_for(lambda out: b"\x1b]2;a.gltf" in out)
@@ -1792,14 +1775,5 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_for(lambda out: out.endswith(LEAVE), mark)
 
 
-def main():
-    global RASTERMINAL
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--rasterminal", required=True)
-    args, rest = parser.parse_known_args()
-    RASTERMINAL = Path(args.rasterminal).resolve()
-    unittest.main(argv=[sys.argv[0], *rest])
-
-
 if __name__ == "__main__":
-    main()
+    support.main()
