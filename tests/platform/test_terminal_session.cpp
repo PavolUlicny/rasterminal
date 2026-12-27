@@ -30,6 +30,7 @@
 using platform_test::ScopedFd;
 #ifndef _WIN32
 using platform_test::continue_stopped;
+using platform_test::overflow_stack;
 using platform_test::reset_termios_calls;
 using platform_test::scripted_tcgetattr;
 using platform_test::scripted_tcsetattr;
@@ -133,17 +134,7 @@ namespace
 
 namespace
 {
-    // NOLINTNEXTLINE(misc-no-recursion): meant to run out of stack
-    size_t overflow_stack(size_t depth)
-    {
-        // An index the compiler cannot know keeps it from shrinking the frame.
-        volatile char frame[4096];
-        frame[depth % sizeof frame] = static_cast<char>(depth);
-        // The end no stack reaches keeps compilers from warning about endless recursion.
-        return depth == SIZE_MAX ? 0 : overflow_stack(depth + 1) + static_cast<size_t>(frame[depth % sizeof frame]);
-    }
-
-    // Overflows the stack of the main thread or of a StackThread in a child with an armed
+    // Overflows the stack of the main thread or of two StackThreads at once in a child with an armed
     // TerminalRestore: the bytes the handler wrote, and the signal that ended the child.
     void overflow_with_restore(bool main_thread, std::string &restored, int &signal_number)
     {
@@ -151,6 +142,13 @@ namespace
         ASSERT_EQ(pipe(fds), 0);
         const ScopedFd read_end(fds[0]);
         ScopedFd write_end(fds[1]);
+        // A full pipe is a terminal that is still busy with a frame, which the handler waits out.
+        // A second crashing thread must not end the process meanwhile.
+        ASSERT_EQ(fcntl(write_end.fd, F_SETFL, O_NONBLOCK), 0);
+        const std::string frame(4096, 'f');
+        while (write(write_end.fd, frame.data(), frame.size()) > 0)
+        {
+        }
         flush_test_output_before_fork();
         const pid_t child = fork();
         ASSERT_TRUE(child >= 0);
@@ -176,12 +174,20 @@ namespace
             {
                 _exit(static_cast<int>(overflow_stack(0) & 1U));
             }
-            platform::StackJob<size_t> job(size_t{ 1 } << 20U, [] { return overflow_stack(0); });
-            _exit(static_cast<int>(job.result().get() & 1U));
+            platform_test::CrashTogether together;
+            const auto crash = [&together]
+            {
+                together.wait();
+                return overflow_stack(0);
+            };
+            platform::StackJob<size_t> first(size_t{ 1 } << 20U, crash);
+            platform::StackJob<size_t> second(size_t{ 1 } << 20U, crash);
+            _exit(static_cast<int>((first.result().get() + second.result().get()) & 1U));
         }
         test_close(write_end.fd);
         write_end.fd = -1;
-        char buffer[64];
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        char buffer[4096];
         ssize_t got = 0;
         while ((got = read(read_end.fd, buffer, sizeof buffer)) > 0 || (got < 0 && errno == EINTR))
         {
@@ -191,6 +197,7 @@ namespace
         while (waitpid(child, &status, 0) < 0 && errno == EINTR)
         {
         }
+        restored.erase(0, restored.find_last_of('f') + 1);
         signal_number = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
     }
 } // namespace

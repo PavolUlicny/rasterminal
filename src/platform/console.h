@@ -878,6 +878,11 @@ namespace platform
         // The published slot, or -1. Lock-free, so a signal handler may use it.
         inline std::atomic_int terminal_restore_slot{ -1 };
         inline bool terminal_restore_installed = false;
+#ifndef _WIN32
+        // Set by the first thread that a fatal signal stops.
+        inline std::atomic_bool restoring_on_signal = {};
+        static_assert(std::atomic_bool::is_always_lock_free);
+#endif
         // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
         static_assert(std::atomic_int::is_always_lock_free);
 
@@ -946,10 +951,16 @@ namespace platform
             }
         }
 
-        // Async-signal-safe: only atomics, tcsetattr, write, poll, shm_unlink (see
+        // Async-signal-safe: only atomics, pause, tcsetattr, write, poll, shm_unlink (see
         // unlink_remembered_shm), sigaction and raise.
         inline void restore_terminal_on_signal(int number) noexcept
         {
+            // A second thread that crashes meanwhile would end the process before the first has
+            // restored everything.
+            while (restoring_on_signal.exchange(true))
+            {
+                pause();
+            }
             // The handler returns after raise, and an unlink of a name already removed sets errno;
             // a successful raise leaves it alone.
             const int saved_errno = errno;

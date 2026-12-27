@@ -2,6 +2,8 @@
 
 #include "tests/test.h"
 
+#include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -17,6 +19,32 @@
 
 namespace platform_test
 {
+    // NOLINTNEXTLINE(misc-no-recursion): meant to run out of stack
+    inline size_t overflow_stack(size_t depth)
+    {
+        // An index the compiler cannot know keeps it from shrinking the frame.
+        volatile char frame[4096];
+        frame[depth % sizeof frame] = static_cast<char>(depth);
+        // The end no stack reaches keeps compilers from warning about endless recursion.
+        return depth == SIZE_MAX ? 0 : overflow_stack(depth + 1) + static_cast<size_t>(frame[depth % sizeof frame]);
+    }
+
+    // Threads that crash at the same moment, as the workers of a pool do on the same bad data.
+    // A thread waits here until all of them have come.
+    struct CrashTogether
+    {
+        static constexpr int THREADS = 2;
+        std::atomic_int waiting = THREADS;
+
+        void wait()
+        {
+            waiting.fetch_sub(1);
+            while (waiting.load() > 0)
+            {
+            }
+        }
+    };
+
     struct ScopedFd
     {
         int fd;
