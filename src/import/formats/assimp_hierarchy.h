@@ -5,7 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <iosfwd>
-#include <set>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,6 +22,7 @@ namespace importer::assimp
     {
         size_t levels = 0;   // the longest chain of nodes
         uint64_t copies = 0; // nodes made beyond one for each node and reference; saturates
+        uint64_t stated = 0; // nodes and references
         bool cycle = false;  // a node reaches itself, and the other fields are 0
     };
 
@@ -29,14 +30,13 @@ namespace importer::assimp
     class NodeGraph
     {
       public:
-        // `stated` is false for what a file states that was read before, which makes it a copy.
-        [[nodiscard]] uint32_t add_node(bool stated = true);
+        [[nodiscard]] uint32_t add_node();
         // Stands for one of the nodes its edges lead to, for a reference that may resolve to
         // several. It adds no level and no copy of its own.
         [[nodiscard]] uint32_t add_choice();
         void add_edge(uint32_t from, uint32_t to);
         // An edge the file states with an element of its own.
-        void add_reference(uint32_t from, uint32_t to, bool stated = true);
+        void add_reference(uint32_t from, uint32_t to);
 
         [[nodiscard]] HierarchyExtent extent() const;
 
@@ -53,30 +53,34 @@ namespace importer::assimp
     hierarchy_error(const HierarchyExtent &extent, const std::string &format, const std::string &path);
 
     // What `hierarchy` reads from the document, as UTF-8 text.
-    [[nodiscard]] HierarchyExtent
-    document_hierarchy(const std::function<HierarchyExtent(std::istream &)> &hierarchy, Document &document);
+    [[nodiscard]] HierarchyExtent document_hierarchy(HierarchyExtent (*hierarchy)(std::istream &), Document &document);
 
-    // Reads the document in `in`, which must be seekable, the way Assimp resolves its
+    // Each reads the document in `in`, which must be seekable, the way Assimp resolves its
     // references. All fields are 0 for a document of another format or malformed markup, which
     // Assimp reports itself.
     [[nodiscard]] HierarchyExtent collada_hierarchy(std::istream &in);
+    [[nodiscard]] HierarchyExtent x3d_hierarchy(std::istream &in);
 
-    // The files an X3D model is read from. Assimp opens a file as it meets the <Inline> that names
-    // it, one inside the other.
-    struct X3dFiles
+    // The tree that X3D <Inline> nodes assemble from several files, which Assimp opens as it meets
+    // them, one inside the other.
+    class X3dInlines
     {
-        HierarchyExtent extent; // of the tree all of them make together
-        std::string error;      // why Assimp may not follow the <Inline> nodes, or empty
-        // The model and the files it inlines that hold X3D, as x3d_path names them.
-        std::set<std::filesystem::path> readable;
+      public:
+        void enter() { levels_.push_back(0); }
+        void leave() { levels_.pop_back(); }
+        [[nodiscard]] bool inside() const { return !levels_.empty(); }
+
+        // Counts the file at `path` as the innermost open one. Returns why Assimp may not read it,
+        // or nothing.
+        [[nodiscard]] std::string open(const std::string &path);
+
+      private:
+        std::map<std::filesystem::path, HierarchyExtent> files_;
+        std::vector<size_t> levels_; // of each open file
+        uint64_t copies_ = 0;
     };
 
-    // One name for every way to write a path.
-    [[nodiscard]] std::filesystem::path x3d_path(const std::string &path);
-
-    [[nodiscard]] X3dFiles x3d_files(Document &model);
-
-    // AMF constellations and their instances, from the tags of a document in order.
+    // AMF constellations and their instances, from the tags of a whole document in order.
     class AmfHierarchy
     {
       public:
@@ -91,6 +95,8 @@ namespace importer::assimp
         };
         std::vector<std::string> objects_;
         std::vector<Constellation> constellations_;
+        std::vector<std::string> open_; // the open elements, from the first <amf> on
+        bool ended_ = false;            // that <amf> has closed
     };
 
     // The build items and components of a 3MF package, whose root model part is named `root`.

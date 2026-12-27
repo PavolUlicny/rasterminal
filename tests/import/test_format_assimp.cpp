@@ -1591,6 +1591,12 @@ TEST(assimp_scene, collada_archive_depth)
         import_archive("rasterminal_assimp_deep_first.zae", { { "b.dae", model }, { "a.DAE", deep } });
     ASSERT_FALSE(first_result.ok);
     ASSERT_TRUE(first_result.error == too_deep(first));
+    const auto [escaped, escaped_result] = import_archive(
+        "rasterminal_assimp_deep_escaped.zae",
+        { { "manifest.xml", "<dae_root>my%20model.dae</dae_root>" }, { "my model.dae", deep } }
+    );
+    ASSERT_FALSE(escaped_result.ok);
+    ASSERT_TRUE(escaped_result.error == too_deep(escaped));
     const auto [later, later_result] =
         import_archive("rasterminal_assimp_deep_later.zae", { { "c.dae", deep }, { "b.dae", model } });
     ASSERT_TRUE(later_result.ok);
@@ -1599,7 +1605,7 @@ TEST(assimp_scene, collada_archive_depth)
         "rasterminal_assimp_rootless.zae", { { "manifest.xml", "<manifest/>" }, { "model.dae", model } }
     );
     ASSERT_FALSE(rootless_result.ok);
-    ASSERT_TRUE(rootless_result.error == "the manifest in '" + rootless + "' names no <dae_root> document");
+    ASSERT_TRUE(rootless_result.error == "the manifest in '" + rootless + "' names no document the archive holds");
 }
 
 // The scans that recover what Assimp drops read the archive's document, so both forms agree.
@@ -2061,66 +2067,28 @@ TEST(assimp_scene, x3d_inlines_are_bounded)
     }
     ASSERT_TRUE(import_path(levels.back()->path()).error.find("copies of nodes") != std::string::npos);
 
-    // Neither a USE of the Inline nor one of a node in the inlined file hides what it copies.
-    std::string shapes;
-    for (int i = 0; i < 100; ++i)
-    {
-        shapes += shape;
-    }
-    const TempModel crowd("rasterminal_assimp_inline_crowd.x3d", scene_of("<Group DEF='c'>" + shapes + "</Group>"));
-    const std::string crowd_url = "url='rasterminal_assimp_inline_crowd.x3d'";
-    for (const std::string &start :
-         { "<Inline DEF='u0' " + crowd_url + "/>", "<Group DEF='u0'><Inline " + crowd_url + "/></Group>" })
-    {
-        std::string doubling = start;
-        for (int i = 1; i <= 17; ++i)
-        {
-            const std::string use = "<Group USE='u" + std::to_string(i - 1) + "'/>";
-            doubling.append("<Group DEF='u").append(std::to_string(i)).append("'>");
-            doubling.append(use).append(use).append("</Group>");
-        }
-        const TempModel doubled("rasterminal_assimp_inline_doubled.x3d", scene_of(doubling));
-        ASSERT_TRUE(import_path(doubled.path()).error.find("copies of nodes") != std::string::npos);
-    }
+    // A folder stands for the devices and pipes that would keep the reader waiting.
+    const std::filesystem::path folder = std::filesystem::path(part.path()).replace_filename("rasterminal_assimp_dir");
+    std::filesystem::create_directories(folder);
+    const TempModel other("rasterminal_assimp_inline_folder.x3d", scene_of(shape + inlined("rasterminal_assimp_dir")));
+    ASSERT_TRUE(import_path(other.path()).error.find("Failed to open file") != std::string::npos);
+    std::filesystem::remove(folder);
 }
 
-TEST(assimp_scene, x3d_inlines_that_cannot_be_read_are_noted)
-{
-    const TempModel vrml("rasterminal_assimp_inline_vrml.wrl", "#VRML V2.0 utf8\nShape { geometry Box {} }\n");
-    const TempModel model(
-        "rasterminal_assimp_inline_partial.x3d",
-        "<X3D><Scene><Shape><Box/></Shape><Inline url='rasterminal_assimp_inline_vrml.wrl'/>"
-        "<Inline url='rasterminal_assimp_inline_absent.x3d'/></Scene></X3D>"
-    );
-    const importer::ImportResult result = import_path(model.path());
-    ASSERT_TRUE(result.ok);
-    ASSERT_EQ(result.scene.meshes.size(), size_t{ 1 });
-    for (const char *name : { "inline_vrml.wrl' is missing or holds no X3D", "inline_absent.x3d' is missing" })
-    {
-        ASSERT_TRUE(std::ranges::any_of(
-            result.diagnostics.messages(), [&](const std::string &note) { return note.find(name) != std::string::npos; }
-        ));
-    }
-}
-
-// A relative path with few parts has nothing left for Assimp to fold "../" with.
-TEST(assimp_scene, x3d_inlines_above_the_starting_folder)
+// Assimp folds "../" as text, so this url leads back to the file that states it.
+TEST(assimp_scene, x3d_inline_that_leads_back)
 {
     namespace fs = std::filesystem;
-    const fs::path root = fs::temp_directory_path() / "rasterminal_assimp_inline_tree";
-    fs::create_directories(root / "a" / "b");
-    const auto write = [](const fs::path &path, const std::string &body)
-    { std::ofstream(path, std::ios::binary) << "<X3D><Scene>" << body << "</Scene></X3D>"; };
-    write(root / "part.x3d", "<Shape><Box/></Shape>");
-    write(root / "a" / "b" / "near.x3d", "<Inline url='../../part.x3d'/>");
-    write(root / "a" / "b" / "main.x3d", "<Inline url='near.x3d'/><Inline url='../../part.x3d'/>");
-    const fs::path before = fs::current_path();
-    fs::current_path(root / "a" / "b");
-    const importer::ImportResult result = import_path("main.x3d");
-    fs::current_path(before);
+    const fs::path root = fs::temp_directory_path() / "rasterminal_assimp_inline_back";
+    fs::create_directories(root / "sub");
+    for (const auto &[path, body] : { std::pair{ root / "index.x3d", "" },
+                                      std::pair{ root / "sub" / "index.x3d", "<Inline url='./../index.x3d'/>" } })
+    {
+        std::ofstream(path, std::ios::binary) << "<X3D><Scene><Shape><Box/></Shape>" << body << "</Scene></X3D>";
+    }
+    const importer::ImportResult result = import_path((root / "sub" / "index.x3d").string());
     fs::remove_all(root);
-    ASSERT_TRUE(result.ok);
-    ASSERT_EQ(result.scene.meshes.size(), size_t{ 2 });
+    ASSERT_TRUE(result.error.find("inline each other more than 64 deep") != std::string::npos);
 }
 
 TEST(assimp_scene, amf_raw_embedded_texture)

@@ -10,10 +10,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <ios>
 #include <istream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -35,7 +37,8 @@ namespace importer::assimp
         static_assert(MAX_LEVELS * LEVEL_BYTES * 2 <= platform::LOAD_STACK_BYTES);
 
         // A copy of a node with a small mesh takes about 3 KB until the scene is drawn, so this
-        // many take 1.5 GB.
+        // many take 1.5 GB. What a node holds is not weighed, so fewer copies of a large mesh or of
+        // much metadata can still fill the memory.
         constexpr uint64_t MAX_COPIES = uint64_t{ 1 } << 19U;
 
         // Each X3D file that inlines another stays open while Assimp reads that one, and Windows
@@ -68,24 +71,67 @@ namespace importer::assimp
             return static_cast<int>(std::strtol(text.c_str(), nullptr, 10));
         }
 
-        bool is_scene_node(const Tag &tag)
+        // What a Collada element is to Assimp, which reads scene nodes only where each may stand.
+        enum class ColladaElement : uint8_t
         {
-            return tag.name == "node" || tag.name == "visual_scene";
+            Other,
+            Root,
+            NodeLibrary,
+            SceneLibrary,
+            SceneNode,
+        };
+
+        ColladaElement collada_element(std::string_view name, ColladaElement parent)
+        {
+            using enum ColladaElement;
+            if (parent == Root)
+            {
+                return name == "library_nodes" ? NodeLibrary : (name == "library_visual_scenes" ? SceneLibrary : Other);
+            }
+            const bool node = (name == "node" && (parent == NodeLibrary || parent == SceneNode)) ||
+                              (name == "visual_scene" && parent == SceneLibrary);
+            return node ? SceneNode : Other;
         }
 
-        // Calls `visit` with each tag after the <COLLADA> document element and the count of scene
-        // nodes open around it, until the document element closes. False when the document is
-        // not Collada or its markup is malformed.
-        bool walk_collada(std::istream &in, const std::function<void(const std::string &, const Tag &, size_t)> &visit)
+        // A tag that opens an element.
+        struct ColladaTag
+        {
+            const std::string *text = nullptr;
+            Tag parsed;
+            bool scene_node = false;
+            bool in_scene_node = false; // directly
+            size_t open_nodes = 0;      // the scene nodes around it
+        };
+
+        // Calls `visit` for each element in the first <COLLADA> document element. False when there is none
+        // or its markup is malformed.
+        bool walk_collada(std::istream &in, const std::function<void(const ColladaTag &)> &visit)
         {
             std::string tag;
-            if (next_xml_tag(in, tag) != 1 || !opens_element(tag, "COLLADA") || tag[tag.size() - 2] == '/')
-            {
-                return false;
-            }
-            std::vector<bool> open; // each open element: whether it is a scene node
-            size_t open_nodes = 0;
+            size_t outside = 0; // the open elements of others before it
             for (;;)
+            {
+                Tag parsed;
+                if (next_xml_tag(in, tag) != 1 || !parse_tag(tag, parsed) || (parsed.closing && outside == 0))
+                {
+                    return false;
+                }
+                if (outside == 0 && parsed.name == "COLLADA")
+                {
+                    if (parsed.empty)
+                    {
+                        return false;
+                    }
+                    break;
+                }
+                if (!parsed.empty)
+                {
+                    outside = parsed.closing ? outside - 1 : outside + 1;
+                }
+            }
+            std::vector<ColladaElement> open = { ColladaElement::Root };
+            size_t open_nodes = 0;
+            while (!open.empty())
             {
                 Tag parsed;
                 if (next_xml_tag(in, tag) != 1 || !parse_tag(tag, parsed))
@@ -94,39 +140,35 @@ namespace importer::assimp
                 }
                 if (parsed.closing)
                 {
-                    if (open.empty())
-                    {
-                        return true;
-                    }
-                    if (open.back())
-                    {
-                        open_nodes--;
-                    }
+                    open_nodes -= open.back() == ColladaElement::SceneNode ? size_t{ 1 } : 0;
                     open.pop_back();
                     continue;
                 }
-                visit(tag, parsed, open_nodes);
+                const ColladaElement element = collada_element(parsed.name, open.back());
+                const bool scene_node = element == ColladaElement::SceneNode;
+                visit({ .text = &tag,
+                        .parsed = parsed,
+                        .scene_node = scene_node,
+                        .in_scene_node = open.back() == ColladaElement::SceneNode,
+                        .open_nodes = open_nodes });
                 if (!parsed.empty)
                 {
-                    const bool scene_node = is_scene_node(parsed);
-                    open.push_back(scene_node);
-                    if (scene_node)
-                    {
-                        open_nodes++;
-                    }
+                    open.push_back(element);
+                    open_nodes += scene_node ? size_t{ 1 } : 0;
                 }
             }
+            return true;
         }
 
         // The key an <instance_node> inside a scene node names, which Assimp resolves to the
         // node or visual scene with that id, else to one with that name.
-        std::optional<std::string> instance_key(const std::string &tag, const Tag &parsed, size_t open_nodes)
+        std::optional<std::string> instance_key(const ColladaTag &tag)
         {
-            if (parsed.name != "instance_node" || open_nodes == 0)
+            if (tag.parsed.name != "instance_node" || !tag.in_scene_node)
             {
                 return std::nullopt;
             }
-            std::optional<std::string> url = xml_attribute(tag, "url");
+            std::optional<std::string> url = xml_attribute(*tag.text, "url");
             if (!url || !url->starts_with('#'))
             {
                 return std::nullopt;
@@ -157,15 +199,15 @@ namespace importer::assimp
             std::vector<uint32_t> open; // the open scene nodes' vertices
             const bool read = walk_collada(
                 in,
-                [&](const std::string &tag, const Tag &parsed, size_t open_nodes)
+                [&](const ColladaTag &tag)
                 {
                     // Drops the scene nodes that closed since the previous tag.
-                    open.resize(open_nodes);
-                    if (const std::optional<std::string> key = instance_key(tag, parsed, open_nodes))
+                    open.resize(tag.open_nodes);
+                    if (const std::optional<std::string> key = instance_key(tag))
                     {
                         graph.add_reference(open.back(), keys.at(*key).choice);
                     }
-                    if (!is_scene_node(parsed))
+                    if (!tag.scene_node)
                     {
                         return;
                     }
@@ -174,17 +216,18 @@ namespace importer::assimp
                     {
                         graph.add_edge(open.back(), vertex);
                     }
-                    const bool visual_scene = parsed.name == "visual_scene";
-                    if (const auto id = keys.find(xml_attribute(tag, "id").value_or("")); id != keys.end())
+                    const bool visual_scene = tag.parsed.name == "visual_scene";
+                    if (const auto id = keys.find(xml_attribute(*tag.text, "id").value_or("")); id != keys.end())
                     {
                         (open.empty() ? id->second.library : id->second.others).push_back(vertex);
                     }
-                    if (const auto name = keys.find(xml_attribute(tag, "name").value_or(visual_scene ? "Scene" : ""));
+                    if (const auto name =
+                            keys.find(xml_attribute(*tag.text, "name").value_or(visual_scene ? "Scene" : ""));
                         name != keys.end())
                     {
                         name->second.others.push_back(vertex);
                     }
-                    if (!parsed.empty)
+                    if (!tag.parsed.empty)
                     {
                         open.push_back(vertex);
                     }
@@ -211,9 +254,9 @@ namespace importer::assimp
         return static_cast<uint32_t>(node_.size() - 1);
     }
 
-    uint32_t NodeGraph::add_node(bool stated)
+    uint32_t NodeGraph::add_node()
     {
-        stated_ += stated ? 1 : 0;
+        stated_++;
         return add_vertex(true);
     }
 
@@ -227,9 +270,9 @@ namespace importer::assimp
         edges_.emplace_back(from, to);
     }
 
-    void NodeGraph::add_reference(uint32_t from, uint32_t to, bool stated)
+    void NodeGraph::add_reference(uint32_t from, uint32_t to)
     {
-        stated_ += stated ? 1 : 0;
+        stated_++;
         add_edge(from, to);
     }
 
@@ -266,6 +309,7 @@ namespace importer::assimp
         std::vector<uint64_t> built(vertices, 0);       // nodes Assimp makes for the vertex
         std::vector<std::pair<uint32_t, size_t>> stack; // vertex, next edge
         HierarchyExtent out;
+        out.stated = stated_;
         for (uint32_t root = 0; root < vertices; ++root)
         {
             if (state[root] != State::New)
@@ -282,7 +326,7 @@ namespace importer::assimp
                     const uint32_t next = targets[edge++];
                     if (state[next] == State::Open)
                     {
-                        return { .levels = 0, .copies = 0, .cycle = true };
+                        return { .levels = 0, .copies = 0, .stated = 0, .cycle = true };
                     }
                     if (state[next] == State::New)
                     {
@@ -329,8 +373,7 @@ namespace importer::assimp
         return {};
     }
 
-    HierarchyExtent
-    document_hierarchy(const std::function<HierarchyExtent(std::istream &)> &hierarchy, Document &document)
+    HierarchyExtent document_hierarchy(HierarchyExtent (*hierarchy)(std::istream &), Document &document)
     {
         std::istream &in = document.text();
         std::string head(4, '\0');
@@ -354,261 +397,172 @@ namespace importer::assimp
         size_t nesting = 0;
         const bool read = walk_collada(
             in,
-            [&](const std::string &tag, const Tag &parsed, size_t open_nodes)
+            [&](const ColladaTag &tag)
             {
-                if (std::optional<std::string> key = instance_key(tag, parsed, open_nodes))
+                if (std::optional<std::string> key = instance_key(tag))
                 {
                     referenced.insert(std::move(*key));
                 }
-                nesting = std::max(nesting, open_nodes + (is_scene_node(parsed) ? 1 : 0));
+                nesting = std::max(nesting, tag.open_nodes + (tag.scene_node ? 1 : 0));
             }
         );
         if (!read || referenced.empty())
         {
-            return { .levels = read ? nesting : 0, .copies = 0, .cycle = false };
+            return { .levels = read ? nesting : 0, .copies = 0, .stated = 0, .cycle = false };
         }
         in.clear();
         in.seekg(0);
         return collada_references(in, referenced);
     }
 
-    std::filesystem::path x3d_path(const std::string &path)
+    HierarchyExtent x3d_hierarchy(std::istream &in)
     {
-        std::error_code failed;
-        return std::filesystem::absolute(platform::utf8_path(path), failed).lexically_normal();
-    }
-
-    namespace
-    {
-        // The first string of an X3D string list, as Assimp's reader takes it.
-        std::string first_string(const std::string &list)
+        struct Open
         {
-            const size_t begin = list.find_first_not_of(" \t\r\n,");
-            if (begin == std::string::npos)
-            {
-                return {};
-            }
-            if (list[begin] != '"')
-            {
-                return list.substr(begin, list.find_first_of(" \t\r\n", begin) - begin);
-            }
-            std::string out;
-            for (size_t i = begin + 1; i < list.size() && list[i] != '"'; ++i)
-            {
-                if (list[i] == '\\' && i + 1 < list.size() && (list[i + 1] == '"' || list[i + 1] == '\\'))
-                {
-                    ++i;
-                }
-                out.push_back(list[i]);
-            }
-            return out;
-        }
-
-        class X3dReader
+            uint32_t vertex = NO_VERTEX;
+            bool grouping = false; // its children are scene nodes
+            bool metadata = false; // its children are metadata
+            uint32_t scope = 0;    // the first vertex a USE inside it can name
+        };
+        NodeGraph graph;
+        // The nodes with a DEF by kind and name, in document order. Assimp looks a USE up among the
+        // nodes of its kind read so far inside the innermost open static node and takes the first.
+        // Every grouping node is of one kind.
+        std::map<std::pair<std::string, std::string>, std::vector<uint32_t>> defined;
+        std::vector<Open> open;
+        std::string tag;
+        for (;;)
         {
-          public:
-            X3dFiles read(Document &model)
+            const int result = next_xml_tag(in, tag);
+            Tag parsed;
+            // pugixml ends the document at a NUL byte, so Assimp may read what came before markup that
+            // is malformed here.
+            if (result != 1 || !parse_tag(tag, parsed) || (parsed.closing && open.empty()))
             {
-                const std::filesystem::path path = x3d_path(model.path());
-                const bool read = read_file(model, path, Open{});
-                out_.readable.insert(path);
-                if (read || repeated_ > MAX_COPIES)
-                {
-                    out_.extent = graph_.extent();
-                    out_.extent.copies = std::max(out_.extent.copies, repeated_);
-                }
-                return std::move(out_);
+                return graph.extent();
+            }
+            if (parsed.closing)
+            {
+                open.pop_back();
+                continue;
             }
 
-          private:
-            struct Open
+            const Open parent = open.empty() ? Open{} : open.back();
+            Open element;
+            element.scope = parent.scope;
+            const bool scene = parsed.name == "Scene";
+            const bool isolated = scene || parsed.name == "StaticGroup" || parsed.name == "Inline";
+            const bool group =
+                isolated || parsed.name == "Group" || parsed.name == "Transform" || parsed.name == "Switch";
+            // Assimp nests metadata by recursion too, under any node that takes it.
+            const bool metadata = parsed.name.starts_with("Metadata");
+            const bool scene_node = scene || ((group || parsed.name == "Shape") && parent.grouping);
+            if (scene_node || metadata)
             {
-                uint32_t vertex = NO_VERTEX;
-                bool grouping = false; // its children are scene nodes
-                bool metadata = false; // its children are metadata
-                uint32_t scope = 0;    // the first vertex a USE inside it can name
-            };
-
-            // What a file states about its nodes, whose tree hangs from `parent`. False when Assimp
-            // may not read it.
-            bool read_file(Document &document, const std::filesystem::path &path, const Open &parent)
-            {
-                const bool first = seen_.insert(path).second;
-                bool holds_x3d = false;
-                depth_++;
-                (void)document_hierarchy(
-                    [&](std::istream &in)
-                    {
-                        holds_x3d = read_nodes(in, path.parent_path(), parent, first);
-                        return HierarchyExtent{};
-                    },
-                    document
-                );
-                depth_--;
-                return holds_x3d;
-            }
-
-            void read_inline(const std::string &tag, const std::filesystem::path &folder, const Open &node)
-            {
-                const std::string load = xml_attribute(tag, "load").value_or("true");
-                const std::string url = first_string(xml_attribute(tag, "url").value_or(""));
-                if (load.empty() || std::string_view("1tTyY").find(load[0]) == std::string_view::npos || url.empty())
-                {
-                    return;
-                }
-                const std::string file = platform::path_utf8(folder) + "/" + url;
-                if (depth_ > MAX_INLINES)
-                {
-                    out_.error = "X3D files inline each other more than " + std::to_string(MAX_INLINES) +
-                                 " deep, ending at '" + file + "'";
-                    return;
-                }
-                const std::filesystem::path path = x3d_path(file);
-                Document document(platform::path_utf8(path));
-                if (read_file(document, path, node))
-                {
-                    out_.readable.insert(path);
-                }
-            }
-
-            // False for a document of another format or malformed markup.
-            bool read_nodes(std::istream &in, const std::filesystem::path &folder, const Open &outer, bool first)
-            {
-                bool x3d = false;
-                std::vector<Open> open;
-                std::string tag;
-                while (out_.error.empty() && repeated_ <= MAX_COPIES)
-                {
-                    const int result = next_xml_tag(in, tag);
-                    if (result == 0)
-                    {
-                        return x3d;
-                    }
-                    Tag parsed;
-                    if (result < 0 || !parse_tag(tag, parsed))
-                    {
-                        return false;
-                    }
-                    if (parsed.closing)
-                    {
-                        if (open.empty())
-                        {
-                            return false;
-                        }
-                        open.pop_back();
-                        continue;
-                    }
-                    if (parsed.name == "X3D")
-                    {
-                        x3d = true;
-                        if (!parsed.empty)
-                        {
-                            open.push_back(outer);
-                        }
-                        continue;
-                    }
-                    const Open element = read_node(tag, parsed, open.empty() ? Open{} : open.back(), folder, first);
-                    if (!parsed.empty)
-                    {
-                        open.push_back(element);
-                    }
-                }
-                return false;
-            }
-
-            Open read_node(
-                const std::string &tag,
-                const Tag &parsed,
-                const Open &parent,
-                const std::filesystem::path &folder,
-                bool first
-            )
-            {
-                Open element;
-                element.scope = parent.scope;
-                const bool scene = parsed.name == "Scene";
-                const bool inlined = parsed.name == "Inline";
-                const bool isolated = scene || inlined || parsed.name == "StaticGroup";
-                const bool group =
-                    isolated || parsed.name == "Group" || parsed.name == "Transform" || parsed.name == "Switch";
-                // Assimp nests metadata by recursion too, under any node that takes it.
-                const bool metadata = parsed.name.starts_with("Metadata");
-                const bool scene_node = scene || ((group || parsed.name == "Shape") && parent.grouping);
-                if (!scene_node && !metadata)
-                {
-                    return element;
-                }
-                repeated_ += first ? 0 : 1;
                 const std::string kind = group ? "Group" : std::string(parsed.name);
-                // The scene of an inlined file is a child of the Inline.
-                const bool child = scene ? parent.vertex != NO_VERTEX : (metadata ? parent.metadata : parent.grouping);
+                const bool child = metadata ? parent.metadata : parent.grouping;
                 const std::string use = scene ? std::string() : xml_attribute(tag, "USE").value_or("");
                 if (!use.empty())
                 {
-                    const auto found = defined_.find({ kind, use });
-                    if (child && found != defined_.end())
+                    const auto found = defined.find({ kind, use });
+                    if (child && found != defined.end())
                     {
-                        const auto named = std::ranges::lower_bound(found->second, parent.scope);
-                        if (named != found->second.end())
+                        const auto first = std::ranges::lower_bound(found->second, parent.scope);
+                        if (first != found->second.end())
                         {
-                            graph_.add_reference(parent.vertex, *named, first);
+                            graph.add_reference(parent.vertex, *first);
                         }
                     }
-                    return element;
                 }
-                element.vertex = graph_.add_node(first);
-                element.grouping = group && !inlined;
-                element.metadata = metadata;
-                if (isolated)
+                else
                 {
-                    element.scope = element.vertex;
+                    element.vertex = graph.add_node();
+                    element.grouping = group && parsed.name != "Inline";
+                    element.metadata = metadata;
+                    if (isolated)
+                    {
+                        element.scope = element.vertex;
+                    }
+                    if (child && !scene)
+                    {
+                        graph.add_edge(parent.vertex, element.vertex);
+                    }
+                    if (const std::string def = scene ? std::string() : xml_attribute(tag, "DEF").value_or("");
+                        !def.empty())
+                    {
+                        defined[{ kind, def }].push_back(element.vertex);
+                    }
                 }
-                if (child)
-                {
-                    graph_.add_edge(parent.vertex, element.vertex);
-                }
-                if (const std::string def = scene ? std::string() : xml_attribute(tag, "DEF").value_or("");
-                    !def.empty())
-                {
-                    defined_[{ kind, def }].push_back(element.vertex);
-                }
-                if (inlined)
-                {
-                    read_inline(tag, folder, element);
-                }
-                return element;
             }
+            if (!parsed.empty)
+            {
+                open.push_back(element);
+            }
+        }
+    }
 
-            X3dFiles out_;
-            NodeGraph graph_;
-            // The nodes with a DEF by kind and name, in document order. Assimp looks a USE up among
-            // the nodes of its kind read so far inside the innermost open static node and takes the
-            // first. Every grouping node is of one kind.
-            std::map<std::pair<std::string, std::string>, std::vector<uint32_t>> defined_;
-            std::set<std::filesystem::path> seen_;
-            size_t depth_ = 0;
-            uint64_t repeated_ = 0; // nodes and references of files read again
-        };
-    } // namespace
-
-    X3dFiles x3d_files(Document &model)
+    std::string X3dInlines::open(const std::string &path)
     {
-        return X3dReader().read(model);
+        if (levels_.size() > MAX_INLINES)
+        {
+            return "X3D files inline each other more than " + std::to_string(MAX_INLINES) + " deep, ending at '" +
+                   path + "'";
+        }
+        // A device or a pipe could keep the reader waiting without an end.
+        std::error_code failed;
+        if (!std::filesystem::is_regular_file(platform::utf8_path(path), failed))
+        {
+            return {};
+        }
+        const auto [file, first] = files_.try_emplace(platform::utf8_path(path).lexically_normal());
+        if (first)
+        {
+            Document document(path);
+            file->second = document_hierarchy(x3d_hierarchy, document);
+        }
+        HierarchyExtent extent = file->second;
+        copies_ = saturating_add(copies_, saturating_add(extent.copies, first ? 0 : extent.stated));
+        levels_.back() = extent.levels;
+        extent.levels = std::accumulate(levels_.begin(), levels_.end(), size_t{ 0 });
+        extent.copies = copies_;
+        return hierarchy_error(extent, "X3D", path);
     }
 
     void AmfHierarchy::read_tag(const std::string &tag)
     {
-        if (opens_element(tag, "object"))
+        Tag parsed;
+        if (ended_ || !parse_tag(tag, parsed))
+        {
+            return;
+        }
+        if (parsed.closing)
+        {
+            if (!open_.empty())
+            {
+                open_.pop_back();
+                ended_ = open_.empty();
+            }
+            return;
+        }
+        if (open_.empty() && parsed.name != "amf")
+        {
+            return;
+        }
+        if (open_.size() == 1 && parsed.name == "object")
         {
             objects_.push_back(xml_attribute(tag, "id").value_or(""));
         }
-        else if (opens_element(tag, "constellation"))
+        else if (open_.size() == 1 && parsed.name == "constellation")
         {
             constellations_.push_back({ xml_attribute(tag, "id").value_or(""), {} });
         }
-        else if (opens_element(tag, "instance") && !constellations_.empty())
+        else if (open_.size() == 2 && open_.back() == "constellation" && parsed.name == "instance")
         {
             constellations_.back().instances.push_back(xml_attribute(tag, "objectid").value_or(""));
+        }
+        if (!parsed.empty)
+        {
+            open_.emplace_back(parsed.name);
         }
     }
 
@@ -664,10 +618,30 @@ namespace importer::assimp
         {
             std::istringstream in(read_part(part));
             uint32_t object = NO_VERTEX;
+            std::vector<std::string> open;
+            const auto inside = [&open](std::initializer_list<std::string_view> names)
+            { return std::ranges::equal(open, names); };
             std::string tag;
-            while (next_xml_tag(in, tag) == 1)
+            Tag parsed;
+            while (next_xml_tag(in, tag) == 1 && parse_tag(tag, parsed))
             {
-                if (opens_element(tag, "object"))
+                if (parsed.closing)
+                {
+                    if (!open.empty())
+                    {
+                        open.pop_back();
+                    }
+                    continue;
+                }
+                const bool stated_object = parsed.name == "object" && inside({ "model", "resources" });
+                const bool item = parsed.name == "item" && part == root && inside({ "model", "build" });
+                const bool component =
+                    parsed.name == "component" && inside({ "model", "resources", "object", "components" });
+                if (!parsed.empty)
+                {
+                    open.emplace_back(parsed.name);
+                }
+                if (stated_object)
                 {
                     object = graph.add_node();
                     if (const std::optional<std::string> id = xml_attribute(tag, "id"))
@@ -676,19 +650,17 @@ namespace importer::assimp
                     }
                     continue;
                 }
-                if (tag.starts_with("</object"))
-                {
-                    object = NO_VERTEX;
-                    continue;
-                }
-                const bool item = opens_element(tag, "item") && part == root;
-                if (!item && (object == NO_VERTEX || !opens_element(tag, "component")))
+                if (!item && !component)
                 {
                     continue;
                 }
                 // The production extension's p:path names another part.
                 std::string target = xml_attribute(tag, "p:path").value_or(part);
                 target.erase(0, std::min(target.find_first_not_of('/'), target.size()));
+                if (component && target.empty())
+                {
+                    target = part;
+                }
                 named.insert(target);
                 references.push_back({ item ? build : object, std::move(target),
                                        leading_number(xml_attribute(tag, "objectid").value_or("")) });

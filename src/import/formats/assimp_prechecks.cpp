@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cctype>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -393,12 +394,8 @@ namespace importer::assimp
 
         HierarchyExtent amf_hierarchy(std::istream &in)
         {
-            std::string tag;
-            if (next_xml_tag(in, tag) != 1 || !opens_element(tag, "amf"))
-            {
-                return {};
-            }
             AmfHierarchy hierarchy;
+            std::string tag;
             while (next_xml_tag(in, tag) == 1)
             {
                 hierarchy.read_tag(tag);
@@ -600,10 +597,29 @@ namespace importer::assimp
             return name;
         }
 
+        // As Assimp decodes a path, which leaves an escape at the very end alone.
+        std::string percent_decoded(std::string_view text)
+        {
+            std::string out;
+            for (size_t i = 0; i < text.size(); ++i)
+            {
+                unsigned int value = 0;
+                if (text[i] == '%' && i + 3 < text.size() &&
+                    std::from_chars(text.data() + i + 1, text.data() + i + 3, value, 16).ptr == text.data() + i + 3)
+                {
+                    out.push_back(static_cast<char>(value));
+                    i += 2;
+                    continue;
+                }
+                out.push_back(text[i]);
+            }
+            return out;
+        }
+
         // The Collada document of a .zae archive as Assimp picks it: the entry its manifest's
-        // first <dae_root> names, trimmed and without "file://", else the first .dae entry by
-        // key. Empty when there is none to read, and nullopt for a manifest that names none,
-        // where Assimp reads through a null pointer.
+        // first <dae_root> names, trimmed, without "file://" and percent-decoded, else the first .dae
+        // entry by key. Empty when there is none to read, and nullopt for a manifest that names none in
+        // the archive: Assimp reads through a null pointer, or finds one these checks did not see.
         std::optional<std::string> collada_archive_document(const std::string &path)
         {
             std::map<std::string, std::string> entries; // key to the first entry name with it
@@ -650,7 +666,8 @@ namespace importer::assimp
             {
                 name.erase(0, 7);
             }
-            return entry(archive_key(name));
+            std::string text = entry(archive_key(percent_decoded(name)));
+            return text.empty() ? std::nullopt : std::optional(std::move(text));
         }
 
         std::string
@@ -672,7 +689,7 @@ namespace importer::assimp
             std::optional<std::string> text = collada_archive_document(path);
             if (!text)
             {
-                error = "the manifest in '" + path + "' names no <dae_root> document";
+                error = "the manifest in '" + path + "' names no document the archive holds";
                 return std::nullopt;
             }
             return Document(path, std::move(*text));
@@ -721,6 +738,10 @@ namespace importer::assimp
         if ((extension == ".3d" || extension == ".uc") && !unreal_triangle_indices_in_bounds(path))
         {
             return "triangle vertex index in '" + path + "' exceeds the vertex count";
+        }
+        if (extension == ".x3d" || extension == ".x3db")
+        {
+            return document_hierarchy_error(x3d_hierarchy, "X3D", document);
         }
         if (extension == ".dae" || extension == ".zae")
         {

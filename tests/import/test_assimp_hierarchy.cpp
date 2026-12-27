@@ -1,7 +1,6 @@
 #include "tests/test.h"
 
 #include "src/import/formats/assimp_hierarchy.h"
-#include "src/import/formats/assimp_scan.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +8,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -34,18 +34,26 @@ namespace
 
     HierarchyExtent x3d(const std::string &scene)
     {
-        importer::assimp::Document model(
-            "f.x3d", "<?xml version=\"1.0\"?><X3D><head/><Scene>" + scene + "</Scene></X3D>"
-        );
-        return importer::assimp::x3d_files(model).extent;
+        std::istringstream in("<?xml version=\"1.0\"?><X3D><head/><Scene>" + scene + "</Scene></X3D>");
+        return importer::assimp::x3d_hierarchy(in);
     }
 
+    // Each part holds its resources, then its <build> if it has one.
     HierarchyExtent three_mf(const std::map<std::string, std::string> &parts)
     {
-        return importer::assimp::three_mf_hierarchy(
-            "3D/root.model", [&parts](const std::string &name)
-            { return parts.contains(name) ? "<model>" + parts.at(name) + "</model>" : std::string(); }
-        );
+        const auto model = [&parts](const std::string &name)
+        {
+            const auto part = parts.find(name);
+            if (part == parts.end())
+            {
+                return std::string();
+            }
+            std::string text = "<model><resources>" + part->second + "</model>";
+            const size_t build = text.find("<build>");
+            text.insert(build == std::string::npos ? text.rfind("</model>") : build, "</resources>");
+            return text;
+        };
+        return importer::assimp::three_mf_hierarchy("3D/root.model", model);
     }
 
     std::string object(int id, const std::string &components)
@@ -141,6 +149,29 @@ TEST(assimp_hierarchy, collada_ids_come_before_names)
     ASSERT_TRUE(collada(named + R"(<node id="b"><instance_node url="#a"/></node>)").cycle);
 }
 
+// Assimp skips scene nodes that stand anywhere but in a library, a scene or another node.
+TEST(assimp_hierarchy, collada_nodes_out_of_place)
+{
+    const std::string loop = R"(<node id="n0"><instance_node url="#n0"/></node>)";
+    ASSERT_TRUE(collada(R"(<extra><technique><node id="n0"/></technique></extra>)" + loop).cycle);
+    ASSERT_TRUE(collada(R"(<visual_scene id="n0"/>)" + loop).cycle);
+    ASSERT_FALSE(collada(R"(<node id="n0"><extra><instance_node url="#n0"/></extra></node>)").cycle);
+    std::istringstream other_first(
+        "<x><y/></x><COLLADA><library_visual_scenes><visual_scene id=\"s\"><instance_node url=\"#s\"/>"
+        "</visual_scene></library_visual_scenes></COLLADA>"
+    );
+    ASSERT_TRUE(importer::assimp::collada_hierarchy(other_first).cycle);
+}
+
+// pugixml ends the document at the NUL.
+TEST(assimp_hierarchy, x3d_before_a_nul)
+{
+    std::string text = R"(<X3D><Scene><Group DEF="a"><Group USE="a"/></Group></Scene></X3D>)";
+    text += '\0';
+    std::istringstream in(text + "<");
+    ASSERT_TRUE(importer::assimp::x3d_hierarchy(in).cycle);
+}
+
 TEST(assimp_hierarchy, x3d_uses)
 {
     const std::string shape = "<Shape><Box/></Shape>";
@@ -220,6 +251,16 @@ TEST(assimp_hierarchy, three_mf_components)
     ).starts_with("X instances in 'f' make "));
 }
 
+// Assimp reads objects in <resources> only, and an empty path names the same part.
+TEST(assimp_hierarchy, three_mf_decoys)
+{
+    const std::string build = "<build><item objectid=\"2\"/></build>";
+    const std::string loop = object(2, component(2));
+    ASSERT_TRUE(three_mf({ { "3D/root.model", "<metadata>" + object(2, "") + "</metadata>" + loop + build } }).cycle);
+    const std::string empty_path = R"(<component objectid="2" p:path="/"/>)";
+    ASSERT_TRUE(three_mf({ { "3D/root.model", object(2, empty_path) + build } }).cycle);
+}
+
 // The production extension names objects in other parts, with or without the leading slash. A
 // component without a path stays in its own part.
 TEST(assimp_hierarchy, three_mf_components_across_parts)
@@ -243,15 +284,25 @@ TEST(assimp_hierarchy, three_mf_components_across_parts)
 
 TEST(assimp_hierarchy, amf_constellations)
 {
-    const auto read = [](int levels)
+    // `ignored` stands where Assimp reads no objects.
+    const auto read = [](int levels, const std::vector<std::string> &ignored = {})
     {
         importer::assimp::AmfHierarchy hierarchy;
-        hierarchy.read_tag(R"(<object id="0">)");
+        hierarchy.read_tag("<amf>");
+        hierarchy.read_tag("<metadata>");
+        for (const std::string &tag : ignored)
+        {
+            hierarchy.read_tag(tag);
+        }
+        hierarchy.read_tag("</metadata>");
+        hierarchy.read_tag(R"(<object id="0"/>)");
         for (int i = 1; i <= levels; i++)
         {
+            const std::string instance = "<instance objectid=\"" + std::to_string(i - 1) + "\"/>";
             hierarchy.read_tag("<constellation id=\"" + std::to_string(i) + "\">");
-            hierarchy.read_tag("<instance objectid=\"" + std::to_string(i - 1) + "\">");
-            hierarchy.read_tag("<instance objectid=\"" + std::to_string(i - 1) + "\">");
+            hierarchy.read_tag(instance);
+            hierarchy.read_tag(instance);
+            hierarchy.read_tag("</constellation>");
         }
         return hierarchy.extent();
     };
@@ -259,4 +310,5 @@ TEST(assimp_hierarchy, amf_constellations)
     ASSERT_EQ(read(1).levels, size_t{ 4 });
     ASSERT_TRUE(error_of(read(10)).empty());
     ASSERT_TRUE(error_of(read(30)).starts_with("X instances in 'f' make "));
+    ASSERT_EQ(read(20, { R"(<object id="19"/>)" }).copies, read(20).copies);
 }
