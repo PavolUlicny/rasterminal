@@ -41,6 +41,7 @@ function(rasterminal_add_assimp)
   endforeach()
   rasterminal_disable_ipo(assimp)
   rasterminal_disable_ipo(zlibstatic)
+  target_compile_options(zlibstatic PRIVATE -w)
   # zlib undefines _FILE_OFFSET_BITS, and glibc rejects the _TIME_BITS=64 that Ubuntu's 32-bit
   # Arm compiler defines by default without it. No time_t crosses into zlib.
   if(NOT RASTERMINAL_MSVC_STYLE)
