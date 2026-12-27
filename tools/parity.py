@@ -22,7 +22,9 @@ renders again with RASTERMINAL_GPU_POOL_LIMIT at a third of them, which makes th
 passes run in strips. The image must equal the plain one, and a bench with the same
 cap must report strips and no truncated frame.
 
-A missing reference fails.
+A missing reference fails. --update-references copies the CPU images whose reference is missing or
+fails into the references, or all of them with --force. The references are AVX2 images, so it refuses
+a binary whose directory is not a portable Release build and one that runs another CPU level.
 
 Exit 0 when everything passed, 1 when a comparison or render failed, 2 on a usage or manifest error.
 """
@@ -425,6 +427,26 @@ def plan_strips(args, probes, out):
     return renders, benches, comparisons, notes
 
 
+def check_reference_build(rasterminal):
+    """Raises UsageError unless `rasterminal` may write references."""
+    cache = rasterminal.parent / "CMakeCache.txt"
+    settings = cache.read_text() if cache.is_file() else ""
+    # A -march=native build may run the same level, but compiles the rest of the program for this machine.
+    if not (re.search(r"^RASTERMINAL_PORTABLE:BOOL=(ON|1|TRUE|YES)$", settings, re.M)
+            and re.search(r"^CMAKE_BUILD_TYPE:[A-Z]*=Release$", settings, re.M)):
+        raise UsageError(f"--update-references: {rasterminal.parent} is not a Release build with "
+                         "RASTERMINAL_PORTABLE=ON")
+    cpu, = parse_backends("cpu")
+    bench = Bench(bench_command(rasterminal, "16x16", cpu, [], REPO / "tests/fixtures/spot_wide.gltf"))
+    run_bench(bench)
+    if bench.error:
+        raise UsageError(f"--update-references: {bench.error}")
+    level = bench.report["device"]
+    if level != "AVX2":
+        raise UsageError(f"--update-references: {rasterminal} runs the CPU level '{level}'; the references are AVX2 "
+                         "images, which need an AVX2 CPU and no RASTERMINAL_CPU_ISA")
+
+
 def resolve_scenes(scenes, cache):
     available, notes, missing = [], [], []
     for scene in scenes:
@@ -534,6 +556,8 @@ def main(argv=None):
         variants = select_variants(args)
         for scene in scenes:
             scene_flags(scene)
+        if args.update_references:
+            check_reference_build(args.rasterminal)
     except (UsageError, ValueError, OSError) as e:
         print(f"parity.py: {e}", file=sys.stderr)
         return 2

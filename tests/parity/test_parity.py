@@ -159,7 +159,36 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual([r["scene"] for r in report["rows"]], ["Cameras.cam0", "Cameras.cam1"])
         self.assertTrue((self.out / "renders/Cameras.cam1.cpu.png").is_file())
 
+    def configure(self, build_type="Release", portable="ON"):
+        """The CMake cache of a build directory that holds the stand-in."""
+        (self.tmp / "CMakeCache.txt").write_text(
+            f"CMAKE_BUILD_TYPE:STRING={build_type}\nRASTERMINAL_PORTABLE:BOOL={portable}\n")
+
+    def refused_update(self, config):
+        """The error of an update that must stop before it renders or writes anything."""
+        proc, report, calls = self.run_parity(config, "--scene", "points", "--backends", "cpu", "--update-references")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIsNone(report)
+        self.assertEqual([c for c in calls if "--output" in c["args"]], [])
+        self.assertFalse(self.references.exists())
+        return proc.stderr
+
+    def test_update_references_refuses_another_level(self):
+        self.configure()
+        for level in ("SSE4", "NEON", "plain"):
+            with self.subTest(level=level):
+                self.assertIn(f"runs the CPU level '{level}'", self.refused_update({"level": level}))
+
+    def test_update_references_refuses_another_build(self):
+        message = "is not a Release build with RASTERMINAL_PORTABLE=ON"
+        self.assertIn(message, self.refused_update({}))
+        for settings in ({"build_type": "Debug"}, {"portable": "OFF"}):
+            with self.subTest(settings=settings):
+                self.configure(**settings)
+                self.assertIn(message, self.refused_update({}))
+
     def test_update_references_replaces_only_failing_ones_unless_forced(self):
+        self.configure()
         self.references.mkdir()
         close = [bytes((130, 128, 128, 255)) + GREY_ROW[4:]] + [GREY_ROW] * 3
         write_png(self.references / "bump_dome.png", 4, close)
@@ -249,63 +278,6 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("fetch_scenes.py", proc.stderr)
         self.assertEqual(calls, [])
-
-
-@unittest.skipIf(os.name == "nt", "update_references.sh is a POSIX shell script")
-class UpdateReferencesTest(unittest.TestCase):
-    """tools/update_references.sh against a stand-in build directory."""
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="update-references-test-"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.build = self.tmp / "build"
-        self.build.mkdir()
-        fake = self.build / "rasterminal"
-        fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_rasterminal.py"}" "$@"\n')
-        fake.chmod(0o755)
-        (self.build / "rasterminal_compare").symlink_to(COMPARE)
-        self.configure()
-        self.references = self.tmp / "reference"
-
-    def configure(self, build_type="Release", portable="ON"):
-        (self.build / "CMakeCache.txt").write_text(
-            f"CMAKE_BUILD_TYPE:STRING={build_type}\nRASTERMINAL_PORTABLE:BOOL={portable}\n")
-
-    def run_script(self, level):
-        log = self.tmp / "log.jsonl"
-        config = self.tmp / "config.json"
-        config.write_text(json.dumps({"log": str(log), "level": level}))
-        env = dict(os.environ, FAKE_RASTERMINAL_CONFIG=str(config))
-        # The references and cache are this test's, so the script never writes the repository's.
-        proc = subprocess.run(["sh", str(REPO / "tools/update_references.sh"), str(self.build), "--scene", "points",
-                               "--references", str(self.references), "--cache", str(self.tmp / "cache"),
-                               "--size", "4x4"], env=env, capture_output=True, text=True)
-        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-        return proc, calls
-
-    def test_refuses_another_level(self):
-        for level in ("SSE4", "SSE2", "NEON", "plain"):
-            with self.subTest(level=level):
-                proc, calls = self.run_script(level)
-                self.assertEqual(proc.returncode, 2, proc.stderr)
-                self.assertIn(f"runs the CPU level '{level}'", proc.stderr)
-                self.assertEqual([c for c in calls if "--output" in c["args"]], [])
-                self.assertFalse(self.references.exists())
-
-    def test_refuses_another_build(self):
-        for settings in ({"build_type": "Debug"}, {"portable": "OFF"}):
-            with self.subTest(settings=settings):
-                self.configure(**settings)
-                proc, calls = self.run_script("AVX2")
-                self.assertEqual(proc.returncode, 2, proc.stderr)
-                self.assertIn("is not a Release build with RASTERMINAL_PORTABLE=ON", proc.stderr)
-                self.assertEqual(calls, [])
-
-    def test_writes_references(self):
-        proc, calls = self.run_script("AVX2")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("--bench-json", calls[0]["args"])
-        self.assertEqual([p.name for p in self.references.iterdir()], ["points.png"])
 
 
 def read_help():

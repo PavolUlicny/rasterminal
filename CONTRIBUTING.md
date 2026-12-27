@@ -320,11 +320,18 @@ python3 tools/parity.py --rasterminal build/rasterminal --compare build/rastermi
 checks their SHA-256. The report goes to `parity/report.md`, with difference images under
 `parity/diff`. CI runs the `ci` set on lavapipe.
 
-The references are the CPU backend's images at the AVX2 level. `tools/update_references.sh
-BUILD_DIR` renders them again from a portable Release build on an AVX2 machine, refuses any other
-build, replaces the images that are missing or fail the reference limits (all of them with
-`--force`) and prints `git status` for them. Look at every changed
-image before committing it: a reference update says the image was meant to change.
+The references are the CPU backend's images at the AVX2 level. To render them again, run
+`tools/parity.py` with `--update-references` on a portable Release build
+(`-DRASTERMINAL_PORTABLE=ON`) and an AVX2 machine; it refuses any other build:
+
+```sh
+python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
+  --backends cpu --out parity --update-references
+```
+
+It replaces the images that are missing or fail the reference limits, or all of them with
+`--force`. Look at every changed image before committing it: a reference update says the image was
+meant to change.
 
 ## Code style
 
