@@ -527,6 +527,41 @@ TEST(gpu_points_lines, sphere_depth)
     ASSERT_NEAR(static_cast<double>(gpu.depth_at(32, 24)), (D - lift) * ray, 2e-3);
 }
 
+// Every pixel a round point covers holds that point's ids, also beside the pixels it discards.
+TEST(gpu_points_lines, round_points_keep_their_ids_at_the_edge)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    constexpr double SIDE = 21.0;
+    prep::PreparedScene scene;
+    // Only the last point is in front of the eye, so its index is not 0.
+    scene.meshes = { points({ { 0.0, 0.0, 5.0 }, { 0.0, 0.0, 5.0 }, { 0.0, 0.0, 5.0 }, { 0.0, 0.0, -5.0 } }) };
+    scene.materials = { unlit(WHITE) };
+    upload(gpu, scene);
+    for (const frame::PointShape shape : { frame::PointShape::Circle, frame::PointShape::Sphere })
+    {
+        frame::FrameDesc f = perspective_frame();
+        // The first draw's point is too small to cover a pixel, and the second draw is not instance 0.
+        add_points(f, 0, 0, 0.0f, shape);
+        add_points(f, 0, 0, static_cast<float>(SIDE), shape);
+        (void)gpu.render(f);
+        uint32_t wrong = 0;
+        for (uint32_t y = 12; y < 36; ++y)
+        {
+            for (uint32_t x = 20; x < 44; ++x)
+            {
+                const double rx = (x + 0.5 - 32.0) / (SIDE / 2.0);
+                const double ry = (y + 0.5 - 24.0) / (SIDE / 2.0);
+                const std::optional<render::Hit> hit = gpu.id_at(x, y);
+                const bool inside = (rx * rx) + (ry * ry) <= 1.0;
+                const bool right = hit ? inside && hit->draw == 1 && hit->primitive == 3 : !inside;
+                wrong += right ? 0 : 1;
+            }
+        }
+        ASSERT_EQ(wrong, 0U);
+    }
+}
+
 // Points behind the eye, before the near plane or past the far plane of an orthographic view draw
 // nothing and leave nothing to pick. Perspective views have no far plane.
 TEST(gpu_points_lines, dropped_points)

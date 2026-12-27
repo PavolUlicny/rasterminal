@@ -187,18 +187,21 @@ uint2 visibility_impostor(nointerpolation uint instance: INSTANCE, nointerpolati
     return uint2(instance, element);
 }
 
-// A circle point covers the pixel centers within half its side of its center.
+// A circle point covers the pixel centers within half its side of its center. Round points build
+// their output before they discard: after a discard, AMD's Windows driver 23.20 on RDNA 3 reads flat
+// inputs wrong in every 2x2 quad whose first pixel is gone.
 [shader("fragment")]
 uint2 visibility_circle(
     float4 position: SV_Position, nointerpolation uint instance: INSTANCE, nointerpolation uint element: ELEMENT,
     nointerpolation float3 center: CENTER) : SV_Target
 {
+    const uint2 id = uint2(instance, element);
     const float2 d = position.xy - center.xy;
     if (dot(d, d) > center.z * center.z)
     {
         discard;
     }
-    return uint2(instance, element);
+    return id;
 }
 
 struct SphereTarget
@@ -217,17 +220,17 @@ SphereTarget visibility_sphere(
 {
     const float2 rho = (position.xy - center.xy) / center.z;
     const float r2 = dot(rho, rho);
-    if (r2 > 1.0)
-    {
-        discard;
-    }
-    const float lift = sphere.z * sqrt(1.0 - r2);
+    const float lift = sphere.z * sqrt(max(1.0 - r2, 0.0));
     const float z = sphere.x + (raster_push.projection[2][2] * lift);
     const float w = sphere.y + (raster_push.projection[3][2] * lift);
     SphereTarget out;
     out.id = uint2(instance, element);
     // The front can cross the near plane, past which depth would leave the target's range.
     out.depth = min(z / w, 1.0);
+    if (r2 > 1.0)
+    {
+        discard;
+    }
     return out;
 }
 
