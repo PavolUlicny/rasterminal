@@ -1,45 +1,96 @@
 # slangc, pinned, and the rules that compile shaders to SPIR-V and Metal and embed them.
-#
-# Shader output depends on the compiler version, so the build accepts exactly one release. CI and
-# the release workflow install it from the same URL with a checked SHA-256 (tools/install_slangc.sh).
 
+# Shader output depends on the compiler version, so the build accepts exactly one release. To move
+# to another, change the version and every hash (the release page lists them).
 set(RASTERMINAL_SLANG_VERSION 2026.22.1)
-set(RASTERMINAL_SLANG_URL "https://github.com/shader-slang/slang/releases/tag/v${RASTERMINAL_SLANG_VERSION}")
 
-# PowerShell and cmd have no HOME, and Git Bash's ~ is USERPROFILE.
-set(slangc_hints "")
-foreach(home IN ITEMS "$ENV{HOME}" "$ENV{USERPROFILE}")
-  if(home)
-    list(APPEND slangc_hints "${home}/.local/opt/slang-${RASTERMINAL_SLANG_VERSION}")
+# rasterminal_slangc_version(<out> <slangc>): what <slangc> says its version is, or why it did not run.
+function(rasterminal_slangc_version out slangc)
+  execute_process(COMMAND "${slangc}" -v
+    OUTPUT_VARIABLE text ERROR_VARIABLE text RESULT_VARIABLE result
+    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_STRIP_TRAILING_WHITESPACE)
+  if(NOT result EQUAL 0)
+    set(text "does not run (${result}) ${text}")
   endif()
-endforeach()
-find_program(RASTERMINAL_SLANGC slangc
-  HINTS
-    ENV SLANG_DIR
-    ${slangc_hints}
-  PATH_SUFFIXES bin
-  DOC "slangc ${RASTERMINAL_SLANG_VERSION}")
-string(CONCAT slangc_help
-  "The GPU backend needs slangc ${RASTERMINAL_SLANG_VERSION} from ${RASTERMINAL_SLANG_URL} "
-  "(tools/install_slangc.sh downloads and checks it). Put its bin directory on PATH, set SLANG_DIR, "
-  "or pass -DRASTERMINAL_SLANGC=/path/to/slangc. -DRASTERMINAL_GPU=OFF builds without the GPU "
-  "backend and needs no slangc.")
-if(NOT RASTERMINAL_SLANGC)
-  message(FATAL_ERROR "slangc not found. ${slangc_help}")
+  set(${out} "${text}" PARENT_SCOPE)
+endfunction()
+
+# rasterminal_download_slang(<out>): downloads the release for the build machine into the build
+# directory, once, and sets <out> to its slangc. FetchContent checks the hash and tries again when a
+# download fails.
+function(rasterminal_download_slang out)
+  set(host "${CMAKE_HOST_SYSTEM_NAME}-${CMAKE_HOST_SYSTEM_PROCESSOR}")
+  if(host MATCHES "^Linux-(x86_64|AMD64|amd64)$")
+    set(asset linux-x86_64-glibc-2.28)
+    set(hash 0c0e243ac15b7878237e6854313f45c791408227d5bc634f3ad1ac487edbfaf5)
+  elseif(host MATCHES "^Linux-(aarch64|arm64)$")
+    set(asset linux-aarch64-glibc-2.28)
+    set(hash fb603ad10e8558874a298b2a701d212ed135f6e6236cf9a7011563f44de7312f)
+  elseif(host STREQUAL "Darwin-arm64")
+    set(asset macos-aarch64)
+    set(hash 1d5370a07be409b94685ea4bd84b7bd191313a6b1fae8795f451009bc0dc3fd7)
+  elseif(host STREQUAL "Darwin-x86_64")
+    set(asset macos-x86_64)
+    set(hash 4288c32f577d2444b211f6d40f490bfe73276c48ffc5bb8ce90e4ff29b209d2b)
+  elseif(host MATCHES "^(Windows|MSYS|MINGW|CYGWIN).*-(AMD64|x86_64)$")
+    set(asset windows-x86_64)
+    set(hash 0e826d17396e734f6cf0e12f47f991e76ea69c8a88aaef74b8a04a0010240db5)
+  elseif(host MATCHES "^(Windows|MSYS|MINGW|CYGWIN).*-(ARM64|aarch64)$")
+    set(asset windows-aarch64)
+    set(hash 10e00712cdd29f35b32c82717b1f3bbfe4a3327ff74a9e92d48bf0874935ff8c)
+  else()
+    message(FATAL_ERROR
+      "The GPU backend needs slangc ${RASTERMINAL_SLANG_VERSION}, and there is no release of it for this "
+      "machine (${host}). Build it from https://github.com/shader-slang/slang and pass "
+      "-DRASTERMINAL_SLANGC=/path/to/slangc, or build without the GPU backend with -DRASTERMINAL_GPU=OFF.")
+  endif()
+
+  if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif()
+  include(FetchContent)
+  if(NOT EXISTS "${FETCHCONTENT_BASE_DIR}/slang-src/bin")
+    message(STATUS "Downloading slangc ${RASTERMINAL_SLANG_VERSION} (${asset}). To build offline, set SLANG_DIR to "
+                   "an unpacked release, or leave out the GPU backend with -DRASTERMINAL_GPU=OFF")
+  endif()
+  set(release "https://github.com/shader-slang/slang/releases/download/v${RASTERMINAL_SLANG_VERSION}")
+  FetchContent_Declare(slang
+    URL "${release}/slang-${RASTERMINAL_SLANG_VERSION}-${asset}.tar.gz"
+    URL_HASH SHA256=${hash})
+  FetchContent_MakeAvailable(slang)
+  set(suffix "")
+  if(asset MATCHES "^windows")
+    set(suffix .exe)
+  endif()
+  set(${out} "${slang_SOURCE_DIR}/bin/slangc${suffix}" PARENT_SCOPE)
+endfunction()
+
+# The pinned slangc: the one RASTERMINAL_SLANGC names, else one of the right version under SLANG_DIR
+# or on PATH, else a download. A slangc of another version on PATH is common, because the Vulkan SDK
+# installs one, so it is passed over.
+set(RASTERMINAL_SLANGC "" CACHE FILEPATH
+  "slangc ${RASTERMINAL_SLANG_VERSION} to use. Empty: the one under SLANG_DIR or on PATH, or a download")
+set(RASTERMINAL_SLANGC_EXE "${RASTERMINAL_SLANGC}")
+if(NOT RASTERMINAL_SLANGC_EXE)
+  find_program(slangc_found slangc HINTS ENV SLANG_DIR PATH_SUFFIXES bin NO_CACHE)
+  if(slangc_found)
+    rasterminal_slangc_version(version "${slangc_found}")
+    if(version STREQUAL RASTERMINAL_SLANG_VERSION)
+      set(RASTERMINAL_SLANGC_EXE "${slangc_found}")
+    endif()
+  endif()
 endif()
-execute_process(COMMAND "${RASTERMINAL_SLANGC}" -v
-  OUTPUT_VARIABLE slangc_version ERROR_VARIABLE slangc_version
-  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_STRIP_TRAILING_WHITESPACE
-  RESULT_VARIABLE slangc_result)
-if(NOT slangc_result EQUAL 0 OR NOT slangc_version STREQUAL RASTERMINAL_SLANG_VERSION)
-  # A cached path is never searched again, so the next configure would find the same slangc.
-  set(slangc_found "${RASTERMINAL_SLANGC}")
-  unset(RASTERMINAL_SLANGC CACHE)
+if(NOT RASTERMINAL_SLANGC_EXE)
+  rasterminal_download_slang(RASTERMINAL_SLANGC_EXE)
+endif()
+rasterminal_slangc_version(version "${RASTERMINAL_SLANGC_EXE}")
+if(NOT version STREQUAL RASTERMINAL_SLANG_VERSION)
   message(FATAL_ERROR
-    "${slangc_found} reports version \"${slangc_version}\", not ${RASTERMINAL_SLANG_VERSION}. "
-    "${slangc_help}")
+    "The GPU backend needs slangc ${RASTERMINAL_SLANG_VERSION}, but ${RASTERMINAL_SLANGC_EXE} reports: ${version}\n"
+    "On a musl system such as Alpine, slangc needs the gcompat and libstdc++ packages. "
+    "-DRASTERMINAL_GPU=OFF builds without the GPU backend and needs no slangc.")
 endif()
-message(STATUS "slangc ${slangc_version}: ${RASTERMINAL_SLANGC}")
+message(STATUS "slangc ${version}: ${RASTERMINAL_SLANGC_EXE}")
 
 # Vulkan 1.2 consumes SPIR-V 1.5. Warnings are errors, as for C++, except 41012: the profile names
 # only the SPIR-V version, so every capability a shader uses beyond it (texture sampling included)
@@ -104,7 +155,7 @@ function(rasterminal_slangc src entry stage spv)
     OUTPUT "${spv}" "${spv}.json"
     BYPRODUCTS "${spv}.d"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
-    COMMAND "${RASTERMINAL_SLANGC}" "${src}" ${RASTERMINAL_SLANGC_SPIRV} ${RASTERMINAL_SLANGC_FLAGS}
+    COMMAND "${RASTERMINAL_SLANGC_EXE}" "${src}" ${RASTERMINAL_SLANGC_SPIRV} ${RASTERMINAL_SLANGC_FLAGS}
             -entry ${entry} -stage ${stage} -o "${spv}" -reflection-json "${spv}.json" -depfile "${spv}.d"
     DEPENDS "${src}"
     DEPFILE "${spv}.d"
@@ -129,7 +180,7 @@ function(rasterminal_slangc_metal src entry stage metal)
     OUTPUT "${metal}" "${metal}.json"
     BYPRODUCTS "${metal}.d"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
-    COMMAND "${RASTERMINAL_SLANGC}" "${src}" ${RASTERMINAL_SLANGC_METAL} ${defines} ${RASTERMINAL_SLANGC_FLAGS}
+    COMMAND "${RASTERMINAL_SLANGC_EXE}" "${src}" ${RASTERMINAL_SLANGC_METAL} ${defines} ${RASTERMINAL_SLANGC_FLAGS}
             -entry ${entry} -stage ${stage} -o "${metal}" -reflection-json "${metal}.json" -depfile "${metal}.d"
     DEPENDS "${src}"
     DEPFILE "${metal}.d"

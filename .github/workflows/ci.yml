@@ -168,8 +168,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: ./.github/actions/slangc
-
       - uses: ./.github/actions/ccache
         if: matrix.portable == 'ON' && runner.os != 'Windows'
         with:
@@ -420,8 +418,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: ./.github/actions/slangc
-
       - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         id: msys2
         with:
@@ -551,8 +547,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/slangc
 
       - name: Build and check the system requirements
         run: tools/build_release_linux.sh
@@ -684,8 +678,6 @@ jobs:
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - uses: ./.github/actions/slangc
-
       - uses: ./.github/actions/ccache
         with:
           key: musl
@@ -770,8 +762,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/slangc
 
       - uses: ./.github/actions/lavapipe
 
@@ -904,8 +894,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: ./.github/actions/slangc
-
       - name: Configure
         run: >
           cmake -B build -DCMAKE_BUILD_TYPE=Debug
@@ -993,8 +981,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/slangc
 
       - uses: ./.github/actions/ccache
         with:

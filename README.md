@@ -78,12 +78,11 @@ You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, App
 
 On Apple silicon the build compiles the Metal shaders with Xcode's `metal` compiler when it works; Xcode 26 and later install it with `xcodebuild -downloadComponent MetalToolchain`. Without it the build embeds the shader source instead, which macOS compiles when rasterminal first uses each shader, so the first start, and the first after a macOS update, takes longer. Universal macOS builds need `-DRASTERMINAL_GPU=OFF`.
 
-The GPU backend's shaders are written in [Slang](https://shader-slang.org/) and compiled at build time by slangc 2026.22.1, the only version the build accepts. `tools/install_slangc.sh` downloads that release for Linux, macOS or Windows (under Git Bash or MSYS2), checks its SHA-256, unpacks it and prints its `bin` directory. CMake finds slangc on `PATH`, under `$SLANG_DIR`, in `~/.local/opt/slang-2026.22.1` (`%USERPROFILE%\.local\opt\slang-2026.22.1` on Windows), or at `-DRASTERMINAL_SLANGC=/path/to/slangc`. On musl systems such as Alpine, the Linux slangc needs the `gcompat` and `libstdc++` packages. Without slangc, configuring fails with a message that says where to get it; `-DRASTERMINAL_GPU=OFF` builds the CPU backend alone. 32-bit builds always leave out the GPU backend.
+The GPU backend's shaders are written in [Slang](https://shader-slang.org/) and compiled at build time by slangc 2026.22.1, the only version the build accepts. CMake downloads it into the build directory, about 60 MB at most, and checks its SHA-256. To use a copy you already have, for example to build offline, put it on `PATH`, set `SLANG_DIR` to its directory, or pass `-DRASTERMINAL_SLANGC=/path/to/slangc`. On musl systems such as Alpine it needs the `gcompat` and `libstdc++` packages. `-DRASTERMINAL_GPU=OFF` builds the CPU backend alone. 32-bit builds always leave out the GPU backend.
 
 ```sh
 git clone https://github.com/PavolUlicny/rasterminal.git
 cd rasterminal
-tools/install_slangc.sh ~/.local/opt/slang-2026.22.1
 cmake -B build
 cmake --build build -j 8
 ./build/rasterminal --version
@@ -109,7 +108,7 @@ ctest --preset release
 
 Linux builds link glibc dynamically, also with `dist`, so a binary needs a glibc at least as new as the one it was built against. `tools/build_release_linux.sh` builds the release binary in the `manylinux_2_28` image and checks that it needs nothing newer than glibc 2.28.
 
-On Windows, install Visual Studio with the components "C++ Clang Compiler for Windows" and "MSBuild support for LLVM (clang-cl) toolset". clang-cl uses Microsoft's headers and libraries. Without `-T ClangCL` CMake picks `cl.exe` and configuring stops with an error. `install_slangc.sh` prints the `bin` directory in Windows form; put it on `PATH` or pass `-DRASTERMINAL_SLANGC` if CMake does not find slangc in the default directory:
+On Windows, install Visual Studio with the components "C++ Clang Compiler for Windows" and "MSBuild support for LLVM (clang-cl) toolset". clang-cl uses Microsoft's headers and libraries. Without `-T ClangCL` CMake picks `cl.exe` and configuring stops with an error, so build like this:
 
 ```powershell
 cmake -B build -T ClangCL

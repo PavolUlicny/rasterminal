@@ -28,10 +28,10 @@ Third-party code is vendored under `vendor/`. See the README's
 [build section](README.md#build-from-source) for other configurations and platforms.
 
 The GPU backend needs slangc at exactly the version `cmake/slang.cmake` pins, because the SPIR-V
-it writes depends on the compiler version. `tools/install_slangc.sh DIR` downloads that release,
-checks its SHA-256 and prints the `bin` directory to put on `PATH`; CI and the release workflow
-install it the same way. Installed in `~/.local/opt/slang-<version>`, CMake finds it without
-`PATH`. Configure with `-DRASTERMINAL_GPU=OFF` to build and test the CPU backend alone. A change
+it writes depends on the compiler version. Configure downloads that release into the build
+directory unless it finds one on `PATH`, under `SLANG_DIR` or at `-DRASTERMINAL_SLANGC`; with many
+build directories, one unpacked copy named by `SLANG_DIR` saves about 100 MB in each.
+Configure with `-DRASTERMINAL_GPU=OFF` to build and test the CPU backend alone. A change
 to the backends still has to pass with the GPU backend before it merges.
 
 Every build with slangc also compiles each shader to MSL and checks its Metal binding table and

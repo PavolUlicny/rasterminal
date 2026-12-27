@@ -1383,7 +1383,7 @@ if(RASTERMINAL_BUILD_TESTS)
     string(REPLACE ";" "\\;" spirv_flags "${RASTERMINAL_SLANGC_SPIRV};${RASTERMINAL_SLANGC_FLAGS}")
     string(REPLACE ";" "\\;" metal_flags "${RASTERMINAL_SLANGC_METAL};${RASTERMINAL_SLANGC_FLAGS}")
     add_test(NAME metal_tables
-             COMMAND ${CMAKE_COMMAND} "-DSLANGC=${RASTERMINAL_SLANGC}" "-DSPIRV_FLAGS=${spirv_flags}"
+             COMMAND ${CMAKE_COMMAND} "-DSLANGC=${RASTERMINAL_SLANGC_EXE}" "-DSPIRV_FLAGS=${spirv_flags}"
                      "-DMETAL_FLAGS=${metal_flags}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/metal_tables"
                      -P "${PROJECT_SOURCE_DIR}/tests/render/shaders/metal_tables/check.cmake")
   endif()
