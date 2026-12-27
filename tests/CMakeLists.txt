@@ -311,3 +311,8 @@ add_custom_target(check
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
   USES_TERMINAL)
 add_dependencies(check rasterminal_tests)
+
+# A plain build leaves the tests out. EXCLUDE_FROM_ALL on the directory would also take them out of the
+# Visual Studio solution, where `cmake --build --target` looks for them.
+get_directory_property(targets BUILDSYSTEM_TARGETS)
+set_target_properties(${targets} PROPERTIES EXCLUDE_FROM_ALL ON)

@@ -135,7 +135,7 @@ add_subdirectory(src)
 if(RASTERMINAL_BUILD_TESTS)
   # ctest reads the tests of the directory it runs in, which is this one's.
   enable_testing()
-  add_subdirectory(tests EXCLUDE_FROM_ALL)
+  add_subdirectory(tests)
 endif()
 
 include(GNUInstallDirs)
