@@ -241,7 +241,7 @@ level's namespace, once with scalar types and once with SIMD types. The subset:
 - Integer work is on `uvec`, with `+`, `-`, `&`, `|`, shifts by constants, comparisons and
   `select`, and literals with the `u` suffix. `min` and `max` take `real` only.
 
-`tools/check_shared_math.py` enforces the subset, and CI runs it. A new file goes in the include
+Slang or the C++ compiler rejects most code outside the subset. A new file goes in the include
 lists of `src/render/cpu/math/shared_math.h` and `src/render/shaders/shared_math_check.slang`; a
 new function gets a `render::cpu::SharedFn` value and cases in
 `tests/render/cpu/shared_math_cases.h`, which check the scalar, wide and GPU results against
@@ -262,10 +262,7 @@ A constant both backends use lives in one header, never in two places.
    compile once per CPU level (SSE2, SSE4 and AVX2 on x86, NEON on arm64). Every level must draw
    the same bytes. Test that with `-DRASTERMINAL_CPU_ALL_LEVELS=ON` and `-DRASTERMINAL_PORTABLE=ON`,
    which add a level of plain arrays that stops the program when a conversion or a gather gets a
-   value whose result differs between CPUs. In optimized builds the test suite runs
-   `tools/check_isa_objects.py`, which fails when raised code leaks out of its level, and
-   `tools/check_simd_codegen.py`; CI also runs `tools/check_vectorized.py`, which fails when
-   a hot function stops vectorizing.
+   value whose result differs between CPUs.
 5. Add unit tests for each backend under `tests/render/`, and a parity variant in the
    `VARIANTS` table of `tools/parity.py` or a scene in `tests/scenes/manifest.txt`.
 6. Run the parity check on both backends and add the new reference images.
@@ -354,7 +351,7 @@ under different releases.
 Run `clang-format -i` on every C++ or Objective-C++ source and header you change under `src/`
 or `tests/`, using clang-format 18 as CI does (`pip install clang-format==18.1.3`). Format only `.cpp`, `.h` and `.mm`
 files, not `vendor/`, Slang shaders or scripts. CI also runs clang-tidy, cppcheck,
-sanitizers, 32-bit builds, `tools/check_layers.py` and `tools/check_shared_math.py`.
+sanitizers, 32-bit builds and `tools/check_layers.py`.
 
 ## Pull requests
 

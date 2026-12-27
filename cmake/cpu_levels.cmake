@@ -104,8 +104,7 @@ target_link_libraries(rasterminal_hwy PUBLIC rasterminal_hwy_headers PRIVATE ras
 # level, the wide and the scalar evaluation of a shared formula must give identical bits, and
 # reassociation, reciprocal rewrites or fused multiply-adds would be applied to the scalar code and
 # the vector code differently. -fno-math-errno changes no result and keeps sqrt inline. They throw
-# nothing, and without exceptions they carry no personality or terminate helpers, so every weak
-# symbol in them is their own code (tools/check_isa_objects.py). -Wno-psabi: 256-bit vector
+# nothing. -Wno-psabi: 256-bit vector
 # arguments change the calling convention without AVX, but those functions are called only from
 # the same object. Debug builds optimize them too: Highway's wrappers and ours are several calls
 # deep, and without inlining the tests take three times as long.
@@ -116,6 +115,10 @@ if(RASTERMINAL_GNU_STYLE)
   list(APPEND RASTERMINAL_ISA_OPTS -fno-math-errno -fno-exceptions -Wno-psabi $<$<CONFIG:Debug>:-O1>)
 else()
   list(APPEND RASTERMINAL_ISA_OPTS "$<$<CONFIG:Debug>:/Ob2;/clang:-O1>")
+endif()
+# An initializer that runs at program start would run raised code before the level is chosen.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  list(APPEND RASTERMINAL_ISA_OPTS -Wglobal-constructors)
 endif()
 if(RASTERMINAL_HAS_FORTIFY_HEADERS)
   list(APPEND RASTERMINAL_ISA_OPTS -U_FORTIFY_SOURCE)
@@ -129,8 +132,8 @@ endif()
 # rasterminal_cpu_isa(<target> SOURCES <file>...)
 #
 # Compiles per-ISA sources (src/render/cpu/simd/begin.h) into an object library <target>_isa and adds
-# its objects to <target>. They stay out of LTO so the leak check reads machine code; dispatch reaches
-# them through function pointers, which LTO could not inline anyway.
+# its objects to <target>. They stay out of LTO: dispatch reaches them through function pointers, which
+# it could not inline anyway.
 function(rasterminal_cpu_isa target)
   cmake_parse_arguments(PARSE_ARGV 1 I "" "" "SOURCES")
   set(lib ${target}_isa)

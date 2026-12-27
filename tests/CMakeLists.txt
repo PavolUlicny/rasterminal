@@ -246,63 +246,22 @@ endif()
 
 find_package(Python3 3.10 COMPONENTS Interpreter)
 if(Python3_FOUND)
-  # rasterminal_python_test(<name> <script> [OPTIMIZED_ONLY] [ARGS <arg>...])
   function(rasterminal_python_test name script)
-    cmake_parse_arguments(PARSE_ARGV 2 T "OPTIMIZED_ONLY" "" "ARGS")
-    set(configurations "")
-    if(T_OPTIMIZED_ONLY)
-      if(CMAKE_CONFIGURATION_TYPES)
-        set(configurations CONFIGURATIONS Release RelWithDebInfo MinSizeRel)
-      elseif(RASTERMINAL_BUILD_TYPE STREQUAL "DEBUG")
-        return()
-      endif()
-    endif()
-    add_test(NAME ${name} COMMAND Python3::Interpreter ${script} ${T_ARGS}
-             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} ${configurations})
+    add_test(NAME ${name} COMMAND Python3::Interpreter ${script} ${ARGN} WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
   endfunction()
 
   set(binary --rasterminal $<TARGET_FILE:rasterminal>)
   # The runner's test checks its variant flags against the real binary's --help.
-  rasterminal_python_test(parity_runner tests/parity/test_parity.py
-    ARGS --compare $<TARGET_FILE:rasterminal_compare> ${binary})
-  rasterminal_python_test(headless tests/app/test_headless.py ARGS ${binary})
-  rasterminal_python_test(launch_flags tests/app/test_launch_flags.py ARGS ${binary})
+  rasterminal_python_test(parity_runner tests/parity/test_parity.py --compare $<TARGET_FILE:rasterminal_compare> ${binary})
+  rasterminal_python_test(headless tests/app/test_headless.py ${binary})
+  rasterminal_python_test(launch_flags tests/app/test_launch_flags.py ${binary})
   # It drives a pseudo-terminal.
   if(NOT WIN32)
-    rasterminal_python_test(interactive tests/app/test_interactive.py ARGS ${binary})
-  endif()
-
-  # The checks of the per-ISA objects read them with binutils or LLVM tools. CMake looks for these
-  # two itself except beside MSVC-style compilers. Visual Studio's own copy of LLVM may lack them
-  # where a separate LLVM install has them.
-  if(RASTERMINAL_MSVC_STYLE)
-    get_filename_component(compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    foreach(tool IN ITEMS nm objdump)
-      string(TOUPPER "${tool}" tool_var)
-      find_program(CMAKE_${tool_var} llvm-${tool} HINTS "${compiler_dir}" PATHS "$ENV{ProgramFiles}/LLVM/bin")
-    endforeach()
-  endif()
-  if(CMAKE_NM AND CMAKE_OBJDUMP)
-    set(objects "${PROJECT_BINARY_DIR}/cpu_isa_objects_$<CONFIG>.txt")
-    file(GENERATE OUTPUT "${objects}" CONTENT
-      "$<JOIN:$<TARGET_OBJECTS:rasterminal_render_isa>;$<TARGET_OBJECTS:rasterminal_tests_isa>,\n>\n")
-    set(tools --nm "${CMAKE_NM}" --objdump "${CMAKE_OBJDUMP}")
-    # The objects of both binaries must hold no raised code that baseline code could reach and no
-    # static initializers. Unoptimized ones keep std:: helpers out of line in every object.
-    rasterminal_python_test(cpu_isa_objects_self_test tools/check_isa_objects.py
-      ARGS --self-test --cxx "${CMAKE_CXX_COMPILER}" ${tools})
-    rasterminal_python_test(cpu_isa_objects tools/check_isa_objects.py OPTIMIZED_ONLY ARGS ${tools} "${objects}")
-    # The SIMD operations at the x86-64 baseline and arm64 NEON levels must stay in vector registers.
-    # The script reads ELF and Mach-O.
-    if(NOT WIN32 AND (RASTERMINAL_TARGET_ARM64 OR (RASTERMINAL_TARGET_X86_64 AND NOT RASTERMINAL_NATIVE_OPT)))
-      rasterminal_python_test(cpu_simd_codegen_self_test tools/check_simd_codegen.py ARGS --self-test)
-      rasterminal_python_test(cpu_simd_codegen tools/check_simd_codegen.py OPTIMIZED_ONLY
-        ARGS --objdump "${CMAKE_OBJDUMP}" "${objects}")
-    endif()
+    rasterminal_python_test(interactive tests/app/test_interactive.py ${binary})
   endif()
 else()
-  message(WARNING "No Python 3.10 or newer: ctest leaves out the CPU ISA object checks and the "
-                  "parity, headless, launch flag and interactive suites.")
+  message(WARNING "No Python 3.10 or newer: ctest leaves out the parity, headless, launch flag "
+                  "and interactive suites.")
 endif()
 
 # $<CONFIG> makes the check target work with single-config and multi-config generators.

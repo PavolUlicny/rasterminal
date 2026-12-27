@@ -20,10 +20,6 @@
 #include "hwy/foreach_target.h"
 #include "src/render/cpu/simd/begin.h"
 
-// Arrays here index with [] rather than at(): where the compiler cannot prove an index in range,
-// libc++ keeps at()'s throw helper as a weak symbol outside the level's namespace, which
-// tools/check_isa_objects.py rejects.
-
 namespace render::cpu::HWY_NAMESPACE
 {
 #include "src/render/cpu/math/shared_math.h"

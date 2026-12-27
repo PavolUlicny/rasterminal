@@ -864,10 +864,8 @@ namespace render::cpu::HWY_NAMESPACE
             }
         }
 
-        // bin_elements for elements of `Kind`, CirclePoints standing for both point shapes. Kept
-        // out of line for tools/check_vectorized.py.
-        template <ElementKind Kind>
-        RASTERMINAL_NOINLINE void bin_kind(const FrontFrame &frame, const ElementJob &job) noexcept
+        // bin_elements for elements of `Kind`, CirclePoints standing for both point shapes.
+        template <ElementKind Kind> void bin_kind(const FrontFrame &frame, const ElementJob &job) noexcept
         {
             using simd::f32v;
             using simd::i32v;

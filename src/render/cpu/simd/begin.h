@@ -10,12 +10,10 @@
 //   namespace render::cpu::HWY_NAMESPACE { region headers, code }
 //   #include "src/render/cpu/simd/end.h"
 //
-// Everything defined between this file and end.h is compiled for the level's ISA, header
-// functions and template instantiations included. A header included in the region would put
-// raised copies of its inline functions into the object, and the linker may keep such a copy for
-// baseline callers too. tools/check_isa_objects.py checks every Release build for that, and for
-// static initializers, which would run raised code before dispatch: per-ISA code has no
-// namespace-scope objects of SIMD type.
+// Everything defined between this file and end.h is compiled for the level's ISA. A header included
+// in the region would put raised copies of its inline functions into the object, and the linker may
+// keep such a copy for baseline callers too. Per-ISA code has no namespace-scope objects of SIMD
+// type: their initializers would run raised code before dispatch.
 //
 // Region headers (each folder of src/render/cpu/ but data/, scene/, front/ and frame/) are included
 // inside the level's namespace and include each other there. They must not include any other header,

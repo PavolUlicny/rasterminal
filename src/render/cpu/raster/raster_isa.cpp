@@ -544,9 +544,7 @@ namespace render::cpu::HWY_NAMESPACE
             __builtin_prefetch(draw.positions + v[1]);
         }
 
-        // Inlined by force: GCC leaves a large instantiation out of line even with one caller,
-        // which would reduce raster_tile, the symbol tools/check_vectorized.py inspects, to a jump.
-        template <bool Ids> RASTERMINAL_ALWAYS_INLINE void raster(const TileJob &job) noexcept
+        template <bool Ids> void raster(const TileJob &job) noexcept
         {
             // Locals, since the stores could otherwise alias `job` and reload its pointers. A
             // pixel's primitive is read only where it has an instance, so that target keeps stale

@@ -1,7 +1,6 @@
 #pragma once
 
-// Keeps a function out of line: a rarely taken path out of a hot caller, or a kernel that
-// tools/check_vectorized.py finds by its symbol.
+// Keeps a function out of line, such as a rarely taken path out of a hot caller.
 #define RASTERMINAL_NOINLINE __attribute__((noinline))
 
 // Compiles a function once for all callers, for code that must round the same way wherever it is

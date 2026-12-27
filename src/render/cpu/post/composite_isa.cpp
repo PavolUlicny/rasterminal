@@ -233,9 +233,8 @@ namespace render::cpu::HWY_NAMESPACE
         // row by the same composite_values, and without dithering the same pixels. A tinted tile
         // has radiance and per-channel T in every run. Direct encodes the pixels, or FXAA's words,
         // to the output; otherwise the samples go back to the radiance planes. Both instantiations
-        // stay out of line, so the direct loop carries none of the sample path and
-        // tools/check_vectorized.py finds each. As one loop, or with both inlined into
-        // composite_tile, the direct composite ran 6 to 15% slower.
+        // stay out of line, so the direct loop carries none of the sample path. As one
+        // loop, or with both inlined into composite_tile, the direct composite ran 6 to 15% slower.
         template <bool Direct>
         RASTERMINAL_NOINLINE void
         composite(const FrameInputs &f, const TileJob &tile, const TilePlanes &planes) noexcept
