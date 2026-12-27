@@ -57,9 +57,8 @@ TIMEOUT = 300
 
 RASTERMINAL = None
 
-# The deepest Collada node tree the import accepts (MAX_COLLADA_DEPTH in
-# src/import/formats/assimp_prechecks.cpp), counting the visual scene as a level.
-COLLADA_MAX_DEPTH = 2048
+# Node levels, the visual scene included, that take more than a default 1 MiB stack to import.
+DEEP_COLLADA_LEVELS = 2048
 
 
 def collada_chain(levels):
@@ -843,8 +842,8 @@ class HeadlessTest(unittest.TestCase):
 
     # Assimp builds the Collada node tree by recursion, which a tree this deep takes past 1 MiB of
     # stack: the import runs on a thread whose stack is sized for it.
-    def test_deep_collada_within_the_limit(self):
-        proc = self.render_with_small_stack("deep.dae", collada_chain(COLLADA_MAX_DEPTH))
+    def test_deep_collada(self):
+        proc = self.render_with_small_stack("deep.dae", collada_chain(DEEP_COLLADA_LEVELS))
         self.assert_ok(proc)
         self.assertTrue((self.tmp / "deep.png").exists())
 
