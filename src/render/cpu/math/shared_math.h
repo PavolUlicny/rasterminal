@@ -11,7 +11,7 @@
 //
 // Both namespaces compile the same text (shared_math_body.h and the shared files) on lane
 // primitives with the same semantics, and per-ISA objects compile without fast math or
-// contraction (CMakeLists.txt), so a lane of a wide evaluation and the scalar evaluation of the
+// contraction (cmake/cpu_levels.cmake), so a lane of a wide evaluation and the scalar evaluation of the
 // same input have identical bits, at every level.
 
 #include "src/render/cpu/simd/simd.h" // IWYU pragma: export

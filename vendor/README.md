@@ -1,9 +1,10 @@
 # Vendored libraries
 
 Each library is vendored as a header, source subset or full tree according to the
-project's needs. Do not edit vendored files by hand: the only changes are the ones a recipe
-below makes, such as removing the banner from Draco's generated feature header.
-`vendor/.clang-format` disables formatting and `.gitattributes` suppresses their diffs.
+project's needs. Every file in a library's directory is upstream's, byte for byte. Never edit one,
+and leave upstream's bugs to upstream. The files we write to compile and configure the libraries are in
+`vendor/glue/`. `vendor/.clang-format` disables formatting and `.gitattributes` suppresses the
+libraries' diffs.
 
 Run the commands below from the repository root unless a recipe changes directory.
 Run the update recipes in Bash. They rely on brace expansion and word splitting
@@ -91,8 +92,8 @@ on the include path, so it must survive the pruning above. The 3MF, AMF, IFCZIP
 and ZAE scans inflate ZIP entries with `vendor/miniz`, not with Assimp's zlib.
 
 Inspect the final link graph. Assimp and `zlibstatic` must come from `vendor/assimp/`,
-with no system or downloaded dependency. Keep the zlib 1.2.13 Darwin workaround in the
-root CMake file until upstream removes its `TARGET_OS_MAC` check.
+with no system or downloaded dependency. Keep the zlib 1.2.13 Darwin workaround in
+`cmake/vendor.cmake` until upstream removes its `TARGET_OS_MAC` check.
 
 ### cgltf
 
@@ -106,12 +107,14 @@ git ls-remote https://github.com/jkuhlmann/cgltf refs/tags/v1.16
 
 ### stb_image
 
-stb has no per-file tags. Use `master` and record the resolved HEAD SHA:
+stb has no per-file tags, so the pin is a `master` commit. Record the printed commit in the table:
 
 ```bash
-curl -sL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o vendor/stb/stb_image.h
-curl -sL https://raw.githubusercontent.com/nothings/stb/master/LICENSE      -o vendor/stb/LICENSE
-git ls-remote https://github.com/nothings/stb HEAD
+COMMIT=$(git ls-remote https://github.com/nothings/stb.git HEAD | cut -f1)
+for f in stb_image.h LICENSE; do
+    curl -fsSL "https://raw.githubusercontent.com/nothings/stb/${COMMIT}/$f" -o "vendor/stb/$f"
+done
+echo "$COMMIT"
 ```
 
 ### miniz
@@ -131,7 +134,7 @@ exist upstream. A renamed or removed macro silently restores unwanted code. Neve
 
 ### meshoptimizer
 
-meshoptimizer is compiled through `meshoptimizer_impl.cpp`. `clang_cl_arm64/arm64_neon.h` is ours:
+meshoptimizer is compiled through `glue/meshoptimizer_impl.cpp`. `glue/clang_cl_arm64/arm64_neon.h` is ours:
 meshoptimizer includes a header of that name on Arm wherever `_MSC_VER` is defined, and clang-cl has
 none.
 
@@ -151,7 +154,7 @@ git ls-remote https://github.com/zeux/meshoptimizer refs/tags/<tag>
 
 ### Draco
 
-Draco is a decode-only glTF bitstream subset compiled through `draco_impl.cpp`.
+Draco is a decode-only glTF bitstream subset compiled through `glue/draco_impl.cpp`.
 Regenerate its source closure from upstream on every update:
 
 ```bash
@@ -169,19 +172,18 @@ find src/draco -name '*.cc' \
 #    selected members from the link map, calculate their `c++ -M` header closure, and copy
 #    both sets to vendor/draco/ without changing the src/draco/ layout.
 
-# 4. Copy provenance files and the generated feature header.
+# 4. Copy provenance files and compare the generated feature header.
 cp LICENSE AUTHORS /path/to/vendor/draco/
-cp build/draco/draco_features.h /path/to/vendor/draco/src/draco/draco_features.h   # then strip the "GENERATED" banner
+grep define build/draco/draco_features.h   # must match vendor/glue/draco/draco_features.h
 git rev-parse HEAD   # record the commit SHA in the table above
 ```
 
-Update both version tables. Verify that `vendor/draco/src/draco/draco_features.h` matches
-`DRACO_GLTF_BITSTREAM=ON`, and update changed license notices.
+Update both version tables. Update changed license notices.
 
 ### basis_universal and zstd
 
 basis_universal provides the decode-only KTX2/Basis transcoder for `KHR_texture_basisu`.
-Vendor its `transcoder/` directory and bundled zstd decode amalgam. `basisu_impl.cpp`
+Vendor its `transcoder/` directory and bundled zstd decode amalgam. `glue/basisu_impl.cpp`
 defines `BASISD_SUPPORT_KTX2`, `BASISD_SUPPORT_KTX2_ZSTD`, and
 `BASISD_USE_UNALIGNED_WORD_READS=0`. The last setting avoids undefined unaligned reads
 in the upstream x86 fast path. Leave GPU targets at their upstream defaults because
@@ -305,7 +307,7 @@ echo "$COMMIT"
 
 To pin an older commit, set `COMMIT` to it instead. Record the printed commit in the table.
 
-`bcdec_impl.c` is project-owned and builds the implementation in `rasterminal_c`.
+`glue/bcdec_impl.c` builds the implementation in `rasterminal_c`.
 `BCDEC_BC4BC5_PRECISE` is a global define because it changes the BC4 and BC5 declarations,
 and it adds signed-format support. CMake builds `bcdec_impl.c` with `-fsigned-char` because
 the signed paths sign-extend through plain `char`. Check after an update that both still apply.
@@ -375,11 +377,11 @@ git ls-remote https://github.com/blender/blender "refs/tags/${TAG}"
 ### Highway
 
 The CPU backend's vectors and the choice between its levels. The recipe takes the headers that
-`highway.h` includes, without those of the targets `CMakeLists.txt` disables for having no fixed size
+`highway.h` includes, without those of the targets `cmake/cpu_levels.cmake` disables for having no fixed size
 (SVE, RISC-V), and the three sources of the run-time dispatch. After an update:
 
 - Set the version in `src/render/cpu/simd/begin.h`, which refuses any other copy on the include path.
-- See whether `CMakeLists.txt` must name new targets in `HWY_DISABLED_TARGETS`, and add them to
+- See whether `cmake/cpu_levels.cmake` must name new targets in `HWY_DISABLED_TARGETS`, and add them to
   `tests/render/cpu/test_levels.cpp`.
 - Compare the images of every level with those of the old version. An operation may keep its
   documented result and still change one the renderer relies on, such as which zero `Min` returns.
@@ -405,7 +407,7 @@ Archive SHA-256 at `1.4.0`: `e72241ac9524bb653ae52ced768b508045d4438726a303f1018
 ### tinyexr
 
 Only the single-header library and the two headers it includes are vendored; the C library under
-`src/` is not. `tinyexr_impl.cpp` is project-owned: it sets the configuration (ZIP through the
+`src/` is not. `glue/tinyexr_impl.cpp` sets the configuration (ZIP through the
 vendored miniz with `TINYEXR_USE_MINIZ`, no threads or OpenMP) and builds the implementation,
 and CMake applies `-w` to it.
 

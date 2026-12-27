@@ -1,7 +1,7 @@
 // The front end's per-vertex and per-triangle passes, compiled once per CPU level like
 // kernels_isa.cpp, whose table exports them.
 //
-// These objects compile without fast math and without contraction (CMakeLists.txt), so every level
+// These objects compile without fast math and without contraction (cmake/cpu_levels.cmake), so every level
 // and the scalar paths here compute the same bits: the vertices snap to the same points on every
 // level, and a compact record's depth equals what raster_isa.cpp computes for the triangle.
 

@@ -42,7 +42,7 @@ SamplerState bindless_sampler(uint slot)
 }
 #else
 // One array of sampled images, declared once per texture kind at the same binding, which Vulkan
-// allows for one descriptor type and the build lets slangc accept (warning 39001, CMakeLists.txt).
+// allows for one descriptor type and the build lets slangc accept (warning 39001, cmake/slang.cmake).
 [[vk::binding(0, 1)]] Texture2D<float4> textures[];
 [[vk::binding(0, 1)]] TextureCube<float4> cubes[];
 [[vk::binding(0, 1)]] Texture2DArray<float> map_textures[];

@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <string>
 
-// Generated in the build tree by rasterminal_embed (CMakeLists.txt).
+// Generated in the build tree by rasterminal_embed (src/CMakeLists.txt).
 #include <rasterminal_import_assets.h>
 
 namespace importer

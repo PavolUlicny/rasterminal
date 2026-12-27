@@ -1,5 +1,5 @@
 # Runs cmake/shader_tables.cmake on the shaders next to this file, compiled as the build compiles
-# its own, and checks what it accepts and rejects. CMakeLists.txt registers it with ctest:
+# its own, and checks what it accepts and rejects. tests/CMakeLists.txt registers it with ctest:
 #   cmake -DSLANGC=<slangc> -DSPIRV_FLAGS=<flags> -DMETAL_FLAGS=<flags> -DWORK_DIR=<dir> -P check.cmake
 
 cmake_minimum_required(VERSION 3.22)

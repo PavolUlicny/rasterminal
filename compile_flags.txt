@@ -6,7 +6,7 @@
 -DMINIZ_NO_ARCHIVE_APIS
 -DBCDEC_BC4BC5_PRECISE
 -isystem
-tooling/assimp-config
+vendor/glue/clangd
 -isystem
 vendor/assimp/include
 -isystem
@@ -17,6 +17,8 @@ vendor/meshoptimizer/src
 vendor/stb
 -isystem
 vendor/draco/src
+-isystem
+vendor/glue
 -isystem
 vendor/basisu/transcoder
 -isystem

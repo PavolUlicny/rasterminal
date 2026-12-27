@@ -939,7 +939,7 @@ jobs:
           --suppressions-list=cppcheck-suppressions.txt
           -D BCDEC_BC4BC5_PRECISE -U min -U max --force
           -I .
-          -I tooling/assimp-config
+          -I vendor/glue/clangd
           -I vendor/assimp/include
           -I vendor/cgltf
           -I vendor/meshoptimizer/src

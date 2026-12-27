@@ -27,7 +27,7 @@ Fails on:
 - thread-local storage, and calls that allocate or free memory. Kernels work in storage their caller
   hands them.
 
-The objects are compiled without LTO (CMakeLists.txt, rasterminal_cpu_isa), so they hold machine
+The objects are compiled without LTO (cmake/cpu_levels.cmake, rasterminal_cpu_isa), so they hold machine
 code that nm and objdump read directly, as ELF, Mach-O or COFF.
 """
 

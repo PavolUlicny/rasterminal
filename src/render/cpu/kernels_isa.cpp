@@ -1,4 +1,4 @@
-// One level's kernel table, compiled once per CPU level (rasterminal_cpu_isa in CMakeLists.txt).
+// One level's kernel table, compiled once per CPU level (rasterminal_cpu_isa in src/CMakeLists.txt).
 
 #include "src/math/linalg.h"
 #include "src/render/cpu/kernels.h"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check every project #include in src/ against the module table and the CPU backend's folders.
 
-The module table is the USES list of each rasterminal_module() call in CMakeLists.txt, so linking and
+The module table is the USES list of each rasterminal_module() call in src/CMakeLists.txt, so linking and
 this check cannot disagree. Header-only use links nothing, which is why this check exists.
 
 The CPU backend has a table of its own, CPU_FOLDERS. Host code is compiled once; region code is
@@ -101,7 +101,7 @@ SOURCE_SUFFIXES = (".h", ".cpp", ".c", ".mm", ".slang", ".hlsl")
 
 
 def module_table():
-    text = (ROOT / "CMakeLists.txt").read_text()
+    text = (ROOT / "src/CMakeLists.txt").read_text()
     table = {}
     for m in re.finditer(r"rasterminal_module\((\w+)(.*?)\)", text, re.S):
         name, body = m.group(1), m.group(2)

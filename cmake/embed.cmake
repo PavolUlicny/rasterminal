@@ -4,9 +4,9 @@
 # u32 items (SPIR-V) must be a multiple of four bytes and are read little-endian, the byte order
 # slangc writes. The header declares each array with its element count.
 #
-# Included without ITEMS_FILE, it only defines rasterminal_embed_array for other scripts.
+# Included without ITEMS_FILE, it only defines its functions: rasterminal_embed for the build, which
+# runs the script, and rasterminal_embed_array for other scripts.
 
-cmake_minimum_required(VERSION 3.22)
 
 # rasterminal_embed_array(<symbol> <file> <u8 or u32> <type var> <count var> <body var>): the
 # element type, the element count and the initializer of `<file>` as an array.
@@ -42,9 +42,50 @@ function(rasterminal_embed_array symbol file kind type_var count_var body_var)
   set(${body_var} "${body}" PARENT_SCOPE)
 endfunction()
 
+# rasterminal_embed(<target> NAME <name> NAMESPACE <ns> ITEMS <symbol>|<file>|<u8 or u32> ...)
+#
+# Adds a generated source to <target> that defines each file as `const std::uint8_t` or
+# `const std::uint32_t <symbol>[]` in <ns> (cmake/embed.cmake); the generated header is
+# <target>_<name>.h on the target's include path. Files may be outputs of custom commands.
+function(rasterminal_embed target)
+  cmake_parse_arguments(PARSE_ARGV 1 E "" "NAME;NAMESPACE" "ITEMS")
+  set(out_dir "${PROJECT_BINARY_DIR}/generated/${target}")
+  set(files "")
+  foreach(item IN LISTS E_ITEMS)
+    string(REPLACE "|" ";" parts "${item}")
+    list(GET parts 1 file)
+    list(APPEND files "${file}")
+  endforeach()
+  set(cpp "${out_dir}/${target}_${E_NAME}.cpp")
+  set(h "${out_dir}/${target}_${E_NAME}.h")
+  # One item per line in a file: a list passed through -D on the command line loses its
+  # separators.
+  list(JOIN E_ITEMS "\n" items_text)
+  file(GENERATE OUTPUT "${out_dir}/${E_NAME}_items.txt" CONTENT "${items_text}\n")
+  add_custom_command(
+    OUTPUT "${cpp}" "${h}"
+    COMMAND "${CMAKE_COMMAND}" "-DOUT_CPP=${cpp}" "-DOUT_H=${h}" "-DNAMESPACE=${E_NAMESPACE}"
+            "-DITEMS_FILE=${out_dir}/${E_NAME}_items.txt" -P "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
+    DEPENDS ${files} "${out_dir}/${E_NAME}_items.txt" "${PROJECT_SOURCE_DIR}/cmake/embed.cmake"
+    COMMENT "Embedding ${E_NAME} for ${target}"
+    VERBATIM)
+  # One target owns the generation, so the consumer and rasterminal_generated never run the
+  # commands twice. rasterminal_generated builds every generated source without compiling
+  # anything, for tools that read the compilation database (clang-tidy in CI).
+  add_custom_target(${target}_${E_NAME} DEPENDS "${cpp}" "${h}")
+  add_dependencies(${target} ${target}_${E_NAME})
+  if(NOT TARGET rasterminal_generated)
+    add_custom_target(rasterminal_generated)
+  endif()
+  add_dependencies(rasterminal_generated ${target}_${E_NAME})
+  target_sources(${target} PRIVATE "${cpp}")
+  target_include_directories(${target} PUBLIC "${out_dir}")
+endfunction()
+
 if(NOT DEFINED ITEMS_FILE)
   return()
 endif()
+cmake_minimum_required(VERSION 3.22)
 
 set(decls "")
 set(defs "")

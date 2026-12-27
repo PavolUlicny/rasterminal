@@ -101,5 +101,5 @@ top row first. Only the PNG decoding changed the data. It is
 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). SHA-256:
 `b1f072a97f14c56a79a07d60945634f7a4896dcc9846399e530cea8d247e7155`.
 
-`rasterminal_embed` calls in `CMakeLists.txt` embed both files. [`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES)
+`rasterminal_embed` calls in `src/CMakeLists.txt` embed both files. [`THIRD_PARTY_NOTICES`](../THIRD_PARTY_NOTICES)
 carries their notices.

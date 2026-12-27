@@ -4,7 +4,7 @@
 // (test_shared_math.cpp) and the GPU half (test_gpu_shared_math.cpp, through
 // src/render/shaders/shared_math_check.slang) evaluate every function on the same inputs and
 // compare it with the same double reference, each within its own bounds. Include it in a source
-// compiled without fast math (CMakeLists.txt).
+// compiled without fast math (tests/CMakeLists.txt).
 
 #include "tests/render/cpu/probes.h"
 

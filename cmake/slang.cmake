@@ -94,11 +94,13 @@ message(STATUS "slangc ${version}: ${RASTERMINAL_SLANGC_EXE}")
 
 # Vulkan 1.2 consumes SPIR-V 1.5. Warnings are errors, as for C++, except 41012: the profile names
 # only the SPIR-V version, so every capability a shader uses beyond it (texture sampling included)
-# "upgrades" the profile. The device features the backend requires cover them. The MSL compiles
-# share every flag but the target.
+# "upgrades" the profile. The device features the backend requires cover them. 39001 is off for the
+# bindless table: one array of sampled images that holds flat and cube textures, so shaders declare
+# it once per texture kind at the same binding, which Vulkan allows for one descriptor type. The MSL
+# compiles share every flag but the target.
 set(RASTERMINAL_SLANGC_SPIRV -target spirv -profile spirv_1_5)
 set(RASTERMINAL_SLANGC_FLAGS
-  -warnings-disable 41012 -warnings-as-errors all -I "${PROJECT_SOURCE_DIR}/src/render/shaders")
+  -warnings-disable 41012,39001 -warnings-as-errors all -I "${PROJECT_SOURCE_DIR}/src/render/shaders")
 # Without -line-directive-mode none, the MSL holds a #line with the builder's absolute path for every
 # included line, which would put build paths in the binary and give every checkout its own entries
 # in the device's shader cache.
@@ -283,7 +285,7 @@ function(rasterminal_embed_shaders target)
     message(FATAL_ERROR "rasterminal_embed_shaders: ${variant_symbol} has variants, so it has no one MSL to copy")
   endif()
 
-  set(out_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
+  set(out_dir "${PROJECT_BINARY_DIR}/generated/${target}")
   set(embed "")
   set(check "")
   set(embed_files "")
@@ -381,7 +383,7 @@ function(rasterminal_check_shaders target)
     list(GET C_SHADERS ${i1} entry)
     list(GET C_SHADERS ${i2} stage)
     get_filename_component(name "${file}" NAME_WE)
-    set(spv "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}/check/${name}_${entry}.spv")
+    set(spv "${PROJECT_BINARY_DIR}/generated/${target}/check/${name}_${entry}.spv")
     rasterminal_slangc("${PROJECT_SOURCE_DIR}/${C_DIR}/${file}" ${entry} ${stage} "${spv}")
     list(APPEND spvs "${spv}")
   endforeach()

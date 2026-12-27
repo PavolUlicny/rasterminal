@@ -2,7 +2,7 @@
 
 // The scalar CPU front end that src/render/cpu/front/front_end.cpp replaced, kept as the reference its
 // output must match: the tile raster draws identical depth and ids from both. Its bins hold no
-// compact records. It compiles without fast math or contraction (CMakeLists.txt), as the
+// compact records. It compiles without fast math or contraction (tests/CMakeLists.txt), as the
 // replacement's arithmetic does, and spells out the linalg arithmetic it used so that no inline
 // copy from a fast-math object can stand in.
 

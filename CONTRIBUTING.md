@@ -129,7 +129,7 @@ take in the same way.
 ### Code organization
 
 Each directory under `src/` is a module, built as its own library by a `rasterminal_module()`
-call in `CMakeLists.txt`. A module links only the modules its `USES` list names, and
+call in `src/CMakeLists.txt`. A module links only the modules its `USES` list names, and
 `tools/check_layers.py` checks every project `#include` against the same lists, since a
 header-only dependency links nothing. CI runs it.
 
@@ -163,7 +163,7 @@ shared `simd/`, `math/`, `texture/` and `geometry/`. The two meet only at the pl
 `tools/check_layers.py` states what each folder may include, and `src/render/cpu/simd/begin.h` how
 region headers work.
 
-`CMakeLists.txt` lists files explicitly: add a source to its module's `SOURCES` and a test to
+`src/CMakeLists.txt` and `tests/CMakeLists.txt` list files explicitly: add a source to its module's `SOURCES` and a test to
 `rasterminal_tests`. Vendored C files go in the `rasterminal_c` library, built with C-only
 flags and without LTO. New work goes here:
 
