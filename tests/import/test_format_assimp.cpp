@@ -37,7 +37,6 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -1553,59 +1552,45 @@ TEST(assimp_scene, unusable_normal_note_once_per_mesh_name)
     ASSERT_EQ(note_count(ctx, "Assimp mesh 'Split' normal 0 is zero, so the mesh's normals are dropped"), 1);
 }
 
-// A .zae archive is checked for the document Assimp would read from it, and only that one.
-TEST(assimp_scene, collada_archive_depth)
+// The scans must read the document that Assimp picks from a .zae archive. Only that one states centimeters.
+TEST(assimp_scene, collada_archive_document)
 {
-    std::string deep = R"(<?xml version="1.0"?><COLLADA version="1.4.1"><library_visual_scenes><visual_scene id="s">)";
-    for (size_t i = 0; i < 2048; i++)
-    {
-        deep += "<node>";
-    }
-    for (size_t i = 0; i < 2048; i++)
-    {
-        deep += "</node>";
-    }
-    deep += "</visual_scene></library_visual_scenes></COLLADA>";
-    const std::string model = collada_model("1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1");
-    const auto import_archive = [](const char *name, const std::vector<std::pair<std::string, std::string>> &entries)
-    {
-        const TempModel file(name, zip_archive(entries, true));
-        importer::ImportResult result = import_path(file.path());
-        return std::pair{ file.path(), std::move(result) };
+    const std::string picked = collada_model("1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1");
+    std::string other = picked;
+    const std::string centimeter = "meter=\"0.01\"";
+    const size_t at = other.find(centimeter);
+    ASSERT_TRUE(at != std::string::npos);
+    other.replace(at, centimeter.size(), "meter=\"1\"");
+    const auto unit = [](const std::vector<std::pair<std::string, std::string>> &entries) {
+        return import_scene_ok("rasterminal_assimp_archive", zip_archive(entries, true), ".zae").source.meters_per_unit;
     };
-    const auto too_deep = [](const std::string &path)
-    { return "Collada node hierarchy in '" + path + "' is 2049 levels deep, past the supported maximum of 2048"; };
 
-    // Assimp reads the manifest's document, its name trimmed and simplified as the archive keys it.
-    const auto [named, named_result] = import_archive(
-        "rasterminal_assimp_deep_manifest.zae",
-        { { "manifest.xml", "<dae_root> file://./x/sub/../deep.dae </dae_root>" },
-          { "model.dae", model },
-          { "x/sub/deep.dae", model },
-          { "x/deep.dae", deep } }
+    // The one the manifest names, its name trimmed and simplified as the archive keys it.
+    ASSERT_NEAR(
+        unit({ { "manifest.xml", "<dae_root> file://./x/sub/../a.dae </dae_root>" },
+               { "a.dae", other },
+               { "x/sub/a.dae", other },
+               { "x/a.dae", picked } }),
+        0.01, 1e-9
     );
-    ASSERT_FALSE(named_result.ok);
-    ASSERT_TRUE(named_result.error == too_deep(named));
-    // Without a manifest it reads the first .dae entry by name, whatever the case of its extension.
-    const auto [first, first_result] =
-        import_archive("rasterminal_assimp_deep_first.zae", { { "b.dae", model }, { "a.DAE", deep } });
-    ASSERT_FALSE(first_result.ok);
-    ASSERT_TRUE(first_result.error == too_deep(first));
-    const auto [escaped, escaped_result] = import_archive(
-        "rasterminal_assimp_deep_escaped.zae",
-        { { "manifest.xml", "<dae_root>my%20model.dae</dae_root>" }, { "my model.dae", deep } }
+    ASSERT_NEAR(
+        unit({ { "manifest.xml", "<dae_root>my%20model.dae</dae_root>" },
+               { "a.dae", other },
+               { "my model.dae", picked } }),
+        0.01, 1e-9
     );
-    ASSERT_FALSE(escaped_result.ok);
-    ASSERT_TRUE(escaped_result.error == too_deep(escaped));
-    const auto [later, later_result] =
-        import_archive("rasterminal_assimp_deep_later.zae", { { "c.dae", deep }, { "b.dae", model } });
-    ASSERT_TRUE(later_result.ok);
+    // Without a manifest the first .dae entry by name, whatever the case of its extension.
+    ASSERT_NEAR(unit({ { "b.dae", other }, { "a.DAE", picked } }), 0.01, 1e-9);
+
     // Assimp dereferences a null node for a manifest without <dae_root>.
-    const auto [rootless, rootless_result] = import_archive(
-        "rasterminal_assimp_rootless.zae", { { "manifest.xml", "<manifest/>" }, { "model.dae", model } }
+    const TempModel rootless(
+        "rasterminal_assimp_rootless.zae",
+        zip_archive({ { "manifest.xml", "<manifest/>" }, { "model.dae", other } }, true)
     );
-    ASSERT_FALSE(rootless_result.ok);
-    ASSERT_TRUE(rootless_result.error == "the manifest in '" + rootless + "' names no document the archive holds");
+    ASSERT_TRUE(
+        import_path(rootless.path()).error ==
+        "the manifest in '" + rootless.path() + "' names no document the archive holds"
+    );
 }
 
 // The scans that recover what Assimp drops read the archive's document, so both forms agree.
@@ -2003,92 +1988,6 @@ TEST(assimp_scene, errors_in_a_zipped_amf_name_the_archive)
     ASSERT_FALSE(result.ok);
     ASSERT_TRUE(result.error.find("$$$") == std::string::npos);
     ASSERT_TRUE(result.error.find(broken.path()) != std::string::npos);
-}
-
-// Assimp follows references by recursion, so each of these overflowed the stack.
-TEST(assimp_scene, reference_cycles_are_rejected)
-{
-    const std::string shape = "<Shape><Box/></Shape>";
-    const std::string x3d = R"(<X3D><Scene><Group DEF="a">)" + shape + R"(<Group USE="a"/></Group></Scene></X3D>)";
-    const TempModel group("rasterminal_assimp_cycle.x3d", x3d);
-    ASSERT_TRUE(
-        import_path(group.path()).error == "X3D nodes in '" + group.path() + "' instance each other in a cycle"
-    );
-
-    std::string package = three_mf_package("#FF0000", { "#00FF00" });
-    const std::string mesh = "<mesh>";
-    // Stored entries hold the text as it is; the checksum is not read back.
-    const size_t at = package.find(mesh);
-    ASSERT_TRUE(at != std::string::npos);
-    const size_t end = package.find("</mesh>", at) + std::string("</mesh>").size();
-    std::string components = R"(<components><component objectid="2"/></components>)";
-    components.resize(end - at, ' ');
-    package.replace(at, end - at, components);
-    for (const char *extension : { ".3mf", ".xml" })
-    {
-        const TempModel object(std::string("rasterminal_assimp_cycle_object") + extension, package);
-        ASSERT_TRUE(
-            import_path(object.path()).error == "3MF nodes in '" + object.path() + "' instance each other in a cycle"
-        );
-    }
-}
-
-// Assimp opens an inlined file while it reads the one that names it, without a limit.
-TEST(assimp_scene, x3d_inlines_are_bounded)
-{
-    const std::string shape = "<Shape><Box/></Shape>";
-    const auto inlined = [](const std::string &name) { return "<Inline url='" + name + "'/>"; };
-    const auto scene_of = [](const std::string &body) { return "<X3D><Scene>" + body + "</Scene></X3D>"; };
-
-    const TempModel part("rasterminal_assimp_inline_part.x3d", scene_of(shape));
-    const std::string part_name = inlined("rasterminal_assimp_inline_part.x3d");
-    const TempModel whole("rasterminal_assimp_inline_whole.x3d", scene_of(part_name + part_name + shape));
-    const importer::ImportResult result = import_path(whole.path());
-    ASSERT_TRUE(result.ok);
-    ASSERT_EQ(result.scene.meshes.size(), size_t{ 3 });
-
-    const TempModel itself(
-        "rasterminal_assimp_inline_itself.x3d", scene_of(shape + inlined("./rasterminal_assimp_inline_itself.x3d"))
-    );
-    ASSERT_TRUE(import_path(itself.path()).error.find("inline each other more than 64 deep") != std::string::npos);
-
-    // Every level holds the next one 64 times.
-    std::vector<std::unique_ptr<TempModel>> levels;
-    std::string body = shape;
-    for (int level = 0; level < 5; ++level)
-    {
-        const std::string name = "rasterminal_assimp_inline_" + std::to_string(level) + ".x3d";
-        levels.push_back(std::make_unique<TempModel>(name, scene_of(body)));
-        body.clear();
-        for (int copy = 0; copy < 64; ++copy)
-        {
-            body += inlined("./" + name);
-        }
-    }
-    ASSERT_TRUE(import_path(levels.back()->path()).error.find("copies of nodes") != std::string::npos);
-
-    // A folder stands for the devices and pipes that would keep the reader waiting.
-    const std::filesystem::path folder = std::filesystem::path(part.path()).replace_filename("rasterminal_assimp_dir");
-    std::filesystem::create_directories(folder);
-    const TempModel other("rasterminal_assimp_inline_folder.x3d", scene_of(shape + inlined("rasterminal_assimp_dir")));
-    ASSERT_TRUE(import_path(other.path()).error.find("Failed to open file") != std::string::npos);
-    std::filesystem::remove(folder);
-}
-
-// Assimp folds "../" as text, so this url leads back to the file that states it.
-TEST(assimp_scene, x3d_inline_that_leads_back)
-{
-    namespace fs = std::filesystem;
-    const fs::path root = fs::temp_directory_path() / "rasterminal_assimp_inline_back";
-    fs::create_directories(root / "sub");
-    for (const auto &[path, body] : { std::pair{ root / "index.x3d", "" },
-                                      std::pair{ root / "sub" / "index.x3d", "<Inline url='./../index.x3d'/>" } })
-    {
-        std::ofstream(path, std::ios::binary) << "<X3D><Scene><Shape><Box/></Shape>" << body << "</Scene></X3D>";
-    }
-    const importer::ImportResult result = import_path((root / "sub" / "index.x3d").string());
-    fs::remove_all(root);
-    ASSERT_TRUE(result.error.find("inline each other more than 64 deep") != std::string::npos);
 }
 
 TEST(assimp_scene, amf_raw_embedded_texture)

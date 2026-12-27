@@ -41,14 +41,6 @@ namespace importer::assimp
         bool unpacked_ = false;
     };
 
-    // Whether pugixml, which Assimp's XML readers use, would read a document that starts with
-    // `head` as UTF-16 or UTF-32: a byte order mark, or '<' as a wide character.
-    [[nodiscard]] bool is_wide_xml(std::string_view head);
-
-    // The scans read bytes, so this rewrites a UTF-16 or UTF-32 document as UTF-8 for them.
-    // Emptied when it does not parse.
-    void make_utf8(std::string &document);
-
     // The extension of `path`, lowercase with its dot; empty when it has none.
     [[nodiscard]] std::string lower_extension(const std::string &path);
 

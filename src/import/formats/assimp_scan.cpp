@@ -199,33 +199,6 @@ namespace importer::assimp
         return *in_;
     }
 
-    bool is_wide_xml(std::string_view head)
-    {
-        // pugixml's UTF-16 and UTF-32 cases; UTF-32 LE starts like UTF-16 LE.
-        constexpr std::array<std::string_view, 6> kWide = {
-            std::string_view("\xFE\xFF", 2), std::string_view("\xFF\xFE", 2),     std::string_view("\0<", 2),
-            std::string_view("<\0", 2),      std::string_view("\0\0\xFE\xFF", 4), std::string_view("\0\0\0<", 4),
-        };
-        return std::ranges::any_of(kWide, [&](std::string_view prefix) { return head.starts_with(prefix); });
-    }
-
-    void make_utf8(std::string &document)
-    {
-        if (!is_wide_xml(document))
-        {
-            return;
-        }
-        pugi::xml_document parsed;
-        if (!parsed.load_buffer(document.data(), document.size()))
-        {
-            document.clear();
-            return;
-        }
-        std::ostringstream out;
-        parsed.save(out, "", pugi::format_raw, pugi::encoding_utf8);
-        document = std::move(out).str();
-    }
-
     std::string lower_extension(const std::string &path)
     {
         const size_t pos = path.find_last_of('.');

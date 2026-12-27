@@ -1,12 +1,11 @@
 #include "src/import/formats/assimp_prechecks.h"
 
-#include "src/import/formats/assimp_3mf_scan.h"
 #include "src/import/formats/assimp_amf_scan.h"
-#include "src/import/formats/assimp_hierarchy.h"
 #include "src/import/formats/assimp_scan.h"
 #include "src/platform/path.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cctype>
 #include <charconv>
@@ -15,7 +14,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <functional>
 #include <ios>
 #include <iosfwd>
 #include <istream>
@@ -352,6 +350,18 @@ namespace importer::assimp
             return plane <= size && (!saw_depth || depth == 0 || (depth <= u32_max && depth <= size / plane));
         }
 
+        // Whether pugixml, which Assimp's XML readers use, would read a document that starts with
+        // `head` as UTF-16 or UTF-32: a byte order mark, or '<' as a wide character.
+        bool is_wide_xml(std::string_view head)
+        {
+            // pugixml's UTF-16 and UTF-32 cases; UTF-32 LE starts like UTF-16 LE.
+            constexpr std::array<std::string_view, 6> kWide = {
+                std::string_view("\xFE\xFF", 2), std::string_view("\xFF\xFE", 2),     std::string_view("\0<", 2),
+                std::string_view("<\0", 2),      std::string_view("\0\0\xFE\xFF", 4), std::string_view("\0\0\0<", 4),
+            };
+            return std::ranges::any_of(kWide, [&](std::string_view prefix) { return head.starts_with(prefix); });
+        }
+
         // The AMF checks below read bytes and would see no tags in a wide file.
         bool amf_is_wide(std::istream &in)
         {
@@ -374,33 +384,19 @@ namespace importer::assimp
             {
                 return {};
             }
-            AmfHierarchy hierarchy;
             std::string tag;
             for (;;)
             {
                 const int result = next_xml_tag(in, tag);
                 if (result <= 0)
                 {
-                    return result == 0 ? hierarchy_error(hierarchy.extent(), "AMF", path)
-                                       : "'" + path + "' is not an AMF file: its XML is malformed";
+                    return result == 0 ? std::string() : "'" + path + "' is not an AMF file: its XML is malformed";
                 }
-                hierarchy.read_tag(tag);
                 if (opens_element(tag, "texture") && !amf_texture_dimensions_fit(tag, static_cast<uintmax_t>(size)))
                 {
                     return "declared texture size in '" + path + "' exceeds the file size";
                 }
             }
-        }
-
-        HierarchyExtent amf_hierarchy(std::istream &in)
-        {
-            AmfHierarchy hierarchy;
-            std::string tag;
-            while (next_xml_tag(in, tag) == 1)
-            {
-                hierarchy.read_tag(tag);
-            }
-            return hierarchy.extent();
         }
 
         struct LineHead
@@ -620,7 +616,7 @@ namespace importer::assimp
         // The Collada document of a .zae archive as Assimp picks it: the entry its manifest's
         // first <dae_root> names, trimmed, without "file://" and percent-decoded, else the first .dae
         // entry by key. Empty when there is none to read, and nullopt for a manifest that names none in
-        // the archive: Assimp reads through a null pointer, or finds one these checks did not see.
+        // the archive: Assimp reads through a null pointer, or finds one this reader did not.
         std::optional<std::string> collada_archive_document(const std::string &path)
         {
             std::map<std::string, std::string> entries; // key to the first entry name with it
@@ -669,12 +665,6 @@ namespace importer::assimp
             }
             std::string text = entry(archive_key(percent_decoded(name)));
             return text.empty() ? std::nullopt : std::optional(std::move(text));
-        }
-
-        std::string
-        document_hierarchy_error(HierarchyExtent (*hierarchy)(std::istream &), const char *format, Document &document)
-        {
-            return hierarchy_error(document_hierarchy(hierarchy, document), format, document.path());
         }
     } // namespace
 
@@ -739,28 +729,6 @@ namespace importer::assimp
         if ((extension == ".3d" || extension == ".uc") && !unreal_triangle_indices_in_bounds(path))
         {
             return "triangle vertex index in '" + path + "' exceeds the vertex count";
-        }
-        if (extension == ".x3d" || extension == ".x3db")
-        {
-            return document_hierarchy_error(x3d_hierarchy, "X3D", document);
-        }
-        if (extension == ".dae" || extension == ".zae")
-        {
-            return document_hierarchy_error(collada_hierarchy, "Collada", document);
-        }
-        // Assimp picks the reader of an .xml file by its content.
-        if (extension == ".xml")
-        {
-            std::string problem = document_hierarchy_error(collada_hierarchy, "Collada", document);
-            if (problem.empty())
-            {
-                problem = document_hierarchy_error(amf_hierarchy, "AMF", document);
-            }
-            if (problem.empty())
-            {
-                problem = hierarchy_error(three_mf_model(path).hierarchy, "3MF", path);
-            }
-            return problem;
         }
         return {};
     }
