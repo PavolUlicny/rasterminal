@@ -1123,21 +1123,16 @@ namespace app
                 const bool saved = !special && output::write_png(image, target, error);
                 // A screenshot usually renders far more pixels than the screen.
                 m_backend->release_targets();
-                if (saved)
+                // The name leads, so a bar too narrow for the whole path cuts the directory.
+                const std::string directory = platform::path_utf8(platform::utf8_path(target).parent_path());
+                std::string text = saved ? "Saved " + file_name(target) : file_name(target) + ": " + error;
+                if (!directory.empty())
                 {
-                    // The name leads, so a bar too narrow for the whole path cuts the directory.
-                    const std::string directory = platform::path_utf8(platform::utf8_path(target).parent_path());
-                    std::string text = "Saved " + file_name(target);
-                    if (!directory.empty())
-                    {
-                        text += " in " + directory;
-                    }
-                    m_state.show_message({ std::move(text), viewer::MessageKind::Info }, now);
+                    text += saved ? " in " + directory : " (in " + directory + ")";
                 }
-                else
-                {
-                    m_state.show_message({ target + ": " + error, viewer::MessageKind::Error }, now);
-                }
+                m_state.show_message(
+                    { std::move(text), saved ? viewer::MessageKind::Info : viewer::MessageKind::Error }, now
+                );
             }
 
             // At most one bar message per MESSAGE_TIME, so a message every frame cannot grow the

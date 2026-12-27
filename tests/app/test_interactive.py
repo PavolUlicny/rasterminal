@@ -1506,17 +1506,19 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_for(lambda out: b"Saved model_2.png" in out, mark)
         self.quit(viewer)
 
-    # Opening a FIFO nobody reads would freeze the viewer.
+    # Opening a FIFO nobody reads would freeze the viewer. The reason must show despite the long path.
     def test_screenshot_into_a_fifo_is_refused(self):
         models = self.model_directory(["model.gltf"])
-        fifo = models / "shot.png"
+        directory = models / ("d" * 70)
+        directory.mkdir()
+        fifo = directory / "shot.png"
         os.mkfifo(fifo)
         viewer = self.start("--graphics", "blocks", "--animation", "none", "--screenshot-size", "64x48",
                             "--screenshot-file", str(fifo), model=models / "model.gltf")
         viewer.wait_frame(image_frame)
         mark = viewer.size()
         viewer.send(b"\x10")
-        viewer.wait_for(lambda out: b"not a regular file" in out, mark)
+        viewer.wait_for(lambda out: b"shot.png: not a regular file" in out, mark)
         self.quit(viewer)
 
     # Job control around the whole viewer: the cases below stop, continue and end it in the ways a
