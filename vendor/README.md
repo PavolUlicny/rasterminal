@@ -40,7 +40,35 @@ cmake --build build --target check -j
 | volk | vulkan-sdk-1.4.363.0 | `54fc0d7a72887cbfc5b030d26897b2b40ac53fb8` | <https://github.com/zeux/volk> | MIT |
 | Vulkan-Headers, C headers only | vulkan-sdk-1.4.363.0 | `6802bb4733b63ed5efd3adb308a6c885ef180ea1` | <https://github.com/KhronosGroup/Vulkan-Headers> | Apache-2.0 OR MIT |
 
+## Verify a library
+
+To check vendored files against upstream, unpack GitHub's archive of the pinned commit,
+`https://github.com/<owner>/<repository>/archive/<commit>.tar.gz`, and compare. These are the
+archives' SHA-256 hashes. MikkTSpace has none, since its archive is all of Blender.
+
+| Library | SHA-256 |
+| --- | --- |
+| Assimp | `01da797267a6ab00ddde591564cd88382b32a9d7f29bb6222ed88929bc363964` |
+| stb | `e4e3bba9c572a4a4148373a914d88ea0f0d11de8cc2c66739926e7eca0223319` |
+| cgltf | `793aba47e4bbe7a1a4c5822313e0b187c07cdb0a610d1ff65dcbd0619e90a65b` |
+| meshoptimizer | `caf83572b194c86aac56c28571a8b8cd8048cebbba50c03cbdd79ba8f546d2e1` |
+| draco | `a0805527f2c2f983e409a2b353d115606d30084177252f61241d4d5239213900` |
+| basis_universal with zstd | `8f4397a8d547ab07736c34a8d835e783cd019c3a0bd83d343c1bc4ebe7c570df` |
+| libwebp, from the GitHub mirror `webmproject/libwebp` | `923f3382a47a2af185c3240c954cf004428b237bd7317413a95146d01eb4b94b` |
+| miniz, release file `miniz-3.1.2.zip` | `f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a` |
+| ufbx | `3bd821aa1014d3683ebedf9e311ed80888a5db02d3fd3606931709be15c0baa8` |
+| jsmn | `02ac62537ea34ee33b55efa41a832b78086548715298a454b6f304e29a7c9d43` |
+| bcdec | `c54b589fd1db768994c8bb4bbe9dbd658fb9401ce56cb7a1c544cb1ca2c0a033` |
+| Highway | `741d705781e0b3e406beda8f1f994fbae01321237ce8023a1ad90fbaf7940c25` |
+| tinyexr | `3059ce0fbdfdecfea918bfa02ef510d1fa035b6724a3e265b06e6bd254027a1c` |
+| Vulkan Memory Allocator | `04b278f5a185ef75a7ea988e0e76ddd0b2f2186bf56dd90625159972a47dcb3b` |
+| volk | `4944450dc3943871a28ce993eaf995309eb29e7000e091309968dba4cd321648` |
+| Vulkan-Headers | `9044fbb356160e43201dc2094acb44c8a906722a63a35f48fc0f051579db9bb6` |
+
 ## Update libraries
+
+Record the new commit in the first table and the new archive's hash in the second, and update
+`THIRD_PARTY_NOTICES` if a license or a notice changed.
 
 ### Assimp
 
@@ -53,7 +81,6 @@ TAG=v6.0.6
 ARCHIVE=/tmp/assimp-${TAG}.tar.gz
 SOURCE=/tmp/assimp-${TAG}
 curl -fL "https://github.com/assimp/assimp/archive/refs/tags/${TAG}.tar.gz" -o "$ARCHIVE"
-sha256sum "$ARCHIVE"
 mkdir "$SOURCE"
 tar -xzf "$ARCHIVE" --strip-components=1 -C "$SOURCE"
 rm -rf vendor/assimp
@@ -65,12 +92,9 @@ rm -rf vendor/assimp/contrib/{android-cmake,draco,googletest,meshlab,tinyusdz,zi
 git ls-remote https://github.com/assimp/assimp.git "refs/tags/${TAG}"
 ```
 
-Record the resolved tag commit and archive SHA-256. The v6.0.6 archive hash is
-`5f7ed412b76575621df0525a762b31da5874afff352b3a890c6308db4ac7204c`.
 Review the root and retained `contrib/` licenses, then update this table, the top-level
 README and `THIRD_PARTY_NOTICES`. Search the sources of the enabled importers for copyright lines
 that name others too, since Assimp's LICENSE leaves some out.
-Retained files must match upstream byte for byte.
 
 Recheck every `ASSIMP_*` option because a rename can restore disabled code or dependencies.
 Keep tools, samples, tests, Draco, USD and VRML disabled; they depend on pruned or downloaded sources.
@@ -102,7 +126,6 @@ with no system or downloaded dependency. Keep the zlib 1.2.13 Darwin workaround 
 curl -sL https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.16/cgltf.h -o vendor/cgltf/cgltf.h
 curl -sL https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.16/LICENSE  -o vendor/cgltf/LICENSE
 git ls-remote https://github.com/jkuhlmann/cgltf refs/tags/v1.16
-# Update both version tables and any changed license notice.
 ```
 
 ### stb_image
@@ -127,7 +150,7 @@ unzip -o -j /tmp/miniz.zip miniz.c miniz.h LICENSE -d vendor/miniz
 git ls-remote https://github.com/richgel999/miniz refs/tags/<tag>
 ```
 
-Update both version tables and `THIRD_PARTY_NOTICES` if the license changed. Verify that
+Verify that
 `MINIZ_NO_ZLIB_COMPATIBLE_NAMES`, `MINIZ_NO_STDIO` and `MINIZ_NO_ARCHIVE_APIS` still
 exist upstream. A renamed or removed macro silently restores unwanted code. Never set
 `MINIZ_NO_INFLATE_APIS`; tests use `mz_uncompress`.
@@ -149,7 +172,6 @@ for f in allocator clusterizer indexanalyzer indexcodec indexgenerator \
     curl -sL "$BASE/src/$f.cpp" -o "vendor/meshoptimizer/src/$f.cpp"
 done
 git ls-remote https://github.com/zeux/meshoptimizer refs/tags/<tag>
-# Update both version tables and any changed license notice.
 ```
 
 ### Draco
@@ -177,8 +199,6 @@ cp LICENSE AUTHORS /path/to/vendor/draco/
 grep define build/draco/draco_features.h   # must match vendor/glue/draco/draco_features.h
 git rev-parse HEAD   # record the commit SHA in the table above
 ```
-
-Update both version tables. Update changed license notices.
 
 ### basis_universal and zstd
 
@@ -328,7 +348,6 @@ TAG=vulkan-sdk-1.4.363.0
 for repo in KhronosGroup/Vulkan-Headers zeux/volk; do
     name=${repo#*/}
     curl -fL "https://github.com/${repo}/archive/refs/tags/${TAG}.tar.gz" -o "/tmp/${name}.tar.gz"
-    sha256sum "/tmp/${name}.tar.gz"
     rm -rf "/tmp/${name}" && mkdir "/tmp/${name}"
     tar -xzf "/tmp/${name}.tar.gz" --strip-components=1 -C "/tmp/${name}"
     git ls-remote "https://github.com/${repo}" "refs/tags/${TAG}"
@@ -342,22 +361,15 @@ cp /tmp/Vulkan-Headers/LICENSES/*.txt vendor/vulkan-headers/LICENSES/
 cp /tmp/volk/{volk.h,volk.c,LICENSE.md} vendor/volk/
 ```
 
-Archive SHA-256 at `vulkan-sdk-1.4.363.0`: Vulkan-Headers
-`4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e`, volk
-`1547d8d74395d4048fb3f4a6313da56db626e89b55db238d0d7e8944c8a645f3`.
-
 ### Vulkan Memory Allocator
 
 ```bash
 TAG=v3.3.0
 curl -fL "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/${TAG}.tar.gz" -o /tmp/vma.tar.gz
-sha256sum /tmp/vma.tar.gz
 rm -rf /tmp/vma && mkdir /tmp/vma && tar -xzf /tmp/vma.tar.gz --strip-components=1 -C /tmp/vma
 cp /tmp/vma/include/vk_mem_alloc.h /tmp/vma/LICENSE.txt vendor/vma/
 git ls-remote https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator "refs/tags/${TAG}"
 ```
-
-Archive SHA-256 at `v3.3.0`: `c4f6bbe6b5a45c2eb610ca9d231158e313086d5b1a40c9922cb42b597419b14e`.
 
 ### MikkTSpace
 
@@ -389,7 +401,6 @@ The CPU backend's vectors and the choice between its levels. The recipe takes th
 ```bash
 TAG=1.4.0
 curl -fL "https://github.com/google/highway/archive/refs/tags/${TAG}.tar.gz" -o /tmp/highway.tar.gz
-sha256sum /tmp/highway.tar.gz
 rm -rf /tmp/highway && mkdir /tmp/highway && tar -xzf /tmp/highway.tar.gz --strip-components=1 -C /tmp/highway
 rm -rf vendor/highway && mkdir -p vendor/highway/hwy/ops
 cp /tmp/highway/LICENSE vendor/highway/
@@ -402,8 +413,6 @@ done
 git ls-remote https://github.com/google/highway "refs/tags/${TAG}" "refs/tags/${TAG}^{}"
 ```
 
-Archive SHA-256 at `1.4.0`: `e72241ac9524bb653ae52ced768b508045d4438726a303f10181a38f764a453c`.
-
 ### tinyexr
 
 Only the single-header library and the two headers it includes are vendored; the C library under
@@ -414,10 +423,7 @@ and CMake applies `-w` to it.
 ```bash
 TAG=v3.4.0
 curl -fL "https://github.com/syoyo/tinyexr/archive/refs/tags/${TAG}.tar.gz" -o /tmp/tinyexr.tar.gz
-sha256sum /tmp/tinyexr.tar.gz
 rm -rf /tmp/tinyexr && mkdir /tmp/tinyexr && tar -xzf /tmp/tinyexr.tar.gz --strip-components=1 -C /tmp/tinyexr
 cp /tmp/tinyexr/{tinyexr.h,exr_reader.hh,streamreader.hh,LICENSE} vendor/tinyexr/
 git ls-remote https://github.com/syoyo/tinyexr "refs/tags/${TAG}^{}"
 ```
-
-Archive SHA-256 at `v3.4.0`: `1eed7356fcc8525d08b72deec4e8c1c822a2af888c8debc8094bc77000bd2481`.
