@@ -1506,6 +1506,19 @@ class InteractiveTest(unittest.TestCase):
         viewer.wait_for(lambda out: b"Saved model_2.png" in out, mark)
         self.quit(viewer)
 
+    # Opening a FIFO nobody reads would freeze the viewer.
+    def test_screenshot_into_a_fifo_is_refused(self):
+        models = self.model_directory(["model.gltf"])
+        fifo = models / "shot.png"
+        os.mkfifo(fifo)
+        viewer = self.start("--graphics", "blocks", "--animation", "none", "--screenshot-size", "64x48",
+                            "--screenshot-file", str(fifo), model=models / "model.gltf")
+        viewer.wait_frame(image_frame)
+        mark = viewer.size()
+        viewer.send(b"\x10")
+        viewer.wait_for(lambda out: b"not a regular file" in out, mark)
+        self.quit(viewer)
+
     # Job control around the whole viewer: the cases below stop, continue and end it in the ways a
     # shell and a terminal can. TOSTOP in the pty stops a background job that writes or changes
     # the modes, so a stray write shows as a stop report instead of the expected end.
