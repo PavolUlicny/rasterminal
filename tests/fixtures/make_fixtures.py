@@ -4,7 +4,8 @@
   make_fixtures.py [--check]
 
 --check regenerates into memory and fails if any committed file differs. Output is byte-stable:
-no timestamps, fixed float formatting, fixed JSON key order.
+no timestamps, fixed float formatting, fixed JSON key order, and PNGs stored without compression,
+whose bytes would depend on the zlib that Python uses.
 """
 
 import base64
@@ -223,6 +224,15 @@ def z_up_stl():
     return bytes(out)
 
 
+def zlib_stored(data):
+    """`data` as a zlib stream of stored blocks. zlib's own level 0 splits them as it likes."""
+    out = bytearray(b"\x78\x01")
+    for start in range(0, len(data), 0xFFFF):
+        block = data[start:start + 0xFFFF]
+        out += struct.pack("<BHH", start + len(block) == len(data), len(block), len(block) ^ 0xFFFF) + block
+    return bytes(out) + struct.pack(">I", zlib.adler32(data))
+
+
 def png_rgba(width, height, pixels):
     """pixels: rows of (r, g, b, a) bytes."""
     raw = b"".join(b"\x00" + bytes(c for px in row for c in px) for row in pixels)
@@ -231,7 +241,7 @@ def png_rgba(width, height, pixels):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
     header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 9))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib_stored(raw))
             + chunk(b"IEND", b""))
 
 
