@@ -536,8 +536,9 @@ namespace render
             // than prepared. They fit what the budget leaves after the geometry and a reserve for
             // render targets: the shadow maps, and the current targets or a 1920 by 1080 frame at factor
             // 1 with every look's targets, whichever is more, so the first frame and a default
-            // screenshot fit. Call once the upload has released the shadow maps and the targets that
-            // depend on the scene.
+            // screenshot fit. Current targets that leave the scene no room are released, and the next
+            // frame makes them again. Call once the upload has released the shadow maps and the
+            // targets that depend on the scene.
             gpu::MemoryPlan plan_memory(const prep::PreparedScene &scene)
             {
                 constexpr uint64_t mebibyte = uint64_t{ 1 } << 20U;
@@ -547,11 +548,22 @@ namespace render
                 const uint64_t per_pixel = RESERVE_BYTES_PER_PIXEL +
                                            (m_blend_scene ? m_transparency.bytes_per_pixel() : 0) +
                                            m_refraction.bytes_per_pixel();
-                const uint64_t reserve = std::max(target_bytes(), reserve_pixels * per_pixel) + shadow_bytes(scene);
-                const uint64_t fixed = geometry + reserve;
+                const uint64_t least_targets = reserve_pixels * per_pixel;
+                const uint64_t shadows = shadow_bytes(scene);
                 const uint64_t budget = device.memory_budget;
-                const uint64_t available = budget > fixed ? budget - fixed : 0;
-                gpu::MemoryPlan out = gpu::plan_memory(scene, device.max_texture_size, available);
+                const auto plan_beside = [&](uint64_t reserve)
+                {
+                    const uint64_t fixed = geometry + reserve;
+                    return gpu::plan_memory(scene, device.max_texture_size, budget > fixed ? budget - fixed : 0);
+                };
+                uint64_t reserve = std::max(target_bytes(), least_targets) + shadows;
+                gpu::MemoryPlan out = plan_beside(reserve);
+                if (!out.fits && target_bytes() > least_targets)
+                {
+                    release_targets();
+                    reserve = least_targets + shadows;
+                    out = plan_beside(reserve);
+                }
                 const gpu::TexturePlan &plan = out.textures;
                 const uint64_t materials = plan.texel_bytes + plan.table_bytes;
                 if (!out.fits)

@@ -373,6 +373,30 @@ TEST(gpu_memory, targets_stay_in_the_budget)
     ASSERT_EQ(bytes_after(400, 200), none + (per_pixel * 400 * 1920));
 }
 
+// Targets grown past the reserve make way for a scene that does not fit beside them, as on a reload
+// in a window larger than 1920 by 1080.
+TEST(gpu_memory, an_upload_takes_the_room_of_large_targets)
+{
+    const prep::PreparedScene scene = textured(level_colored(64, 64));
+    const gpu_test::GpuBackend gpu = budget_backend(whole_need(scene) + MEBIBYTE);
+    upload(*gpu, scene);
+    const render::Limits limits = gpu->limits({});
+    const auto height = static_cast<uint32_t>(limits.target_budget / limits.target_bytes_per_pixel / 1920);
+    ASSERT_TRUE(height > 1080);
+    frame::FrameDesc large = textured_frame();
+    large.view.render_width = 1920;
+    large.view.render_height = height;
+    large.view.output_width = 1920;
+    large.view.output_height = height;
+    static_cast<void>(gpu->render(large));
+    upload(*gpu, scene);
+    ASSERT_TRUE(gpu->upload_notes().empty());
+    const std::vector<uint8_t> after = pixels_of(gpu->render(textured_frame()));
+    const gpu_test::GpuBackend fresh;
+    upload(*fresh, scene);
+    ASSERT_TRUE(after == pixels_of(fresh->render(textured_frame())));
+}
+
 // Below what the geometry, the reserve and 1 by 1 textures need, the upload fails and says how
 // much each part needs.
 TEST(gpu_memory, floor)
