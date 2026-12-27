@@ -57,7 +57,6 @@ TMUX_VERSION_REPLY = b"\x1bP>|tmux 3.4\x1b\\\x1b[0n"
 TURN = b"\x1b[D"
 
 
-
 def leave_bytes(kitty_keys=False):
     """What the viewer sends to leave the terminal with the file name in the title: every mode it
     set undone in reverse. A frame cut short, or a signal, puts its resets first."""
@@ -154,9 +153,9 @@ def cpu_seconds(pid):
 
 class Terminal:
     """A pty whose output a thread collects, answering the viewer's startup query once with
-    `reply`, or each query in turn with a list of replies (None leaves it to the test). `local_flags` are added to the pty's c_lflag and
-    `input_flags` to its c_iflag. The reader stops reading once `pause_at` has arrived, as a
-    terminal that stopped reading would."""
+    `reply`, or each query in turn with a list of replies (None leaves it to the test).
+    `local_flags` are added to the pty's c_lflag and `input_flags` to its c_iflag. The reader stops
+    reading once `pause_at` has arrived, as a terminal that stopped reading would."""
 
     def __init__(self, reply, cols, rows, cell, local_flags=0, input_flags=0, pause_at=None):
         self.master, self.slave = os.openpty()
@@ -220,12 +219,12 @@ class Terminal:
         with self.lock:
             return bytes(self.output[mark:])
 
-    def wait_for(self, predicate, mark=0, timeout=TIMEOUT):
-        """The output from `mark` once predicate(output) holds."""
+    def wait_for(self, wanted, mark=0, timeout=TIMEOUT):
+        """The output from `mark` once it contains the bytes `wanted`, or wanted(output) holds."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             out = self.since(mark)
-            if predicate(out):
+            if wanted(out) if callable(wanted) else wanted in out:
                 return out
             time.sleep(0.02)
         raise AssertionError(f"timed out; output from mark: {self.since(mark)[-600:]!r}")
@@ -266,7 +265,10 @@ class Terminal:
         self.wait_for(lambda _: len(self.images(mark)) >= count, mark)
 
     def send(self, data):
+        """Types `data`; returns the size of the output before it."""
+        mark = self.size()
         os.write(self.master, data)
+        return mark
 
     def modes(self):
         """The terminal modes now, through the master, which reports the slave's: macOS revokes
@@ -299,7 +301,7 @@ class Terminal:
         marker written to the pty now arrives after all of it."""
         marker = b"RASTERMINAL_DRAINED_%d" % self.size()
         os.write(self.probe, marker)
-        out = self.wait_for(lambda out: marker in out, mark)
+        out = self.wait_for(marker, mark)
         return out[:out.index(marker)]
 
     def output_paused(self, mark):
@@ -357,11 +359,12 @@ class Viewer(Terminal):
         self.pid = int(self.next_report().split()[1])
         self.ended = False
 
-    def wait_for(self, predicate, mark=0, timeout=TIMEOUT):
+    def wait_for(self, wanted, mark=0, timeout=TIMEOUT):
         try:
-            return super().wait_for(predicate, mark, timeout)
+            return super().wait_for(wanted, mark, timeout)
         except AssertionError as error:
-            state = subprocess.run(["ps", "-o", "stat=,wchan=", "-p", str(self.pid)], capture_output=True, text=True)
+            state = subprocess.run(["ps", "-o", "stat=,wchan=", "-p", str(self.pid)], check=False,
+                                   capture_output=True, text=True)
             raise AssertionError(f"{error}\nviewer state: {state.stdout.strip()!r}\n"
                                  f"stderr: {self.error_text()[-600:]!r}") from None
 
@@ -448,13 +451,11 @@ class Shell(Terminal):
 
     def shell_modes(self):
         """The pty's modes while the shell waits in `read`, where line editing leaves them alone."""
-        mark = self.size()
-        self.send(b"printf '%s%s\\n' RASTERMINAL_ TERMIOS_READY; read -r gate\n")
-        self.wait_for(lambda out: b"RASTERMINAL_TERMIOS_READY" in out, mark)
+        mark = self.send(b"printf '%s%s\\n' RASTERMINAL_ TERMIOS_READY; read -r gate\n")
+        self.wait_for(b"RASTERMINAL_TERMIOS_READY", mark)
         modes = self.modes()
-        mark = self.size()
-        self.send(b"\n")
-        self.wait_for(lambda out: PROMPT in out, mark)
+        mark = self.send(b"\n")
+        self.wait_for(PROMPT, mark)
         return modes
 
     def launch(self, *args):
@@ -497,9 +498,15 @@ def triangle_soup(count, bin_name):
 
 
 class InteractiveTest(support.BinaryTest):
-    def start(self, *args, **kwargs):
-        viewer = Viewer("--backend", "cpu", *args, **kwargs)
+    def start(self, *args, backend=("cpu",), **kwargs):
+        viewer = Viewer("--backend", *backend, *args, **kwargs)
         self.addCleanup(viewer.close)
+        return viewer
+
+    def start_blocks(self, *args, **kwargs):
+        """The viewer drawing blocks, once its first image is there."""
+        viewer = self.start("--graphics", "blocks", *args, **kwargs)
+        viewer.wait_frame(image_frame)
         return viewer
 
     def assert_restored(self, viewer):
@@ -507,12 +514,27 @@ class InteractiveTest(support.BinaryTest):
         self.assertEqual(viewer.modes(), viewer.initial_modes)
         self.assertEqual(fcntl.fcntl(viewer.slave, fcntl.F_GETFL), viewer.initial_flags)
 
-    def quit(self, viewer):
-        viewer.send(b"q")
+    def assert_killed(self, viewer, number):
+        self.assertEqual(viewer.finish(), f"signal {int(number)}")
+
+    def suspend(self, viewer):
+        """Stops the job as Ctrl+Z does in a terminal without the kitty keyboard flags."""
+        os.killpg(viewer.pid, signal.SIGTSTP)
+        self.assertEqual(viewer.next_report(), "stopped")
+
+    def resume(self, viewer):
+        """Continues the stopped job in the foreground, which enters the terminal and draws again."""
+        mark = viewer.size()
+        viewer.command("fg")
+        viewer.wait_for(ENTER, mark)
+        viewer.wait_frame(image_frame, mark)
+
+    def quit(self, viewer, key=b"q"):
+        viewer.send(key)
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
         self.assertEqual(viewer.modes(), viewer.initial_modes)
         # The job can end before the reader thread has drained the pty.
-        viewer.wait_for(lambda out: ALT_LEAVE in out)
+        viewer.wait_for(ALT_LEAVE)
 
     def test_session(self):
         viewer = self.start("--graphics", "blocks")
@@ -531,22 +553,20 @@ class InteractiveTest(support.BinaryTest):
         self.assertNotIn(UPPER_HALF, frame)
         # 80 columns and 23 rows of 10x20-pixel cells.
         self.assertIn(b"s=800,v=460", frame)
-        mark = viewer.size()
-        viewer.send(b"q")
+        mark = viewer.send(b"q")
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
-        viewer.wait_for(lambda out: b"a=d,d=I,i=1" in out, mark)
+        viewer.wait_for(b"a=d,d=I,i=1", mark)
 
     # Ctrl+Z and a termination signal remove it too, before they leave the alternate screen: some
     # terminals would keep it over the shell.
     def test_kitty_image_goes_with_every_exit(self):
         def removed(viewer, mark):
-            out = viewer.wait_for(lambda out: ALT_LEAVE in out, mark)
+            out = viewer.wait_for(ALT_LEAVE, mark)
             self.assertIn(b"a=d,d=I,i=1", out[:out.index(ALT_LEAVE)])
 
         viewer = self.start(reply=KITTY_REPLY)
         viewer.wait_frame(kitty_frame)
-        mark = viewer.size()
-        viewer.send(b"\x1a")
+        mark = viewer.send(b"\x1a")
         self.assertEqual(viewer.next_report(), "stopped")
         removed(viewer, mark)
         mark = viewer.size()
@@ -554,7 +574,7 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_frame(kitty_frame, mark)
         mark = viewer.size()
         os.kill(viewer.pid, signal.SIGTERM)
-        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_killed(viewer, signal.SIGTERM)
         removed(viewer, mark)
 
     # Without kitty in the reply, auto takes sixel.
@@ -596,7 +616,7 @@ class InteractiveTest(support.BinaryTest):
         for args, reply, warning, env in cases:
             with self.subTest(args=args, env=env):
                 viewer = self.start(*args, reply=reply, env=env)
-                viewer.wait_for(lambda out: warning in out)
+                viewer.wait_for(warning)
                 self.quit(viewer)
         viewer = self.start("--graphics", "kitty", reply=KITTY_REPLY)
         viewer.wait_frame(kitty_frame)
@@ -619,9 +639,7 @@ class InteractiveTest(support.BinaryTest):
 
     # The GPU backend in the loop, on the device the environment selects (VK_DRIVER_FILES).
     def test_gpu(self):
-        viewer = Viewer("--backend", "gpu", "--gpu", GPU_DEVICE, "--graphics", "blocks")
-        self.addCleanup(viewer.close)
-        self.wait_gpu_frame(viewer)
+        viewer = self.start_gpu()
         self.quit(viewer)
         self.assertNotIn("vulkan error: ", viewer.error_text())
         self.assertNotIn("vulkan warning: ", viewer.error_text())
@@ -634,9 +652,8 @@ class InteractiveTest(support.BinaryTest):
             env["RASTERMINAL_GPU_LOSE_AFTER"] = str(lose_after)
         if lose_after_uploads is not None:
             env["RASTERMINAL_GPU_LOSE_AFTER_UPLOADS"] = str(lose_after_uploads)
-        viewer = Viewer("--backend", "gpu", "--gpu", GPU_DEVICE, "--graphics", "blocks", *args, cols=160, env=env,
-                        **kwargs)
-        self.addCleanup(viewer.close)
+        viewer = self.start("--graphics", "blocks", *args, backend=("gpu", "--gpu", GPU_DEVICE), cols=160, env=env,
+                            **kwargs)
         self.wait_gpu_frame(viewer)
         return viewer
 
@@ -648,14 +665,12 @@ class InteractiveTest(support.BinaryTest):
         for _ in range(3):
             if lost in viewer.since(0):
                 break
-            mark = viewer.size()
-            viewer.send(TURN)
+            mark = viewer.send(TURN)
             viewer.wait_frame(lambda f: True, mark)
         mark = viewer.since(0).index(lost)
-        viewer.wait_for(lambda out: b"Reloaded spot_wide.gltf" in out, mark)
+        viewer.wait_for(b"Reloaded spot_wide.gltf", mark)
         viewer.wait_frame(image_frame, mark)
-        mark = viewer.size()
-        viewer.send(TURN)
+        mark = viewer.send(TURN)
         viewer.wait_frame(image_frame, mark)
         time.sleep(0.3)
         self.assertNotIn(b"reloading on the CPU", viewer.since(0))
@@ -665,25 +680,24 @@ class InteractiveTest(support.BinaryTest):
     # The second loss reloads into the CPU backend, which the bar names, and frames keep coming.
     def test_second_device_loss_goes_to_the_cpu(self):
         viewer = self.start_gpu("--spin", "--max-fps", "30", lose_after=1)
-        viewer.wait_for(lambda out: b"GPU device lost; reloading on a new device" in out)
-        viewer.wait_for(lambda out: b"GPU device lost; reloading on the CPU" in out)
-        viewer.wait_for(lambda out: b"CPU backend: the GPU device was lost twice" in out)
+        viewer.wait_for(b"GPU device lost; reloading on a new device")
+        viewer.wait_for(b"GPU device lost; reloading on the CPU")
+        viewer.wait_for(b"CPU backend: the GPU device was lost twice")
         viewer.wait_images(5, viewer.size())
         self.quit(viewer)
 
     # A loss while another file loads leaves that load to install into the new backend, rather
     # than reloading the file on screen.
     def test_device_loss_during_a_load(self):
-        directory = self.temporary_directory()
-        (directory / "a.gltf").write_text(moving_triangle())
+        directory = self.model_directory(["a.gltf"])
         (directory / "b.gltf").write_text(moving_triangle(rotation=[0, 0, 0.7071068, 0.7071068]))
         viewer = self.start_gpu("--animation", "none", lose_after=1, model=directory)
         mark = viewer.size()
         # One write: the file key starts the load and the turn renders, losing the device, in
         # the same pass.
         viewer.send(b"]" + TURN)
-        viewer.wait_for(lambda out: b"GPU device lost; reloading on a new device" in out, mark)
-        viewer.wait_for(lambda out: b"\x1b]2;b.gltf" in out, mark)
+        viewer.wait_for(b"GPU device lost; reloading on a new device", mark)
+        viewer.wait_for(b"\x1b]2;b.gltf", mark)
         viewer.wait_frame(image_frame, mark)
         time.sleep(0.3)
         self.assertNotIn(b"Reloaded", viewer.since(mark))
@@ -693,14 +707,12 @@ class InteractiveTest(support.BinaryTest):
     # A loss while a broken file loads: that load installs nothing, so the file on screen loads
     # again into the new device once it fails.
     def test_device_loss_during_a_failing_load(self):
-        directory = self.temporary_directory()
-        (directory / "a.gltf").write_text(moving_triangle())
+        directory = self.model_directory(["a.gltf"])
         (directory / "b.gltf").write_text("{")
         viewer = self.start_gpu("--animation", "none", lose_after=1, model=directory)
-        mark = viewer.size()
-        viewer.send(b"]" + TURN)
-        viewer.wait_for(lambda out: b"GPU device lost; reloading on a new device" in out, mark)
-        viewer.wait_for(lambda out: b"Reloaded a.gltf" in out, mark)
+        mark = viewer.send(b"]" + TURN)
+        viewer.wait_for(b"GPU device lost; reloading on a new device", mark)
+        viewer.wait_for(b"Reloaded a.gltf", mark)
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
@@ -720,9 +732,8 @@ class InteractiveTest(support.BinaryTest):
         # to finish instead of reloading.
         viewer = self.start_gpu("--no-watch", lose_after=1, model=directory / "soup.gltf")
         write_soup(2_000_000)
-        mark = viewer.size()
-        viewer.send(TURN)
-        viewer.wait_for(lambda out: b"GPU device lost" in out, mark)
+        mark = viewer.send(TURN)
+        viewer.wait_for(b"GPU device lost", mark)
         self.quit(viewer)
         self.assertNotIn(b"Reloaded", viewer.since(mark))
 
@@ -740,23 +751,19 @@ class InteractiveTest(support.BinaryTest):
     # budget is a's need rounded up, which b's extra geometry exceeds by more than the rounding of
     # the four parts.
     def test_upload_falls_back_to_the_cpu(self):
-        directory = self.temporary_directory()
-        (directory / "a.gltf").write_text(moving_triangle())
+        directory = self.model_directory(["a.gltf"])
         gltf, data = triangle_soup(400_000, "b.bin")
         (directory / "b.gltf").write_text(gltf)
         (directory / "b.bin").write_bytes(data)
         budget = self.scene_need(directory / "a.gltf")
         self.assertGreater(self.scene_need(directory / "b.gltf"), budget + 4)
         env = {"RASTERMINAL_GPU_MEMORY_BUDGET": str(budget << 20)}
-        viewer = Viewer("--backend", "auto", "--gpu", GPU_DEVICE, "--graphics", "blocks", "--animation", "none",
-                        cols=160, env=env, model=directory)
-        self.addCleanup(viewer.close)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks("--animation", "none", backend=("auto", "--gpu", GPU_DEVICE), cols=160, env=env,
+                                   model=directory)
         self.assertNotIn(b"CPU backend", viewer.since(0))
-        mark = viewer.size()
-        viewer.send(b"]")
-        viewer.wait_for(lambda out: b"\x1b]2;b.gltf" in out, mark)
-        viewer.wait_for(lambda out: b"CPU backend: the scene needs" in out, mark)
+        mark = viewer.send(b"]")
+        viewer.wait_for(b"\x1b]2;b.gltf", mark)
+        viewer.wait_for(b"CPU backend: the scene needs", mark)
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
@@ -765,8 +772,8 @@ class InteractiveTest(support.BinaryTest):
     # draws.
     def test_device_loss_during_the_startup_upload(self):
         viewer = self.start_gpu(lose_after_uploads=0)
-        viewer.wait_for(lambda out: b"GPU device lost; continuing on a new device" in out)
-        viewer.wait_for(lambda out: b"GPU device lost; continuing on the CPU" in out)
+        viewer.wait_for(b"GPU device lost; continuing on a new device")
+        viewer.wait_for(b"GPU device lost; continuing on the CPU")
         self.quit(viewer)
 
     # A device lost during an install's upload: the install goes on to the next backend rather
@@ -775,11 +782,10 @@ class InteractiveTest(support.BinaryTest):
     # the scene.
     def test_device_loss_during_a_reload_upload(self):
         viewer = self.start_gpu(lose_after_uploads=1)
-        mark = viewer.size()
-        viewer.send(b"\x12")
-        viewer.wait_for(lambda out: b"GPU device lost; continuing on a new device" in out, mark)
+        mark = viewer.send(b"\x12")
+        viewer.wait_for(b"GPU device lost; continuing on a new device", mark)
         lost = viewer.since(mark).index(b"GPU device lost; continuing on a new device")
-        viewer.wait_for(lambda out: b"Reloaded spot_wide.gltf" in out, mark + lost)
+        viewer.wait_for(b"Reloaded spot_wide.gltf", mark + lost)
         viewer.wait_frame(image_frame, mark)
         time.sleep(0.3)
         self.assertNotIn(b"CPU backend", viewer.since(0))
@@ -813,8 +819,7 @@ class InteractiveTest(support.BinaryTest):
     # On-demand rendering: once drawn, an idle viewer neither renders nor writes, and its loop
     # blocks until something happens instead of waking to look.
     def test_idle(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks()
         viewer.wait_quiet()
         mark = viewer.size()
         # The /proc formats are Linux's (FreeBSD's optional procfs differs, macOS has none); the
@@ -834,8 +839,7 @@ class InteractiveTest(support.BinaryTest):
 
     # A key that renders a frame reaches the terminal without waiting out a polling interval.
     def test_key_latency(self):
-        viewer = self.start("--graphics", "blocks", cols=40, rows=12)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks(cols=40, rows=12)
         latencies = []
         # Uneven pauses, so that no interval's wakeups fall right after most keys.
         for pause in (0.2, 0.35, 0.27, 0.45, 0.23, 0.4, 0.31, 0.5):
@@ -851,8 +855,7 @@ class InteractiveTest(support.BinaryTest):
         self.quit(viewer)
 
     def test_resize(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks()
         mark = viewer.size()
         set_size(viewer.slave, 100, 30)
         frame = viewer.wait_frame(image_frame, mark)
@@ -869,7 +872,7 @@ class InteractiveTest(support.BinaryTest):
         (width, height), or leaves it unanswered for None. Returns the mark before the resize."""
         mark = viewer.size()
         set_size(viewer.slave, cols, rows, *window_cell)
-        viewer.wait_for(lambda out: CELL_SIZE_QUERY in out, mark)
+        viewer.wait_for(CELL_SIZE_QUERY, mark)
         if answer:
             viewer.send(b"\x1b[6;%d;%dt" % (answer[1], answer[0]))
         return mark
@@ -901,7 +904,7 @@ class InteractiveTest(support.BinaryTest):
         viewer = self.start(reply=SIXEL_REPLY.replace(b"1000;600S", b"400;200S"))
         viewer.wait_frame(lambda f: b'"1;1;400;198' in f)
         mark = self.resize_and_answer(viewer, 100, 30, (10, 20), (10, 20))
-        viewer.wait_for(lambda out: geometry_query in out, mark)
+        viewer.wait_for(geometry_query, mark)
         viewer.send(b"\x1b[?2;0;1000;600S")
         # 29 rows of 20 pixels above the HUD, cut to whole bands.
         viewer.wait_frame(lambda f: b'"1;1;1000;576' in f, mark)
@@ -910,8 +913,7 @@ class InteractiveTest(support.BinaryTest):
     # tmux reports sixel for itself while the viewer draws blocks there, so a resize leaves the
     # sixel limit alone.
     def test_sixel_limit_only_for_sixel(self):
-        viewer = self.start("--graphics", "blocks", reply=SIXEL_REPLY.replace(b"1000;600S", b"400;200S"))
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks(reply=SIXEL_REPLY.replace(b"1000;600S", b"400;200S"))
         mark = viewer.size()
         set_size(viewer.slave, 100, 30, 10, 20)
         viewer.wait_frame(image_frame, mark)
@@ -926,8 +928,7 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_frame(kitty_frame)
         mark = self.resize_and_answer(viewer, 64, 20, (12, 24), None)
         viewer.wait_frame(lambda f: kitty_frame(f) and b"s=768,v=456" in f, mark)
-        mark = viewer.size()
-        viewer.send(b"h")
+        mark = viewer.send(b"h")
         # The image takes the HUD's row.
         viewer.wait_frame(lambda f: kitty_frame(f) and b"s=768,v=480" in f, mark)
         self.quit(viewer)
@@ -948,19 +949,18 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_frame(lambda f: kitty_frame(f) and b"s=800,v=60" in f)
         mark = self.resize_and_answer(viewer, 410, 4, (10, 20), (10, 20))
         viewer.wait_frame(lambda f: kitty_frame(f) and b"s=4100,v=60" in f, mark)
-        viewer.wait_for(lambda out: b"--supersample 4 reduced to 3" in out, mark)
+        viewer.wait_for(b"--supersample 4 reduced to 3", mark)
         self.quit(viewer)
 
     def test_suspend_and_resume(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks()
         viewer.send(b"\x1a")
         self.assertEqual(viewer.next_report(), "stopped")
-        viewer.wait_for(lambda out: LEAVE in out)
+        viewer.wait_for(LEAVE)
         self.assert_restored(viewer)
         mark = viewer.size()
         viewer.command("fg")
-        viewer.wait_for(lambda out: ENTER in out, mark)
+        viewer.wait_for(ENTER, mark)
         self.assertTrue(viewer.raw())
         # The terminal lost the image, so the whole image comes again, not only changed cells.
         frame = viewer.wait_frame(image_frame, mark)
@@ -971,11 +971,9 @@ class InteractiveTest(support.BinaryTest):
     # The terminal reports the release of the key that quits before it has read that the viewer is
     # gone. The viewer waits for the terminal's answer and drops everything before it.
     def test_late_key_release_does_not_reach_the_shell(self):
-        viewer = self.start("--graphics", "blocks", reply=KITTY_KEYS_REPLY)
-        viewer.wait_frame(image_frame)
-        mark = viewer.size()
-        viewer.send(b"\x1b[113;1:1u")
-        viewer.wait_for(lambda out: DSR in out[out.find(ALT_LEAVE) + 1:] if ALT_LEAVE in out else False, mark)
+        viewer = self.start_blocks(reply=KITTY_KEYS_REPLY)
+        mark = viewer.send(b"\x1b[113;1:1u")
+        viewer.wait_for(lambda out: DSR in out.partition(ALT_LEAVE)[2], mark)
         self.assertTrue(viewer.raw())
         viewer.send(b"\x1b[113;1:3u")
         time.sleep(0.05)
@@ -994,21 +992,17 @@ class InteractiveTest(support.BinaryTest):
     # The undo bytes pop one entry of the terminal's keyboard and title stacks; popping again would take
     # what another program pushed.
     def test_signal_while_waiting_for_late_releases_restores_once(self):
-        viewer = self.start("--graphics", "blocks", reply=KITTY_KEYS_REPLY)
-        viewer.wait_frame(image_frame)
-        mark = viewer.size()
-        viewer.send(b"q")
-        viewer.wait_for(lambda out: DSR in out[out.find(ALT_LEAVE) + 1:] if ALT_LEAVE in out else False, mark)
+        viewer = self.start_blocks(reply=KITTY_KEYS_REPLY)
+        mark = viewer.send(b"q")
+        viewer.wait_for(lambda out: DSR in out.partition(ALT_LEAVE)[2], mark)
         os.killpg(viewer.pid, signal.SIGTERM)
         viewer.finish()
         self.assertEqual(viewer.since(mark).count(ALT_LEAVE), 1)
         self.assertFalse(viewer.raw())
 
     def test_hide_hud(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
-        mark = viewer.size()
-        viewer.send(b"h")
+        viewer = self.start_blocks()
+        mark = viewer.send(b"h")
         frame = viewer.wait_frame(image_frame, mark)
         # The image takes the HUD's row.
         self.assertIn(b"\x1b[24;1H", frame)
@@ -1017,10 +1011,8 @@ class InteractiveTest(support.BinaryTest):
 
     # Messages and their expiry redraw the bar alone: no image bytes.
     def test_hud_only_redraw(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
-        mark = viewer.size()
-        viewer.send(b"v")
+        viewer = self.start_blocks()
+        mark = viewer.send(b"v")
         shown = viewer.wait_frame(lambda f: b"This file has no material variants" in f, mark)
         self.assertNotIn(UPPER_HALF, shown)
         self.assertEqual(shown.count(b"\x1b[24;1H"), 1)
@@ -1032,26 +1024,21 @@ class InteractiveTest(support.BinaryTest):
         self.quit(viewer)
 
     def test_help_screen(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
-        mark = viewer.size()
-        viewer.send(b"?")
+        viewer = self.start_blocks()
+        mark = viewer.send(b"?")
         help_screen = viewer.wait_frame(lambda f: b"? or Esc closes" in f, mark)
         self.assertIn(b"Orbit left", help_screen)
         total = int(re.search(rb"1-23 of (\d+)", help_screen).group(1))
         # Down, Page Down, the wheel and End scroll; Up at the top does nothing.
         for key, first in ((b"\x1b[B", 2), (b"\x1b[6~", 25), (b"\x1b[<65;10;10M", 28),
                            (b"\x1b[F", total - 22)):
-            mark = viewer.size()
-            viewer.send(key)
+            mark = viewer.send(key)
             viewer.wait_frame(lambda f, first=first: f"{first}-{first + 22} of {total}".encode() in f, mark)
-        mark = viewer.size()
-        viewer.send(b"\x1b[H\x1b[A")
+        mark = viewer.send(b"\x1b[H\x1b[A")
         viewer.wait_frame(lambda f: b"1-23 of" in f, mark)
         time.sleep(0.3)
         self.assertEqual([f for f in viewer.frames(mark) if b"1-23 of" not in f], [])
-        mark = viewer.size()
-        viewer.send(b"\x1b")
+        mark = viewer.send(b"\x1b")
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
@@ -1061,10 +1048,8 @@ class InteractiveTest(support.BinaryTest):
         directory = self.temporary_directory()
         config = directory / "config"
         config.write_text("key.toggle-hud = z\nkey.help = f1\n")
-        viewer = self.start("--graphics", "blocks", config=config)
-        viewer.wait_frame(image_frame)
-        mark = viewer.size()
-        viewer.send(b"h")
+        viewer = self.start_blocks(config=config)
+        mark = viewer.send(b"h")
         time.sleep(0.5)
         self.assertEqual(viewer.frames(mark), [])
         viewer.send(b"z")
@@ -1096,8 +1081,7 @@ class InteractiveTest(support.BinaryTest):
         # ? does nothing here, so the bar does not offer it.
         self.assertIn(b"\x1b[24;1H", frame)
         self.assertNotIn(b"? help", frame)
-        mark = viewer.size()
-        viewer.send(b"h")
+        mark = viewer.send(b"h")
         time.sleep(0.5)
         self.assertEqual(viewer.since(mark), b"")
         self.quit(viewer)
@@ -1105,11 +1089,10 @@ class InteractiveTest(support.BinaryTest):
     # Ctrl+C is SIGINT without the kitty keyboard flags; the viewer restores the terminal and
     # dies of the signal, as the shell expects.
     def test_ctrl_c(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks()
         viewer.send(b"\x03")
-        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
-        viewer.wait_for(lambda out: ALT_LEAVE in out)
+        self.assert_killed(viewer, signal.SIGINT)
+        viewer.wait_for(ALT_LEAVE)
         self.assertEqual(viewer.modes(), viewer.initial_modes)
 
     # Under the kitty keyboard flags Ctrl+Z and Ctrl+C arrive as keys instead of signals; both
@@ -1124,13 +1107,11 @@ class InteractiveTest(support.BinaryTest):
 
     def suspend_and_end(self, kitty_keys, no_input, ctrl_c):
         flags = ["--no-input"] if no_input else []
-        viewer = self.start("--graphics", "blocks", *flags, reply=KITTY_KEYS_REPLY if kitty_keys else PLAIN_REPLY)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks(*flags, reply=KITTY_KEYS_REPLY if kitty_keys else PLAIN_REPLY)
         self.assertEqual(KITTY_KEYS_PUSH in viewer.since(0), kitty_keys)
-        mark = viewer.size()
-        viewer.send(b"\x1b[122;5u" if kitty_keys else b"\x1a")
+        mark = viewer.send(b"\x1b[122;5u" if kitty_keys else b"\x1a")
         self.assertEqual(viewer.next_report(), "stopped")
-        left = viewer.wait_for(lambda out: ALT_LEAVE in out, mark)
+        left = viewer.wait_for(ALT_LEAVE, mark)
         self.assertEqual(KITTY_KEYS_POP in left, kitty_keys)
         self.assertEqual(viewer.modes(), viewer.initial_modes)
         mark = viewer.size()
@@ -1145,32 +1126,28 @@ class InteractiveTest(support.BinaryTest):
             self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
         else:
             viewer.send(b"\x03")
-            self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
-        viewer.wait_for(lambda out: ALT_LEAVE in out, mark)
+            self.assert_killed(viewer, signal.SIGINT)
+        viewer.wait_for(ALT_LEAVE, mark)
         self.assertEqual(viewer.modes(), viewer.initial_modes)
 
     # A camera key renders a frame with a new image, then the viewer is idle again.
     def test_arrow_renders_once(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks()
         viewer.wait_quiet()
-        mark = viewer.size()
-        viewer.send(b"\x1b[C")
+        mark = viewer.send(b"\x1b[C")
         viewer.wait_frame(image_frame, mark)
         viewer.wait_quiet()
         self.assertEqual(len(viewer.frames(mark)), 1)
         self.quit(viewer)
 
     def test_mouse(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks()
         time.sleep(0.3)
         mark = viewer.size()
         # SGR left press, two drag steps and the release.
         viewer.send(b"\x1b[<0;40;12M\x1b[<32;44;12M")
         viewer.wait_frame(image_frame, mark)
-        mark = viewer.size()
-        viewer.send(b"\x1b[<32;48;14M\x1b[<0;48;14m")
+        mark = viewer.send(b"\x1b[<32;48;14M\x1b[<0;48;14m")
         viewer.wait_frame(image_frame, mark)
         viewer.wait_quiet()
         mark = viewer.size()
@@ -1187,8 +1164,7 @@ class InteractiveTest(support.BinaryTest):
         viewer = self.start("--graphics", "kitty", reply=reply)
         first = viewer.wait_frame(kitty_frame)
         time.sleep(0.3)
-        mark = viewer.size()
-        viewer.send(b"\x1b[<0;%d;%dM\x1b[<32;%d;%dM\x1b[<0;%d;%dm" % (*press, *drag, *drag))
+        mark = viewer.send(b"\x1b[<0;%d;%dM\x1b[<32;%d;%dM\x1b[<0;%d;%dm" % (*press, *drag, *drag))
         viewer.wait_frame(kitty_frame, mark)
         viewer.wait_quiet()
         last = [f for f in viewer.frames(mark) if kitty_frame(f)][-1]
@@ -1208,8 +1184,7 @@ class InteractiveTest(support.BinaryTest):
     # Spin is continuous: --max-fps paces it, and O stops the writes. A loaded machine draws fewer
     # frames than the cap, so below it only a stalled spin fails.
     def test_spin(self):
-        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks("--spin", "--max-fps", "30")
         start = time.monotonic()
         mark = viewer.size()
         time.sleep(2.0)
@@ -1234,50 +1209,45 @@ class InteractiveTest(support.BinaryTest):
         self.quit(viewer)
 
     # An animated file opens still, in its own pose, and the bar offers Space. A playing animation
-    # draws frames by itself; Space pauses it and `.` steps one frame.
+    # draws frames by itself; Space pauses it and `.` steps one frame. --play starts it at launch.
     def test_playback(self):
-        model = self.temporary_directory() / "moving.gltf"
-        model.write_text(moving_triangle())
-        viewer = self.start("--graphics", "blocks", "--max-fps", "30", model=model)
-        viewer.wait_frame(image_frame)
-        viewer.wait_for(lambda out: b"1 animation, Space plays" in out)
+        model = self.model_directory(["moving.gltf"]) / "moving.gltf"
+        viewer = self.start_blocks("--max-fps", "30", model=model)
+        viewer.wait_for(b"1 animation, Space plays")
         viewer.wait_quiet()
-        mark = viewer.size()
-        viewer.send(b" ")
+        mark = viewer.send(b" ")
         viewer.wait_images(3, mark)
         viewer.send(b" ")
         viewer.wait_quiet()
-        mark = viewer.size()
-        viewer.send(b".")
+        mark = viewer.send(b".")
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
-
-    # --play starts the animation at launch.
-    def test_play_flag(self):
-        model = self.temporary_directory() / "moving.gltf"
-        model.write_text(moving_triangle())
-        viewer = self.start("--graphics", "blocks", "--max-fps", "30", "--play", model=model)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks("--max-fps", "30", "--play", model=model)
         viewer.wait_images(3, viewer.size())
         self.quit(viewer)
 
-    # With release events a held movement key moves the first-person camera frame after frame until
-    # its release.
-    def test_first_person_held_keys(self):
-        viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
-        viewer.wait_frame(image_frame)
-        viewer.send(b"\x1b[?31u")
-        mark = viewer.size()
-        viewer.send(b"\x1b[9u\x1b[9;1:3u")
+    def walk(self, flags=b"31", tab=b"\x1b[9u\x1b[9;1:3u"):
+        """A viewer in first person whose terminal reports the keyboard flags `flags` and sends `tab`
+        for the Tab key."""
+        viewer = self.start_blocks("--max-fps", "30", reply=KITTY_KEYS_REPLY)
+        viewer.send(b"\x1b[?" + flags + b"u")
+        mark = viewer.send(tab)
         # Only the near plane moves, so the blocks may not change; the bar shows the mode.
-        viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
-        mark = viewer.size()
-        viewer.send(b"\x1b[119;1:1;119u")
-        viewer.wait_images(5, mark)
-        viewer.send(b"\x1b[119;1:3u")
-        viewer.wait_quiet()
-        viewer.send(b"\x1b[113;1;113u")
-        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+        viewer.wait_for(b"Walk 1x", mark)
+        return viewer
+
+    # With release events a held movement key moves the first-person camera frame after frame until
+    # its release. A release may never come after a paste, which arrives as plain bytes, or for a
+    # key let go in another window, so a plain key and losing focus end the move too.
+    def test_first_person_held_keys(self):
+        for ending in (b"\x1b[119;1:3u", b"e", b"\x1b[O"):
+            with self.subTest(ending=ending):
+                viewer = self.walk()
+                mark = viewer.send(b"\x1b[119;1:1;119u")
+                viewer.wait_images(5, mark)
+                viewer.send(ending)
+                viewer.wait_quiet()
+                self.quit(viewer, b"\x1b[113;1;113u")
 
     # Terminals that answer the flags query but send keys without releases: zellij takes only the
     # first flag, Neovim's terminal reports all of them and sends no release, and a paste comes as
@@ -1291,62 +1261,21 @@ class InteractiveTest(support.BinaryTest):
         )
         for flags, release, tap in cases:
             with self.subTest(flags=flags, release=release, tap=tap):
-                viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
-                viewer.wait_frame(image_frame)
-                viewer.send(b"\x1b[?" + flags + b"u")
-                mark = viewer.size()
-                viewer.send(b"\x1b[9u" + release)
-                viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
+                viewer = self.walk(flags, b"\x1b[9u" + release)
                 time.sleep(0.3)
                 viewer.send(tap)
                 viewer.wait_quiet()
                 self.quit(viewer)
 
-    # A paste arrives as plain bytes, after which a release may never come; the move must not
-    # outlive it.
-    def test_first_person_plain_key_ends_the_move(self):
-        viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
-        viewer.wait_frame(image_frame)
-        viewer.send(b"\x1b[?31u")
-        mark = viewer.size()
-        viewer.send(b"\x1b[9u\x1b[9;1:3u")
-        viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
-        mark = viewer.size()
-        viewer.send(b"\x1b[119;1:1;119u")
-        viewer.wait_images(3, mark)
-        viewer.send(b"e")
-        viewer.wait_quiet()
-        viewer.send(b"\x1b[113;1;113u")
-        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
-
-    # A key let go in another window sends no release, so losing focus stops the move.
-    def test_first_person_stops_on_focus_out(self):
-        viewer = self.start("--graphics", "blocks", "--max-fps", "30", reply=KITTY_KEYS_REPLY)
-        viewer.wait_frame(image_frame)
-        viewer.send(b"\x1b[?31u")
-        mark = viewer.size()
-        viewer.send(b"\x1b[9u\x1b[9;1:3u")
-        viewer.wait_for(lambda out: b"Walk 1x" in out, mark)
-        mark = viewer.size()
-        viewer.send(b"\x1b[119;1:1;119u")
-        viewer.wait_images(3, mark)
-        viewer.send(b"\x1b[O")
-        viewer.wait_quiet()
-        viewer.send(b"\x1b[113;1;113u")
-        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
-
     # A double-click on the model moves the pivot there, which turns the view; on the background
     # the bar says nothing was hit.
     def test_double_click_pivot(self):
-        viewer = self.start("--graphics", "blocks")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks()
         viewer.wait_quiet()
-        mark = viewer.size()
-        viewer.send(b"\x1b[<0;2;2M\x1b[<0;2;2m\x1b[<0;2;2M\x1b[<0;2;2m")
-        viewer.wait_for(lambda out: b"No surface under the cursor" in out, mark)
-        self.assertEqual([f for f in viewer.frames(mark) if image_frame(f)], [])
-        mark = viewer.size()
-        viewer.send(b"\x1b[<0;50;12M\x1b[<0;50;12m\x1b[<0;50;12M\x1b[<0;50;12m")
+        mark = viewer.send(b"\x1b[<0;2;2M\x1b[<0;2;2m\x1b[<0;2;2M\x1b[<0;2;2m")
+        viewer.wait_for(b"No surface under the cursor", mark)
+        self.assertEqual(viewer.images(mark), [])
+        mark = viewer.send(b"\x1b[<0;50;12M\x1b[<0;50;12m\x1b[<0;50;12M\x1b[<0;50;12m")
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
@@ -1355,11 +1284,10 @@ class InteractiveTest(support.BinaryTest):
         viewer = self.start("--graphics", "blocks")
         first = viewer.wait_frame(image_frame)
         time.sleep(0.3)
-        mark = viewer.size()
-        viewer.send(b"u")
+        mark = viewer.send(b"u")
         frame = viewer.wait_frame(image_frame, mark)
         self.assertNotEqual(frame, first)
-        viewer.wait_for(lambda out: b"Up axis: +z" in out, mark)
+        viewer.wait_for(b"Up axis: +z", mark)
         self.quit(viewer)
 
     def model_directory(self, names):
@@ -1377,14 +1305,12 @@ class InteractiveTest(support.BinaryTest):
         (directory / "b.gltf").write_text(moving_triangle(rotation=[0, 0, 0.7071068, 0.7071068]))
         viewer = self.start("--graphics", "blocks", "--animation", "none", model=directory)
         first = viewer.wait_frame(image_frame)
-        viewer.wait_for(lambda out: b"\x1b]2;a.gltf" in out)
-        mark = viewer.size()
-        viewer.send(b"]")
-        viewer.wait_for(lambda out: b"\x1b]2;b.gltf" in out, mark)
+        viewer.wait_for(b"\x1b]2;a.gltf")
+        mark = viewer.send(b"]")
+        viewer.wait_for(b"\x1b]2;b.gltf", mark)
         self.assertNotEqual(viewer.wait_frame(image_frame, mark), first)
-        mark = viewer.size()
-        viewer.send(b"]")
-        viewer.wait_for(lambda out: b"\x1b]2;a.gltf" in out, mark)
+        mark = viewer.send(b"]")
+        viewer.wait_for(b"\x1b]2;a.gltf", mark)
         self.quit(viewer)
 
     # A change on disk reloads the file and keeps the view; a file that no longer loads keeps the
@@ -1392,30 +1318,27 @@ class InteractiveTest(support.BinaryTest):
     def test_reload(self):
         directory = self.model_directory(["model.gltf"])
         model = directory / "model.gltf"
-        viewer = self.start("--graphics", "blocks", "--animation", "none", model=model)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks("--animation", "none", model=model)
         time.sleep(0.3)
-        mark = viewer.size()
-        viewer.send(b"\x1b[D")
+        mark = viewer.send(b"\x1b[D")
         viewer.wait_frame(image_frame, mark)
         viewer.wait_quiet()
-        mark = viewer.size()
-        viewer.send(b"\x12")
-        viewer.wait_for(lambda out: b"Reloaded model.gltf" in out, mark)
+        mark = viewer.send(b"\x12")
+        viewer.wait_for(b"Reloaded model.gltf", mark)
         # Blocks redraw only changed cells, so the turned view drawn again writes no image.
         time.sleep(0.3)
-        self.assertEqual([f for f in viewer.frames(mark) if image_frame(f)], [])
+        self.assertEqual(viewer.images(mark), [])
         time.sleep(0.3)
         mark = viewer.size()
         model.write_text("{")
         later = time.time() + 5
         os.utime(model, (later, later))
-        viewer.wait_for(lambda out: b"model.gltf: " in out, mark)
+        viewer.wait_for(b"model.gltf: ", mark)
         mark = viewer.size()
         model.write_text(moving_triangle())
         later += 5
         os.utime(model, (later, later))
-        viewer.wait_for(lambda out: b"Reloaded model.gltf" in out, mark)
+        viewer.wait_for(b"Reloaded model.gltf", mark)
         self.quit(viewer)
 
     # The viewer may still be reading a FIFO when another load cancels it; opening one for writing
@@ -1436,18 +1359,16 @@ class InteractiveTest(support.BinaryTest):
         directory = self.model_directory(["a.gltf"])
         (directory / "b.gltf").write_text("{")
         model = directory / "a.gltf"
-        viewer = self.start("--graphics", "blocks", "--animation", "none", model=directory)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks("--animation", "none", model=directory)
         os.mkfifo(directory / "fifo")
         later = time.time() + 5
         os.utime(directory / "fifo", (later, later))
         os.replace(directory / "fifo", model)
-        viewer.wait_for(lambda out: b"Loading a.gltf" in out)
-        mark = viewer.size()
-        viewer.send(b"]")
-        viewer.wait_for(lambda out: b"Loading b.gltf" in out, mark)
+        viewer.wait_for(b"Loading a.gltf")
+        mark = viewer.send(b"]")
+        viewer.wait_for(b"Loading b.gltf", mark)
         self.end_fifo_read(model)
-        viewer.wait_for(lambda out: b"b.gltf: " in out, mark)
+        viewer.wait_for(b"b.gltf: ", mark)
         self.end_fifo_read(model)
         self.quit(viewer)
 
@@ -1455,53 +1376,45 @@ class InteractiveTest(support.BinaryTest):
     # wait. A FIFO nobody writes to never lets the load notice.
     def test_signals_end_the_wait_for_a_load_after_quitting(self):
         directory = self.model_directory(["a.gltf", "b.gltf"])
-        viewer = self.start("--graphics", "blocks", "--animation", "none", model=directory)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks("--animation", "none", model=directory)
         # The directory's list takes regular files only, so the FIFO comes after it.
         os.mkfifo(directory / "fifo")
         os.replace(directory / "fifo", directory / "b.gltf")
-        mark = viewer.size()
-        viewer.send(b"]")
-        viewer.wait_for(lambda out: b"Loading b.gltf" in out, mark)
+        mark = viewer.send(b"]")
+        viewer.wait_for(b"Loading b.gltf", mark)
         viewer.send(b"q")
-        viewer.wait_for(lambda out: ALT_LEAVE in out, mark)
+        viewer.wait_for(ALT_LEAVE, mark)
         time.sleep(0.2)
         self.assert_restored(viewer)
         os.kill(viewer.pid, signal.SIGINT)
-        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
+        self.assert_killed(viewer, signal.SIGINT)
 
-    # Ctrl+P renders the view at --screenshot-size and names the file in the bar. The directory is
-    # longer than the bar, as macOS temporary directories are, and the name must still show.
-    def test_screenshot(self):
+    def start_screenshots(self, name):
+        """The viewer saving screenshots as `name`, and their directory. Its path is longer than the
+        bar, as macOS temporary directories are, and the bar's messages must still show."""
         models = self.model_directory(["model.gltf"])
         directory = models / ("d" * 70)
         directory.mkdir()
-        viewer = self.start("--graphics", "blocks", "--animation", "none", "--screenshot-size", "64x48",
-                            "--screenshot-file", str(directory / "{model}_{n}.png"), model=models / "model.gltf")
-        viewer.wait_frame(image_frame)
-        mark = viewer.size()
-        viewer.send(b"\x10")
-        viewer.wait_for(lambda out: b"Saved model_1.png" in out, mark)
-        width, height, _, _ = read_png(directory / "model_1.png")
-        self.assertEqual((width, height), (64, 48))
-        mark = viewer.size()
-        viewer.send(b"\x10")
-        viewer.wait_for(lambda out: b"Saved model_2.png" in out, mark)
+        viewer = self.start_blocks("--animation", "none", "--screenshot-size", "64x48", "--screenshot-file",
+                                   directory / name, model=models / "model.gltf")
+        return viewer, directory
+
+    # Ctrl+P renders the view at --screenshot-size and names the file in the bar.
+    def test_screenshot(self):
+        viewer, directory = self.start_screenshots("{model}_{n}.png")
+        mark = viewer.send(b"\x10")
+        viewer.wait_for(b"Saved model_1.png", mark)
+        self.assertEqual(read_png(directory / "model_1.png")[:2], (64, 48))
+        mark = viewer.send(b"\x10")
+        viewer.wait_for(b"Saved model_2.png", mark)
         self.quit(viewer)
 
-    # Opening a FIFO nobody reads would freeze the viewer. The reason must show despite the long path.
+    # Opening a FIFO nobody reads would freeze the viewer.
     def test_screenshot_into_a_fifo_is_refused(self):
-        models = self.model_directory(["model.gltf"])
-        directory = models / ("d" * 70)
-        directory.mkdir()
-        fifo = directory / "shot.png"
-        os.mkfifo(fifo)
-        viewer = self.start("--graphics", "blocks", "--animation", "none", "--screenshot-size", "64x48",
-                            "--screenshot-file", str(fifo), model=models / "model.gltf")
-        viewer.wait_frame(image_frame)
-        mark = viewer.size()
-        viewer.send(b"\x10")
-        viewer.wait_for(lambda out: b"shot.png: not a regular file" in out, mark)
+        viewer, directory = self.start_screenshots("shot.png")
+        os.mkfifo(directory / "shot.png")
+        mark = viewer.send(b"\x10")
+        viewer.wait_for(b"shot.png: not a regular file", mark)
         self.quit(viewer)
 
     # Job control around the whole viewer: the cases below stop, continue and end it in the ways a
@@ -1512,16 +1425,15 @@ class InteractiveTest(support.BinaryTest):
     # queries again after fg, since late replies would belong to neither query.
     def test_suspend_during_the_startup_query(self):
         viewer = self.start(reply=None)
-        viewer.wait_for(lambda out: DSR in out)
-        os.killpg(viewer.pid, signal.SIGTSTP)
-        self.assertEqual(viewer.next_report(), "stopped")
+        viewer.wait_for(DSR)
+        self.suspend(viewer)
         # The query runs on the alternate screen and leaves it before the stop.
         before = viewer.drained(0)
         self.assertGreater(before.rfind(ALT_LEAVE), before.rfind(ALT_ENTER))
         self.assert_restored(viewer)
         mark = viewer.size()
         viewer.command("fg")
-        viewer.wait_for(lambda out: DSR in out, mark)
+        viewer.wait_for(DSR, mark)
         viewer.send(PLAIN_REPLY)
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
@@ -1540,80 +1452,64 @@ class InteractiveTest(support.BinaryTest):
     def ctrl_z_under_shell(self, path, kitty_keys):
         shell = Shell(path, KITTY_KEYS_REPLY if kitty_keys else PLAIN_REPLY)
         self.addCleanup(shell.close)
-        shell.wait_for(lambda out: PROMPT in out)
+        shell.wait_for(PROMPT)
         baseline = shell.shell_modes()
         mark = shell.size()
         job = shell.launch("--graphics", "blocks", "--no-input")
         shell.wait_frame(image_frame, mark)
-        mark = shell.size()
-        shell.send(b"\x1b[122;5u" if kitty_keys else b"\x1a")
-        shell.wait_for(lambda out: PROMPT in out, mark)
+        mark = shell.send(b"\x1b[122;5u" if kitty_keys else b"\x1a")
+        shell.wait_for(PROMPT, mark)
         self.assertIn(leave_bytes(kitty_keys), shell.since(mark))
         self.assertEqual(shell.shell_modes(), baseline)
-        mark = shell.size()
-        shell.send(b"fg\n")
+        mark = shell.send(b"fg\n")
         shell.wait_frame(image_frame, mark)
         self.assertIn(enter_bytes(kitty_keys), shell.since(mark))
-        mark = shell.size()
-        shell.send(b"\x1b[113;1;113u" if kitty_keys else b"q")
-        shell.wait_for(lambda out: PROMPT in out, mark)
+        mark = shell.send(b"\x1b[113;1;113u" if kitty_keys else b"q")
+        shell.wait_for(PROMPT, mark)
         with self.assertRaises(ProcessLookupError):
             os.kill(job, 0)
-        mark = shell.size()
-        shell.send(b"printf 'JOB_RESULT=%s\\n' \"$?\"\n")
-        shell.wait_for(lambda out: b"JOB_RESULT=0\r\n" in out, mark)
+        mark = shell.send(b"printf 'JOB_RESULT=%s\\n' \"$?\"\n")
+        shell.wait_for(b"JOB_RESULT=0\r\n", mark)
         shell.send(b"exit\n")
         self.assertEqual(shell.process.wait(timeout=TIMEOUT), 0)
 
     # Ctrl+Z again and again while frames stream and a drag is half sent: each stop restores the
     # terminal and each fg draws a whole frame.
     def test_suspend_repeats_during_spin_and_drag(self):
-        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30")
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks("--spin", "--max-fps", "30")
         for _ in range(3):
-            mark = viewer.size()
-            viewer.send(b"\x1b[<0;10;10M\x1b[<32;11;11M")
+            mark = viewer.send(b"\x1b[<0;10;10M\x1b[<32;11;11M")
             viewer.wait_frame(image_frame, mark)
             viewer.send(b"\x1b[<32;")
             mark = viewer.size()
-            os.killpg(viewer.pid, signal.SIGTSTP)
-            self.assertEqual(viewer.next_report(), "stopped")
-            viewer.wait_for(lambda out: LEAVE in out, mark)
+            self.suspend(viewer)
+            viewer.wait_for(LEAVE, mark)
             self.assert_restored(viewer)
-            mark = viewer.size()
-            viewer.command("fg")
-            viewer.wait_for(lambda out: ENTER in out, mark)
-            viewer.wait_frame(image_frame, mark)
+            self.resume(viewer)
         self.quit(viewer)
 
     # A job continued in the background stays off the terminal, and stops again on SIGTSTP.
     def test_background_continuation_leaves_the_terminal_alone(self):
-        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30", local_flags=termios.TOSTOP)
-        viewer.wait_frame(image_frame)
-        os.killpg(viewer.pid, signal.SIGTSTP)
-        self.assertEqual(viewer.next_report(), "stopped")
-        viewer.wait_for(lambda out: LEAVE in out)
+        viewer = self.start_blocks("--spin", "--max-fps", "30", local_flags=termios.TOSTOP)
+        self.suspend(viewer)
+        viewer.wait_for(LEAVE)
         mark = viewer.size()
         viewer.command("bg")
         # A slow machine shows less of the background run here, which errs toward passing.
         time.sleep(0.3)
         self.assertEqual(viewer.drained(mark), b"")
         self.assert_restored(viewer)
-        os.killpg(viewer.pid, signal.SIGTSTP)
-        self.assertEqual(viewer.next_report(), "stopped")
+        self.suspend(viewer)
         mark = viewer.size()
         self.assertEqual(viewer.drained(mark), b"")
         self.assert_restored(viewer)
-        viewer.command("fg")
-        viewer.wait_for(lambda out: ENTER in out, mark)
-        viewer.wait_frame(image_frame, mark)
+        self.resume(viewer)
         self.quit(viewer)
 
     # Ctrl+Z while a frame waits for a terminal that stopped reading: the stop still comes, and
     # the cleanup ends the synchronized update the frame began.
     def test_suspend_closes_a_frame_cut_short(self):
-        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30", cols=512, rows=256)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks("--spin", "--max-fps", "30", cols=512, rows=256)
         viewer.reading.clear()
         # The next frame fills the pty and blocks; a slow machine may stop between frames
         # instead, which errs toward passing.
@@ -1624,16 +1520,13 @@ class InteractiveTest(support.BinaryTest):
             time.sleep(0.001)
         viewer.reading.set()
         self.assertEqual(viewer.next_report(), "stopped")
-        out = viewer.wait_for(lambda out: LEAVE in out, mark)
+        out = viewer.wait_for(LEAVE, mark)
         self.assertNotIn(SYNC_BEGIN, out[out.index(LEAVE):])
         whole = viewer.since(0)
         before = whole[:whole.index(LEAVE)]
         self.assertGreater(before.rfind(SYNC_END), before.rfind(SYNC_BEGIN))
         self.assert_restored(viewer)
-        mark = viewer.size()
-        viewer.command("fg")
-        viewer.wait_for(lambda out: ENTER in out, mark)
-        viewer.wait_frame(image_frame, mark)
+        self.resume(viewer)
         self.quit(viewer)
 
     # Ctrl+Z while another program holds the output stopped (tcflow): the stop still comes with
@@ -1641,18 +1534,16 @@ class InteractiveTest(support.BinaryTest):
     # The cleanup the terminal never got comes before the viewer enters again. FreeBSD queues it
     # while the output is stopped, so the probe's write can come between the two.
     def test_suspend_with_output_paused(self):
-        viewer = self.start("--graphics", "blocks", input_flags=termios.IXON)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks(input_flags=termios.IXON)
         mark = viewer.size()
         viewer.pause_output()
-        os.killpg(viewer.pid, signal.SIGTSTP)
-        self.assertEqual(viewer.next_report(), "stopped")
+        self.suspend(viewer)
         self.assert_restored(viewer)
         if FLUSH_KEEPS_OUTPUT_STOPPED:
             self.assertTrue(viewer.output_paused(mark))
         termios.tcflow(viewer.slave, termios.TCOON)
         viewer.command("fg")
-        out = viewer.wait_for(lambda out: ENTER in out, mark)
+        out = viewer.wait_for(ENTER, mark)
         self.assertIn(LEAVE, out[:out.index(ENTER)])
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
@@ -1660,14 +1551,12 @@ class InteractiveTest(support.BinaryTest):
     # SIGTERM while stopped, sent with SIGCONT in the background as a shell's kill does: the
     # viewer dies of it without taking the terminal back.
     def test_terminate_while_stopped(self):
-        viewer = self.start("--graphics", "blocks", "--spin", "--max-fps", "30", local_flags=termios.TOSTOP)
-        viewer.wait_frame(image_frame)
-        os.killpg(viewer.pid, signal.SIGTSTP)
-        self.assertEqual(viewer.next_report(), "stopped")
-        viewer.wait_for(lambda out: LEAVE in out)
+        viewer = self.start_blocks("--spin", "--max-fps", "30", local_flags=termios.TOSTOP)
+        self.suspend(viewer)
+        viewer.wait_for(LEAVE)
         mark = viewer.size()
         viewer.command("term")
-        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_killed(viewer, signal.SIGTERM)
         self.assert_restored(viewer)
         self.assertEqual(viewer.drained(mark), b"")
 
@@ -1676,51 +1565,46 @@ class InteractiveTest(support.BinaryTest):
     def test_interrupt_while_stopped(self):
         for line in ("fg", "bg"):
             with self.subTest(continued=line):
-                viewer = self.start("--graphics", "blocks", local_flags=termios.TOSTOP)
-                viewer.wait_frame(image_frame)
-                os.killpg(viewer.pid, signal.SIGTSTP)
-                self.assertEqual(viewer.next_report(), "stopped")
-                viewer.wait_for(lambda out: LEAVE in out)
+                viewer = self.start_blocks(local_flags=termios.TOSTOP)
+                self.suspend(viewer)
+                viewer.wait_for(LEAVE)
                 mark = viewer.size()
                 os.killpg(viewer.pid, signal.SIGINT)
                 viewer.command(line)
-                self.assertEqual(viewer.finish(), f"signal {int(signal.SIGINT)}")
+                self.assert_killed(viewer, signal.SIGINT)
                 self.assert_restored(viewer)
                 self.assertEqual(viewer.drained(mark), b"")
 
     # The same after the output was stopped by another program during the suspend: the cleanup
     # could not reach the terminal then, so the dying viewer sends it once the output runs again.
     def test_terminate_while_stopped_after_a_stalled_cleanup(self):
-        viewer = self.start("--graphics", "blocks", input_flags=termios.IXON, local_flags=termios.TOSTOP)
-        viewer.wait_frame(image_frame)
+        viewer = self.start_blocks(input_flags=termios.IXON, local_flags=termios.TOSTOP)
         mark = viewer.size()
         viewer.pause_output()
-        os.killpg(viewer.pid, signal.SIGTSTP)
-        self.assertEqual(viewer.next_report(), "stopped")
+        self.suspend(viewer)
         self.assert_restored(viewer)
         if FLUSH_KEEPS_OUTPUT_STOPPED:
             self.assertTrue(viewer.output_paused(mark))
         termios.tcflow(viewer.slave, termios.TCOON)
         viewer.command("term")
-        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_killed(viewer, signal.SIGTERM)
         self.assert_restored(viewer)
-        out = viewer.wait_for(lambda out: LEAVE in out, mark)
+        out = viewer.wait_for(LEAVE, mark)
         self.assertNotIn(ALT_ENTER, out)
 
     # SIGTERM for a viewer stopped in its startup query: it dies without ever entering the terminal,
     # and the handler sends the query's leave that the stopped output held back.
     def test_terminate_while_stopped_in_the_startup_query(self):
         viewer = self.start(reply=None, input_flags=termios.IXON, local_flags=termios.TOSTOP)
-        viewer.wait_for(lambda out: DSR in out)
+        viewer.wait_for(DSR)
         mark = viewer.size()
         viewer.pause_output()
-        os.killpg(viewer.pid, signal.SIGTSTP)
-        self.assertEqual(viewer.next_report(), "stopped")
+        self.suspend(viewer)
         self.assert_restored(viewer)
         self.assertTrue(viewer.output_paused(mark))
         termios.tcflow(viewer.slave, termios.TCOON)
         viewer.command("term")
-        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_killed(viewer, signal.SIGTERM)
         self.assert_restored(viewer)
         out = viewer.drained(0)
         self.assertNotIn(ALT_LEAVE, out[:mark])
@@ -1729,11 +1613,9 @@ class InteractiveTest(support.BinaryTest):
     # fg while another program holds the output stopped: the viewer waits to enter the terminal,
     # and SIGTERM still ends it with the modes restored.
     def test_terminate_during_a_paused_continuation(self):
-        viewer = self.start("--graphics", "blocks", input_flags=termios.IXON)
-        viewer.wait_frame(image_frame)
-        os.killpg(viewer.pid, signal.SIGTSTP)
-        self.assertEqual(viewer.next_report(), "stopped")
-        viewer.wait_for(lambda out: LEAVE in out)
+        viewer = self.start_blocks(input_flags=termios.IXON)
+        self.suspend(viewer)
+        viewer.wait_for(LEAVE)
         viewer.pause_output()
         viewer.command("fg")
         end = time.monotonic() + TIMEOUT
@@ -1741,7 +1623,7 @@ class InteractiveTest(support.BinaryTest):
             self.assertLess(time.monotonic(), end, "the viewer never took the terminal back")
             time.sleep(0.02)
         os.kill(viewer.pid, signal.SIGTERM)
-        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_killed(viewer, signal.SIGTERM)
         self.assert_restored(viewer)
         termios.tcflow(viewer.slave, termios.TCOON)
 
@@ -1750,11 +1632,10 @@ class InteractiveTest(support.BinaryTest):
     def test_termination_signals_restore_the_terminal(self):
         for number in (signal.SIGTERM, signal.SIGQUIT, signal.SIGHUP):
             with self.subTest(signal=number):
-                viewer = self.start("--graphics", "blocks")
-                viewer.wait_frame(image_frame)
+                viewer = self.start_blocks()
                 mark = viewer.size()
                 os.kill(viewer.pid, number)
-                self.assertEqual(viewer.finish(), f"signal {int(number)}")
+                self.assert_killed(viewer, number)
                 self.assert_restored(viewer)
                 viewer.wait_for(lambda out: out.endswith(LEAVE), mark)
 
@@ -1762,7 +1643,7 @@ class InteractiveTest(support.BinaryTest):
     # once the terminal reads again, after a stall longer than a suspend would wait.
     def test_termination_with_stalled_output(self):
         viewer = self.start("--graphics", "blocks", cols=512, rows=256, pause_at=ENTER)
-        viewer.wait_for(lambda out: ENTER in out)
+        viewer.wait_for(ENTER)
         # The first frame fills the pty and blocks; a slow machine may not reach it yet, which
         # errs toward passing.
         time.sleep(0.2)
@@ -1770,7 +1651,7 @@ class InteractiveTest(support.BinaryTest):
         os.kill(viewer.pid, signal.SIGTERM)
         time.sleep(0.2)
         viewer.reading.set()
-        self.assertEqual(viewer.finish(), f"signal {int(signal.SIGTERM)}")
+        self.assert_killed(viewer, signal.SIGTERM)
         self.assert_restored(viewer)
         viewer.wait_for(lambda out: out.endswith(LEAVE), mark)
 
