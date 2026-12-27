@@ -16,7 +16,8 @@ inline mask normal_usable(real squared)
 // that bounces between microfacets (fms_ems) and the diffuse remainder turn negative.
 inline real3 f0_from_color(real3 color)
 {
-    return real3(min(color.x, 1.0f), min(color.y, 1.0f), min(color.z, 1.0f));
+    const real3 f0 = real3(min(color.x, 1.0f), min(color.y, 1.0f), min(color.z, 1.0f));
+    return f0;
 }
 
 // KHR_materials_pbrSpecularGlossiness: F0 is the specular color and the diffuse color loses
