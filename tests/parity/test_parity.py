@@ -69,10 +69,11 @@ class ParityRunnerTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
 
-    def pend(self, *entries):
-        """Writes a pending list of `entries` beside the references."""
+    def accept(self, *names):
+        """Writes the references `names`, equal to what the stand-in renders by default."""
         self.references.mkdir(exist_ok=True)
-        (self.references / "pending.txt").write_text("# test list\n" + "".join(e + "\n" for e in entries))
+        for name in names:
+            write_png(self.references / f"{name}.png", 4, [GREY_ROW] * 4)
 
     def run_parity(self, config, *extra):
         log = self.tmp / "log.jsonl"
@@ -98,7 +99,7 @@ class ParityRunnerTest(unittest.TestCase):
 
     def test_gpu_difference_in_one_variant_fails_first(self):
         self.place("DamagedHelmet")
-        self.pend("scene DamagedHelmet 4.2 maps")
+        self.accept("DamagedHelmet", "DamagedHelmet.style-unlit")
         rule = {"when": [["--backend", "gpu"], ["--style", "unlit"]], "pixels": [[5, [0, 0, 0, 255]]]}
         proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "DamagedHelmet", "--variant",
                                               "style-unlit", "--backends", "cpu,gpu:0")
@@ -106,8 +107,8 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(self.summary(report), [
             ("DamagedHelmet", "style-unlit", "cpu/gpu0", "fail"),
             ("DamagedHelmet", "", "cpu/gpu0", "pass"),
-            ("DamagedHelmet", "", "cpu/reference", "pending"),
-            ("DamagedHelmet", "style-unlit", "cpu/reference", "pending"),
+            ("DamagedHelmet", "", "cpu/reference", "pass"),
+            ("DamagedHelmet", "style-unlit", "cpu/reference", "pass"),
         ])
         failed = report["rows"][0]
         self.assertAlmostEqual(failed["mean"], GREY_TO_BLACK / 16, delta=0.001)
@@ -130,8 +131,7 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(len(calls), 5)
 
     def test_failed_render_fails_its_rows_and_the_run_continues(self):
-        # Pending, so a failed render still fails the reference row.
-        self.pend("scene bump_dome 4.2 bump map", "scene points 5.4 points")
+        self.accept("bump_dome", "points")
         rule = {"model": "bump_dome", "exit": 1, "stderr": "fake: device lost"}
         proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "bump_dome", "--scene", "points",
                                               "--backends", "cpu,gpu:0")
@@ -140,7 +140,7 @@ class ParityRunnerTest(unittest.TestCase):
             ("bump_dome", "", "cpu/gpu0", "render failed"),
             ("bump_dome", "", "cpu/reference", "render failed"),
             ("points", "", "cpu/gpu0", "pass"),
-            ("points", "", "cpu/reference", "pending"),
+            ("points", "", "cpu/reference", "pass"),
         ])
         self.assertIn("fake: device lost", report["rows"][0]["error"])
         self.assertIn("fake: device lost", (self.out / "report.md").read_text())
@@ -149,7 +149,7 @@ class ParityRunnerTest(unittest.TestCase):
 
     def test_scene_cameras_render_once_each(self):
         self.place("Cameras")
-        self.pend("scene Cameras 6.2 scene cameras")
+        self.accept("Cameras.cam0", "Cameras.cam1")
         proc, report, calls = self.run_parity({"cameras": 2}, "--scene", "Cameras", "--backends", "cpu")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         renders = [c["args"] for c in calls if "--output" in c["args"]]
@@ -182,14 +182,14 @@ class ParityRunnerTest(unittest.TestCase):
             self.assertEqual((self.references / f"{name}.png").read_bytes(), rendered)
 
     def test_threads_check_requires_identical_images(self):
-        self.pend("scene bump_dome 4.2 bump map")
+        self.accept("bump_dome")
         rule = {"when": [["-j", "3"]], "pixels": [[0, [129, 128, 128, 255]]]}
         proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "bump_dome", "--backends", "cpu",
                                               "--threads-check")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(self.summary(report), [
             ("bump_dome", "", "cpu/cpu-j3", "fail"),
-            ("bump_dome", "", "cpu/reference", "pending"),
+            ("bump_dome", "", "cpu/reference", "pass"),
             ("bump_dome", "", "cpu/cpu-j1", "pass"),
             ("bump_dome", "", "cpu/cpu-j16", "pass"),
         ])
@@ -197,7 +197,7 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(sorted(threads), ["1", "16", "3"])
 
     def test_baseline_check_renders_with_the_baseline_isa(self):
-        self.pend("scene points 5.4 points")
+        self.accept("points")
         proc, report, calls = self.run_parity({}, "--scene", "points", "--backends", "cpu", "--baseline-check")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual([c["isa"] for c in calls], [None, "baseline"])
@@ -206,7 +206,7 @@ class ParityRunnerTest(unittest.TestCase):
     def test_every_render_turns_anisotropic_filtering_off(self):
         # The limits assume it: anisotropic filtering is implementation-defined.
         self.place("Cameras")
-        self.pend("scene Cameras 6.2 scene cameras", "scene points 5.4 points")
+        self.accept("Cameras.cam0", "Cameras.cam1", "points")
         proc, _, calls = self.run_parity({"cameras": 2}, "--scene", "Cameras", "--scene", "points", "--backends",
                                          "cpu,gpu:0", "--threads-check", "--baseline-check")
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -220,18 +220,17 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(self.summary(report), [("points", "", "cpu/reference", "no reference")])
 
-    def test_pending_scene_without_reference_passes(self):
-        self.pend("scene points 5.4 points")
+    def test_passing_scene(self):
+        self.accept("points")
         proc, report, calls = self.run_parity({}, "--scene", "points", "--backends", "cpu,gpu:0")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.summary(report), [("points", "", "cpu/gpu0", "pass"),
-                                                ("points", "", "cpu/reference", "pending")])
-        self.assertIn("points: no reference until 5.4 (points)", report["notes"])
+                                                ("points", "", "cpu/reference", "pass")])
         self.assertIn("points on gpu0: no transparent fragments, strips not checked", report["notes"])
         self.assertEqual(len(calls), 3)
 
     def strips_run(self, config, *extra):
-        self.pend("scene blend_stack 4.3 strips")
+        self.accept("blend_stack")
         return self.run_parity({"nodes": 300, **config}, "--scene", "blend_stack", "--backends", "cpu,gpu:0", *extra)
 
     # The frame's 300 nodes cap the pool at 100: the capped render and its bench run with that
@@ -266,56 +265,6 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse(any("--bench" in c["args"] for c in calls))
         self.assertNotIn("gpu0/gpu0-strips", [r["pair"] for r in report["rows"]])
-
-    def test_pending_scene_with_reference_is_stale(self):
-        self.pend("scene points 5.4 points")
-        write_png(self.references / "points.png", 4, [GREY_ROW] * 4)
-        proc, report, _ = self.run_parity({}, "--scene", "points", "--backends", "cpu")
-        self.assertEqual(proc.returncode, 1, proc.stderr)
-        self.assertEqual(self.summary(report), [("points", "", "cpu/reference", "stale pending")])
-        self.assertIn("pending.txt lists scene points as waiting for 5.4", report["rows"][0]["error"])
-
-    def test_stale_entry_fails_when_its_scene_is_not_selected(self):
-        # A reference for a pending variant on a scene the run does not render.
-        self.pend("scene points 5.4 points", "variant style-unlit 5.1 Unlit style")
-        write_png(self.references / "DamagedHelmet.style-unlit.png", 4, [GREY_ROW] * 4)
-        proc, report, _ = self.run_parity({}, "--scene", "points", "--backends", "cpu")
-        self.assertEqual(proc.returncode, 1, proc.stderr)
-        self.assertEqual(self.summary(report), [("DamagedHelmet.style-unlit", "", "pending", "stale pending"),
-                                                ("points", "", "cpu/reference", "pending")])
-
-    def test_pending_variant_is_not_rendered(self):
-        self.place("DamagedHelmet")
-        self.pend("scene DamagedHelmet 4.2 maps", "variant style-unlit 5.1 Unlit style")
-        proc, report, calls = self.run_parity({}, "--scene", "DamagedHelmet", "--variant", "style-unlit", "--variant",
-                                              "tone-mapping-agx", "--backends", "cpu")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual([r["variant"] for r in report["rows"]], ["", "tone-mapping-agx"])
-        self.assertFalse(any("--style" in c["args"] for c in calls))
-        self.assertIn("variant style-unlit: not rendered until 5.1 (Unlit style)", report["notes"])
-
-    def test_update_references_skips_pending_scenes(self):
-        self.pend("scene points 5.4 points")
-        proc, report, _ = self.run_parity({}, "--scene", "points", "--scene", "bump_dome", "--backends", "cpu",
-                                          "--update-references", "--force")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(sorted(p.name for p in self.references.iterdir()), ["bump_dome.png", "pending.txt"])
-
-    def test_bad_pending_list_is_a_usage_error(self):
-        for entries in (["scene NoSuchScene 4.2 nothing"], ["variant no-such-variant 4.2 nothing"],
-                        ["scene points 5.4"], ["object points 5.4 points"],
-                        ["scene points 5.4 points", "scene points 5.4 points"]):
-            with self.subTest(entries=entries):
-                self.pend(*entries)
-                proc, _, calls = self.run_parity({}, "--scene", "points", "--backends", "cpu")
-                self.assertEqual(proc.returncode, 2, proc.stderr)
-                self.assertIn("pending.txt:", proc.stderr)
-                self.assertEqual(calls, [])
-
-    def test_committed_pending_list_is_current(self):
-        references = REPO / "tests/reference"
-        pending = parity.read_pending(references / "pending.txt", fetch_scenes.read_manifest()[1])
-        self.assertEqual([c.reference.name for c in parity.stale_pending(pending, references, set())], [])
 
     def test_missing_sample_scene_is_a_usage_error(self):
         proc, _, calls = self.run_parity({}, "--scene", "DamagedHelmet")

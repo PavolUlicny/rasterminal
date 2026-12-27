@@ -326,11 +326,6 @@ build, replaces the images that are missing or fail the reference limits (all of
 `--force`) and prints `git status` for them. Look at every changed
 image before committing it: a reference update says the image was meant to change.
 
-A scene or variant that cannot have a reference yet goes in `tests/reference/pending.txt`,
-with the work that completes it. A pending scene still runs parity; a pending variant does not
-render. The run fails when a pending entry has a reference, so the change that adds the
-reference also removes the entry.
-
 ## Code style
 
 Check tracked Markdown files, including hidden directories, with:

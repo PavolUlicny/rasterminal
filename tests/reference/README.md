@@ -8,10 +8,7 @@ images that no longer pass, and the diff is reviewed by eye. It needs
 a portable Release build on a CPU that runs the AVX2 level, and refuses a build that reports any
 other level.
 
-A scene or variant without a reference fails the run unless [`pending.txt`](pending.txt) lists it
-with the task that completes it. Pending scenes still render and run parity; pending variants do
-not render, since the renderer ignores their options so far. The task that completes an entry
-deletes it and adds the references in the same change; an entry whose reference exists fails.
+A scene or variant without a reference fails the run.
 
 ## Credits and licenses
 
