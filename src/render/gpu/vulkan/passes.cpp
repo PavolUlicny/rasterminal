@@ -566,7 +566,7 @@ namespace render::gpu::vulkan
         const bool has_depth = key.depth != VK_FORMAT_UNDEFINED;
         if (has_depth)
         {
-            // The devices that need render passes lack VK_EXT_load_store_op_none, so even a
+            // Most devices that take render passes lack VK_EXT_load_store_op_none, so even a
             // read-only target is stored; barrier counts that as a write.
             attachments.push_back({
                 .format = key.depth,

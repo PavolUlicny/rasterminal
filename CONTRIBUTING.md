@@ -61,11 +61,12 @@ its synchronization checks. Under ASan, pass `LSAN_OPTIONS=suppressions=tests/ls
 still allocated then.
 
 Vulkan devices without dynamic rendering, such as NVIDIA Kepler and AMD GCN 1 to 3 on their last
-drivers, record raster passes in classic render passes and framebuffers. Devices without geometry
-shaders or 32-bit draw indices, such as Mali on PanVK, draw triangles non-indexed and read their
-indices in the vertex shader, and devices without multi-draw indirect make one draw call per
-indirect record. Run the GPU tests a second time with `RASTERMINAL_GPU_VULKAN_FALLBACKS=1` to take
-all of these paths on any Vulkan device; CI does on lavapipe.
+drivers, record raster passes in classic render passes and framebuffers. So does Intel's Windows
+driver, whose dynamic rendering crashes. Devices without geometry shaders or 32-bit draw indices,
+such as Mali on PanVK, draw triangles non-indexed and read their indices in the vertex shader, and
+devices without multi-draw indirect make one draw call per indirect record. Run the GPU tests a
+second time with `RASTERMINAL_GPU_VULKAN_FALLBACKS=1` to take all of these paths on any Vulkan
+device; CI does on lavapipe.
 
 On a Mac with Apple silicon the GPU tests run on the Metal device, first in the device list.
 Metal has no message callback: its validation layers read the environment when the first device
