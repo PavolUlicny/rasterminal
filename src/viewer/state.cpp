@@ -971,6 +971,20 @@ namespace viewer
         m_messages.push_back(std::move(message));
     }
 
+    void State::drop_message(std::string_view text, Clock::time_point now)
+    {
+        const auto found = std::ranges::find(m_messages, text, &HudMessage::text);
+        if (found == m_messages.end())
+        {
+            return;
+        }
+        if (found == m_messages.begin())
+        {
+            m_message_end = now + MESSAGE_TIME;
+        }
+        m_messages.erase(found);
+    }
+
     void State::show_message(HudMessage message, Clock::time_point now)
     {
         m_messages.clear();

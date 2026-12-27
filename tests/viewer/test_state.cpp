@@ -391,6 +391,26 @@ TEST(viewer_state, messages_expire_in_order)
     ASSERT_FALSE(state.expire_messages(second_shown + 2 * viewer::MESSAGE_TIME));
 }
 
+TEST(viewer_state, a_dropped_message_gives_the_next_one_its_full_time)
+{
+    viewer::State state = launched();
+    const Clock::time_point start = Clock::now();
+    for (const char *text : { "first", "second", "third" })
+    {
+        state.queue_message({ text, viewer::MessageKind::Info }, start);
+    }
+    const Clock::time_point later = start + viewer::MESSAGE_TIME / 2;
+    state.drop_message("absent", later);
+    state.drop_message("second", later);
+    ASSERT_EQ(message_text(state), std::string("first"));
+    ASSERT_TRUE(state.message_deadline() == start + viewer::MESSAGE_TIME);
+    state.drop_message("first", later);
+    ASSERT_EQ(message_text(state), std::string("third"));
+    ASSERT_TRUE(state.message_deadline() == later + viewer::MESSAGE_TIME);
+    state.drop_message("third", later);
+    ASSERT_FALSE(state.message_deadline().has_value());
+}
+
 // A key's message replaces whatever is shown, so repeated keys do not build a queue.
 TEST(viewer_state, an_action_message_replaces_the_queue)
 {

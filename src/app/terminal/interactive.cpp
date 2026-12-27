@@ -1202,7 +1202,7 @@ namespace app
 
             // Auto's factor follows the size through its sample budget, and any factor can pass the
             // backend's limits with another size, look or backend, so each frame chooses it again. A
-            // reduction's note shows when it differs from the last one.
+            // reduction's note replaces the last one, which can name a size the window no longer has.
             void refit_supersample()
             {
                 auto choice = rechoose_supersample(
@@ -1215,11 +1215,19 @@ namespace app
                 }
                 m_state.set_supersample(choice->factor);
                 std::optional<std::string> note = std::move(choice->note);
-                if (note && note != m_supersample.note)
+                if (note != m_supersample.note)
                 {
-                    m_state.queue_message({ *note, viewer::MessageKind::Info }, Clock::now());
+                    const Clock::time_point now = Clock::now();
+                    if (m_supersample.note)
+                    {
+                        m_state.drop_message(*m_supersample.note, now);
+                    }
+                    if (note)
+                    {
+                        m_state.queue_message({ *note, viewer::MessageKind::Info }, now);
+                    }
+                    m_supersample.note = std::move(note);
                 }
-                m_supersample.note = std::move(note);
             }
 
             // Lays out again when the size changed. A new grid or window pixel size can be a font

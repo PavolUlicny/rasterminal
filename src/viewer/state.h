@@ -18,6 +18,7 @@
 #include <deque>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -127,6 +128,8 @@ namespace viewer
 
         // Shows `message` after the ones already waiting, each for MESSAGE_TIME.
         void queue_message(HudMessage message, Clock::time_point now);
+        // Drops the first message, shown or waiting, that says `text`.
+        void drop_message(std::string_view text, Clock::time_point now);
         // Shows `message` now, dropping the shown and waiting ones.
         void show_message(HudMessage message, Clock::time_point now);
         // Drops the shown message once its time is up; true when the bar changed.
