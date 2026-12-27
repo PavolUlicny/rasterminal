@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests of tools/parity.py against a stand-in renderer (fake_rasterminal.py), and of the sample
 checkout in tools/fetch_scenes.py against a local repository.
 

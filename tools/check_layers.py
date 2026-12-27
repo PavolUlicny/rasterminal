@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Check every project #include in src/ against the module table and the CPU backend's folders.
 
 The module table is the USES list of each rasterminal_module() call in src/CMakeLists.txt, so linking and

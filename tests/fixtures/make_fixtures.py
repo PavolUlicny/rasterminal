@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Writes the generated fixtures (tests/scenes/manifest.txt, additive/) next to this script.
 
   make_fixtures.py [--check]

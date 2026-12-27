@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The headless modes through the real binary: --output, --bench and their errors.
 
   test_headless.py --rasterminal BIN [unittest arguments]

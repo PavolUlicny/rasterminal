@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Render the parity scenes and variants on each backend and compare the images.
 
   parity.py --rasterminal BIN --compare BIN --out DIR

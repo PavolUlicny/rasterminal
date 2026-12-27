@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """A stand-in for rasterminal in the parity runner's tests.
 
 Reads a JSON config named by $FAKE_RASTERMINAL_CONFIG:

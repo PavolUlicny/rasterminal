@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Fetch and verify the fixed scene set listed in tests/scenes/manifest.txt.
 
   fetch_scenes.py [--set NAME] [--cache DIR] [--strict]

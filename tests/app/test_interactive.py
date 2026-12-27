@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The interactive viewer through the real binary on a pseudo-terminal.
 
   test_interactive.py --rasterminal BIN [unittest arguments]
