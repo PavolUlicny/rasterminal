@@ -1,4 +1,5 @@
 #include "tests/test.h"
+#include "tests/platform/test_util.h"
 #include "src/platform/control.h"
 #include "src/terminal/input_reader.h"
 #include "src/terminal/input.h"
@@ -20,6 +21,7 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -221,6 +223,27 @@ TEST(input_reader, eof_gives_closed_after_the_buffered_events)
     ASSERT_EQ(next_type(in), Type::Closed);
     // Closed stays closed, so a caller that missed it still exits.
     ASSERT_EQ(next_type(in), Type::Closed);
+}
+
+// Ctrl+Z flushes a terminal's input, which can happen after poll reported it. An empty datagram
+// is the same to the reader: poll reports it, read returns 0, and nothing is waiting after it.
+TEST(input_reader, input_flushed_before_the_read_does_not_give_closed)
+{
+    int fds[2] = { -1, -1 };
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, fds), 0);
+    const platform_test::ScopedFd in(fds[0]);
+    const platform_test::ScopedFd out(fds[1]);
+    char bytes[8] = {};
+    ASSERT_EQ(send(out.fd, "", 0, 0), 0);
+    ASSERT_EQ(platform::read_input_slice(in.fd, bytes, sizeof bytes, 1000), 0);
+    terminal::InputReader reader(in.fd, false);
+    ASSERT_EQ(send(out.fd, "", 0, 0), 0);
+    ASSERT_EQ(reader.poll().type, Type::None);
+    ASSERT_EQ(send(out.fd, "", 0, 0), 0);
+    ASSERT_EQ(send(out.fd, "q", 1, 0), 1);
+    const terminal::InputEvent ev = reader.poll();
+    ASSERT_EQ(ev.type, Type::Key);
+    ASSERT_EQ(ev.key.key, static_cast<unsigned>('q'));
 }
 
 TEST(input_reader, a_closed_descriptor_gives_closed)

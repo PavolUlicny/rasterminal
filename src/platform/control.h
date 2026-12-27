@@ -806,8 +806,10 @@ namespace platform
 #ifdef _WIN32
         return detail::read_console_bytes(out, cap);
 #else
-        // poll() first, so a blocking descriptor cannot stall the caller. At EOF it reports
-        // POLLHUP as ready and read() returns 0.
+        // poll() first, so a blocking descriptor cannot stall the caller. A read of 0 is an EOF
+        // only when it repeats: Ctrl+Z or a mode change can flush the input between poll and
+        // read, and the raw mode's VMIN of 0 makes the emptied terminal read as 0 too.
+        bool read_nothing = false;
         for (;;)
         {
             pollfd pfd = { fd, POLLIN, 0 };
@@ -831,7 +833,12 @@ namespace platform
             }
             if (got == 0)
             {
-                return -1;
+                if (read_nothing)
+                {
+                    return -1;
+                }
+                read_nothing = true;
+                continue;
             }
             if (errno == EINTR)
             {
@@ -873,12 +880,7 @@ namespace platform
         {
             return 0;
         }
-        const ssize_t got = read(fd, out, static_cast<size_t>(cap));
-        if (got < 0 && (errno == EINTR || errno == EAGAIN))
-        {
-            return 0;
-        }
-        return got <= 0 ? -1 : static_cast<int>(got);
+        return read_waiting_input(fd, out, cap);
 #endif
     }
 
