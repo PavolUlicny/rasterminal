@@ -597,7 +597,8 @@ namespace importer::assimp
             return name;
         }
 
-        // As Assimp decodes a path, which leaves an escape at the very end alone.
+        // As Assimp decodes a path, which leaves an escape at the very end alone. An escape without
+        // two hex digits stays as written here, while Assimp decodes the digits it has.
         std::string percent_decoded(std::string_view text)
         {
             std::string out;

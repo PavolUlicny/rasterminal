@@ -177,7 +177,9 @@ namespace importer::assimp
         }
 
         // What a key may resolve to. Assimp first looks for the id among the visual scenes and
-        // the nodes directly in a <library_nodes>, and only without one of those for the id or name of any node.
+        // the nodes directly in a <library_nodes>, and only without one of those for the id or name
+        // of a node in the scene. `others` also takes nodes outside the scene, which can only refuse
+        // more than Assimp would follow.
         struct KeyTargets
         {
             uint32_t choice = NO_VERTEX;

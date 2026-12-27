@@ -56,8 +56,8 @@ namespace importer::assimp
     [[nodiscard]] HierarchyExtent document_hierarchy(HierarchyExtent (*hierarchy)(std::istream &), Document &document);
 
     // Each reads the document in `in`, which must be seekable, the way Assimp resolves its
-    // references. All fields are 0 for a document of another format or malformed markup, which
-    // Assimp reports itself.
+    // references. All fields are 0 for a document of another format, which Assimp reports itself.
+    // Malformed markup gives 0 for Collada and what came before it for X3D.
     [[nodiscard]] HierarchyExtent collada_hierarchy(std::istream &in);
     [[nodiscard]] HierarchyExtent x3d_hierarchy(std::istream &in);
 
@@ -71,7 +71,8 @@ namespace importer::assimp
         [[nodiscard]] bool inside() const { return !levels_.empty(); }
 
         // Counts the file at `path` as the innermost open one. Returns why Assimp may not read it,
-        // or nothing.
+        // or nothing. Each file is counted alone, so a USE that copies an Inline, or a node inside
+        // the inlined file, is not multiplied by what that file holds.
         [[nodiscard]] std::string open(const std::string &path);
 
       private:
