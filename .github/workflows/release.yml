@@ -21,7 +21,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # ci.yml skips tag pushes, so the tagged commit must already have passed a branch or PR run.
       # Pushing the commit and its tag together fails here; rerun this workflow once CI passes.
@@ -58,7 +58,7 @@ jobs:
           awk -v tag="## [$TAG_NAME]" \
             'index($0,tag)==1{found=1;next} found && (/^## \[/ || /^\[[^]]+\]: /){exit} found' \
             CHANGELOG.md > release_notes.md
-          [ -s release_notes.md ] || { echo "ERROR: No changelog entry for $TAG_NAME"; exit 1; }
+          grep -q '[^[:space:]]' release_notes.md || { echo "ERROR: No changelog entry for $TAG_NAME"; exit 1; }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -77,7 +77,7 @@ jobs:
       ARTIFACT: rasterminal-${{ github.ref_name }}-windows-x86_64
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Build
         run: |
@@ -88,13 +88,9 @@ jobs:
         shell: bash
         run: tools/smoke_release.sh build/Release/rasterminal.exe
 
-      # Vendor licenses require THIRD_PARTY_NOTICES beside the executable.
       - name: Package
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path $env:ARTIFACT | Out-Null
-          Copy-Item build/Release/rasterminal.exe, LICENSE, THIRD_PARTY_NOTICES, README.md -Destination $env:ARTIFACT
-          Compress-Archive -Path $env:ARTIFACT -DestinationPath "$env:ARTIFACT.zip"
+        shell: bash
+        run: tools/package_release.sh build/Release/rasterminal.exe "$ARTIFACT"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -125,7 +121,7 @@ jobs:
       ARTIFACT: rasterminal-${{ github.ref_name }}-linux-${{ matrix.arch }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Build and check the system requirements
         run: tools/build_release_linux.sh
@@ -133,13 +129,8 @@ jobs:
       - name: Smoke test
         run: tools/smoke_release.sh build/rasterminal
 
-      # Vendor licenses require THIRD_PARTY_NOTICES beside the executable.
       - name: Package
-        run: |
-          set -euo pipefail
-          mkdir "$ARTIFACT"
-          cp build/rasterminal LICENSE THIRD_PARTY_NOTICES README.md "$ARTIFACT"/
-          tar czf "$ARTIFACT.tar.gz" "$ARTIFACT"
+        run: tools/package_release.sh build/rasterminal "$ARTIFACT"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -172,7 +163,7 @@ jobs:
       ARTIFACT: rasterminal-${{ github.ref_name }}-macos-${{ matrix.arch }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Build
         run: |
@@ -182,14 +173,8 @@ jobs:
       - name: Smoke test
         run: tools/smoke_release.sh build/rasterminal ${{ matrix.gpu }}
 
-      # Vendor licenses require THIRD_PARTY_NOTICES beside the executable. macOS tar otherwise
-      # archives the files' extended attributes, some as extra ._ entries.
       - name: Package
-        run: |
-          set -euo pipefail
-          mkdir "$ARTIFACT"
-          cp build/rasterminal LICENSE THIRD_PARTY_NOTICES README.md "$ARTIFACT"/
-          tar --no-mac-metadata --no-xattrs -czf "$ARTIFACT.tar.gz" "$ARTIFACT"
+        run: tools/package_release.sh build/rasterminal "$ARTIFACT"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -216,21 +201,15 @@ jobs:
       ARTIFACT: rasterminal-${{ github.ref_name }}-linux-${{ matrix.arch }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ env.ARTIFACT }}
 
-      - name: Install lavapipe
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
-          d=/usr/share/vulkan/icd.d
-          for icd in "$d/lvp_icd.$(uname -m).json" "$d/lvp_icd.json"; do
-            [ -e "$icd" ] && break
-          done
-          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/lavapipe
+        with:
+          validation: 'false'
 
       - name: Smoke test
         run: |
@@ -246,10 +225,10 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Download artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           merge-multiple: true
 

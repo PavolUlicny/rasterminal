@@ -1,5 +1,10 @@
 name: Install lavapipe
-description: Installs Mesa's software Vulkan driver and makes the later steps' GPU tests run on it under validation
+description: Installs Mesa's software Vulkan driver and makes the later steps use it
+
+inputs:
+  validation:
+    description: Run every Vulkan program under the validation layer, and fail GPU tests that find no device.
+    default: 'true'
 
 runs:
   using: composite
@@ -7,13 +12,18 @@ runs:
     - shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers vulkan-tools
+        sudo apt-get install -y mesa-vulkan-drivers libvulkan1
         d=/usr/share/vulkan/icd.d
         for icd in "$d/lvp_icd.$(uname -m).json" "$d/lvp_icd.json"; do
           [ -e "$icd" ] && break
         done
-        VK_DRIVER_FILES=$icd vulkaninfo --summary
         echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+
+    - if: inputs.validation == 'true'
+      shell: bash
+      run: |
+        sudo apt-get install -y vulkan-validationlayers vulkan-tools
+        vulkaninfo --summary
         echo "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation" >> "$GITHUB_ENV"
         echo "VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true" >> "$GITHUB_ENV"
         echo "RASTERMINAL_REQUIRE_GPU=1" >> "$GITHUB_ENV"

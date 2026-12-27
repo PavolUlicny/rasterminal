@@ -12,6 +12,7 @@ trap 'rm -rf "$dir"' EXIT
 
 "$binary" --version
 "$binary" --help > /dev/null
+"$binary" --formats > /dev/null
 cat > "$dir/cube.obj" <<'OBJ'
 v -1 -1 -1
 v  1 -1 -1
@@ -36,6 +37,7 @@ render() {
   test -s "$dir/cube.png"
 }
 
+"$binary" --info "$dir/cube.obj"
 render
 render --backend cpu
 if [ -n "$gpu" ]; then

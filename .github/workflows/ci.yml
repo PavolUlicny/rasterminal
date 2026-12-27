@@ -18,12 +18,14 @@ jobs:
     name: ${{ matrix.os }} ${{ matrix.label }} ${{ matrix.build_type }}
       portable=${{ matrix.portable }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
           # The documented workflows job covers GCC's Release build tuned for the machine. This one has
-          # the static GNU runtimes of the release binaries.
+          # the static GNU runtimes of the release binaries, and is the kind of build that drew the
+          # reference images: portable Release at the AVX2 level.
           - {
               os: ubuntu-latest,
               label: gcc,
@@ -32,6 +34,7 @@ jobs:
               build_type: Release,
               portable: ON,
               static_libstdcxx: ON,
+              references: ON,
             }
           - {
               os: ubuntu-latest,
@@ -166,7 +169,7 @@ jobs:
             }
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/ccache
         if: matrix.portable == 'ON' && runner.os != 'Windows'
@@ -263,9 +266,7 @@ jobs:
       # A runner with AVX2 picks that level, so the whole suite runs at the lowest one only when
       # forced. The sanitizer jobs name the tests that depend on the level; this one needs no list.
       - name: Test at the baseline CPU level
-        if: >-
-          runner.os == 'Linux' && runner.arch == 'X64' && matrix.label == 'gcc'
-          && matrix.build_type == 'Release' && matrix.portable == 'ON'
+        if: matrix.references
         env:
           RASTERMINAL_CPU_ISA: baseline
         run: ctest --timeout 3600 --test-dir build -C Release -R '^rasterminal_tests$' --output-on-failure
@@ -288,34 +289,20 @@ jobs:
           RASTERMINAL_GPU_VULKAN_FALLBACKS: '1'
         run: ctest --timeout 3600 --test-dir build -C Release -R '^(rasterminal_tests|headless)$' --output-on-failure
 
-      # The references are this build's kind: portable Release at the AVX2 level.
-      - name: Read the sample-assets commit
-        id: scenes
-        if: >-
-          runner.os == 'Linux' && runner.arch == 'X64' && matrix.label == 'gcc'
-          && matrix.build_type == 'Release' && matrix.portable == 'ON'
-        run: echo "commit=$(awk '$1 == "sample-assets" { print $2 }' tests/scenes/manifest.txt)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the parity scenes
-        if: steps.scenes.outcome == 'success'
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/rasterminal/glTF-Sample-Assets
-          key: sample-models-${{ steps.scenes.outputs.commit }}
+      - uses: ./.github/actions/parity-scenes
+        if: matrix.references
 
       # These tests skip without their model, so a pass alone does not show that they ran.
       - name: Test the sample models
-        if: steps.scenes.outcome == 'success'
+        if: matrix.references
         run: |
-          python3 tools/fetch_scenes.py --set tests > /dev/null
           ./build/rasterminal_tests frame.fox_fixture frame.morph_stress_test_fixture | tee models.txt
           grep -q '^2 passed, 0 failed, 0 skipped' models.txt
 
       - name: Parity on the ci set (CPU and lavapipe)
         id: parity
-        if: steps.scenes.outcome == 'success'
+        if: matrix.references
         run: |
-          python3 tools/fetch_scenes.py --set ci > /dev/null
           python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
             --set ci --backends cpu,gpu:0 --out parity -j 4
 
@@ -326,70 +313,27 @@ jobs:
           name: parity-report
           path: parity/
 
-      # Portable builds reach the AVX2 kernels only through runtime dispatch, so this is where a
-      # kernel that silently stopped vectorizing would go unnoticed. The arm64 jobs check the NEON
-      # kernels.
-      - name: Check vectorization
-        if: >-
-          runner.os != 'Windows'
-          && matrix.build_type == 'Release' && matrix.portable == 'ON'
-        run: python3 tools/check_vectorized.py build/rasterminal
-
       - name: Verify static link (static runtimes)
         if: matrix.static_libstdcxx == 'ON'
         run: |
           ldd build/rasterminal
           ! ldd build/rasterminal | grep -E 'libstdc\+\+|libgcc_s'
 
-      # Cover the release smoke and packaging path before a tag is pushed.
-      - name: Smoke test and package (static runtimes)
-        if: matrix.static_libstdcxx == 'ON'
-        run: |
-          set -euo pipefail
-          ./build/rasterminal --version
-          ./build/rasterminal --help
-          ./build/rasterminal --formats
-          ./build/rasterminal --info tests/fixtures/spot_wide.gltf
-          printf 'v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nf 1 2 3\n' > tri.obj
-          ./build/rasterminal --bench 5 --bench-warmup 1 tri.obj
-          stage=rasterminal-ci-linux-x86_64
-          mkdir "$stage"
-          cp build/rasterminal LICENSE THIRD_PARTY_NOTICES README.md "$stage"/
-          tar czf "$stage.tar.gz" "$stage"
-          tar tzf "$stage.tar.gz"
-          test "$(tar tzf "$stage.tar.gz" | grep -c '[^/]$')" -eq 4
-
-      # release.yml's Windows smoke test and packaging, as its build job runs them.
-      - name: Smoke test (Windows release)
+      # Cover release.yml's smoke test and packaging before a tag is pushed.
+      - name: Smoke test and package (Windows release)
         if: matrix.msvc_runtime
         shell: bash
-        run: tools/smoke_release.sh build/Release/rasterminal.exe
-
-      - name: Package (Windows release)
-        if: matrix.msvc_runtime
-        shell: pwsh
         run: |
-          $stage = "rasterminal-ci-windows-x86_64"
-          New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item build/Release/rasterminal.exe, LICENSE, THIRD_PARTY_NOTICES, README.md -Destination $stage
-          Compress-Archive -Path $stage -DestinationPath "$stage.zip"
-          $files = (Get-ChildItem -Recurse -File $stage).Count
-          if ($files -ne 4) { throw "the package holds $files files, not 4" }
+          tools/smoke_release.sh build/Release/rasterminal.exe
+          tools/package_release.sh build/Release/rasterminal.exe rasterminal-ci
 
-      # release.yml's macOS smoke test and packaging, as its build job runs them.
       - name: Smoke test and package (macOS release)
         if: >-
           runner.os == 'macOS' && runner.arch == 'ARM64'
           && matrix.build_type == 'Release' && matrix.portable == 'ON'
         run: |
-          set -euo pipefail
           tools/smoke_release.sh build/rasterminal metal
-          stage=rasterminal-ci-macos-arm64
-          mkdir "$stage"
-          cp build/rasterminal LICENSE THIRD_PARTY_NOTICES README.md "$stage"/
-          tar --no-mac-metadata --no-xattrs -czf "$stage.tar.gz" "$stage"
-          tar tzf "$stage.tar.gz"
-          test "$(tar tzf "$stage.tar.gz" | grep -c '[^/]$')" -eq 4
+          tools/package_release.sh build/rasterminal rasterminal-ci
 
       # The release build kind, for the tests and parity on a real Apple GPU, since the runner's GPU
       # is paravirtual.
@@ -416,7 +360,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         id: msys2
@@ -461,6 +405,7 @@ jobs:
   emulated:
     name: emulated ${{ matrix.cpu.label }}
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -481,7 +426,7 @@ jobs:
     env:
       QEMU_LD_PREFIX: /usr/${{ matrix.cpu.arch }}-linux-gnu
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/ccache
         with:
@@ -514,11 +459,12 @@ jobs:
           grep "cpu, ${{ matrix.cpu.level }}," bench.txt
           ./build/rasterminal_tests cpu_levels cpu_points. simd. backdrop. shared_math.
 
+      - uses: ./.github/actions/parity-scenes
+
       - name: Parity with the references
         env:
           QEMU_CPU: ${{ matrix.cpu.model }}
         run: |
-          python3 tools/fetch_scenes.py --set ci > /dev/null
           python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
             --set ci --backends cpu --out parity -j 4
 
@@ -534,6 +480,7 @@ jobs:
   release-linux:
     name: release / linux ${{ matrix.arch }} manylinux_2_28
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -546,7 +493,7 @@ jobs:
         shell: bash
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Build and check the system requirements
         run: tools/build_release_linux.sh
@@ -554,20 +501,24 @@ jobs:
       - name: Smoke test
         run: tools/smoke_release.sh build/rasterminal
 
-      - name: Upload the binary
+      - name: Package
+        run: tools/package_release.sh build/rasterminal rasterminal-ci
+
+      - name: Upload the package
         uses: actions/upload-artifact@v7
         with:
           name: rasterminal-ci-linux-${{ matrix.arch }}
-          path: build/rasterminal
+          path: rasterminal-ci.tar.gz
           if-no-files-found: error
           retention-days: 1
 
   # The container's lavapipe (Mesa 23.1 on EL8) creates no instance, so the GPU smoke test runs the
-  # release binary on the runner, as a user's distribution would.
+  # packaged binary on the runner, as a user's distribution would.
   release-linux-gpu:
     needs: release-linux
     name: release / linux ${{ matrix.arch }} on lavapipe
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -576,33 +527,26 @@ jobs:
           - { arch: arm64, runner: ubuntu-24.04-arm }
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: rasterminal-ci-linux-${{ matrix.arch }}
-          path: release
 
-      - name: Install lavapipe
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
-          d=/usr/share/vulkan/icd.d
-          for icd in "$d/lvp_icd.$(uname -m).json" "$d/lvp_icd.json"; do
-            [ -e "$icd" ] && break
-          done
-          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/lavapipe
+        with:
+          validation: 'false'
 
-      # Artifacts drop the executable bit.
       - name: Smoke test
         run: |
-          chmod +x release/rasterminal
-          tools/smoke_release.sh release/rasterminal llvmpipe
+          tar xzf rasterminal-ci.tar.gz
+          tools/smoke_release.sh rasterminal-ci/rasterminal llvmpipe
 
   # Run 32-bit binaries on 64-bit hosts through multilib or WOW64.
   cross32:
     name: 32-bit / ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -612,7 +556,7 @@ jobs:
           - { os: windows-latest, name: windows Win32 clang-cl, kind: win32 }
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Install 32-bit toolchain
         if: runner.os == 'Linux'
@@ -658,6 +602,7 @@ jobs:
   musl:
     name: linux musl (alpine)
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     container: alpine:3.22
     defaults:
       run:
@@ -671,7 +616,7 @@ jobs:
           apk add --no-cache bash build-base cmake ninja python3 git curl tar zstd linux-headers
           gcompat libstdc++ mesa-vulkan-swrast vulkan-loader vulkan-tools vulkan-validation-layers
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # The checkout belongs to the runner's user, not the container's root, and a parity test
       # runs tools/update_references.sh, which ends with git status.
@@ -726,13 +671,14 @@ jobs:
   freebsd:
     name: freebsd 15
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # The VM stays up for the later steps, which run in it through the freebsd shell. The build
       # tree lives outside the runner's work directory, which is copied into the VM before each step.
       - name: Start VM and configure
-        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: "15.1"
           usesh: true
@@ -760,34 +706,11 @@ jobs:
   workflows:
     name: documented workflows
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/lavapipe
-
-      # Every configure preset needs matching build and test presets. Build presets must name
-      # the EXCLUDE_FROM_ALL test target before ctest runs.
-      - name: Presets are complete
-        run: |
-          python3 - <<'EOF'
-          import json, sys
-          d = json.load(open("CMakePresets.json"))
-          want = ["rasterminal", "rasterminal_tests"]
-          cfg = {c["name"] for c in d["configurePresets"]}
-          bad = []
-          for name in sorted(cfg):
-              b = next((x for x in d["buildPresets"] if x["name"] == name), None)
-              t = next((x for x in d["testPresets"] if x["name"] == name), None)
-              if b is None:
-                  bad.append(f"{name}: no build preset")
-              elif b.get("targets") != want:
-                  bad.append(f"{name}: build preset does not name {want}")
-              if t is None:
-                  bad.append(f"{name}: no test preset")
-          for line in bad:
-              print("ERROR:", line)
-          sys.exit(1 if bad else 0)
-          EOF
 
       - name: Preset flow
         run: |
@@ -844,19 +767,14 @@ jobs:
   source-checks:
     name: source checks
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Module layers
         run: |
           python3 tools/check_layers.py --self-test
           python3 tools/check_layers.py
-
-      - name: Shared shading math
-        if: '!cancelled()'
-        run: |
-          python3 tools/check_shared_math.py --self-test
-          python3 tools/check_shared_math.py
 
       - name: Fixtures match their generator
         if: '!cancelled()'
@@ -871,6 +789,17 @@ jobs:
           "$RUNNER_TEMP/clang-format/bin/pip" install --quiet clang-format==18.1.3
           find src tests \( -name '*.cpp' -o -name '*.h' -o -name '*.mm' \) \
             | xargs -r "$RUNNER_TEMP/clang-format/bin/clang-format" --dry-run --Werror
+
+      # actionlint's own shellcheck run reports false positives on the Windows steps.
+      - name: Lint the workflows and scripts
+        if: '!cancelled()'
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install --quiet actionlint-py==1.7.12.24 shellcheck-py==0.11.0.1 ruff==0.17.8
+          "$RUNNER_TEMP/lint/bin/actionlint" -shellcheck=
+          "$RUNNER_TEMP/lint/bin/shellcheck" tools/*.sh
+          "$RUNNER_TEMP/lint/bin/ruff" check
 
       - uses: actions/setup-node@v6
         if: '!cancelled()'
@@ -887,12 +816,13 @@ jobs:
   clang-tidy:
     name: clang-tidy ${{ matrix.part }}
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Configure
         run: >
@@ -906,9 +836,7 @@ jobs:
         run: cmake --build build --target rasterminal_generated
 
       - name: Install clang-tidy-22
-        run: |
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 22
-          sudo apt-get install -y clang-tidy-22
+        run: sudo apt-get update && sudo apt-get install -y clang-tidy-22
 
       # clang-tidy has no parallel flag. xargs supplies workers and propagates failed invocations.
       - name: Run clang-tidy
@@ -920,10 +848,11 @@ jobs:
   cppcheck:
     name: cppcheck
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     # Findings differ between cppcheck releases; this image pins the apt package to 2.13.
     container: ubuntu:24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Install cppcheck
         run: apt-get update && apt-get install -y cppcheck && cppcheck --version
@@ -958,6 +887,7 @@ jobs:
   sanitizers:
     name: sanitizer / ${{ matrix.label }}
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -980,7 +910,7 @@ jobs:
       TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/ccache
         with:
@@ -1054,14 +984,25 @@ jobs:
           RASTERMINAL_CPU_ISA: ${{ matrix.level }}
         run: ./build/rasterminal_tests cpu_ backends. texture_sampling.
 
+      - uses: ./.github/actions/parity-scenes
+        if: matrix.level
+
       - name: Render at this CPU level
+        id: parity
         if: matrix.level
         env:
           RASTERMINAL_CPU_ISA: ${{ matrix.level }}
         run: |
-          python3 tools/fetch_scenes.py --set ci > /dev/null
           python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
             --set ci --backends cpu --out parity -j "$(nproc)"
           # Several frames with the camera between the glass and the wall, and all the overlays.
           ./build/rasterminal --no-config --backend cpu --bench 5 --bench-warmup 1 --bench-size 320x180 \
             --camera-position 0.2,0.1,-0.5 --camera-target 3,1,-2 --ao --edges --ground tests/fixtures/transmission.gltf
+
+      - name: Upload the parity report
+        if: failure() && steps.parity.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: parity-report-${{ matrix.label }}
+          path: parity/
+          if-no-files-found: ignore

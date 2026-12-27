@@ -1,0 +1,15 @@
+name: Fetch the parity scenes
+description: Downloads the scenes of the parity ci set and of the tests, or takes them from the cache
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v6
+      with:
+        path: ~/.cache/rasterminal/glTF-Sample-Assets
+        key: parity-scenes-${{ hashFiles('tests/scenes/manifest.txt') }}
+
+    - shell: bash
+      run: |
+        python3 tools/fetch_scenes.py --set tests > /dev/null
+        python3 tools/fetch_scenes.py --set ci > /dev/null
