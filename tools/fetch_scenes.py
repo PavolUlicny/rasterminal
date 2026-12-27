@@ -1,12 +1,12 @@
 """Fetch and verify the fixed scene set listed in tests/scenes/manifest.txt.
 
-  fetch_scenes.py [--set NAME] [--cache DIR] [--strict]
+  fetch_scenes.py [--set NAME] [--cache DIR]
 
 Sample assets come from a sparse, blobless clone of glTF-Sample-Assets at the manifest's commit,
 kept in DIR (default $XDG_CACHE_HOME/rasterminal/glTF-Sample-Assets), so later runs fetch only
 models added since, and fetching one set keeps the models of the sets fetched before. Every
 selected file is checked against its SHA-256. `bench` and `local` scenes cannot be fetched; a
-missing one is skipped with a note, or fails the run with --strict.
+missing one is skipped with a note.
 Prints one `name<TAB>path` line per available scene on stdout.
 """
 
@@ -93,7 +93,6 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--set", help="only scenes in this set (parity, variants, perf, ci, tests)")
     p.add_argument("--cache", type=Path, default=default_cache / "rasterminal/glTF-Sample-Assets")
-    p.add_argument("--strict", action="store_true", help="fail when a bench or local scene is missing")
     args = p.parse_args()
 
     commit, scenes = read_manifest()
@@ -107,7 +106,7 @@ def main():
         path = resolve(scene, args.cache)
         if path is None or not path.exists():
             message = f"{scene.name}: {scene.source} scene not present"
-            if scene.source in ("bench", "local") and not args.strict:
+            if scene.source in ("bench", "local"):
                 print(message + ", skipped", file=sys.stderr)
             else:
                 errors.append(message)
