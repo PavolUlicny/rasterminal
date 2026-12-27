@@ -18,15 +18,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import fake_rasterminal
+import fetch_scenes
+import parity
+from support import write_png
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-sys.path.insert(0, str(REPO / "tools"))
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parent / "app"))
-import fake_rasterminal  # noqa: E402
-import fetch_scenes  # noqa: E402
-import parity  # noqa: E402
-from support import write_png  # noqa: E402
 
 COMPARE = None
 RASTERMINAL = None
@@ -86,7 +86,7 @@ class ParityRunnerTest(unittest.TestCase):
             [sys.executable, str(REPO / "tools/parity.py"), "--rasterminal", str(self.fake), "--compare", str(COMPARE),
              "--out", str(self.out), "--cache", str(self.cache), "--references", str(self.references),
              "--size", "4x4", *extra],
-            env=env, capture_output=True, text=True)
+            env=env, check=False, capture_output=True, text=True)
         report_path = self.out / "report.json"
         report = json.loads(report_path.read_text()) if report_path.exists() else None
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []

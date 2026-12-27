@@ -259,7 +259,7 @@ def sky(d):
     color[0] += 0.15 * max(x, 0.0)
     color[2] += 0.15 * max(z, 0.0)
     sun = (0.3, 0.9, 0.3)
-    s = sum(a * b for a, b in zip(d, sun)) / math.sqrt(sum(a * a for a in sun))
+    s = sum(a * b for a, b in zip(d, sun, strict=True)) / math.sqrt(sum(a * a for a in sun))
     if s > 0.97:
         color = [c + 6.0 for c in color]
     return color
@@ -559,7 +559,7 @@ def layers():
     g.mesh("wall", [g.flat(quad(0.0, 0.0, -2.0, 11.0, 11.0), wall)])
     places = [((i % 3 - 1) * 2.0, 3.0 - i // 3 * 2.0) for i in range(9)] + [(i * 1.7 - 2.55, -3.0) for i in range(4)]
     places += [(i // 3 * 8.0 - 4.0, 3.0 - i % 3 * 2.0) for i in range(6)]
-    for m, (cx, cy) in zip(quads + balls + row_quads + row_balls + columns, places):
+    for m, (cx, cy) in zip(quads + balls + row_quads + row_balls + columns, places, strict=True):
         name = g.doc["materials"][m]["name"]
         if m in balls + row_balls + side_balls:
             rings, segments = 12, 24
@@ -590,7 +590,7 @@ def turned(positions, normals, around_x, around_y, at):
 
     def turn(values, move):
         out = []
-        for x, y, z in zip(*[iter(values)] * 3):
+        for x, y, z in zip(*[iter(values)] * 3, strict=True):
             y, z = cx * y - sx * z, sx * y + cx * z
             out += [cy * x + sy * z + move[0], y + move[1], cy * z - sy * x + move[2]]
         return out
@@ -967,7 +967,7 @@ def wall_uv1(x, y):
 
 def baked(p, shadow):
     """Linear baked light at p: an ambient floor, falloff from ROOM_LIGHT and a soft shadow."""
-    d = math.sqrt(sum((a - b) ** 2 for a, b in zip(p, ROOM_LIGHT)))
+    d = math.sqrt(sum((a - b) ** 2 for a, b in zip(p, ROOM_LIGHT, strict=True)))
     return (0.2 + 0.9 * max(0.0, 1.25 - d / 5.0)) * shadow
 
 

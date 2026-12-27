@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import fetch_scenes  # noqa: E402
+import fetch_scenes
 
 REPO = fetch_scenes.REPO
 # Seconds. It only catches a hang: under QEMU on a slow CI runner a render takes over two minutes.
@@ -188,7 +188,7 @@ def run_command(cmd, env):
     merged = os.environ.copy()
     merged.update(env or {})
     try:
-        return subprocess.run(cmd, env=merged, capture_output=True, text=True, errors="replace",
+        return subprocess.run(cmd, check=False, env=merged, capture_output=True, text=True, errors="replace",
                               timeout=RENDER_TIMEOUT), None
     except subprocess.TimeoutExpired as e:
         stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
@@ -288,7 +288,7 @@ class Comparison:
         cmd = [str(compare), str(self.a.path), str(other), "--diff", str(self.diff)]
         if self.limits:
             cmd += ["--limits", self.limits]
-        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        proc = subprocess.run(cmd, check=False, capture_output=True, text=True, errors="replace")
         if proc.returncode == 2:
             self.result, self.error = "compare failed", tail(proc.stderr)
             return
@@ -336,8 +336,8 @@ def select_variants(args):
 def camera_count(rasterminal, model):
     """The scene's camera count from --info, or an error message."""
     try:
-        proc = subprocess.run([str(rasterminal), "--no-config", "--info", str(model)], capture_output=True,
-                              text=True, errors="replace", timeout=RENDER_TIMEOUT)
+        proc = subprocess.run([str(rasterminal), "--no-config", "--info", str(model)], check=False,
+                              capture_output=True, text=True, errors="replace", timeout=RENDER_TIMEOUT)
     except (subprocess.TimeoutExpired, OSError) as e:
         return None, f"--info: {e}"
     m = re.search(r"^Cameras: (\d+)", proc.stdout, re.M)

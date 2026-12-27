@@ -67,8 +67,8 @@ def fetch_samples(cache, commit, scenes):
         cache.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", "--sparse",
                         SAMPLE_URL, str(cache)], check=True)
-    head = subprocess.run(["git", "-C", str(cache), "rev-parse", "HEAD"], capture_output=True,
-                          text=True).stdout.strip()
+    head = subprocess.run(["git", "-C", str(cache), "rev-parse", "HEAD"], check=False,
+                          capture_output=True, text=True).stdout.strip()
     if head != commit:
         git(cache, "fetch", "--quiet", "--filter=blob:none", "origin", commit)
     git(cache, "sparse-checkout", "add", *dirs)
