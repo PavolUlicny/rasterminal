@@ -130,27 +130,34 @@ bool X3DXmlHelper::getInt32ArrayAttribute(XmlNode &node, const char *attributeNa
 bool X3DXmlHelper::getStringListAttribute(XmlNode &node, const char *attributeName, std::list<std::string> &stringList) {
     std::string val;
     if (XmlParser::getStdStrAttribute(node, attributeName, val)) {
-        // Each string is quoted, may hold spaces and has a backslash before a quote or a backslash in
-        // it. An unquoted one ends at the next space.
-        std::string::size_type pos = val.find_first_not_of(" \t\r\n,");
-        while (pos != std::string::npos) {
-            std::string item;
-            if (val[pos] == '"') {
-                for (++pos; pos < val.size() && val[pos] != '"'; ++pos) {
-                    if (val[pos] == '\\' && pos + 1 < val.size() && (val[pos + 1] == '"' || val[pos + 1] == '\\')) {
-                        ++pos;
+        std::vector<std::string> values;
+        tokenize<std::string>(val, values, " ");
+        auto it = values.begin();
+        std::string currentConcat = "";
+        bool inQuotes = false;
+        while (it != values.end()) {
+            auto s = *it++;
+            if (!s.empty()) {
+                if (inQuotes) {
+                    if (*(s.rbegin()) == '"') {
+                        stringList.push_back(currentConcat + s.substr(0, s.length() - 1));
+                        currentConcat = "";
+                        inQuotes = false;
+                    } else {
+                        currentConcat += " " + s;
                     }
-                    item.push_back(val[pos]);
+                } else {
+                    if (s[0] == '"') {
+                        currentConcat = s.substr(1);
+                        inQuotes = true;
+                    } else {
+                        stringList.push_back(s);
+                    }
                 }
-                ++pos;
-            } else {
-                const std::string::size_type end = val.find_first_of(" \t\r\n", pos);
-                item = val.substr(pos, end - pos);
-                pos = end;
-            }
-            stringList.push_back(item);
-            pos = pos < val.size() ? val.find_first_not_of(" \t\r\n,", pos) : std::string::npos;
+            } else if (!inQuotes)
+                Throw_ConvertFail_Str2ArrI(node.name(), attributeName);
         }
+        if (inQuotes) Throw_ConvertFail_Str2ArrI(node.name(), attributeName);
         return true;
     }
     return false;

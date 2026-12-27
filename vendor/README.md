@@ -68,16 +68,8 @@ Record the resolved tag commit and archive SHA-256. The v6.0.6 archive hash is
 `5f7ed412b76575621df0525a762b31da5874afff352b3a890c6308db4ac7204c`.
 Review the root and retained `contrib/` licenses, then update this table, the top-level
 README and `THIRD_PARTY_NOTICES`. Search the sources of the enabled importers for copyright lines
-that name others too, since Assimp's LICENSE leaves some out. Retained files must match upstream byte for byte, but for
-three fixes to ordinary Blender and X3D files:
-
-- `BlenderLoader.cpp` carries `804a00aec7b5f7ed9b633a804d97ce9e26faf6d6` from Assimp's master
-  branch, for files with nested collections. Drop it with the first release that has it.
-- `BlenderDNA.inl` casts cached objects with `dynamic_pointer_cast` in `ObjectCache::get`, for
-  files with collection instances: the same collection was cached as a `Group` and then used as a
-  `Collection`. Upstream has no fix yet, so check whether the cast is still static before an update.
-- `X3DXmlHelper.cpp` reads a list of quoted strings in `getStringListAttribute`. Upstream joins
-  `"a.png" "b.png"` into one name and refuses `"a.png"` alone, the two ways X3D files write a `url`.
+that name others too, since Assimp's LICENSE leaves some out.
+Retained files must match upstream byte for byte.
 
 Recheck every `ASSIMP_*` option because a rename can restore disabled code or dependencies.
 Keep tools, samples, tests, Draco, USD and VRML disabled; they depend on pruned or downloaded sources.

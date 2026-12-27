@@ -2027,40 +2027,11 @@ TEST(assimp_scene, reference_cycles_are_rejected)
     }
 }
 
-// Assimp's own reader joins the strings of a list and refuses a single quoted one.
-TEST(assimp_scene, x3d_reads_quoted_urls)
-{
-    const TempModel paint("rasterminal_assimp_x3d_paint.bmp", "x");
-    const TempModel spaced("rasterminal_assimp_x3d_paint 2.bmp", "x");
-    const auto texture = [](const std::string &url)
-    {
-        const scene::Scene scene = import_scene_ok(
-            "rasterminal_assimp_x3d_url",
-            "<X3D><Scene><Shape><Appearance><ImageTexture url='" + url + "'/></Appearance><Box/></Shape></Scene></X3D>",
-            ".x3d"
-        );
-        return scene.images.size() == 1 ? scene.images[0].path : std::string();
-    };
-    const std::string name = "rasterminal_assimp_x3d_paint.bmp";
-    ASSERT_TRUE(texture(name) == paint.path());
-    ASSERT_TRUE(texture("\"" + name + "\"") == paint.path());
-    ASSERT_TRUE(texture(" \"" + name + "\"\n \"https://example.com/" + name + "\" ") == paint.path());
-    ASSERT_TRUE(texture("\"" + name + "\",\"b.bmp\"") == paint.path());
-    ASSERT_TRUE(texture("\"rasterminal_assimp_x3d_paint 2.bmp\" \"b.bmp\"") == spaced.path());
-
-    // The same reader takes the strings of metadata, which may hold quotes.
-    const scene::Scene scene = import_scene_ok(
-        "rasterminal_assimp_x3d_meta",
-        R"(<X3D><Scene><MetadataString name='s' value='"size 5\"" "a\\"'/><Shape><Box/></Shape></Scene></X3D>)", ".x3d"
-    );
-    ASSERT_EQ(scene.meshes.size(), size_t{ 1 });
-}
-
 // Assimp opens an inlined file while it reads the one that names it, without a limit.
 TEST(assimp_scene, x3d_inlines_are_bounded)
 {
     const std::string shape = "<Shape><Box/></Shape>";
-    const auto inlined = [](const std::string &name) { return "<Inline url='\"" + name + "\"'/>"; };
+    const auto inlined = [](const std::string &name) { return "<Inline url='" + name + "'/>"; };
     const auto scene_of = [](const std::string &body) { return "<X3D><Scene>" + body + "</Scene></X3D>"; };
 
     const TempModel part("rasterminal_assimp_inline_part.x3d", scene_of(shape));
@@ -2097,7 +2068,7 @@ TEST(assimp_scene, x3d_inlines_are_bounded)
         shapes += shape;
     }
     const TempModel crowd("rasterminal_assimp_inline_crowd.x3d", scene_of("<Group DEF='c'>" + shapes + "</Group>"));
-    const std::string crowd_url = "url='\"rasterminal_assimp_inline_crowd.x3d\"'";
+    const std::string crowd_url = "url='rasterminal_assimp_inline_crowd.x3d'";
     for (const std::string &start :
          { "<Inline DEF='u0' " + crowd_url + "/>", "<Group DEF='u0'><Inline " + crowd_url + "/></Group>" })
     {
@@ -2118,8 +2089,8 @@ TEST(assimp_scene, x3d_inlines_that_cannot_be_read_are_noted)
     const TempModel vrml("rasterminal_assimp_inline_vrml.wrl", "#VRML V2.0 utf8\nShape { geometry Box {} }\n");
     const TempModel model(
         "rasterminal_assimp_inline_partial.x3d",
-        "<X3D><Scene><Shape><Box/></Shape><Inline url='\"rasterminal_assimp_inline_vrml.wrl\"'/>"
-        "<Inline url='\"rasterminal_assimp_inline_absent.x3d\"'/></Scene></X3D>"
+        "<X3D><Scene><Shape><Box/></Shape><Inline url='rasterminal_assimp_inline_vrml.wrl'/>"
+        "<Inline url='rasterminal_assimp_inline_absent.x3d'/></Scene></X3D>"
     );
     const importer::ImportResult result = import_path(model.path());
     ASSERT_TRUE(result.ok);
@@ -2141,8 +2112,8 @@ TEST(assimp_scene, x3d_inlines_above_the_starting_folder)
     const auto write = [](const fs::path &path, const std::string &body)
     { std::ofstream(path, std::ios::binary) << "<X3D><Scene>" << body << "</Scene></X3D>"; };
     write(root / "part.x3d", "<Shape><Box/></Shape>");
-    write(root / "a" / "b" / "near.x3d", "<Inline url='\"../../part.x3d\"'/>");
-    write(root / "a" / "b" / "main.x3d", R"(<Inline url='"near.x3d"'/><Inline url='"../../part.x3d"'/>)");
+    write(root / "a" / "b" / "near.x3d", "<Inline url='../../part.x3d'/>");
+    write(root / "a" / "b" / "main.x3d", "<Inline url='near.x3d'/><Inline url='../../part.x3d'/>");
     const fs::path before = fs::current_path();
     fs::current_path(root / "a" / "b");
     const importer::ImportResult result = import_path("main.x3d");
