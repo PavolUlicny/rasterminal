@@ -15,6 +15,7 @@
 
 #ifdef _WIN32
 #include "src/platform/control.h"
+#include "src/platform/stack_thread.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -23,6 +24,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <iterator>
+#include <string_view>
 #include <thread>
 #include <vector>
 // control.h removes the Windows near and far macros.
@@ -686,6 +688,124 @@ namespace
         return 44;
     }
 
+    constexpr UINT CRASH_SHELL_CP = 437;
+    constexpr int CRASH_ABORT_EXIT = 3;
+
+    // Changes the console as an interactive session does and crashes as argv[3] says. argv[4] is
+    // the pipe that stands for the terminal.
+    int run_crash_child(int argc, char *argv[])
+    {
+        if (argc != 5)
+        {
+            return 50;
+        }
+        char *end = nullptr;
+        const unsigned long long raw_handle = std::strtoull(argv[4], &end, 10);
+        if (end == argv[4] || *end != '\0')
+        {
+            return 51;
+        }
+        const ScopedFd out(_open_osfhandle(static_cast<intptr_t>(raw_handle), _O_BINARY));
+        ScopedWindowsConsole console;
+        if (out.fd < 0 || !console.valid)
+        {
+            return 52;
+        }
+        console.restore_state = false;
+        // No error report, which would take seconds, and no message box from a debug C runtime.
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#ifdef _UCRT
+        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+
+        const platform::CrashRestore crash_restore;
+        const platform::QuickEditGuard quick_edit;
+        const platform::ConsoleStateGuard state;
+        const platform::ConsoleTitle title;
+        platform::TerminalRestore restore;
+        if (!state.valid() || !restore.install() || !platform::enable_raw_mode() || SetConsoleOutputCP(CP_UTF8) == 0)
+        {
+            return 53;
+        }
+        restore.arm(state, title, out.fd, "restored");
+
+        const std::string kind = argv[3];
+        if (kind == "main-overflow")
+        {
+            return static_cast<int>(platform_test::overflow_stack(0) & 1U);
+        }
+        platform_test::CrashTogether together;
+        std::atomic_bool aborting = {};
+        const auto crash = [&kind, &together, &aborting]
+        {
+            together.wait();
+            if (kind == "overflow")
+            {
+                platform_test::overflow_stack(0);
+            }
+            else if (kind == "abort")
+            {
+                // The C runtime ends the process at once for two aborts at the same instant.
+                while (aborting.exchange(true) && !platform::detail::terminal_writes_ended.load())
+                {
+                    Sleep(0);
+                }
+                std::abort();
+            }
+            RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+        };
+        const platform::StackThread first(size_t{ 1 } << 20U, crash);
+        const platform::StackThread second(size_t{ 1 } << 20U, crash);
+        // The main thread runs on for a while, as in the viewer, and must not draw any more.
+        while (!platform::detail::terminal_writes_ended.load())
+        {
+            Sleep(0);
+        }
+        constexpr std::string_view LATE = "late";
+        platform::OutputSpan span = { LATE.data(), LATE.size() };
+        platform::write_terminal_spans(out.fd, &span, 1, false);
+        return 54;
+    }
+
+    // Runs the crash child on this console: what the pipe got, and the exit code.
+    void run_crash(const char *kind, std::string &output, DWORD &exit_code)
+    {
+        SECURITY_ATTRIBUTES security = {};
+        security.nLength = sizeof security;
+        security.bInheritHandle = TRUE;
+        HANDLE read_end = nullptr;
+        HANDLE write_end = nullptr;
+        ASSERT_TRUE(CreatePipe(&read_end, &write_end, &security, 0) != 0);
+        const ScopedWindowsHandle reader(read_end);
+        ScopedWindowsHandle writer(write_end);
+        std::wstring executable;
+        ASSERT_TRUE(executable_path(executable));
+        const std::string name(kind);
+        const std::wstring command = L"\"" + executable + L"\" --windows-console-control-helper crash " +
+                                     std::wstring(name.begin(), name.end()) + L" " +
+                                     std::to_wstring(reinterpret_cast<std::uintptr_t>(write_end));
+        PROCESS_INFORMATION process = {};
+        ASSERT_TRUE(launch_process(command, 0, true, process));
+        const ScopedWindowsHandle process_handle(process.hProcess);
+        const ScopedWindowsHandle thread_handle(process.hThread);
+        CloseHandle(writer.value);
+        writer.value = nullptr;
+        const DWORD wait = WaitForSingleObject(process.hProcess, 15000);
+        if (wait != WAIT_OBJECT_0)
+        {
+            TerminateProcess(process.hProcess, 1);
+        }
+        ASSERT_EQ(wait, WAIT_OBJECT_0);
+        ASSERT_TRUE(GetExitCodeProcess(process.hProcess, &exit_code) != 0);
+        // The few bytes fit in the pipe, so they can wait there until the child is gone.
+        char buffer[64];
+        DWORD got = 0;
+        while (ReadFile(read_end, buffer, sizeof buffer, &got, nullptr) != 0 && got > 0)
+        {
+            output.append(buffer, got);
+        }
+    }
+
     int run_console_cancel_read_child()
     {
         ScopedWindowsConsole console;
@@ -773,6 +893,10 @@ namespace platform_test
         if (argc >= 3 && std::strcmp(argv[2], "child") == 0)
         {
             return run_console_control_child(argc, argv);
+        }
+        if (argc >= 3 && std::strcmp(argv[2], "crash") == 0)
+        {
+            return run_crash_child(argc, argv);
         }
         if (argc >= 3 && std::strcmp(argv[2], "quick-edit") == 0)
         {
@@ -1332,6 +1456,35 @@ TEST(platform, quick_edit_guard_restores_quick_edit_on_default_interrupt)
     DWORD exit_code = 0;
     ASSERT_TRUE(GetExitCodeProcess(process.hProcess, &exit_code) != 0);
     ASSERT_EQ(exit_code, STATUS_CONTROL_C_EXIT);
+}
+
+TEST(platform, a_crash_restores_the_console)
+{
+    struct Case
+    {
+        const char *kind;
+        DWORD exit_code;
+    };
+    for (const Case &crash :
+         { Case{ "fault", EXCEPTION_ACCESS_VIOLATION }, Case{ "abort", CRASH_ABORT_EXIT },
+           Case{ "overflow", EXCEPTION_STACK_OVERFLOW }, Case{ "main-overflow", EXCEPTION_STACK_OVERFLOW } })
+    {
+        ScopedWindowsConsole console;
+        ASSERT_TRUE(console.valid);
+        ASSERT_TRUE(SetConsoleMode(console.input, console.saved_input_mode | QUICK_EDIT_FLAGS) != 0);
+        ASSERT_TRUE(SetConsoleOutputCP(CRASH_SHELL_CP) != 0);
+        DWORD input_mode = 0;
+        DWORD output_mode = 0;
+        ASSERT_TRUE(GetConsoleMode(console.input, &input_mode) != 0);
+        ASSERT_TRUE(GetConsoleMode(console.output, &output_mode) != 0);
+
+        std::string output;
+        DWORD exit_code = 0;
+        run_crash(crash.kind, output, exit_code);
+        ASSERT_TRUE(output == "restored");
+        ASSERT_EQ(exit_code, crash.exit_code);
+        ASSERT_TRUE(console_modes_equal(console.input, console.output, input_mode, output_mode, CRASH_SHELL_CP));
+    }
 }
 
 TEST(platform, console_cleanup_handles_control_events)

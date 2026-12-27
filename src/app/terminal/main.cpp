@@ -74,7 +74,8 @@ namespace
 int main(int argc, char *argv[])
 {
     platform::set_allocator_policy();
-    // Only Windows consoles need it.
+    // Only Windows consoles need these two.
+    [[maybe_unused]] const platform::CrashRestore crash_restore;
     [[maybe_unused]] const platform::Utf8ConsoleOutput utf8_output;
     // Parsing, the config and every mode allocate, and a failure in any of them ends with a
     // message rather than std::terminate.

@@ -451,6 +451,15 @@ namespace platform
         inline std::atomic<UINT> replaced_output_cp = {};
         static_assert(std::atomic<UINT>::is_always_lock_free);
 
+        inline void restore_output_cp() noexcept
+        {
+            const UINT code_page = replaced_output_cp.exchange(0);
+            if (code_page != 0)
+            {
+                SetConsoleOutputCP(code_page);
+            }
+        }
+
         inline BOOL WINAPI restore_output_cp_on_event(DWORD event) noexcept
         {
             // With the app's interrupt hook installed, Ctrl+C ends the program normally and the
@@ -459,11 +468,7 @@ namespace platform
             {
                 return FALSE;
             }
-            const UINT code_page = replaced_output_cp.exchange(0);
-            if (code_page != 0)
-            {
-                SetConsoleOutputCP(code_page);
-            }
+            restore_output_cp();
             // The next handler, or the default one, still ends the process.
             return FALSE;
         }
@@ -887,14 +892,8 @@ namespace platform
         static_assert(std::atomic_int::is_always_lock_free);
 
 #ifdef _WIN32
-        inline BOOL WINAPI restore_console_on_event(DWORD event) noexcept
+        inline void restore_session_console() noexcept
         {
-            // With the app's interrupt hook installed, Ctrl+C ends the loop and the session
-            // restores on the way out.
-            if ((event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) && console_input_thread.load() != nullptr)
-            {
-                return FALSE;
-            }
             const int slot = terminal_restore_slot.exchange(-1);
             if (slot >= 0)
             {
@@ -916,8 +915,67 @@ namespace platform
                     SetConsoleTitleW(restore.title);
                 }
             }
+        }
+
+        inline BOOL WINAPI restore_console_on_event(DWORD event) noexcept
+        {
+            // With the app's interrupt hook installed, Ctrl+C ends the loop and the session
+            // restores on the way out.
+            if ((event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) && console_input_thread.load() != nullptr)
+            {
+                return FALSE;
+            }
+            restore_session_console();
             // The next handler, or the default one, still ends the process.
             return FALSE;
+        }
+
+        // The thread that crashed first, or 0.
+        // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): read by crash handlers
+        inline std::atomic<DWORD> crash_thread = {};
+
+        // The order in which the event handlers run: the session saved the console state after
+        // the other two had changed it.
+        inline void restore_console_after_crash() noexcept
+        {
+            DWORD first = 0;
+            const DWORD self = GetCurrentThreadId();
+            if (!crash_thread.compare_exchange_strong(first, self) && first != self)
+            {
+                // Going on would end the process before the first thread has restored everything.
+                // The first may pass again: an uncaught exception ends in an abort.
+                Sleep(INFINITE);
+            }
+            terminal_writes_ended.store(true);
+            restore_session_console();
+            restore_quick_edit();
+            restore_output_cp();
+        }
+
+        // The C runtime's filter, which turns an uncaught exception into std::terminate.
+        // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): owned by CrashRestore
+        inline LPTOP_LEVEL_EXCEPTION_FILTER previous_exception_filter = nullptr;
+
+        inline LONG WINAPI restore_console_on_exception(EXCEPTION_POINTERS *exception) noexcept
+        {
+            restore_console_after_crash();
+            const DWORD code = exception->ExceptionRecord->ExceptionCode;
+            if (code == EXCEPTION_STACK_OVERFLOW)
+            {
+                // Windows Error Reporting walks the whole stack, which for LOAD_STACK_BYTES keeps
+                // the shell waiting for up to half a minute.
+                TerminateProcess(GetCurrentProcess(), code);
+            }
+            return previous_exception_filter != nullptr ? previous_exception_filter(exception)
+                                                        : EXCEPTION_CONTINUE_SEARCH;
+        }
+
+        inline void restore_console_on_abort(int /*signal*/) noexcept
+        {
+            // The C runtime removes the handler before it calls it, and an abort on another thread
+            // would end the process during the restore. One at the same instant still does.
+            std::signal(SIGABRT, restore_console_on_abort);
+            restore_console_after_crash();
         }
 #else
         inline constexpr int RESTORE_SIGNALS[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTERM, SIGHUP };
@@ -995,10 +1053,49 @@ namespace platform
 #endif
     } // namespace detail
 
+    // Restores the console when the process crashes: what Utf8ConsoleOutput, QuickEditGuard and
+    // the session changed. Windows ends the process without calling any handler after heap
+    // corruption, a fast-fail or an invalid argument to the C runtime. Nothing happens on POSIX,
+    // where TerminalRestore takes the fatal signals. Make one on the main thread, before the
+    // console changes.
+    class CrashRestore
+    {
+      public:
+#ifdef _WIN32
+        CrashRestore() noexcept : m_previous_abort(std::signal(SIGABRT, detail::restore_console_on_abort))
+        {
+            detail::previous_exception_filter = SetUnhandledExceptionFilter(detail::restore_console_on_exception);
+        }
+
+        ~CrashRestore() noexcept
+        {
+            SetUnhandledExceptionFilter(detail::previous_exception_filter);
+            if (m_previous_abort != SIG_ERR)
+            {
+                std::signal(SIGABRT, m_previous_abort);
+            }
+        }
+#else
+        CrashRestore() noexcept = default;
+        ~CrashRestore() noexcept = default;
+#endif
+
+        CrashRestore(const CrashRestore &) = delete;
+        CrashRestore &operator=(const CrashRestore &) = delete;
+        CrashRestore(CrashRestore &&) = delete;
+        CrashRestore &operator=(CrashRestore &&) = delete;
+
+#ifdef _WIN32
+      private:
+        CrashHandlerStack m_stack;
+        void (*m_previous_abort)(int);
+#endif
+    };
+
     // Restores a session's terminal when the process dies: from a fatal signal, SIGTERM or
-    // SIGHUP on POSIX, and from a console control event on Windows. One instance per process
-    // installs handlers; arm() on any other instance does nothing. On POSIX the thread that
-    // installs them also destroys the instance.
+    // SIGHUP on POSIX, and from a console control event or, under CrashRestore, a crash on
+    // Windows. One instance per process installs handlers; arm() on any other instance does
+    // nothing. On POSIX the thread that installs them also destroys the instance.
     class TerminalRestore
     {
       public:
@@ -1053,7 +1150,7 @@ namespace platform
             {
                 return false;
             }
-            m_signal_stack.emplace();
+            m_crash_stack.emplace();
             for (size_t i = 0; i < std::size(detail::RESTORE_SIGNALS); i++)
             {
                 struct sigaction &previous = detail::restore_previous_actions[i];
@@ -1124,7 +1221,7 @@ namespace platform
       private:
         bool m_installed = false;
 #ifndef _WIN32
-        std::optional<AlternateSignalStack> m_signal_stack;
+        std::optional<CrashHandlerStack> m_crash_stack;
 #endif
     };
 } // namespace platform

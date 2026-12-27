@@ -3,6 +3,7 @@
 #include "src/platform/control.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -26,7 +27,12 @@ namespace platform
 {
     namespace detail
     {
-#ifndef _WIN32
+#ifdef _WIN32
+        // Set once a crash handler takes over the terminal. The other threads run on for seconds
+        // while Windows reports the crash, and what they write would land on the restored screen.
+        // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): set by the handler
+        inline std::atomic_bool terminal_writes_ended = {};
+#else
         using TcgetattrFn = int (*)(int, termios *);
         using TcsetattrFn = int (*)(int, int, const termios *);
 
@@ -227,6 +233,11 @@ namespace platform
             {
                 while (spans[i].size > 0)
                 {
+                    if (terminal_writes_ended.load())
+                    {
+                        // Any return would let the caller go on to exit and cut the report short.
+                        Sleep(INFINITE);
+                    }
                     if (cancel_on_control && control_requested())
                     {
                         return OutputStatus::Canceled;

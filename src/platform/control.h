@@ -887,16 +887,20 @@ namespace platform
 #endif
     }
 
-#ifndef _WIN32
-    // Gives the calling thread a stack for the signal handlers that ask for one, so a handler can
-    // still run after the thread overflows its own. A thread that has one, as under
-    // AddressSanitizer, keeps it. Without memory the thread goes on without one. Destroy it on the
-    // thread that made it.
-    class AlternateSignalStack
+    // Keeps stack for the crash handlers of the calling thread, so they can still run after it
+    // overflows its own: a separate signal stack on POSIX, a reserved end of the thread's stack on
+    // Windows, where the reserve stays until the thread ends. A thread that already has a signal
+    // stack, as under AddressSanitizer, keeps it. Without memory the thread goes on without one.
+    // Destroy it on the thread that made it.
+    class CrashHandlerStack
     {
       public:
-        AlternateSignalStack() noexcept
+        CrashHandlerStack() noexcept
         {
+#ifdef _WIN32
+            ULONG bytes = SIZE;
+            SetThreadStackGuarantee(&bytes);
+#else
             stack_t current = {};
             if (sigaltstack(nullptr, &current) != 0 ||
                 (static_cast<unsigned>(current.ss_flags) & static_cast<unsigned>(SS_DISABLE)) == 0)
@@ -913,10 +917,12 @@ namespace platform
             stack.ss_sp = m_bytes.get();
             stack.ss_size = SIZE;
             m_installed = sigaltstack(&stack, nullptr) == 0;
+#endif
         }
 
-        ~AlternateSignalStack() noexcept
+        ~CrashHandlerStack() noexcept
         {
+#ifndef _WIN32
             if (m_installed)
             {
                 stack_t none = {};
@@ -925,21 +931,23 @@ namespace platform
                 none.ss_size = SIZE;
                 sigaltstack(&none, nullptr);
             }
+#endif
         }
 
-        AlternateSignalStack(const AlternateSignalStack &) = delete;
-        AlternateSignalStack &operator=(const AlternateSignalStack &) = delete;
-        AlternateSignalStack(AlternateSignalStack &&) = delete;
-        AlternateSignalStack &operator=(AlternateSignalStack &&) = delete;
+        CrashHandlerStack(const CrashHandlerStack &) = delete;
+        CrashHandlerStack &operator=(const CrashHandlerStack &) = delete;
+        CrashHandlerStack(CrashHandlerStack &&) = delete;
+        CrashHandlerStack &operator=(CrashHandlerStack &&) = delete;
 
       private:
-        // The kernel saves the vector registers here first, over 10 KiB with AMX, and macOS
-        // refuses less than 32 KiB.
-        static constexpr size_t SIZE = size_t{ 64 } << 10U;
+        // On POSIX the kernel saves the vector registers here first, over 10 KiB with AMX, and
+        // macOS refuses less than 32 KiB.
+        static constexpr unsigned SIZE = 64U << 10U;
+#ifndef _WIN32
         std::unique_ptr<std::byte[]> m_bytes;
         bool m_installed = false;
-    };
 #endif
+    };
 
     // Threads created while the guard lives block every signal but the faults they raise
     // themselves. The kernel hands a process signal to any thread that does not block it, and
