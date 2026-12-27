@@ -8,6 +8,8 @@ unusedFunction:src/math/dlinalg.h
 unusedFunction:src/import/resources.h
 // The runtime tests read Runtime::bounds to check the bounds the shadow anchor uses.
 unusedFunction:src/frame/runtime.h
+// Assimp calls the overrides of its IOStream and IOSystem.
+unusedFunction:src/import/formats/assimp_io.cpp
 
 // The build generates the embedded shader and asset headers, so cppcheck cannot find them.
 missingInclude:src/render/cpu/frame/cpu_backend.cpp
