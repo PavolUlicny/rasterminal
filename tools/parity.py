@@ -45,7 +45,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_scenes  # noqa: E402
 
 REPO = fetch_scenes.REPO
-RENDER_TIMEOUT = 120
+# Seconds. It only catches a hang: under QEMU on a slow CI runner a render takes over two minutes.
+RENDER_TIMEOUT = 300
 STDERR_TAIL_LINES = 20
 POOL_HOOK = "RASTERMINAL_GPU_POOL_LIMIT"
 # gpu::NODE_BYTES. Another node size moves the cap to another share of the frame's nodes, still
