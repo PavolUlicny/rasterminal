@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 
 #ifdef _WIN32
@@ -20,6 +21,8 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <memory>
+#include <new>
 #include <poll.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -883,6 +886,60 @@ namespace platform
         return read_waiting_input(fd, out, cap);
 #endif
     }
+
+#ifndef _WIN32
+    // Gives the calling thread a stack for the signal handlers that ask for one, so a handler can
+    // still run after the thread overflows its own. A thread that has one, as under
+    // AddressSanitizer, keeps it. Without memory the thread goes on without one. Destroy it on the
+    // thread that made it.
+    class AlternateSignalStack
+    {
+      public:
+        AlternateSignalStack() noexcept
+        {
+            stack_t current = {};
+            if (sigaltstack(nullptr, &current) != 0 ||
+                (static_cast<unsigned>(current.ss_flags) & static_cast<unsigned>(SS_DISABLE)) == 0)
+            {
+                return;
+            }
+            // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): make_unique would throw, and m_bytes owns it at once
+            m_bytes.reset(new (std::nothrow) std::byte[SIZE]);
+            if (m_bytes == nullptr)
+            {
+                return;
+            }
+            stack_t stack = {};
+            stack.ss_sp = m_bytes.get();
+            stack.ss_size = SIZE;
+            m_installed = sigaltstack(&stack, nullptr) == 0;
+        }
+
+        ~AlternateSignalStack() noexcept
+        {
+            if (m_installed)
+            {
+                stack_t none = {};
+                none.ss_flags = SS_DISABLE;
+                // macOS checks the size even here.
+                none.ss_size = SIZE;
+                sigaltstack(&none, nullptr);
+            }
+        }
+
+        AlternateSignalStack(const AlternateSignalStack &) = delete;
+        AlternateSignalStack &operator=(const AlternateSignalStack &) = delete;
+        AlternateSignalStack(AlternateSignalStack &&) = delete;
+        AlternateSignalStack &operator=(AlternateSignalStack &&) = delete;
+
+      private:
+        // The kernel saves the vector registers here first, over 10 KiB with AMX, and macOS
+        // refuses less than 32 KiB.
+        static constexpr size_t SIZE = size_t{ 64 } << 10U;
+        std::unique_ptr<std::byte[]> m_bytes;
+        bool m_installed = false;
+    };
+#endif
 
     // Threads created while the guard lives block every signal but the faults they raise
     // themselves. The kernel hands a process signal to any thread that does not block it, and

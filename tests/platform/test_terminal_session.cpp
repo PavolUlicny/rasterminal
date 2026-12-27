@@ -3,11 +3,14 @@
 #include "tests/platform/test_termios_util.h"
 #include "src/platform/console.h"
 #include "src/platform/control.h"
+#include "src/platform/stack_thread.h"
 #include "src/platform/terminal_io.h"
 #include "src/terminal/query.h"
 
+#include <algorithm>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +21,7 @@
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -126,6 +130,83 @@ namespace
         ASSERT_EQ(std::fflush(stderr), 0);
     }
 } // namespace
+
+namespace
+{
+    // NOLINTNEXTLINE(misc-no-recursion): meant to run out of stack
+    size_t overflow_stack(size_t depth)
+    {
+        // An index the compiler cannot know keeps it from shrinking the frame.
+        volatile char frame[4096];
+        frame[depth % sizeof frame] = static_cast<char>(depth);
+        // The end no stack reaches keeps compilers from warning about endless recursion.
+        return depth == SIZE_MAX ? 0 : overflow_stack(depth + 1) + static_cast<size_t>(frame[depth % sizeof frame]);
+    }
+
+    // Overflows the stack of the main thread or of a StackThread in a child with an armed
+    // TerminalRestore: the bytes the handler wrote, and the signal that ended the child.
+    void overflow_with_restore(bool main_thread, std::string &restored, int &signal_number)
+    {
+        int fds[2] = { -1, -1 };
+        ASSERT_EQ(pipe(fds), 0);
+        const ScopedFd read_end(fds[0]);
+        ScopedFd write_end(fds[1]);
+        flush_test_output_before_fork();
+        const pid_t child = fork();
+        ASSERT_TRUE(child >= 0);
+        if (child == 0)
+        {
+            // An unlimited main stack would take all the memory first.
+            rlimit stack = {};
+            const rlim_t limit = rlim_t{ 8 } << 20U;
+            if (getrlimit(RLIMIT_STACK, &stack) != 0)
+            {
+                _exit(120);
+            }
+            stack.rlim_cur = std::min(stack.rlim_max, limit);
+            platform::TerminalRestore restore;
+            if (setrlimit(RLIMIT_STACK, &stack) != 0 || !restore.install())
+            {
+                _exit(121);
+            }
+            const platform::ConsoleStateGuard console(-1);
+            const platform::ConsoleTitle title;
+            restore.arm(console, title, fds[1], "restored");
+            if (main_thread)
+            {
+                _exit(static_cast<int>(overflow_stack(0) & 1U));
+            }
+            platform::StackJob<size_t> job(size_t{ 1 } << 20U, [] { return overflow_stack(0); });
+            _exit(static_cast<int>(job.result().get() & 1U));
+        }
+        test_close(write_end.fd);
+        write_end.fd = -1;
+        char buffer[64];
+        ssize_t got = 0;
+        while ((got = read(read_end.fd, buffer, sizeof buffer)) > 0 || (got < 0 && errno == EINTR))
+        {
+            restored.append(buffer, static_cast<size_t>(std::max<ssize_t>(got, 0)));
+        }
+        int status = 0;
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR)
+        {
+        }
+        signal_number = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    }
+} // namespace
+
+TEST(platform, a_stack_overflow_restores_the_terminal)
+{
+    for (const bool main_thread : { true, false })
+    {
+        std::string restored;
+        int signal_number = 0;
+        overflow_with_restore(main_thread, restored, signal_number);
+        ASSERT_TRUE(restored == "restored");
+        // Which of the two a guard page raises depends on the system.
+        ASSERT_TRUE(signal_number == SIGSEGV || signal_number == SIGBUS);
+    }
+}
 
 TEST(platform, finish_termination_delivers_signal_pending_at_cleanup_boundary)
 {

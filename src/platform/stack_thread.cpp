@@ -35,6 +35,9 @@ namespace platform
         void *run(void *body) noexcept
 #endif
         {
+#ifndef _WIN32
+            const AlternateSignalStack signal_stack;
+#endif
             const std::unique_ptr<Body> owned(static_cast<Body *>(body));
             (*owned)();
 #ifdef _WIN32

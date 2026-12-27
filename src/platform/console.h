@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <optional>
 #include <string_view>
 
 #ifdef _WIN32
@@ -985,7 +986,8 @@ namespace platform
 
     // Restores a session's terminal when the process dies: from a fatal signal, SIGTERM or
     // SIGHUP on POSIX, and from a console control event on Windows. One instance per process
-    // installs handlers; arm() on any other instance does nothing.
+    // installs handlers; arm() on any other instance does nothing. On POSIX the thread that
+    // installs them also destroys the instance.
     class TerminalRestore
     {
       public:
@@ -1027,6 +1029,8 @@ namespace platform
 #else
             struct sigaction action = {};
             action.sa_handler = detail::restore_terminal_on_signal;
+            // A thread that overflowed its stack has no room left on it for the handler.
+            action.sa_flags = SA_ONSTACK;
             // SIGTTOU stays blocked so tcsetattr works from a background process group.
             if (sigemptyset(&action.sa_mask) != 0 || sigaddset(&action.sa_mask, SIGTTOU) != 0)
             {
@@ -1038,6 +1042,7 @@ namespace platform
             {
                 return false;
             }
+            m_signal_stack.emplace();
             for (size_t i = 0; i < std::size(detail::RESTORE_SIGNALS); i++)
             {
                 struct sigaction &previous = detail::restore_previous_actions[i];
@@ -1107,5 +1112,8 @@ namespace platform
 
       private:
         bool m_installed = false;
+#ifndef _WIN32
+        std::optional<AlternateSignalStack> m_signal_stack;
+#endif
     };
 } // namespace platform
