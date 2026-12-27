@@ -927,7 +927,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     const float f0 = f0_from_ior(s.ior);
     s.f0 = float3(f0, f0, f0);
     s.specular_weight = 1.0;
-    s.metal_f0 = s.albedo;
+    s.metal_f0 = f0_from_color(s.albedo);
     s.stretched = false;
     s.stretch = {};
     s.rough = false;
@@ -936,7 +936,7 @@ Shaded shade_surface(Frame f, Triangle t, uint instance_index, bool lit, bool op
     if (s.specular_glossiness)
     {
         const float4 specular = sample_slot(primitive, c, m.specular_texture);
-        s.f0 = m.specular.xyz * specular.xyz;
+        s.f0 = f0_from_color(m.specular.xyz * specular.xyz);
         float glossiness = 1.0;
         if ((m.flags.x & MATERIAL_GLOSSINESS_IN_SPECULAR) != 0)
         {

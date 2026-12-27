@@ -34,7 +34,7 @@ namespace shading
         {
             return layers.metal_f0;
         }
-        return s.base_color;
+        return wide::f0_from_color(s.base_color);
     }
 
     template <uint32_t Compiled> f32v diffuse_weight_of(const LayerState<Compiled> &layers) noexcept

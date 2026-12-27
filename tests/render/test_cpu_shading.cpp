@@ -2815,6 +2815,51 @@ TEST(cpu_shading, specular_glossiness)
     }
 }
 
+// An HDR texture or vertex color can state a reflectance above 1, which reflects as 1. Past it the light that
+// bounces between microfacets would turn negative.
+TEST(cpu_shading, a_reflectance_above_1_reflects_as_1)
+{
+    platform::ThreadPool pool(4);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(sphere(48, 96)));
+    scene.environments.push_back(render_test::uniform_environment(0.5f, pool));
+    scene.brdf_table = prepared_brdf();
+    for (const float reflectance : { 1.0f, 3.0f })
+    {
+        scene.materials.push_back(material({ reflectance, reflectance, 0.5f }, 1.0f, 0.8f));
+        prep::Material sg = material({ 0.9f, 0.8f, 0.7f }, 0.0f, 0.8f);
+        sg.specular_glossiness = true;
+        sg.specular = { reflectance, reflectance, 0.5f };
+        scene.materials.push_back(sg);
+    }
+    const std::unique_ptr<render::Backend> cpu = cpu_backend(pool);
+    upload(*cpu, scene);
+    const auto pixels = [&](uint32_t material)
+    {
+        frame::FrameDesc f = frame_of(64, 64);
+        f.look.environment = 0;
+        add_draw(
+            f, 0, material,
+            rows_of({ { { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, -3.0f } } })
+        );
+        f.lights.push_back(directional({ 0.3f, -0.4f, -1.0f }, 0.5f));
+        const render::Image &image = cpu->render(f);
+        std::vector<Pixel> out;
+        for (uint32_t y = 0; y < 64; ++y)
+        {
+            for (uint32_t x = 0; x < 64; ++x)
+            {
+                out.push_back(pixel(image, x, y));
+            }
+        }
+        return out;
+    };
+    for (const uint32_t m : { 0U, 1U })
+    {
+        ASSERT_TRUE(pixels(m) == pixels(m + 2));
+    }
+}
+
 // A specular-glossiness sphere under a uniform environment of radiance 1 against
 // ibl_radiance_specular on the BRDF table's values.
 TEST(cpu_shading, specular_glossiness_environment)

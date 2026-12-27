@@ -228,7 +228,7 @@ namespace shading
         s.occlusion = f32v(1.0f);
         if (e.program().specular_glossiness)
         {
-            s.f0 = e.tinted(rgb(e.row(ValueRow::Specular)), CoreSlot::Specular);
+            s.f0 = wide::f0_from_color(e.tinted(rgb(e.row(ValueRow::Specular)), CoreSlot::Specular));
             // Roughness holds 1 - the glossiness factor; without a texture it stays as it is.
             if (e.has(CoreSlot::Glossiness))
             {

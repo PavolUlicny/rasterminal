@@ -1786,6 +1786,42 @@ TEST(gpu_shading, specular_glossiness)
     }
 }
 
+// An HDR texture or vertex color can state a reflectance above 1, which reflects as 1. Past it the light that
+// bounces between microfacets would turn negative.
+TEST(gpu_shading, a_reflectance_above_1_reflects_as_1)
+{
+    const gpu_test::GpuBackend owned;
+    render::Backend &gpu = *owned;
+    platform::ThreadPool pool(8);
+    prep::PreparedScene scene;
+    scene.meshes.push_back(mesh_of(square(-3.0, 10.0)));
+    scene.environments.push_back(render_test::uniform_environment(0.5f, pool));
+    scene.brdf_table = prep::brdf_table(&pool);
+    for (const double reflectance : { 1.0, 3.0 })
+    {
+        scene.materials.push_back(lit_material({ reflectance, reflectance, 0.5 }, 1.0, 0.8));
+        prep::Material sg = lit_material({ 0.9, 0.8, 0.7 }, 0.0, 0.8);
+        sg.specular_glossiness = true;
+        sg.specular = narrow({ reflectance, reflectance, 0.5 });
+        scene.materials.push_back(sg);
+    }
+    upload(gpu, scene);
+    const auto pixels = [&](uint32_t material)
+    {
+        frame::FrameDesc f = frame_of(48, 32);
+        add_draw(f, 0);
+        f.draws[0].material = material;
+        f.lights.push_back(directional(unit({ 0.3, -0.4, -1.0 }), { 0.5, 0.5, 0.5 }));
+        return pixels_of(gpu.render(f));
+    };
+    for (const uint32_t m : { 0U, 1U })
+    {
+        const Pixels one = pixels(m);
+        const Pixels three = pixels(m + 2);
+        ASSERT_TRUE(one.rgba == three.rgba);
+    }
+}
+
 // An unlit material shows its base color factor times its texture times the vertex color, with
 // lights, an environment, emission and a lightmap layer present.
 TEST(gpu_shading, unlit)

@@ -93,7 +93,7 @@ namespace shading
         f32v diffuse_weight; // the share of the diffuse lobe the layers left
 
         explicit CoreState(const Surface &s) noexcept
-            : dielectric(plain_dielectric(s)), metal_f0(s.base_color), diffuse_weight(1.0f)
+            : dielectric(plain_dielectric(s)), metal_f0(wide::f0_from_color(s.base_color)), diffuse_weight(1.0f)
         {
         }
     };
