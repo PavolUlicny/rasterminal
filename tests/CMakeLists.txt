@@ -252,16 +252,15 @@ if(Python3_FOUND)
 
   set(binary --rasterminal $<TARGET_FILE:rasterminal>)
   # The runner's test checks its variant flags against the real binary's --help.
-  rasterminal_python_test(parity_runner tests/parity/test_parity.py --compare $<TARGET_FILE:rasterminal_compare> ${binary})
+  rasterminal_python_test(parity_runner tests/parity/test_parity.py
+    --compare $<TARGET_FILE:rasterminal_compare> ${binary})
   rasterminal_python_test(headless tests/app/test_headless.py ${binary})
-  rasterminal_python_test(launch_flags tests/app/test_launch_flags.py ${binary})
   # It drives a pseudo-terminal.
   if(NOT WIN32)
     rasterminal_python_test(interactive tests/app/test_interactive.py ${binary})
   endif()
 else()
-  message(WARNING "No Python 3.10 or newer: ctest leaves out the parity, headless, launch flag "
-                  "and interactive suites.")
+  message(WARNING "No Python 3.10 or newer: ctest leaves out the parity, headless and interactive suites.")
 endif()
 
 # $<CONFIG> makes the check target work with single-config and multi-config generators.

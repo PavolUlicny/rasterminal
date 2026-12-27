@@ -199,6 +199,18 @@ class HeadlessTest(support.BinaryTest):
         # The header alone: decoding this many pixels in Python is slow. Color type 2 is RGB.
         self.assertEqual(struct.unpack(">IIBB", path.read_bytes()[16:26]), (1920, 1080, 8, 2))
 
+    def test_each_camera_flag_changes_the_first_frame(self):
+        def render(*flags):
+            proc, path = self.output("camera.png", "--size", "160x90", *flags)
+            self.assert_ok(proc)
+            return path.read_bytes()
+
+        default = render()
+        for flags in (("--view", "top"), ("--yaw", "30"), ("--pitch", "10"), ("--zoom", "2"), ("--fov", "60"),
+                      ("--projection", "orthographic")):
+            with self.subTest(flags=flags):
+                self.assertNotEqual(render(*flags), default)
+
     def test_transparent_background(self):
         proc, path = self.output("alpha.png", "--size", "16x8", "--transparent-background")
         self.assert_ok(proc)
