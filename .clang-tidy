@@ -16,7 +16,6 @@ Checks: >-
   -bugprone-easily-swappable-parameters,
   -cert-err33-c,
   -clang-analyzer-security.ArrayBound,
-  -clang-analyzer-unix.Malloc,
   -misc-non-private-member-variables-in-classes,
   -cppcoreguidelines-avoid-magic-numbers,
   -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
@@ -45,7 +44,7 @@ Checks: >-
 CheckOptions:
   # The Vulkan headers reach the layer through volk (src/render/gpu/vulkan/vk.h), which must be
   # included instead of them.
-  misc-include-cleaner.IgnoreHeaders: 'vulkan/.*;sys/poll\.h'
+  misc-include-cleaner.IgnoreHeaders: 'vulkan/.*'
   # Highway includes each per-ISA source again by the name in HWY_TARGET_INCLUDE. The SIMD_ macros
   # define src/render/cpu/simd's operations for each type and level.
   cppcoreguidelines-macro-usage.AllowedRegexp: '^(HWY_TARGET_INCLUDE|SIMD_[A-Z_]+)$'

@@ -1,13 +1,6 @@
 // Vendored headers are outside project analysis.
 *:vendor/*
 
-// Tests exercise these header utilities.
-unusedFunction:src/math/linalg.h
-unusedFunction:src/math/dlinalg.h
-// The import test reads Resources::directory() to check what import_scene gives a loader.
-unusedFunction:src/import/resources.h
-// The runtime tests read Runtime::bounds to check the bounds the shadow anchor uses.
-unusedFunction:src/frame/runtime.h
 // Assimp calls the overrides of its IOStream and IOSystem.
 unusedFunction:src/import/formats/assimp_io.cpp
 
@@ -31,9 +24,6 @@ missingInclude:src/render/cpu/simd/begin.h
 // MikkTSpace calls these through the function pointers in its interface struct.
 unusedFunction:src/prep/mikktspace.cpp
 
-// The Windows shared-memory stub makes the kitty presenter's shared-memory check appear constant.
-unmatchedSuppression:src/output/kitty/kitty_presenter.cpp
-
 // Header suppressions have no unmatched pair because headers are not primary inputs.
 
 // Plain arrays of lanes: an unset vector is part of the interface, and compilers vectorize the loops.
@@ -54,4 +44,3 @@ passedByValue:src/render/shaders/shared/*.slang
 
 // Keep these explicit loops; some must remain constexpr.
 useStlAlgorithm:src/platform/control.h
-useStlAlgorithm:src/platform/terminal_io.h

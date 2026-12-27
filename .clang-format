@@ -1,55 +1,28 @@
 ---
-# Options for every language; the sections at the end name the languages.
+# Options for every language; the sections at the end name the languages. LLVM's defaults are left out.
 BasedOnStyle: LLVM
-
-BreakBeforeBraces: Allman
+Standard: c++20
 
 IndentWidth: 4
 TabWidth: 4
-UseTab: Never
 NamespaceIndentation: All
+BreakBeforeBraces: Allman
 
 # Existing rendering expressions often approach 120 columns.
 ColumnLimit: 120
 
-# Keep pointer and reference markers with the variable name.
-PointerAlignment: Right
-DerivePointerAlignment: false
-
 AlignAfterOpenBracket: BlockIndent
+BinPackParameters: false
 Cpp11BracedListStyle: false
-
 AllowShortFunctionsOnASingleLine: Inline
-AllowShortIfStatementsOnASingleLine: Never
-AllowShortLoopsOnASingleLine: false
-AllowShortCaseLabelsOnASingleLine: false
-AllowShortBlocksOnASingleLine: Never
+QualifierAlignment: Left
 
 # Include groups are maintained manually.
 SortIncludes: false
 
-QualifierAlignment: Left
-
-RemoveSemicolon: true
-
-AlignTrailingComments: true
-
-BreakBeforeTernaryOperators: true
-
-IndentPPDirectives: None
-
-SpaceAfterCStyleCast: false
-
-Standard: c++20
-
-InsertNewlineAtEOF: true
-MaxEmptyLinesToKeep: 1
-
-FixNamespaceComments: true
-
-BinPackParameters: false
-
 InsertBraces: true
+InsertNewlineAtEOF: true
+RemoveSemicolon: true
 ---
 Language: Cpp
 ---
