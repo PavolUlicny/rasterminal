@@ -258,6 +258,8 @@ if(Python3_FOUND)
   # It drives a pseudo-terminal.
   if(NOT WIN32)
     rasterminal_python_test(interactive tests/app/test_interactive.py ${binary})
+    # It measures latency and idle time, which tests beside it disturb.
+    set_tests_properties(interactive PROPERTIES RUN_SERIAL TRUE)
   endif()
 else()
   message(WARNING "No Python 3.10 or newer: ctest leaves out the parity, headless and interactive suites.")
