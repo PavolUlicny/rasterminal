@@ -7,14 +7,14 @@ Reads a JSON config named by $FAKE_RASTERMINAL_CONFIG:
    "rules": [{"when": [[ARG, ...], ...], "model": TEXT, "pooled": BOOL, "exit": CODE, "stderr": TEXT,
    "pixels": [[INDEX, [R, G, B, A]], ...]}, ...]}
 
-Each run appends its arguments, RASTERMINAL_CPU_ISA and RASTERMINAL_GPU_POOL_LIMIT as one JSON
-line to the log. `--info` prints `Cameras: N`. `--bench-json` prints a bench JSON with `level`
-(default AVX2) as the CPU backend's device; with `--backend gpu` it reports `nodes` (default 0)
-transparent nodes, and with the pool limit set `strips` (default 2) strips and `truncated_frames`
-(default 0). `--output PATH --size WxH` writes a mid-grey opaque PNG, changed by every rule whose
-`when` sequences all appear in the arguments in order, whose `model` text is in the last argument
-and, with `pooled`, only when the pool limit is set or, with `pooled` false, only when it is not.
-A matching rule prints its `stderr`, and with `exit` exits with that code instead.
+Each run appends its arguments and RASTERMINAL_GPU_POOL_LIMIT as one JSON line to the log. `--info`
+prints `Cameras: N`. `--bench-json` prints a bench JSON with `level` (default AVX2) as the CPU
+backend's device; with `--backend gpu` it reports `nodes` (default 0) transparent nodes, and with
+the pool limit set `strips` (default 2) strips and `truncated_frames` (default 0). `--output PATH
+--size WxH` writes a mid-grey opaque PNG, changed by every rule whose `when` sequences all appear in
+the arguments in order, whose `model` text is in the last argument and, with `pooled`, only when the
+pool limit is set or, with `pooled` false, only when it is not. A matching rule prints its `stderr`,
+and with `exit` exits with that code instead.
 """
 
 import json
@@ -43,7 +43,7 @@ def main():
         config = json.load(f)
     pool = os.environ.get("RASTERMINAL_GPU_POOL_LIMIT")
     with open(config["log"], "a") as f:
-        f.write(json.dumps({"args": args, "isa": os.environ.get("RASTERMINAL_CPU_ISA"), "pool": pool}) + "\n")
+        f.write(json.dumps({"args": args, "pool": pool}) + "\n")
 
     if "--info" in args:
         print(f"Cameras: {config.get('cameras', 0)}")

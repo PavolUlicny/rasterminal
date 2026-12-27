@@ -181,37 +181,15 @@ class ParityRunnerTest(unittest.TestCase):
             rendered = (self.out / f"renders/{name}.cpu.png").read_bytes()
             self.assertEqual((self.references / f"{name}.png").read_bytes(), rendered)
 
-    def test_threads_check_requires_identical_images(self):
-        self.accept("bump_dome")
-        rule = {"when": [["-j", "3"]], "pixels": [[0, [129, 128, 128, 255]]]}
-        proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "bump_dome", "--backends", "cpu",
-                                              "--threads-check")
-        self.assertEqual(proc.returncode, 1, proc.stderr)
-        self.assertEqual(self.summary(report), [
-            ("bump_dome", "", "cpu/cpu-j3", "fail"),
-            ("bump_dome", "", "cpu/reference", "pass"),
-            ("bump_dome", "", "cpu/cpu-j1", "pass"),
-            ("bump_dome", "", "cpu/cpu-j16", "pass"),
-        ])
-        threads = [c["args"][c["args"].index("-j") + 1] for c in calls if "-j" in c["args"]]
-        self.assertEqual(sorted(threads), ["1", "16", "3"])
-
-    def test_baseline_check_renders_with_the_baseline_isa(self):
-        self.accept("points")
-        proc, report, calls = self.run_parity({}, "--scene", "points", "--backends", "cpu", "--baseline-check")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual([c["isa"] for c in calls], [None, "baseline"])
-        self.assertIn(("points", "", "cpu/cpu-baseline", "pass"), self.summary(report))
-
     def test_every_render_turns_anisotropic_filtering_off(self):
         # The limits assume it: anisotropic filtering is implementation-defined.
         self.place("Cameras")
         self.accept("Cameras.cam0", "Cameras.cam1", "points")
         proc, _, calls = self.run_parity({"cameras": 2}, "--scene", "Cameras", "--scene", "points", "--backends",
-                                         "cpu,gpu:0", "--threads-check", "--baseline-check")
+                                         "cpu,gpu:0")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         renders = [c["args"] for c in calls if "--output" in c["args"]]
-        self.assertEqual(len(renders), 18)
+        self.assertEqual(len(renders), 6)
         for args in renders:
             self.assertTrue(fake_rasterminal.contains(args, ["--max-anisotropy", "1"]), args)
 
@@ -432,7 +410,7 @@ class VariantTableTest(unittest.TestCase):
         backends = parity.parse_backends("cpu,gpu:1")
         scene = fetch_scenes.Scene("s sample s.glb 0 up=+z,time=1.0,camera=scene parity")
         commands = [parity.render_command("bin", "o.png", "4x4", b, parity.scene_flags(scene) + ["--camera", "0"],
-                                          list(v.flags), "m.glb", threads=3)
+                                          list(v.flags), "m.glb")
                     for b in backends for v in parity.VARIANTS]
         commands.append(["--no-config", "--info"])
         for cmd in commands:

@@ -5,7 +5,7 @@
             [--set parity|ci] [--scene NAME ...] [--variant NAME ...]
             [--backends cpu,gpu:0,gpu:1] [--size 320x240] [--cache DIR]
             [--references DIR] [--update-references [--force]]
-            [--threads-check] [--baseline-check] [--no-strips-check] [-j N]
+            [--no-strips-check] [-j N]
 
 Scenes come from tests/scenes/manifest.txt and resolve as tools/fetch_scenes.py resolves them.
 The base render runs on every selected scene and each variant on the `variants` scenes plus the
@@ -155,14 +155,10 @@ def scene_flags(scene):
     return flags
 
 
-def render_command(rasterminal, out_path, size, backend, scene_args, variant_flags, model, threads=None):
+def render_command(rasterminal, out_path, size, backend, scene_args, variant_flags, model):
     # Variant flags come last so the FXAA and supersampling variants override the base.
-    cmd = [str(rasterminal), "--no-config", "--output", str(out_path), "--size", size, *backend.flags,
-           "--no-fxaa", "--supersample", "1", "--max-anisotropy", "1", *scene_args, *variant_flags]
-    if threads is not None:
-        cmd += ["-j", str(threads)]
-    cmd.append(str(model))
-    return cmd
+    return [str(rasterminal), "--no-config", "--output", str(out_path), "--size", size, *backend.flags,
+            "--no-fxaa", "--supersample", "1", "--max-anisotropy", "1", *scene_args, *variant_flags, str(model)]
 
 
 def bench_command(rasterminal, size, backend, scene_args, model):
@@ -261,7 +257,7 @@ def strips_failure(bench, render):
 class Comparison:
     scene: str  # with the camera as in file names, such as Cameras.cam1
     variant: str
-    pair: str  # cpu/gpu0, cpu/reference, cpu/cpu-j3, cpu/cpu-baseline
+    pair: str  # cpu/gpu0, cpu/reference, gpu0/gpu0-strips
     a: Render
     b: Render = None  # None for a reference comparison, which reads `reference`
     reference: Path = None
@@ -357,10 +353,9 @@ def plan(args, backends, scenes, variants, out):
     comparisons = []
     probes = []
 
-    def add_render(name, backend, scene_args, variant_flags, model, threads=None, env=None):
+    def add_render(name, backend, scene_args, variant_flags, model):
         path = renders_dir / f"{name}.png"
-        r = Render(path, render_command(args.rasterminal, path, args.size, backend, scene_args, variant_flags,
-                                        model, threads), env)
+        r = Render(path, render_command(args.rasterminal, path, args.size, backend, scene_args, variant_flags, model))
         renders.append(r)
         return r
 
@@ -383,18 +378,6 @@ def plan(args, backends, scenes, variants, out):
         comparisons.append(Comparison(scene_key, variant_name, "cpu/reference", cpu,
                                       reference=args.references / f"{key}.png", limits="reference",
                                       diff=diff_dir / f"{key}.reference.png"))
-        if variant:
-            return
-        if args.threads_check:
-            for threads in (1, 3, 16):
-                r = add_render(f"{key}.cpu-j{threads}", cpu_backend, scene_args, variant_flags, model, threads)
-                comparisons.append(Comparison(scene_key, variant_name, f"cpu/cpu-j{threads}", cpu, r,
-                                              diff=diff_dir / f"{key}.j{threads}.png"))
-        if args.baseline_check:
-            r = add_render(f"{key}.cpu-baseline", cpu_backend, scene_args, variant_flags, model,
-                           env={"RASTERMINAL_CPU_ISA": "baseline"})
-            comparisons.append(Comparison(scene_key, variant_name, "cpu/cpu-baseline", cpu, r,
-                                          diff=diff_dir / f"{key}.baseline.png"))
 
     for scene in scenes:
         model = fetch_scenes.resolve(scene, args.cache)
@@ -527,11 +510,6 @@ def parse_args(argv):
     p.add_argument("--update-references", action="store_true",
                    help="copy CPU images whose reference is missing or fails into --references")
     p.add_argument("--force", action="store_true", help="with --update-references, copy every CPU image")
-    p.add_argument("--threads-check", action="store_true",
-                   help="also render the CPU base images with -j 1, 3 and 16 and require identical images")
-    p.add_argument("--baseline-check", action="store_true",
-                   help="also render the CPU base images with RASTERMINAL_CPU_ISA=baseline and require "
-                        "identical images")
     p.add_argument("--no-strips-check", action="store_false", dest="strips_check",
                    help="skip rendering the GPU base images again with the transparency pool capped")
     p.add_argument("-j", type=int, default=1, dest="jobs", help="renders run at once (default 1)")
