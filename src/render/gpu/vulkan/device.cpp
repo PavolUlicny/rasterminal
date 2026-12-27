@@ -54,9 +54,11 @@ namespace render::gpu::vulkan
             return (value + alignment - 1) / alignment * alignment;
         }
 
-        // The largest device-local heap's budget. VMA reports VK_EXT_memory_budget's figure when
-        // the extension is enabled, else 80% of the heap.
-        uint64_t memory_budget(VmaAllocator allocator, VkPhysicalDevice physical)
+        // The budget of the largest device-local heap, or on an integrated GPU of the largest heap,
+        // since all of them are system memory: AMD's Windows driver flags only two heaps of 256 MiB
+        // as device-local there, takes allocations beyond their size and draws from them as fast. VMA
+        // reports VK_EXT_memory_budget's figure when the extension is enabled, else 80% of the heap.
+        uint64_t memory_budget(VmaAllocator allocator, VkPhysicalDevice physical, DeviceType type)
         {
             VkPhysicalDeviceMemoryProperties memory{};
             vkGetPhysicalDeviceMemoryProperties(physical, &memory);
@@ -67,7 +69,9 @@ namespace render::gpu::vulkan
             for (uint32_t i = 0; i < memory.memoryHeapCount; i++)
             {
                 const VkMemoryHeap &heap = memory.memoryHeaps[i];
-                if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0 || heap.size <= best_size)
+                const bool counts =
+                    type == DeviceType::Integrated || (heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
+                if (!counts || heap.size <= best_size)
                 {
                     continue;
                 }
@@ -312,7 +316,7 @@ namespace render::gpu::vulkan
         m_info.type = physical.candidate.type;
         m_info.driver = physical.driver;
         m_info.timestamps = physical.timestamp_bits != 0;
-        m_info.memory_budget = memory_budget(m_allocator, m_physical);
+        m_info.memory_budget = memory_budget(m_allocator, m_physical, m_info.type);
         m_info.max_texture_size = m_limits.maxImageDimension2D;
         m_max_allocation = physical.max_allocation;
         m_info.max_buffer_bytes = std::min<uint64_t>(m_limits.maxStorageBufferRange, m_max_allocation);

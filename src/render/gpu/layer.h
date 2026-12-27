@@ -67,8 +67,8 @@ namespace render::gpu
         DeviceType type = DeviceType::Other;
         std::string driver;      // driver name and version as the driver reports them
         bool timestamps = false; // per-pass timing is available
-        // Bytes: Vulkan reads VK_EXT_memory_budget or takes 80% of device-local memory, Metal takes
-        // the recommended working set.
+        // Bytes: Vulkan reads VK_EXT_memory_budget or takes 80% of device-local memory, or of any on
+        // an integrated GPU. Metal takes the recommended working set.
         uint64_t memory_budget = 0;
         uint32_t max_texture_size = 0; // largest width or height of a flat texture
         // Largest storage buffer a shader binds whole, which also keeps byte offsets into it within
