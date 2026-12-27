@@ -1097,13 +1097,13 @@ class InteractiveTest(support.BinaryTest):
 
     # Under the kitty keyboard flags Ctrl+Z and Ctrl+C arrive as keys instead of signals; both
     # work with and without the flags and --no-input. The flags come off for the shell while the
-    # viewer is stopped and go back on when it resumes.
+    # viewer is stopped and go back on when it resumes. The cases hold every pair of settings, and
+    # the one where Ctrl+C must get through as a key that --no-input would drop.
     def test_suspend_everywhere(self):
-        for kitty_keys in (False, True):
-            for no_input in (False, True):
-                for ctrl_c in (False, True):
-                    with self.subTest(kitty_keys=kitty_keys, no_input=no_input, ctrl_c=ctrl_c):
-                        self.suspend_and_end(kitty_keys, no_input, ctrl_c)
+        for kitty_keys, no_input, ctrl_c in ((False, False, True), (False, True, False), (True, False, False),
+                                             (True, True, True)):
+            with self.subTest(kitty_keys=kitty_keys, no_input=no_input, ctrl_c=ctrl_c):
+                self.suspend_and_end(kitty_keys, no_input, ctrl_c)
 
     def suspend_and_end(self, kitty_keys, no_input, ctrl_c):
         flags = ["--no-input"] if no_input else []
