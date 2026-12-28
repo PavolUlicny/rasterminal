@@ -20,15 +20,15 @@ ours. A sample model not listed here is CC0 1.0, and the scenes in `tests/fixtur
 
 - AlphaBlendModeTest, ClearCoatTest, EmissiveStrengthTest, MetalRoughSpheres, NegativeScaleTest,
   NormalTangentMirrorTest, SpecularTest, TextureSettingsTest, UnlitTest, VertexColorTest:
-  Analytical Graphics, Inc.
-- DiffuseTransmissionTest: Darmstadt Graphics Group GmbH (2025)
+  Ed Mackey, Analytical Graphics, Inc.
+- DiffuseTransmissionTest: Eric Chadwick, Darmstadt Graphics Group GmbH (2025)
 - Fox: tomkranis (2014, rigging and animation), @AsoboStudio and @scurest (2017, conversion to
   glTF); the model itself is CC0
 - LightsPunctualLamp: DGG (2021)
 - MaterialsVariantsShoe: Shopify (2021)
 - MorphPrimitivesTest: ft-lab (2018), Frank Galligan (2020, Draco compression)
 - MultiUVTest: Hilo 3D (2017)
-- OrientationTest: author unknown (2017)
+- OrientationTest: Khronos (2017), owner unknown
 - RecursiveSkeletons: Cesium (2017)
 - SpecGlossVsMetalRough: Microsoft (2017)
 

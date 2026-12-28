@@ -162,7 +162,8 @@ Other copyright holders in Assimp's own sources
 code/Common/CreateAnimMesh.cpp, under the Assimp license above:
 Copyright (C) 2016 The Qt Company Ltd.
 
-include/assimp/Hash.h, under the BSD license its author offers:
+include/assimp/Hash.h, under the BSD 3-Clause License its author offers (the same terms as
+the Highway notice below, with his name in the third condition):
 Copyright 2004-2008 by Paul Hsieh
 
 include/assimp/fast_atof.h, from the Irrlicht Engine and irrXML, under the zlib license:
@@ -1080,7 +1081,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 tinyexr.h contains code from OpenEXR, under the license reproduced in its
 header:
 
-Copyright (c) 2002, Industrial Light & Magic, a division of Lucas
+Copyright (c) 2002, 2004, Industrial Light & Magic, a division of Lucas
 Digital Ltd. LLC
 
 All rights reserved.
@@ -1123,12 +1124,15 @@ Copyright (C) 2016-2021, Intel Corporation
 AgX tone mapping (src/render/shaders/shared/tonemap.slang), from three.js
 (https://github.com/mrdoob/three.js):
 Copyright (c) 2010-2026 three.js authors
+with the contrast curve of the minimal AgX implementation
+(https://iolite-engine.com/blog_posts/minimal_agx_implementation):
+Copyright (c) 2024 Missing Deadlines (Benjamin Wrensch)
 
 ACES tone mapping (src/render/shaders/shared/tonemap.slang), by Stephen Hill, from
 BakingLab (https://github.com/TheRealMJP/BakingLab):
 Copyright (c) 2016 MJP
 
-These three are under the MIT License:
+These are under the MIT License:
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
