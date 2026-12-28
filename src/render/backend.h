@@ -209,7 +209,7 @@ namespace render
 
     // Safe to call on the device job's thread while the load job runs. Fails without
     // RASTERMINAL_GPU in the build, with the build option named in the reason, and for a test hook
-    // variable that does not parse (CONTRIBUTING.md), naming it and its value.
+    // variable that does not parse (docs/testing.md), naming it and its value.
     [[nodiscard]] platform::Expected<std::unique_ptr<Backend>, FallbackReason>
     create_gpu_backend(const GpuOptions &options);
 } // namespace render

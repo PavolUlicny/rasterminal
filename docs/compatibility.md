@@ -1,0 +1,51 @@
+# Compatibility and troubleshooting
+
+`rasterminal --bench 1 model.glb` prints the backend and device in use. Include that line in bug reports.
+
+## Terminals
+
+| Protocol | Terminals |
+| --- | --- |
+| Kitty graphics | kitty, Ghostty and others with the kitty graphics protocol |
+| Sixel | foot, mlterm, Windows Terminal 1.22 or newer, `xterm -ti vt340` |
+| Half-blocks | Any terminal with UTF-8 and ANSI color, including the Windows 10 console |
+
+`--graphics` picks a protocol yourself, and `--color` sets the color depth.
+
+**The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. rasterminal always draws half-blocks there.
+
+**Colors look wrong or banded.** rasterminal found only 256 colors. Try `--color truecolor`.
+
+**Frames disappear in xterm.** A detailed sixel frame passed xterm's size limit. Start it with `xterm -ti vt340 -xrm '*maxStringParse: 10000000'`.
+
+**It is slow over SSH.** Kitty graphics sends whole frames. A smaller window, a lower `--max-fps` or `--graphics blocks` sends less.
+
+**Redirected input or output.** On Linux and macOS the viewer draws on the controlling terminal, so stdin and stdout can be redirected. On Windows both must be the console. `--output`, `--bench`, `--info` and `--formats` need no terminal.
+
+## GPUs
+
+rasterminal uses Metal on Macs with Apple silicon and Vulkan 1.2 elsewhere. Without a usable GPU it draws on the CPU and says why. The image is the same.
+
+- `--gpu` picks a device by index, by part of its name, or by API with `metal` or `vulkan`.
+- `--backend cpu` skips the GPU.
+- Linux needs a Vulkan driver and the loader `libvulkan.so.1`, often in a package named `libvulkan1`. Windows drivers include it.
+- Some GPUs lack a feature rasterminal needs, descriptor indexing, and use the CPU: Raspberry Pi 4 and 5, PowerVR, Mali Bifrost, and Intel Ivy Bridge to Broadwell on Linux.
+
+**Intel Macs** draw on the CPU. With a Vulkan loader and MoltenVK installed, rasterminal uses the GPU through them. Nobody has confirmed that on a real Intel Mac yet, so [reports](https://github.com/PavolUlicny/rasterminal/issues) help. MoltenVK 1.4.2 prints false warnings about blending.
+
+**Apple silicon** can also run `--gpu vulkan`, through MoltenVK or KosmicKrisp.
+
+## CPUs
+
+The CPU backend uses every core and the CPU's vector instructions: SSE2, SSE4 or AVX2 on x86, NEON on arm64, and those of POWER8, LoongArch and IBM z14. Other CPUs run plain code. x86 release binaries choose at startup.
+
+## Windows
+
+- Use Windows Terminal 1.22 or newer for full-resolution images. The older console shows half-blocks.
+- Paths of 260 characters or more need [long paths](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation#enable-long-paths-in-windows-10-version-1607-and-later) enabled.
+
+## Rendering limits
+
+- Glass shows what is on screen behind it. It cannot refract things outside the view or hidden behind other objects, and glass seen through glass is not refracted.
+- With `--shadows`, light shines through thin and closed objects such as lampshades. Where such an object touches a wall, the wall can glow from a light behind it.
+- Up to four lights cast shadows.

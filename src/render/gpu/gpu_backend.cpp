@@ -993,7 +993,7 @@ namespace render
         return make_backend(request_of(options), transparency, ao, {});
     }
 
-    // The memory, pool and loss test hooks (CONTRIBUTING.md) apply only here, to the backends the
+    // The memory, pool and loss test hooks (docs/testing.md) apply only here, to the backends the
     // program makes. The device hooks (RASTERMINAL_GPU_HIDE_METAL, RASTERMINAL_GPU_METAL_RESIDENCY
     // and RASTERMINAL_GPU_VULKAN_FALLBACKS) apply to every overload through make_backend.
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions &options)
