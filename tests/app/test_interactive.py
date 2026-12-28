@@ -806,6 +806,58 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
+    # The first look goes unseen: one image, of both keys.
+    def test_a_second_key_joins_a_compiling_look(self):
+        viewer = self.start_slow_compiles()
+        mark = viewer.send(b"s")
+        viewer.wait_frame(lambda f: True, mark)
+        viewer.send(b"g")
+        viewer.wait_frame(image_frame, mark)
+        viewer.wait_quiet()
+        self.assertEqual(len(viewer.images(mark)), 1)
+        self.quit(viewer)
+
+    # A screenshot shows the look the keys ask for, which the screen does not show yet.
+    def test_a_screenshot_while_a_look_compiles(self):
+        directory = self.temporary_directory()
+        viewer = self.start_slow_compiles("--screenshot-size", "64x48", "--screenshot-file", directory / "{n}.png")
+        for keys, number in ((b"\x10", 1), (b"s\x10", 2), (b"\x10", 3)):
+            mark = viewer.send(keys)
+            viewer.wait_for(b"Saved %d.png" % number, mark)
+        before, during, after = (read_png(directory / f"{n}.png") for n in (1, 2, 3))
+        self.assertNotEqual(before, during)
+        self.assertEqual(during, after)
+        self.quit(viewer)
+
+    def test_a_file_switch_while_a_look_compiles(self):
+        models = self.model_directory(["a.gltf"])
+        (models / "b.gltf").write_text(moving_triangle(rotation=[0, 0, 0.7071068, 0.7071068]))
+        viewer = self.start_slow_compiles(model=models)
+        mark = viewer.send(b"s")
+        viewer.wait_frame(lambda f: True, mark)
+        viewer.send(b"]")
+        viewer.wait_for(b"b.gltf", mark)
+        viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # One row holds only the bar, so the image is gone when its space comes back.
+    def test_no_room_for_the_image_while_a_look_compiles(self):
+        viewer = self.start_slow_compiles()
+        mark = viewer.send(b"s")
+        viewer.wait_frame(lambda f: True, mark)
+        set_size(viewer.slave, 80, 1)
+        viewer.wait_for(b"\x1b[1;1H", mark)
+        mark = viewer.size()
+        set_size(viewer.slave, 80, 24)
+        viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    def test_quitting_while_a_look_compiles(self):
+        viewer = self.start_slow_compiles()
+        mark = viewer.send(b"s")
+        viewer.wait_frame(lambda f: True, mark)
+        self.quit(viewer)
+
     # The variant's material blends, which needs pipelines of its own.
     def test_a_new_variant_compiles_in_the_background(self):
         gltf = Gltf()
@@ -1216,6 +1268,24 @@ class InteractiveTest(support.BinaryTest):
             self.assert_killed(viewer, signal.SIGINT)
         viewer.wait_for(ALT_LEAVE, mark)
         self.assertEqual(viewer.modes(), viewer.initial_modes)
+
+    # Both presses arrive before a frame, so the camera on screen never changes. The spin still
+    # needs its pose to continue from.
+    def test_spin_after_a_camera_round_trip(self):
+        gltf = Gltf()
+        positions = gltf.accessor("f", (-0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0), "VEC3", True)
+        path = self.temporary_directory() / "camera.gltf"
+        path.write_text(gltf.text(
+            scenes=[{"nodes": [0, 1]}], nodes=[{"mesh": 0}, {"camera": 0, "translation": [0, 0, 3]}],
+            cameras=[{"type": "perspective", "perspective": {"yfov": 0.8, "znear": 0.1}}],
+            meshes=[{"primitives": [{"attributes": {"POSITION": positions}}]}]))
+        viewer = self.start_blocks("--camera", "0", model=path)
+        viewer.wait_quiet()
+        viewer.send(b"cc")
+        viewer.wait_quiet()
+        mark = viewer.send(b"o")
+        viewer.wait_images(3, mark)
+        self.quit(viewer)
 
     # A camera key renders a frame with a new image, then the viewer is idle again.
     def test_arrow_renders_once(self):

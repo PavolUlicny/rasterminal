@@ -1323,7 +1323,7 @@ namespace app
                     }
                 }
                 // A frame that keeps its image can still follow a key the HUD shows.
-                if (m_need.hud || m_need.render || due || m_need.repaint || m_need.clear)
+                if (m_need.hud || m_need.render || drawn || m_need.repaint || m_need.clear)
                 {
                     draw_hud();
                 }
@@ -1346,15 +1346,16 @@ namespace app
                 }
                 m_pacer.started(now);
                 const frame::FrameInput input = next_input();
-                if (m_shown == input)
+                const bool shown = m_shown == input;
+                if (!shown || m_unrendered)
                 {
-                    if (m_unrendered)
-                    {
-                        fill(input); // depth and position lookups read m_desc beside the image
-                    }
+                    fill(input); // depth and position lookups read m_desc beside the image
+                }
+                note_scene_pose();
+                if (shown)
+                {
                     return false;
                 }
-                fill(input);
                 m_image = &m_backend->render(m_desc);
                 m_unrendered = false;
                 m_shown = input;
@@ -1430,6 +1431,11 @@ namespace app
                     m_runtime->update(input, m_desc);
                 }
                 m_unrendered = true;
+            }
+
+            // Camera keys drop the pose, also those that come back to the camera on screen.
+            void note_scene_pose()
+            {
                 if (m_state.frame_input().scene_camera != scene::NONE)
                 {
                     const frame::View &view = m_desc.view;
