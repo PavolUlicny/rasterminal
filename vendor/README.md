@@ -92,8 +92,8 @@ rm -rf vendor/assimp/contrib/{android-cmake,draco,googletest,meshlab,tinyusdz,zi
 git ls-remote https://github.com/assimp/assimp.git "refs/tags/${TAG}"
 ```
 
-Review the root and retained `contrib/` licenses, then update this table, the top-level
-README and `THIRD_PARTY_NOTICES`. Search the sources of the enabled importers for copyright lines
+Review the root and retained `contrib/` licenses, then update the tables above and
+`THIRD_PARTY_NOTICES`. Search the sources of the enabled importers for copyright lines
 that name others too, since Assimp's LICENSE leaves some out.
 
 Recheck every `ASSIMP_*` option because a rename can restore disabled code or dependencies.
@@ -121,11 +121,14 @@ with no system or downloaded dependency. Keep the zlib 1.2.13 Darwin workaround 
 
 ### cgltf
 
+The pin is a `master` commit. Record the printed commit in the table:
+
 ```bash
-# Example: update cgltf to v1.16
-curl -sL https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.16/cgltf.h -o vendor/cgltf/cgltf.h
-curl -sL https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.16/LICENSE  -o vendor/cgltf/LICENSE
-git ls-remote https://github.com/jkuhlmann/cgltf refs/tags/v1.16
+COMMIT=$(git ls-remote https://github.com/jkuhlmann/cgltf.git HEAD | cut -f1)
+for f in cgltf.h LICENSE; do
+    curl -fsSL "https://raw.githubusercontent.com/jkuhlmann/cgltf/${COMMIT}/$f" -o "vendor/cgltf/$f"
+done
+echo "$COMMIT"
 ```
 
 ### stb_image
@@ -145,7 +148,7 @@ echo "$COMMIT"
 miniz release assets contain the amalgamated `miniz.c` and `miniz.h` pair:
 
 ```bash
-curl -sL https://github.com/richgel999/miniz/releases/download/<tag>/miniz-<tag>.zip -o /tmp/miniz.zip
+curl -fsSL https://github.com/richgel999/miniz/releases/download/<tag>/miniz-<tag>.zip -o /tmp/miniz.zip
 unzip -o -j /tmp/miniz.zip miniz.c miniz.h LICENSE -d vendor/miniz
 git ls-remote https://github.com/richgel999/miniz refs/tags/<tag>
 ```
@@ -163,13 +166,13 @@ none.
 
 ```bash
 BASE="https://raw.githubusercontent.com/zeux/meshoptimizer/<tag>"
-curl -sL "$BASE/src/meshoptimizer.h" -o vendor/meshoptimizer/src/meshoptimizer.h
-curl -sL "$BASE/LICENSE.md"          -o vendor/meshoptimizer/LICENSE.md
+curl -fsSL "$BASE/src/meshoptimizer.h" -o vendor/meshoptimizer/src/meshoptimizer.h
+curl -fsSL "$BASE/LICENSE.md"          -o vendor/meshoptimizer/LICENSE.md
 for f in allocator clusterizer indexanalyzer indexcodec indexgenerator \
           meshletcodec meshletutils opacitymap overdrawoptimizer partition \
           quantization rasterizer simplifier spatialorder stripifier \
           vcacheoptimizer vertexcodec vertexfilter vfetchoptimizer; do
-    curl -sL "$BASE/src/$f.cpp" -o "vendor/meshoptimizer/src/$f.cpp"
+    curl -fsSL "$BASE/src/$f.cpp" -o "vendor/meshoptimizer/src/$f.cpp"
 done
 git ls-remote https://github.com/zeux/meshoptimizer refs/tags/<tag>
 ```
@@ -183,7 +186,7 @@ Regenerate its source closure from upstream on every update:
 TAG=<tag>; git clone --depth 1 --branch "$TAG" https://github.com/google/draco.git /tmp/draco && cd /tmp/draco
 # 1. Build the decoder and generate draco_features.h.
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRACO_GLTF_BITSTREAM=ON -DDRACO_TESTS=OFF
-cmake --build build --target draco_decoder -j
+cmake --build build --target draco_decoder -j 8
 
 # 2. List decoder candidates, excluding encoders, I/O, scenes, tools and tests.
 find src/draco -name '*.cc' \
@@ -227,9 +230,10 @@ reproduces the NOTICE verbatim.
 
 libwebp is a decode-only subset for `EXT_texture_webp`. Regenerate its source closure from
 upstream on every update. `WEBP_DEC_SRCS` lists each C file because a unity build collides
-on file-local statics. SIMD files select themselves through architecture macros and need no
-per-file flags. `rasterminal_c` compiles them with `-w` and without LTO or C++ options.
-Preserve the `src/` layout for repo-rooted internal includes.
+on file-local statics. SIMD files select themselves through architecture macros. Only
+clang-cl on x86 needs per-file flags, which `cmake/vendor.cmake` sets for the SSE4.1 and AVX2
+files. Keep `WEBP_USE_THREAD`, which makes the lazy initialization thread-safe on POSIX.
+`rasterminal_c` compiles the files with `-w` and without LTO or C++ options. Preserve the `src/` layout for repo-rooted internal includes.
 
 ```bash
 TAG=v1.6.0; git clone --depth 1 --branch "$TAG" https://chromium.googlesource.com/webm/libwebp /tmp/webp && cd /tmp/webp
@@ -416,7 +420,8 @@ git ls-remote https://github.com/google/highway "refs/tags/${TAG}" "refs/tags/${
 ### tinyexr
 
 Only the single-header library and the two headers it includes are vendored; the C library under
-`src/` is not. `glue/tinyexr_impl.cpp` sets the configuration (ZIP through the
+`src/` is not. v3.4.0 is the last release with that header, so a later one means moving
+`src/import/decode/exr.cpp` to the C library. `glue/tinyexr_impl.cpp` sets the configuration (ZIP through the
 vendored miniz with `TINYEXR_USE_MINIZ`, no threads or OpenMP) and builds the implementation,
 and CMake applies `-w` to it.
 
