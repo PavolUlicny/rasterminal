@@ -100,7 +100,8 @@ This release replaces the renderer. rasterminal now draws with a GPU backend on 
   - The arrow keys orbit; `W`, `A`, `S` and `D` move only in first-person mode.
   - `L` toggles the headlight, `C` switches cameras, `B` cycles the background fill and `S` toggles shadows.
 - On x86, the release binary chooses between SSE2, SSE4 and AVX2 code at run time.
-- Building needs a C++20 compiler and, for the GPU backend, slangc 2026.22.1. `-DRASTERMINAL_GPU=OFF` builds without the GPU backend and without slangc, and 32-bit builds always do.
+- Building needs a C++20 compiler and, for the GPU backend, slangc 2026.22.1, which CMake downloads if it is not installed. `-DRASTERMINAL_GPU=OFF` builds without the GPU backend and without slangc, and 32-bit builds always do.
+- The release archives for Linux and macOS include the man page.
 - On Windows, building needs clang-cl, a component of Visual Studio, or MinGW-w64. MSVC's own compiler, `cl.exe`, no longer builds rasterminal. The Windows release binary is built with clang-cl.
 - Linux release binaries run on glibc 2.28 and newer, as on RHEL 8, Debian 10 and Ubuntu 20.04. They needed the glibc of the machine that built them, a recent Ubuntu.
 - OBJ files load faster, because rasterminal now reads them with its own parser on every thread. An 850 MB OBJ file loads in 2.9 seconds instead of 8.1 on a 16-thread laptop.
