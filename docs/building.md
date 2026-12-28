@@ -61,6 +61,12 @@ cmake -B build -T ClangCL
 cmake --build build --config Release -j 8
 ```
 
+This builds only the program. To build and run the tests too:
+
+```powershell
+cmake --build build --config Release --target check -j 8
+```
+
 With Ninja, use a Developer PowerShell and replace `-T ClangCL` with `-G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`.
 
 With MinGW-w64, pass `-DCMAKE_EXE_LINKER_FLAGS=-static`, or keep its runtime DLLs next to the binary.
