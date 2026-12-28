@@ -52,12 +52,11 @@ namespace render::gpu
         // Starts compiling what a frame that draws lines runs.
         void compile();
 
-        // Returns whether `frame` draws lines. Then adds the
-        // segments of primitives no earlier frame drew, which executes on the device, writes the
-        // commands and the frame record, and creates the target at the render size; otherwise
-        // frees them. Call after the visibility pass's prepare, which checks the draws. Throws
-        // std::runtime_error when the segments number more than 32-bit offsets reach, and
-        // DeviceLost.
+        // Returns whether `frame` draws lines. When it does, adds the segments of primitives no
+        // earlier frame drew, which executes on the device, writes the commands and the frame
+        // record, and creates the target at the render size; otherwise frees them. Call after the
+        // visibility pass's prepare, which checks the draws. Throws std::runtime_error when the
+        // segments number more than 32-bit offsets reach, and DeviceLost.
         bool prepare(const frame::FrameDesc &frame, const WireInputs &inputs);
 
         // Frees what Wireframe frames keep; call when the scene changes, since the segment list

@@ -87,9 +87,9 @@ namespace render::gpu
         // Starts compiling what a frame of `look` that runs AO runs.
         void compile(const frame::Look &look);
 
-        // Returns whether `frame` runs AO. Then writes the frame's values and binds what the passes read,
-        // creating the targets at the render size; otherwise frees everything. The prepass reads
-        // the scene buffers at the bindings the shading pass's prepare sets.
+        // Returns whether `frame` runs AO. When it does, writes the frame's values and binds what
+        // the passes read, creating the targets at the render size; otherwise frees everything. The
+        // prepass reads the scene buffers at the bindings the shading pass's prepare sets.
         bool prepare(const frame::FrameDesc &frame, const AoInputs &inputs);
 
         // The prepared frame's passes, and the copies the report reads when one is set.

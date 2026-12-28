@@ -140,19 +140,17 @@ TEST(gpu_ready, ready_asks_for_every_pipeline_a_frame_needs)
     const gpu_test::GpuBackend gpu;
     platform::Progress progress;
     gpu->upload(mixed.prepared, progress);
-    bool counted = false;
+    {
+        // Without ready() the frame adds them itself, so the zeros below mean something.
+        const gpu_test::GpuBackend unasked;
+        unasked->upload(mixed.prepared, progress);
+        static_cast<void>(unasked->render(mixed_scene::frame_of(mixed, frame::Look{}, 48, 32, 1)));
+        ASSERT_TRUE(unasked->stats().new_pipelines > 0);
+    }
     for (const Case &c : cases())
     {
         frame::FrameDesc f = mixed_scene::frame_of(mixed, frame::Look{}, 48, 32, c.supersample);
         c.change(f);
-        if (!counted)
-        {
-            // Without ready() the frame adds them itself, so the count below means something.
-            static_cast<void>(gpu->render(f));
-            ASSERT_TRUE(gpu->stats().new_pipelines > 0);
-            counted = true;
-            continue;
-        }
         ASSERT_TRUE(gpu->ready(f, std::chrono::minutes(2)));
         ASSERT_FALSE(gpu->compiling());
         static_cast<void>(gpu->render(f));
