@@ -721,8 +721,7 @@ jobs:
         run: |
           set -euo pipefail
           DESTDIR="$PWD/stage" cmake --install build
-          test "$(find stage -type f | wc -l)" -eq $((5 + $(git ls-files docs | wc -l)))
-          diff -r docs stage/usr/local/share/doc/rasterminal/docs
+          test "$(find stage -type f | wc -l)" -eq 5
           test "$(stat -c %a stage/usr/local/bin/rasterminal)" = 755
           test "$(stat -c %a stage/usr/local/share/man/man1/rasterminal.1)" = 644
           test "$(stat -c %a stage/usr/local/share/doc/rasterminal/LICENSE)" = 644

@@ -1,6 +1,6 @@
 # Run this through the uninstall target. The manifest records only the latest install and omits
 # DESTDIR, so use the same DESTDIR that was passed during installation. Shared directories stay;
-# the package docdir and its docs folder are removed only when empty.
+# the package docdir is removed only when empty.
 
 set(manifest "${CMAKE_CURRENT_BINARY_DIR}/install_manifest.txt")
 if(NOT EXISTS "${manifest}")
@@ -28,11 +28,11 @@ foreach(file ${files})
   endif()
 endforeach()
 
-# Remove only empty directories named by the manifest, the docs folder before the docdir around it.
+# Remove only an empty docdir named by the manifest.
 list(REMOVE_DUPLICATES parents)
-list(SORT parents ORDER DESCENDING)
 foreach(dir ${parents})
-  if(dir MATCHES "/${RASTERMINAL_DOCDIR_NAME}(/docs)?$" AND IS_DIRECTORY "${dir}")
+  get_filename_component(name "${dir}" NAME)
+  if(name STREQUAL "${RASTERMINAL_DOCDIR_NAME}" AND IS_DIRECTORY "${dir}")
     file(GLOB leftovers "${dir}/*")
     if(NOT leftovers)
       message(STATUS "removing ${dir}")

@@ -142,7 +142,6 @@ include(GNUInstallDirs)
 install(TARGETS rasterminal RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES man/rasterminal.1 DESTINATION ${CMAKE_INSTALL_MANDIR}/man1)
 install(FILES THIRD_PARTY_NOTICES LICENSE README.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
-install(DIRECTORY docs DESTINATION ${CMAKE_INSTALL_DOCDIR})
 
 # The uninstall script follows install_manifest.txt and reads DESTDIR from the environment.
 # Pass only the docdir name because --prefix may replace the configured install prefix.

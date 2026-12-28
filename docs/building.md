@@ -72,7 +72,7 @@ sudo cmake --install build
 sudo cmake --build build --target uninstall
 ```
 
-This installs the binary, the man page, the documentation and the licenses to `/usr/local`. For another place, add `--prefix ~/.local` to the install and leave out `sudo` in both commands.
+This installs the binary, the man page, the README and the licenses to `/usr/local`. For another place, add `--prefix ~/.local` to the install and leave out `sudo` in both commands.
 
 `uninstall` removes the latest install from that build directory. Give it the same `DESTDIR` as the install.
 

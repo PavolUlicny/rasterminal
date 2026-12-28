@@ -9,8 +9,13 @@ name=$2
 root=$(dirname "$0")/..
 
 mkdir "$name"
-cp "$binary" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES" "$root/README.md" "$name/"
-cp -r "$root/docs" "$name/"
+cp "$binary" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES" "$name/"
+# The README's other links and its pictures lead to the release's tag on GitHub.
+tag=v$("$binary" --version | tr -d '\r' | cut -d ' ' -f 2)
+url=https://github.com/PavolUlicny/rasterminal
+sed -E -e "s#\]\((assets/[^)]*\.webp)\)#]($url/raw/$tag/\1)#g" \
+  -e "s#\]\(((assets|docs|vendor)/[^)]*|CHANGELOG\.md|CONTRIBUTING\.md)\)#]($url/blob/$tag/\1)#g" \
+  "$root/README.md" >"$name/README.md"
 case $(uname -s) in
 MINGW* | MSYS*)
   cmake -E tar cf "$name.zip" --format=zip "$name"

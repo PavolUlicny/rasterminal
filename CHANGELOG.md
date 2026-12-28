@@ -63,7 +63,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 #### Platforms
 
 - Release binaries for Linux arm64 and Intel Macs. The Intel Mac binary draws on the CPU, or through MoltenVK where that is installed.
-- The archives include the docs folder, and on Linux and macOS the man page.
+- The Linux and macOS archives include the man page.
 
 ### Changed
 
