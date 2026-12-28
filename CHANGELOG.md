@@ -16,6 +16,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 #### Rendering
 
 - A GPU backend on Vulkan 1.2, and on Metal for Macs with Apple silicon. `--backend` and `--gpu` choose what draws. Without a usable GPU, or after the device is lost twice, rasterminal draws on the CPU and says why.
+- Shaders compile in the background. The old look stays on screen, and keeps moving, until a new one is ready.
 - A new CPU backend that shades eight pixels at a time on every thread, with the vector instructions of x86, arm64, POWER, LoongArch and IBM Z.
 - PBR materials for every format, with normal, occlusion and emissive maps. Phong materials are converted.
 - Material layers: clearcoat, specular, sheen, iridescence, anisotropy, transmission, volume, dispersion, diffuse transmission and diffuse roughness, from glTF, and from FBX and MTL where those formats have them.
