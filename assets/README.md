@@ -1,89 +1,54 @@
 # Assets
 
-Images used in the [project README](../README.md), and two files the build embeds in the
-binary. Run the commands below from the repository root.
+The pictures in the README, and two files that the build embeds in the binary.
 
-## Files
+## Credits
 
-| File | Description |
-| --- | --- |
-| `demo.gif` | Terminal recording at the top of the README: BoomBox spinning in half-block graphics, then shadows and the ground catcher, the Solid style and the normals inspection view |
-| `demo.tape` | vhs script that records the frames of `demo.gif` |
-| `style-pbr.png`, `style-solid.png`, `style-unlit.png`, `style-wireframe.png` | BoomBox in each style |
-| `inspect-normals.png` | BoomBox in the normals inspection view |
-| `lighting.png` | FlightHelmet with shadows, the ground shadow catcher and ambient occlusion |
-| `studio_kontrast_04_1k.hdr` | Default environment light, embedded in the binary |
-| `blue_noise_64_rgba.bin` | Blue noise for dithering the 8-bit output, embedded in the binary |
+The models come from the [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) and are all [CC0](https://creativecommons.org/publicdomain/zero/1.0/). The camera and lighting are ours.
 
-## Models
+| Pictures | Model | Credit |
+| --- | --- | --- |
+| `demo`, `terminal-*` | FlightHelmet | Gary Hsu, conversion |
+| `gallery-camera` | AntiqueCamera | Maximillan Kamps, UX3D |
+| `gallery-scifi` | SciFiHelmet | Michael Pavlovic. Norbert Nopper, conversion |
+| `gallery-toycar` | ToyCar | Guido Odendahl, car. Eric Chadwick, scene |
+| `gallery-boombox` | BoomBox | Microsoft |
+| `gallery-corset` | Corset | Microsoft |
+| `gallery-lantern` | Lantern | sbtron, Frank Galligan |
 
-Both models come from the [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
-at commit `2bac6f8c57bf471df0d2a1e8a8ec023c7801dddf`, the commit `tests/scenes/manifest.txt`
-pins. `tools/fetch_scenes.py` downloads them and checks their SHA-256:
+The UX3D logo on the camera is a trademark of UX3D.
 
-```sh
-python3 tools/fetch_scenes.py --set parity   # BoomBox, with the rest of the parity set
-python3 tools/fetch_scenes.py --set perf     # FlightHelmet
-```
+## Making the pictures again
 
-The script prints one `name<TAB>path` line per scene. These shell variables hold the two paths
-for the commands below:
+Use CC0 models whose materials rasterminal already supports in full, so the pictures stay correct. Keep the stills lossless. The gallery needs a build in `build/`, a clone of the sample assets at `$MODELS`, and ffmpeg:
 
 ```sh
-BOOMBOX=$(python3 tools/fetch_scenes.py --set parity | awk '$1 == "BoomBox" { print $2 }')
-FLIGHT=$(python3 tools/fetch_scenes.py --set perf | awk '$1 == "FlightHelmet" { print $2 }')
-export BOOMBOX FLIGHT
+still() {
+  build/rasterminal --no-config --supersample 4 --size 1600x1000 --ao -o "$1.png" "${@:3}" "$MODELS/Models/$2"
+  ffmpeg -i "$1.png" -c:v libwebp -lossless 1 -compression_level 6 "assets/gallery-$1.webp"
+}
+still camera AntiqueCamera/glTF-Binary/AntiqueCamera.glb \
+  --camera-position=2.6,7.6,4.2 --camera-target=0.05,6.35,0.25 --fov 33
+still scifi SciFiHelmet/glTF/SciFiHelmet.gltf --yaw 32 --pitch -5 --zoom 1.3 --shadows --ground
+still toycar ToyCar/glTF-Binary/ToyCar.glb --yaw 38 --pitch -12 --zoom 1.6 --shadows --ground
+still boombox BoomBox/glTF-Binary/BoomBox.glb --yaw 28 --pitch -14 --zoom 1.3 --shadows --ground
+still corset Corset/glTF-Binary/Corset.glb --yaw 25 --pitch -5 --zoom 1.15 --shadows --ground
+still lantern Lantern/glTF-Binary/Lantern.glb --yaw 25 --pitch -5 --zoom 1.15 --shadows --ground
 ```
 
-Credits and licenses, as the sample repository states them:
-
-- [Boom Box](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/BoomBox):
-  © 2017 Microsoft, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode).
-- [Flight Helmet](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/FlightHelmet):
-  © 2018 Gary Hsu, conversion from Maya,
-  [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode).
-
-## Regenerate the stills
-
-Build rasterminal first (see the README's build section). The stills were rendered at commit
-`8e331ea0` on the GPU backend, which `--backend auto` picked: an AMD Radeon 780M with Mesa
-25.2.8's RADV driver.
+`terminal-*` are screenshots of a 1000x1000 window with 200x100 characters, cropped to 1000x990. The font is DejaVu Sans Mono at size 6, whose 5x10 cells make each half-block square. `kitty` and `blocks` ran in kitty, and `sixel` in xterm:
 
 ```sh
-for style in pbr solid unlit wireframe; do
-  ./build/rasterminal --no-config --output assets/style-$style.png --size 480x360 \
-    --style $style --yaw 30 --pitch -15 --zoom 1.4 "$BOOMBOX"
-done
-./build/rasterminal --no-config --output assets/inspect-normals.png --size 480x360 \
-  --inspect normals --yaw 30 --pitch -15 --zoom 1.4 "$BOOMBOX"
-./build/rasterminal --no-config --output assets/lighting.png --size 480x360 \
-  --shadows --ground --ao --yaw -30 --pitch -15 --zoom 0.9 "$FLIGHT"
+rasterminal --graphics kitty --no-hud --zoom 1.02 --pitch -8 --yaw -30 --shadows --ground --ao FlightHelmet.gltf
 ```
 
-`--no-config` keeps a personal config file out of the images. The Unlit style shows no PLAY
-panel, because the panel is emissive and its base color is black.
-
-## Regenerate the demo GIF
-
-The recording needs [vhs](https://github.com/charmbracelet/vhs) and ffmpeg. The GIF was made
-with vhs v2.0.1, ttyd 1.7.4 and ffmpeg 6.1.1, on the same machine and commit as the stills.
+`demo` is a 10 second recording of a 1920x1200 kitty window, one full turn, scaled to 1600 pixels wide at 30 frames per second:
 
 ```sh
-mkdir -p build/demo
-rm -rf build/demo/frames
-vhs assets/demo.tape
-ffmpeg -framerate 12 -i build/demo/frames/frame-text-%05d.png \
-  -vf "split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
-  assets/demo.gif
+rasterminal --spin --spin-speed 36 --max-fps 120 --zoom 1.02 --pitch -8 --yaw 223 FlightHelmet.gltf
 ```
 
-vhs writes each frame as two PNG layers, `frame-text-*` and `frame-cursor-*`. rasterminal
-hides the cursor, so the cursor layer stays empty and the GIF uses the text layer alone. Encoding
-those lossless frames keeps the GIF near 3 MB; encoding vhs's own MP4 output nearly doubles
-it, because the video compression noise changes pixels in every frame.
-
-A new recording is not byte-identical to `demo.gif`, because the spin angle in each frame depends
-on how fast vhs and rasterminal start.
+The keys were `S` `G` `A` at 1.8 s, `M` at 4.2 s, `Shift+M` `I` `I` at 6 s, `Shift+I` twice at 8 s and `S` `G` `A` at 9.9 s. Press them all once before recording, because the first use of an effect can stall while the GPU backend compiles its shaders. Save the frames with Pillow at quality 75 and `kmax=1`, which stores whole frames. Keep the file under 10 MB, because GitHub served a 12 MB one without an image type. Difference frames leave smears behind the moving model, and animated AVIF decodes too slowly for smooth playback.
 
 ## Embedded files
 
