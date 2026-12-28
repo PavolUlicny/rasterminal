@@ -20,7 +20,7 @@
 // which would land inside that namespace: a `Needs:` line in their opening comment names those they
 // use, and the per-ISA source includes them above foreach_target.h. Their guards test
 // HWY_TARGET_TOGGLE, which changes with every level, because #pragma once would leave the second
-// level without them. tools/check_layers.py checks all of it.
+// level without them. tools/check_layers.py checks the includes.
 //
 // No include guard: a per-ISA source includes it once per level.
 
