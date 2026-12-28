@@ -11,7 +11,9 @@ root=$(dirname "$0")/..
 mkdir "$name"
 cp "$binary" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES" "$name/"
 # The README's other links and its pictures lead to the release's tag on GitHub.
-tag=v$("$binary" --version | tr -d '\r' | cut -d ' ' -f 2)
+# A pipe would hide a binary that fails to run.
+version=$("$binary" --version)
+tag=v$(printf '%s' "$version" | tr -d '\r' | cut -d ' ' -f 2)
 url=https://github.com/PavolUlicny/rasterminal
 sed -E -e "s#\]\((assets/[^)]*\.webp)\)#]($url/raw/$tag/\1)#g" \
   -e "s#\]\(((assets|docs|vendor)/[^)]*|CHANGELOG\.md|CONTRIBUTING\.md)\)#]($url/blob/$tag/\1)#g" \
