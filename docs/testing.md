@@ -4,7 +4,9 @@
 cmake --build build --target check -j 8
 ```
 
-This builds and runs the whole suite. Run `ctest --test-dir build --output-on-failure` to repeat it without building.
+This builds and runs the whole suite. Run `ctest --test-dir build --output-on-failure` to repeat it without building. With Visual Studio, add `--config Release` to the build and `-C Release` to ctest.
+
+The parity, headless and interactive tests need Python 3.10 or newer.
 
 ## GPU tests
 
@@ -43,7 +45,7 @@ To test Vulkan on a Mac, install a Vulkan loader and KosmicKrisp, point `VK_DRIV
 
 ## Parity
 
-The parity check renders a set of scenes on the CPU and the GPU and compares the images. The CPU images are also compared with the references in `tests/reference/`.
+The parity check renders a set of scenes on the CPU and the GPU and compares the images. The CPU images are also compared with the references in `tests/reference/`. Build the tests first, since they include `rasterminal_compare`.
 
 ```sh
 python3 tools/fetch_scenes.py --set ci

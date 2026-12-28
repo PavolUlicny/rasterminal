@@ -37,7 +37,7 @@ The GPU backend's shaders need [slangc](https://shader-slang.org/) 2026.22.1, ex
 
 To build offline or share one copy between build directories, unpack that release yourself. Then put `slangc` on `PATH`, set `SLANG_DIR`, or pass `-DRASTERMINAL_SLANGC=/path/to/slangc`. On musl systems such as Alpine it needs the `gcompat` and `libstdc++` packages.
 
-`-DRASTERMINAL_GPU=OFF` builds without it.
+`-DRASTERMINAL_GPU=OFF` builds the CPU backend alone, without slangc. FreeBSD, POWER, LoongArch and RISC-V need it, because slangc has no release for them.
 
 ## macOS
 
@@ -76,4 +76,4 @@ This installs the binary, the man page, the README and the licenses. To uninstal
 
 ## Release binaries
 
-Linux binaries need a glibc at least as new as the build machine's. `tools/build_release_linux.sh` builds in the `manylinux_2_28` container and checks that glibc 2.28 is enough.
+Linux binaries need a glibc at least as new as the build machine's. Run `tools/build_release_linux.sh` inside the `manylinux_2_28` image to build the release binary. It checks that glibc 2.28 is enough.

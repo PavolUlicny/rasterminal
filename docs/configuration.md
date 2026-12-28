@@ -8,7 +8,7 @@ rasterminal reads a config file at startup. Command-line options override it.
 | macOS | `~/Library/Application Support/rasterminal/config` |
 | Windows | `%APPDATA%\rasterminal\config` |
 
-On Linux, BSD and macOS, an absolute `XDG_CONFIG_HOME` replaces the directory. `--config FILE` reads another file and `--no-config` reads none.
+If `XDG_CONFIG_HOME` is an absolute path, the file is `$XDG_CONFIG_HOME/rasterminal/config`, on macOS too. `--config FILE` reads another file and `--no-config` reads none.
 
 Each line is an option without its dashes, or a key binding. Switches take `true` or `false`, and lines that start with `#` are comments.
 

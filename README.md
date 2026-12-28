@@ -11,7 +11,7 @@ rasterminal opens glTF, FBX, OBJ, STL, PLY and over 40 other formats. View model
 ![A flight helmet turning in a kitty terminal, with shadows, the Solid style and the normals view](assets/demo.webp)
 
 - **Fast.** A 213,000-triangle car renders at 1080p in 1.5 ms on integrated graphics and 4.2 ms on a laptop CPU.
-- **Portable.** It is one executable for Linux, macOS or Windows, on x86-64 or arm64. It also builds on FreeBSD, musl, 32-bit x86, POWER, LoongArch and RISC-V.
+- **Portable.** It is one executable for Linux, macOS or Windows. From source it also builds on FreeBSD, musl, Windows on arm64, 32-bit x86, POWER, LoongArch and RISC-V, some of them with the CPU backend only.
 - **Physically based.** Image-based lighting, shadows, ambient occlusion, glass, clearcoat, sheen, iridescence and more, on both backends.
 - **Animated.** Skinning, morph targets, cameras and material variants from the file.
 - **Scriptable.** Headless PNGs, image sequences, scene reports and JSON benchmarks.
@@ -24,13 +24,13 @@ rasterminal opens glTF, FBX, OBJ, STL, PLY and over 40 other formats. View model
 
 ## Install
 
-Download an archive from the [releases page](https://github.com/PavolUlicny/rasterminal/releases), unpack it and run `rasterminal`. There is nothing else to install.
+Download an archive from the [releases page](https://github.com/PavolUlicny/rasterminal/releases), unpack it and run `rasterminal`. There is nothing else to install, except that the GPU backend on Linux needs a Vulkan driver and loader.
 
 | System | Architectures | Needs |
 | --- | --- | --- |
-| Linux | x86-64, arm64 | glibc 2.28, as in Debian 10 and Ubuntu 20.04 |
-| macOS | arm64, x86-64 | macOS 13.3 |
-| Windows | x86-64 | Windows 10 |
+| Linux | x86-64, arm64 | glibc 2.28 or newer, such as Debian 10 or Ubuntu 20.04 |
+| macOS | arm64, x86-64 | macOS 13.3 or newer |
+| Windows | x86-64 | Windows 10 or newer |
 
 The macOS binaries are not notarized. If macOS blocks one, run `xattr -d com.apple.quarantine rasterminal`.
 
@@ -79,13 +79,13 @@ rasterminal asks the terminal what it can show and picks the best of these:
 | --- | --- | --- |
 | ![The helmet in kitty](assets/terminal-kitty.webp) | ![The helmet in xterm with sixel](assets/terminal-sixel.webp) | ![The helmet in half-blocks](assets/terminal-blocks.webp) |
 | Full resolution and color | Full resolution, reduced palette | Two pixels per character |
-| kitty, Ghostty | foot, mlterm, xterm, Windows Terminal 1.22 | Any terminal with UTF-8 and color |
+| kitty, Ghostty | foot, mlterm, Windows Terminal 1.22, xterm with sixel on | Any terminal with UTF-8 and color |
 
 [Compatibility](docs/compatibility.md) has the details on terminals, tmux, SSH and GPUs.
 
 ## Performance
 
-Median time to render one 1920x1080 frame and copy it back, on a laptop. "Effects" adds shadows, the ground and ambient occlusion.
+Median time to render one 1920x1080 frame without supersampling and copy it back, on a laptop. "Effects" adds shadows, the ground and ambient occlusion.
 
 | Model | RTX 4060 Laptop | Radeon 780M, integrated | Ryzen 7 8845HS, CPU only |
 | --- | --- | --- | --- |

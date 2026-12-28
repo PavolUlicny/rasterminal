@@ -12,7 +12,7 @@
 
 `--graphics` picks a protocol yourself, and `--color` sets the color depth.
 
-**The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. rasterminal always draws half-blocks there.
+**The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. By default rasterminal draws half-blocks there.
 
 **Colors look wrong or banded.** rasterminal found only 256 colors. Try `--color truecolor`.
 

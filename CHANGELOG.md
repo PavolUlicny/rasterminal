@@ -74,6 +74,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - `--yaw` and `--pitch` take any angle, `--zoom` any factor above 0, and all three apply after `--view`.
 - `--bench` and `--threads` need a number. `--bench` renders at 1920x1080 by default and reports the median, 95th percentile and maximum of each stage.
 - `R` resets the camera only, not every setting.
+- The status bar shows the frame rate only with `P` or `--show-fps`.
 - Most keys changed:
   - `M` changes the style. `1`, `3`, `7` and `9` are now views.
   - `Space` plays the animation. `O` spins the model.
