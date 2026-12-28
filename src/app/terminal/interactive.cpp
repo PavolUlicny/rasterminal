@@ -186,6 +186,9 @@ namespace app
         // How often a background load's progress is read, which is also how soon its end is
         // noticed.
         constexpr std::chrono::milliseconds LOAD_POLL{ 100 };
+        // A look whose pipelines the driver has cached compiles within the grace, so it shows at once.
+        constexpr std::chrono::milliseconds COMPILE_GRACE{ 8 };
+        constexpr std::chrono::milliseconds COMPILE_POLL{ 10 };
         constexpr int64_t HELP_WHEEL_LINES = 3;
         constexpr uint32_t SCREENSHOT_HEIGHT = 1080; // with the view's aspect, when --screenshot-size is unset
 
@@ -237,7 +240,7 @@ namespace app
             // The first update, before the alternate screen, so its load notes reach stderr.
             [[nodiscard]] const frame::Runtime &prepare()
             {
-                update();
+                fill(m_state.frame_input());
                 return *m_runtime;
             }
 
@@ -281,6 +284,15 @@ namespace app
             }
 
           private:
+            // The part of a frame's input that a key can change and that chooses GPU pipelines.
+            struct Appearance
+            {
+                frame::Look look;
+                uint32_t variant = scene::NONE;
+
+                bool operator==(const Appearance &) const = default;
+            };
+
             struct Need
             {
                 bool render = false;  // a new image
@@ -358,6 +370,10 @@ namespace app
                         request_file(m_file, true, now);
                     }
                 }
+                if (m_awaited && !m_backend->compiling())
+                {
+                    m_need.render = true;
+                }
                 if (m_state.expire_messages(now))
                 {
                     m_need.hud = true;
@@ -376,7 +392,7 @@ namespace app
             // message, which `going` begins.
             [[nodiscard]] std::string lose_device(std::string_view going)
             {
-                m_image = nullptr;
+                drop_image();
                 m_backend.reset();
                 ++m_losses;
                 // No frame moves the camera for a held key until the install.
@@ -456,7 +472,7 @@ namespace app
                         {
                             throw;
                         }
-                        m_image = nullptr;
+                        drop_image();
                         m_backend.reset();
                         m_cpu_reason = e.what();
                     }
@@ -995,7 +1011,7 @@ namespace app
                 m_backend->release_uploaded(*scene);
                 // The messages below start their time once the upload is done.
                 now = Clock::now();
-                m_image = nullptr;
+                drop_image();
                 m_runtime.reset();
                 m_truncation_shown = false;
                 m_owned = std::move(scene);
@@ -1005,6 +1021,7 @@ namespace app
                 }
                 m_scene = m_owned.get();
                 m_runtime = std::make_unique<frame::Runtime>(*m_scene, &m_pool);
+                m_unrendered = false;
                 m_file = load.file;
                 m_watch = load.watch;
                 m_stale = false;
@@ -1013,7 +1030,7 @@ namespace app
                 m_state.replace_scene(m_scene->metadata, launched->camera, launched->input, load.reload);
                 m_mapper.set_first_person(m_state.first_person());
                 // The runtime's notes come with its first update.
-                update();
+                fill(m_state.frame_input());
                 // The first replaces what the bar showed before the load; later ones queue.
                 bool replaced = false;
                 const auto post = [&](viewer::HudMessage message)
@@ -1094,10 +1111,11 @@ namespace app
                 input.supersample = supersample->factor;
                 // The runtime tracks changes against the description it filled last, so the
                 // screenshot reuses the screen's, which the next frame fills again.
-                m_image = nullptr;
+                drop_image();
                 m_need.render = true;
-                m_runtime->update(input, m_desc);
+                fill(input);
                 const render::Image &image = m_backend->render(m_desc);
+                m_unrendered = false;
                 note_truncation(now);
 
                 const auto name = viewer::FilenameTemplate::parse(m_settings.screenshot_file);
@@ -1196,20 +1214,23 @@ namespace app
             }
 
             // Auto's factor follows the size through its sample budget, and any factor can pass the
-            // backend's limits with another size, look or backend, so each frame chooses it again. A
-            // reduction's note replaces the last one, which can name a size the window no longer has.
-            void refit_supersample()
+            // backend's limits with another size, look or backend, so each frame chooses it again.
+            [[nodiscard]] SupersampleChoice supersample_for(const frame::Look &look) const
             {
                 auto choice = rechoose_supersample(
                     m_supersample.asked, m_supersample.auto_budget, m_render.width, m_render.height,
-                    m_backend->limits(m_state.frame_input().look)
+                    m_backend->limits(look)
                 );
                 if (!choice)
                 {
                     throw std::runtime_error(choice.error());
                 }
-                m_state.set_supersample(choice->factor);
-                std::optional<std::string> note = std::move(choice->note);
+                return std::move(*choice);
+            }
+
+            // A reduction's note replaces the last one, which can name a size the window no longer has.
+            void note_supersample(std::optional<std::string> note)
+            {
                 if (note != m_supersample.note)
                 {
                     const Clock::time_point now = Clock::now();
@@ -1288,11 +1309,8 @@ namespace app
                     return write();
                 }
                 const bool due = paced() && now >= m_pacer.next_start();
-                if (m_need.render || due)
-                {
-                    render(now);
-                }
-                if (m_need.repaint || m_need.render || due)
+                const bool drawn = (m_need.render || due) && render(now);
+                if (drawn || m_need.repaint || m_need.clear)
                 {
                     if (m_image)
                     {
@@ -1303,9 +1321,9 @@ namespace app
                         // The viewport is empty: the terminal has no rows left for the image.
                         m_presenter.withdraw(m_out);
                     }
-                    m_need.hud = true;
                 }
-                if (m_need.hud)
+                // A frame that keeps its image can still follow a key the HUD shows.
+                if (m_need.hud || m_need.render || due || m_need.repaint || m_need.clear)
                 {
                     draw_hud();
                 }
@@ -1317,20 +1335,76 @@ namespace app
             // empty viewport renders nothing, which would leave the pacer's start in the past.
             [[nodiscard]] bool paced() const { return m_backend && m_render.width != 0 && m_state.continuous(); }
 
-            void render(Clock::time_point now)
+            // Brings m_image to the state's frame; false when the image stays as it was.
+            bool render(Clock::time_point now)
             {
                 m_state.start_frame(now);
                 if (m_render.width == 0 || !m_backend)
                 {
-                    m_image = nullptr;
-                    return;
+                    drop_image();
+                    return true;
                 }
-                m_fps.frame(now);
                 m_pacer.started(now);
-                refit_supersample();
-                update();
+                const frame::FrameInput input = next_input();
+                if (m_shown == input)
+                {
+                    if (m_unrendered)
+                    {
+                        fill(input); // depth and position lookups read m_desc beside the image
+                    }
+                    return false;
+                }
+                fill(input);
                 m_image = &m_backend->render(m_desc);
+                m_unrendered = false;
+                m_shown = input;
+                m_fps.frame(now);
                 note_truncation(now);
+                return true;
+            }
+
+            // The state's input. While the backend still compiles what its look and variant need,
+            // the image on screen lends those two, so everything else keeps moving.
+            [[nodiscard]] frame::FrameInput next_input()
+            {
+                frame::FrameInput input = m_state.frame_input();
+                SupersampleChoice supersample = supersample_for(input.look);
+                input.supersample = supersample.factor;
+                note_supersample(std::move(supersample.note));
+                if (!m_shown)
+                {
+                    return input;
+                }
+                const frame::FrameInput &shown = *m_shown;
+                const Appearance asked{ .look = input.look, .variant = input.variant };
+                if (asked == Appearance{ .look = shown.look, .variant = shown.variant })
+                {
+                    m_awaited.reset();
+                    return input;
+                }
+                if (m_awaited != asked || !m_backend->compiling())
+                {
+                    fill(input);
+                    if (m_backend->ready(m_desc, COMPILE_GRACE))
+                    {
+                        m_awaited.reset();
+                        return input;
+                    }
+                    m_awaited = asked;
+                }
+                input.look = shown.look;
+                input.variant = shown.variant;
+                input.supersample = supersample_for(input.look).factor;
+                return input;
+            }
+
+            // Forgets the image, which the backend is about to replace or has lost. The next frame
+            // then waits for its pipelines.
+            void drop_image()
+            {
+                m_image = nullptr;
+                m_shown.reset();
+                m_awaited.reset();
             }
 
             // After a frame, the screen's or a screenshot's.
@@ -1343,11 +1417,19 @@ namespace app
                 }
             }
 
-            // The frame description for the state's input; a scene camera's pose goes back to
-            // the state, which a camera action starts a free orbit from.
-            void update()
+            // Fills m_desc for `input`; a scene camera's pose goes back to the state, which a camera
+            // action starts a free orbit from.
+            void fill(const frame::FrameInput &input)
             {
-                m_runtime->update(m_state.frame_input(), m_desc);
+                if (m_unrendered)
+                {
+                    m_runtime->refill(input, m_desc);
+                }
+                else
+                {
+                    m_runtime->update(input, m_desc);
+                }
+                m_unrendered = true;
                 if (m_state.frame_input().scene_camera != scene::NONE)
                 {
                     const frame::View &view = m_desc.view;
@@ -1393,7 +1475,8 @@ namespace app
                 return false;
             }
 
-            // The earliest of the next message expiry, fps update, continuous frame and GPU notice.
+            // The earliest of the next message expiry, fps update, continuous frame, check on a compile,
+            // file check and GPU notice.
             [[nodiscard]] std::optional<Clock::time_point> deadline() const
             {
                 std::optional<Clock::time_point> next = m_state.message_deadline();
@@ -1408,6 +1491,11 @@ namespace app
                 if (paced() && !m_state.help_open())
                 {
                     earlier(m_pacer.next_start());
+                }
+                // A render already asked for waits for the help screen to close.
+                if (m_awaited && !m_need.render)
+                {
+                    earlier(Clock::now() + COMPILE_POLL);
                 }
                 if (m_load)
                 {
@@ -1476,6 +1564,10 @@ namespace app
             output::PixelSize m_render;
             // The last rendered image, valid until the next render; null before the first.
             const render::Image *m_image = nullptr;
+            std::optional<frame::FrameInput> m_shown; // m_image's; set exactly while it is
+            // What the state asks for and the backend is still compiling, while m_shown's is drawn.
+            std::optional<Appearance> m_awaited;
+            bool m_unrendered = false; // no backend rendered m_desc since its last fill
             std::string m_out;
             Need m_need;
             struct

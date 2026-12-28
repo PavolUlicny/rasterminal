@@ -10,7 +10,7 @@
 
 Both backends use a visibility buffer. They first find which triangle covers each pixel, then shade each pixel once. Transparent surfaces are sorted exactly, per pixel.
 
-- The GPU backend has one renderer over a thin layer with a Vulkan and a Metal version. Its shaders are written in Slang and compiled into the binary.
+- The GPU backend has one renderer over a thin layer with a Vulkan and a Metal version. Its shaders are written in Slang and compiled into the binary. The driver compiles a frame's pipelines on threads of their own, and the viewer keeps drawing the old look until the new one's are done.
 - The CPU backend bins triangles into tiles and shades them on every thread, eight pixels at a time, with [Highway](https://github.com/google/highway) SIMD.
 
 ## Modules

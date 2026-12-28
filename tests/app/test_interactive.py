@@ -643,14 +643,17 @@ class InteractiveTest(support.BinaryTest):
         self.assertNotIn("vulkan error: ", viewer.error_text())
         self.assertNotIn("vulkan warning: ", viewer.error_text())
 
-    def start_gpu(self, *args, lose_after=None, lose_after_uploads=None, **kwargs):
-        """The viewer on the GPU with the RASTERMINAL_GPU_LOSE_AFTER hooks given, once it has drawn
-        its first frame; skips without a device."""
+    def start_gpu(self, *args, lose_after=None, lose_after_uploads=None, compile_delay=None, **kwargs):
+        """The viewer on the GPU with the given RASTERMINAL_GPU_LOSE_AFTER and
+        RASTERMINAL_GPU_COMPILE_DELAY hooks, once it has drawn its first frame; skips without a
+        device."""
         env = {}
         if lose_after is not None:
             env["RASTERMINAL_GPU_LOSE_AFTER"] = str(lose_after)
         if lose_after_uploads is not None:
             env["RASTERMINAL_GPU_LOSE_AFTER_UPLOADS"] = str(lose_after_uploads)
+        if compile_delay is not None:
+            env["RASTERMINAL_GPU_COMPILE_DELAY"] = str(compile_delay)
         viewer = self.start("--graphics", "blocks", *args, backend=("gpu", "--gpu", GPU_DEVICE), cols=160, env=env,
                             **kwargs)
         self.wait_gpu_frame(viewer)
@@ -735,6 +738,91 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_for(b"GPU device lost", mark)
         self.quit(viewer)
         self.assertNotIn(b"Reloaded", viewer.since(mark))
+
+    # The drivers' own compile time varies and their caches hide it, so a second is added to each.
+    # Without --no-watch the file checks would wake a loop that forgot to wait for the compile.
+    def start_slow_compiles(self, *args, lose_after=None, **kwargs):
+        viewer = self.start_gpu("--no-watch", *args, lose_after=lose_after, compile_delay=1000, **kwargs)
+        if "--spin" not in args:
+            viewer.wait_quiet()
+        return viewer
+
+    # At rest the image stays and the bar follows the key; the image comes without further input.
+    def test_a_new_look_compiles_in_the_background(self):
+        viewer = self.start_slow_compiles()
+        mark = viewer.send(b"s")
+        self.assertNotIn(UPPER_HALF, viewer.wait_frame(lambda f: True, mark))
+        viewer.wait_frame(image_frame, mark)
+        viewer.wait_quiet()
+        self.assertEqual(len(viewer.images(mark)), 1)
+        self.quit(viewer)
+
+    def test_frames_continue_while_a_look_compiles(self):
+        viewer = self.start_slow_compiles("--spin", "--max-fps", "30")
+        mark = viewer.send(b"s")
+        time.sleep(0.8)
+        self.assertGreaterEqual(len(viewer.images(mark)), 8)
+        self.quit(viewer)
+
+    # Off again before it was compiled: the image on screen is the one asked for.
+    def test_a_look_taken_back_sends_no_image(self):
+        viewer = self.start_slow_compiles()
+        mark = viewer.send(b"s")
+        viewer.wait_frame(lambda f: True, mark)
+        viewer.send(b"s")
+        time.sleep(1.5)
+        self.assertEqual(viewer.images(mark), [])
+        self.quit(viewer)
+
+    # The bar hidden and shown again clears the screen, so the kept image goes out again.
+    def test_a_cleared_screen_gets_its_image_while_a_look_compiles(self):
+        viewer = self.start_slow_compiles()
+        mark = viewer.send(b"hhs")
+        self.assertTrue(image_frame(viewer.wait_frame(lambda f: True, mark)))
+        viewer.wait_images(2, mark)
+        self.quit(viewer)
+
+    # A look that is ready while the help screen covers the image shows when it closes.
+    def test_help_over_a_compiling_look(self):
+        viewer = self.start_slow_compiles()
+        mark = viewer.send(b"s")
+        viewer.wait_frame(lambda f: True, mark)
+        viewer.send(b"?")
+        viewer.wait_frame(lambda f: b"Esc closes" in f, mark)
+        time.sleep(1.5)
+        self.assertEqual(viewer.images(mark), [])
+        viewer.send(b"\x1b")
+        viewer.wait_images(1, mark)
+        self.quit(viewer)
+
+    # The frame the turn renders loses the device while the look still compiles.
+    def test_device_loss_while_a_look_compiles(self):
+        viewer = self.start_slow_compiles(lose_after=1)
+        mark = viewer.send(b"s")
+        viewer.wait_frame(lambda f: True, mark)
+        viewer.send(TURN)
+        viewer.wait_for(b"GPU device lost; reloading on a new device", mark)
+        viewer.wait_for(b"Reloaded spot_wide.gltf", mark)
+        viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
+
+    # The variant's material blends, which needs pipelines of its own.
+    def test_a_new_variant_compiles_in_the_background(self):
+        gltf = Gltf()
+        positions = gltf.accessor("f", (-0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0), "VEC3", True)
+        variants = {"variants": [{"name": "glass"}]}
+        mappings = {"mappings": [{"material": 1, "variants": [0]}]}
+        path = self.temporary_directory() / "variants.gltf"
+        path.write_text(gltf.text(
+            extensionsUsed=["KHR_materials_variants"], extensions={"KHR_materials_variants": variants},
+            materials=[{}, {"alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 0.5]}}],
+            meshes=[{"primitives": [{"attributes": {"POSITION": positions}, "material": 0,
+                                     "extensions": {"KHR_materials_variants": mappings}}]}]))
+        viewer = self.start_slow_compiles(model=path)
+        mark = viewer.send(b"v")
+        self.assertNotIn(UPPER_HALF, viewer.wait_frame(lambda f: True, mark))
+        viewer.wait_frame(image_frame, mark)
+        self.quit(viewer)
 
     # The MiB of GPU memory `model` needs with its textures at their smallest, from the error a budget
     # of 1 byte gives; each of its parts rounds up.
