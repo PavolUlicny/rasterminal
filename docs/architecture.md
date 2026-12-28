@@ -45,12 +45,14 @@ More rules that `check_layers.py` or review enforces:
 | Adding | Where |
 | --- | --- |
 | A file format | A loader in `src/import/formats/` and a row in `src/import/registry.cpp`. Read binary data with `src/import/byte_reader.h`. |
-| An option | The table in `src/viewer/options.cpp`. It feeds `--help`, the config file and the man page. |
-| A key | `src/input/default_bindings.h` |
-| A terminal protocol | A presenter in `src/output/<protocol>/` and a value in `output::Protocol` |
+| An option | The table in `src/viewer/options.cpp` and the `Option` enum in `options.h`. They feed `--help` and the config file. |
+| A key | `src/input/default_bindings.h`, and `src/viewer/actions.h` for a new action |
+| A terminal protocol | A presenter in `src/output/<protocol>/`, a value in `output::Protocol` and its name in `src/viewer/options.cpp` |
 | A backend | A directory in `src/render/` that implements `render::Backend` |
 
 List new files in `src/CMakeLists.txt` or `tests/CMakeLists.txt`.
+
+The man page repeats the options and keys. When it no longer matches them, a unit test fails and writes a new page to copy over `man/rasterminal.1`.
 
 ## The two backends
 
@@ -70,7 +72,7 @@ Formulas that both backends use are written once, in `src/render/shaders/shared/
 - The available functions are `dot`, `cross`, `normalize`, `length`, `sqrt`, `rsqrt`, `exp`, `exp2`, `log2`, `pow`, `min`, `max`, `clamp`, `saturate`, `lerp`, `abs`, `sign`, `floor`, `frac`, `smoothstep`, `asuint` and `asfloat`.
 - `uvec` takes `+`, `-`, `&`, `|`, constant shifts, comparisons and `select`. `min` and `max` take only `real`.
 
-Add a new file to the include lists in `src/render/cpu/math/shared_math.h` and `src/render/shaders/shared_math_check.slang`. Give a new function a `render::cpu::SharedFn` value and cases in `tests/render/cpu/shared_math_cases.h`.
+Add a new file to the include lists in `src/render/cpu/math/shared_math.h` and `src/render/shaders/shared_math_check.slang`. Give a new function a `SharedFn` value in `tests/render/cpu/probes.h`, a case in both switches of `probes_isa.cpp` and in `shared_math_check.slang`, and test cases in `tests/render/cpu/shared_math_cases.h`.
 
 ### Adding a rendering feature
 
@@ -88,7 +90,7 @@ Clearcoat, sheen and similar features are layers on the base material. Each laye
 - a `prep::Layer` value, a parameter block and a row in `prep::LAYERS`, in `src/prep/material.h`
 - its values from the scene material, in `src/prep/materials.cpp`
 - its formulas, in `src/render/shaders/shared/`
-- its GPU hooks in `src/render/shaders/layers/` and a line in `layers.slang`
+- its GPU hooks in `src/render/shaders/layers/`, its entries in `layers.slang` and its size and hooks in the tables of `src/render/gpu/scene_materials.cpp`
 - its CPU hooks in `src/render/cpu/shade/layers.h`, its values in `src/render/cpu/data/materials.h` and their conversion in `src/render/cpu/scene/shade_inputs.cpp`
 - a parity scene
 

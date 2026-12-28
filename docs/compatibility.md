@@ -12,7 +12,7 @@
 
 `--graphics` picks a protocol yourself, and `--color` sets the color depth.
 
-**The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. By default rasterminal draws half-blocks there.
+**The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. Pixel graphics do not work through those, so run rasterminal outside them for full resolution.
 
 **Colors look wrong or banded.** rasterminal found only 256 colors. Try `--color truecolor`.
 
@@ -24,7 +24,7 @@
 
 ## GPUs
 
-rasterminal uses Metal on Macs with Apple silicon and Vulkan 1.2 elsewhere. Without a usable GPU it draws on the CPU and says why. The image is the same.
+rasterminal uses Metal on Macs with Apple silicon and Vulkan 1.2 elsewhere. Without a usable GPU it draws on the CPU and says why. The image looks the same.
 
 - `--gpu` picks a device by index, by part of its name, or by API with `metal` or `vulkan`.
 - `--backend cpu` skips the GPU.
@@ -42,6 +42,7 @@ The CPU backend uses every core and the CPU's vector instructions: SSE2, SSE4 or
 ## Windows
 
 - Use Windows Terminal 1.22 or newer for full-resolution images. The older console shows half-blocks.
+- Paths with non-ASCII characters need Windows 10 1903 or newer.
 - Paths of 260 characters or more need [long paths](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation#enable-long-paths-in-windows-10-version-1607-and-later) enabled.
 
 ## Rendering limits

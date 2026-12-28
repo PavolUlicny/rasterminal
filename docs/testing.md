@@ -10,7 +10,7 @@ The parity, headless and interactive tests need Python 3.10 or newer.
 
 ## GPU tests
 
-GPU tests use the first device and skip when there is none. Set `RASTERMINAL_REQUIRE_GPU=1` to make them fail instead, and `RASTERMINAL_GPU_DEVICE=N` to choose a device.
+GPU tests use the first device and skip when there is none. Set `RASTERMINAL_REQUIRE_GPU=1` to make them fail instead, and `RASTERMINAL_GPU_DEVICE=DEVICE` to choose a device, with the values `--gpu` takes.
 
 ### Vulkan
 
@@ -60,9 +60,10 @@ The report is `parity/report.md`, and `parity/diff` has the difference images. T
 | CPU and GPU | 0.2 | 2.0 | 0.03% |
 | CPU and reference | 0.3 | 3.0 | 0.05% |
 
-When a change is meant to alter the image, update the references. This needs a Release build with `-DRASTERMINAL_PORTABLE=ON` and an AVX2 CPU:
+When a change is meant to alter the image, update the references. This needs all scenes, a Release build with `-DRASTERMINAL_PORTABLE=ON` and an AVX2 CPU:
 
 ```sh
+python3 tools/fetch_scenes.py
 python3 tools/parity.py --rasterminal build/rasterminal --compare build/rasterminal_compare \
   --backends cpu --out parity --update-references
 ```
@@ -79,7 +80,7 @@ Pass the flags through `CFLAGS`, `CXXFLAGS` and `LDFLAGS` when configuring, and 
 | --- | --- |
 | `RASTERMINAL_CPU_ISA=LEVEL` | Runs the CPU backend at this level: a name that `--bench` prints, `baseline` for the lowest with vectors, or `plain` where the build has it. |
 | `RASTERMINAL_REQUIRE_GPU=1` | Fails GPU tests when there is no device. |
-| `RASTERMINAL_GPU_DEVICE=N` | Chooses the test device, with the values `--gpu` takes. |
+| `RASTERMINAL_GPU_DEVICE=DEVICE` | Chooses the test device, with the values `--gpu` takes. |
 | `RASTERMINAL_GPU_VULKAN_FALLBACKS=1` | Acts like a driver without dynamic rendering, geometry shaders, 32-bit draw indices and multi-draw indirect. |
 | `RASTERMINAL_GPU_METAL_RESIDENCY=fallback` | Acts like a system without residency sets. |
 | `RASTERMINAL_GPU_HIDE_METAL=1` | Lists only Vulkan devices. |

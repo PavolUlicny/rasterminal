@@ -42,7 +42,7 @@ body:
     attributes:
       label: Backend and device
       description: Paste the `backend` line that `rasterminal --bench 1 model.glb` prints, with the same options as the bug.
-      placeholder: backend   gpu, NVIDIA GeForce RTX 4060, 16 threads
+      placeholder: backend   gpu, NVIDIA GeForce RTX 4060 (Vulkan), 16 threads
     validations:
       required: false
   - type: input

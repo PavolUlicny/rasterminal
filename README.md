@@ -27,7 +27,7 @@ rasterminal opens glTF, FBX, OBJ, STL, PLY and over 40 other formats. View model
 
 ## Install
 
-Download an archive from the [releases page](https://github.com/PavolUlicny/rasterminal/releases), unpack it and run `rasterminal`. There is nothing else to install, except that the GPU backend on Linux needs a Vulkan driver and loader.
+Download an archive from the [releases page](https://github.com/PavolUlicny/rasterminal/releases), unpack it and run `./rasterminal model.glb` in its folder. There is nothing else to install, except that the GPU backend on Linux needs a Vulkan driver and loader.
 
 | System | Architectures | Needs |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ Download an archive from the [releases page](https://github.com/PavolUlicny/rast
 
 The macOS binaries are not notarized. If macOS blocks one, run `xattr -d com.apple.quarantine rasterminal`.
 
-To build from source you need CMake 3.22 and a C++20 compiler:
+To build from source you need CMake 3.22 and GCC 11 or Clang 16, or newer versions:
 
 ```sh
 git clone https://github.com/PavolUlicny/rasterminal.git
@@ -46,7 +46,7 @@ cmake -B build
 cmake --build build -j 8
 ```
 
-[Building](docs/building.md) covers Windows, offline builds and packaging.
+[Building](docs/building.md) covers Windows, offline builds and all options.
 
 ## Use
 
@@ -72,7 +72,7 @@ No model at hand? The [Khronos samples](https://github.com/KhronosGroup/glTF-Sam
 | `Ctrl+P` | Save a screenshot |
 | `?`, `Q` | Show every key, quit |
 
-`man rasterminal` and `rasterminal --help` list every option and key. A [config file](docs/configuration.md) sets your defaults and rebinds keys.
+`rasterminal --help` and the man page list every option and key. A [config file](docs/configuration.md) sets your defaults and rebinds keys.
 
 ## Terminals
 

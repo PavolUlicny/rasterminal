@@ -12,11 +12,13 @@
 | PLY, ASCII and binary | Polygons, triangle strips, points, vertex and face colors, MeshLab textures |
 | STL, ASCII and binary | Triangles, VisCAM/SolidView and Materialise Magics colors |
 | OFF, ASCII | Polygons, points, lines, vertex and face colors |
-| Collada, 3DS, Blender, X3D, 3MF, IFC, LightWave and more | Geometry, transforms, common materials and textures, cameras, lights, animation |
+| Collada, 3DS, Blender, X3D, 3MF, IFC2x3, LightWave and more | Geometry, transforms, common materials and textures, cameras, lights, animation |
 
 rasterminal has its own loaders for every row but the last, which goes through [Assimp](https://github.com/assimp/assimp). FBX parsing uses [ufbx](https://github.com/ufbx/ufbx) and glTF parsing [cgltf](https://github.com/jkuhlmann/cgltf).
 
-A malformed file fails with an error instead of loading in part. A missing or broken texture prints a note, and the model still loads.
+IFC4 and CAD STEP files do not load. `.step` and `.stp` work only for IFC2x3 data.
+
+A file with broken geometry fails with an error instead of loading in part. A missing or broken texture or a broken animation prints a note, and the model still loads.
 
 ## glTF extensions
 
@@ -28,7 +30,7 @@ A malformed file fails with an error instead of loading in part. A missing or br
 | Lights | `KHR_lights_punctual`, `EXT_lights_image_based` |
 | Animation | `KHR_animation_pointer`, for node transforms and morph weights |
 
-- `MSFT_lod` always draws the most detailed level.
+- `MSFT_lod` switches levels by size on screen when the file has `MSFT_screencoverage`. Otherwise it draws the most detailed level.
 - `KHR_gaussian_splatting` draws as plain points.
 - Other extensions are ignored, unless the file lists them as required. Then it does not load.
 
@@ -38,6 +40,6 @@ rasterminal detects images by content, not extension, and reads the same types f
 
 PNG, JPEG, BMP, TGA, GIF, PSD, Softimage PIC, Radiance HDR, OpenEXR, binary PGM and PPM, KTX2, WebP and DDS.
 
-GIF uses the first frame. Animated WebP, HDR Basis Universal, and DDS cube maps and arrays are not supported.
+GIF uses the first frame. KTX2 must hold Basis Universal data, and not HDR. Animated WebP, and cube maps and arrays in DDS or KTX2, are not supported.
 
 An environment is an equirectangular image. HDR and OpenEXR give the best light.

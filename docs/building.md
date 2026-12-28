@@ -1,6 +1,6 @@
 # Building
 
-You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC, Clang, AppleClang, clang-cl and MinGW-w64 work. MSVC's `cl.exe` does not. All libraries are in the repository.
+You need CMake 3.22 or newer, a C++20 compiler and a C compiler. GCC 11, Clang 16 and newer versions work, and so do current AppleClang, clang-cl and MinGW-w64. MSVC's `cl.exe` does not. With GCC, the tests need version 13. All libraries are in the repository.
 
 ```sh
 cmake -B build
@@ -18,6 +18,7 @@ This tunes the binary for your machine. Pass `-DRASTERMINAL_PORTABLE=ON` for one
 | `RASTERMINAL_PORTABLE` | `OFF` | Leaves out `-march=native`. On x86 the binary picks SSE2, SSE4 or AVX2 at startup. |
 | `RASTERMINAL_STATIC_LIBSTDCXX` | `OFF` | Links libstdc++ and libgcc statically on Linux. |
 | `RASTERMINAL_BUILD_TESTS` | `ON` | Adds the test targets. |
+| `RASTERMINAL_CPU_ALL_LEVELS` | `OFF` | For tests. Compiles every CPU level, and needs `RASTERMINAL_PORTABLE=ON`. |
 | `RASTERMINAL_SLANGC` | found or downloaded | Path to slangc. |
 | `RASTERMINAL_REQUIRE_METALLIB` | `OFF` | Fails without Apple's Metal compiler. |
 
@@ -25,7 +26,7 @@ The presets `release`, `portable`, `dist`, `debug`, `reldbg`, `clang` and `windo
 
 ```sh
 cmake --preset release
-cmake --build --preset release
+cmake --build --preset release -j 8
 ctest --preset release
 ```
 
@@ -33,11 +34,11 @@ ctest --preset release
 
 ## Shader compiler
 
-The GPU backend's shaders need [slangc](https://shader-slang.org/) 2026.22.1, exactly. CMake downloads about 60 MB into the build directory and checks its SHA-256.
+The GPU backend's shaders need [slangc](https://shader-slang.org/) 2026.22.1, exactly. CMake downloads 25 to 65 MB, depending on the system, into the build directory and checks its SHA-256.
 
 To build offline or share one copy between build directories, unpack that release yourself. Then put `slangc` on `PATH`, set `SLANG_DIR`, or pass `-DRASTERMINAL_SLANGC=/path/to/slangc`. On musl systems such as Alpine it needs the `gcompat` and `libstdc++` packages.
 
-`-DRASTERMINAL_GPU=OFF` builds the CPU backend alone, without slangc. FreeBSD, POWER, LoongArch and RISC-V need it, because slangc has no release for them.
+`-DRASTERMINAL_GPU=OFF` builds the CPU backend alone, without slangc. Systems other than Linux, macOS and Windows on x86-64 or arm64 need it, because slangc has no release for them.
 
 ## macOS
 
@@ -67,12 +68,13 @@ With MinGW-w64, pass `-DCMAKE_EXE_LINKER_FLAGS=-static`, or keep its runtime DLL
 ## Install
 
 ```sh
-sudo cmake --install build                      # to /usr/local
-cmake --install build --prefix ~/.local         # somewhere else
+sudo cmake --install build
 sudo cmake --build build --target uninstall
 ```
 
-This installs the binary, the man page, the README and the licenses. To uninstall, use the same `DESTDIR` as for the install.
+This installs the binary, the man page, the documentation and the licenses to `/usr/local`. For another place, add `--prefix ~/.local` to the install and leave out `sudo` in both commands.
+
+`uninstall` removes the latest install from that build directory. Give it the same `DESTDIR` as the install.
 
 ## Release binaries
 

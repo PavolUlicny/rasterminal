@@ -9,7 +9,7 @@ Release versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-This release replaces the renderer. rasterminal now draws physically based materials on the GPU, through Vulkan or Metal, or on the CPU with the same features. Most options and keys changed, and the old names are gone. [Removed](#removed) lists each replacement.
+This release replaces the renderer. rasterminal now draws physically based materials on the GPU, through Vulkan or Metal, or on the CPU with the same features. Most keys and several options changed, and the old names are gone. The Removed section lists each replacement.
 
 ### Added
 
@@ -28,7 +28,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - `--background` and `--background-color` for a gradient, a color or the environment, and `--transparent-background` for PNGs and kitty graphics.
 - `--supersample` and `--fxaa` for smoother edges. By default rasterminal picks the largest supersampling factor that suits the output size and backend.
 - Mipmaps and anisotropic texture filtering.
-- Exact per-pixel sorting of transparent surfaces on both backends, with additive and multiply blending.
+- Additive and multiply blending.
 
 #### Viewer
 
@@ -36,6 +36,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - The file's cameras with `C`, standard views, orthographic projection and an exact camera from the command line.
 - Panning, zoom toward the cursor, and a double-click that moves the pivot.
 - Material variants with `V`.
+- `Tab` switches first-person mode on and off.
 - Several files or a directory in one session, with `[` and `]`.
 - Reload when the file changes, on by default. `--no-watch` turns it off.
 - Screenshots with `Ctrl+P`.
@@ -62,7 +63,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 #### Platforms
 
 - Release binaries for Linux arm64 and Intel Macs. The Intel Mac binary draws on the CPU, or through MoltenVK where that is installed.
-- The Linux and macOS archives include the man page.
+- The archives include the docs folder, and on Linux and macOS the man page.
 
 ### Changed
 
@@ -73,6 +74,8 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - `--cull` hides back faces only of single-sided materials. Formats that do not state sidedness, such as OBJ and STL, show theirs.
 - `--yaw` and `--pitch` take any angle, `--zoom` any factor above 0, and all three apply after `--view`.
 - `--bench` and `--threads` need a number. `--bench` renders at 1920x1080 by default and reports the median, 95th percentile and maximum of each stage.
+- Option values are case-sensitive, so `--graphics KITTY` is an error. Short options no longer combine.
+- Usage errors exit with status 2 instead of 1.
 - `R` resets the camera only, not every setting.
 - The status bar shows the frame rate only with `P` or `--show-fps`.
 - Most keys changed:
@@ -96,7 +99,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 
 - Building needs a C++20 compiler. The GPU backend also needs slangc 2026.22.1, which CMake downloads. `-DRASTERMINAL_GPU=OFF` builds without it.
 - Building on Windows needs clang-cl or MinGW-w64. `cl.exe` no longer works.
-- Linux binaries run on glibc 2.28 and newer.
+- Linux binaries run on glibc 2.28 and newer, macOS binaries on macOS 13.3 and newer.
 - x86 binaries pick SSE2, SSE4 or AVX2 code when they start.
 
 ### Removed
@@ -126,9 +129,8 @@ This release replaces the renderer. rasterminal now draws physically based mater
 
 - OBJ and PLY: concave polygons, also with holes, no longer cover area outside their outline.
 - OBJ and MTL: a backslash at the end of a line continues it.
-- PLY: files that mix face sizes, indent the header or end its lines with a carriage return load. Face colors keep their alpha, and stored normals stay.
-- FBX and Collada: lights from Blender 2.80 and newer have the right brightness.
-- Collada: spot lights end at their falloff angle, and old files that mark opaque materials with transparency 0 are no longer invisible.
+- PLY: files that mix face sizes, or end header lines with a lone carriage return, load. Face colors keep their alpha, and stored normals stay.
+- Collada: old files that mark opaque materials with transparency 0 are no longer invisible.
 - AC3D: models load upright.
 - X3D: texture transforms, two-sided shapes, shininess and default texture coordinates follow the format.
 - 3MF: colors are read as sRGB, and textures use their tile styles.

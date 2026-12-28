@@ -32,7 +32,7 @@
     },
     {
       "name": "debug",
-      "displayName": "Debug (-O0 -g, clean IEEE)",
+      "displayName": "Debug (-g, no fast-math)",
       "binaryDir": "${sourceDir}/build-debug",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
     },

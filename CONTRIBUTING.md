@@ -43,7 +43,7 @@ clang-format -i path/to/changed.cpp
 git ls-files -z '*.md' ':!:vendor/*/**' | xargs -0 npx --yes markdownlint-cli@0.50.0
 ```
 
-CI also runs clang-tidy, cppcheck, sanitizers, 32-bit builds and `tools/check_layers.py`. Every job must pass.
+CI also runs clang-tidy, cppcheck, sanitizers, 32-bit builds, `tools/check_layers.py` and linters for the scripts and workflows. Every job must pass.
 
 Write one-line [conventional commits](https://www.conventionalcommits.org), such as `fix(stl): reject truncated binary headers`. Add changes that users notice to `CHANGELOG.md` under `## [Unreleased]`. Open the pull request against `main`.
 

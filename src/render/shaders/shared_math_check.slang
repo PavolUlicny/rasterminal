@@ -48,7 +48,7 @@ struct Push
 [[vk::binding(0, 0)]] StructuredBuffer<float> inputs;
 [[vk::binding(1, 0)]] RWStructuredBuffer<float4> outputs;
 
-// render::cpu::SHARED_INPUTS.
+// render::cpu::checks::SHARED_INPUTS.
 static const uint INPUTS = 33;
 
 float arg(uint i, uint k)
