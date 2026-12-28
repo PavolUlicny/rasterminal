@@ -97,32 +97,32 @@ class ParityRunnerTest(unittest.TestCase):
         return [(r["scene"], r["variant"], r["pair"], r["result"]) for r in report["rows"]]
 
     def test_gpu_difference_in_one_variant_fails_first(self):
-        self.place("DamagedHelmet")
-        self.accept("DamagedHelmet", "DamagedHelmet.style-unlit")
+        self.place("BoomBox")
+        self.accept("BoomBox", "BoomBox.style-unlit")
         rule = {"when": [["--backend", "gpu"], ["--style", "unlit"]], "pixels": [[5, [0, 0, 0, 255]]]}
-        proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "DamagedHelmet", "--variant",
+        proc, report, calls = self.run_parity({"rules": [rule]}, "--scene", "BoomBox", "--variant",
                                               "style-unlit", "--backends", "cpu,gpu:0")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertEqual(self.summary(report), [
-            ("DamagedHelmet", "style-unlit", "cpu/gpu0", "fail"),
-            ("DamagedHelmet", "", "cpu/gpu0", "pass"),
-            ("DamagedHelmet", "", "cpu/reference", "pass"),
-            ("DamagedHelmet", "style-unlit", "cpu/reference", "pass"),
+            ("BoomBox", "style-unlit", "cpu/gpu0", "fail"),
+            ("BoomBox", "", "cpu/gpu0", "pass"),
+            ("BoomBox", "", "cpu/reference", "pass"),
+            ("BoomBox", "style-unlit", "cpu/reference", "pass"),
         ])
         failed = report["rows"][0]
         self.assertAlmostEqual(failed["mean"], GREY_TO_BLACK / 16, delta=0.001)
         self.assertAlmostEqual(failed["max"], GREY_TO_BLACK, delta=0.01)
         self.assertAlmostEqual(failed["p99"], GREY_TO_BLACK, delta=0.01)
         self.assertEqual(failed["share"], 0.0625)
-        self.assertEqual(failed["diff"], "diff/DamagedHelmet.style-unlit.gpu0.png")
+        self.assertEqual(failed["diff"], "diff/BoomBox.style-unlit.gpu0.png")
         self.assertTrue((self.out / failed["diff"]).is_file())
-        table = [line for line in (self.out / "report.md").read_text().splitlines() if line.startswith("| Damaged")]
+        table = [line for line in (self.out / "report.md").read_text().splitlines() if line.startswith("| BoomBox")]
         self.assertIn("| style-unlit | cpu/gpu0 |", table[0])
         self.assertIn("| fail |", table[0])
 
         model = str(fetch_scenes.resolve(next(s for s in fetch_scenes.read_manifest()[1]
-                                              if s.name == "DamagedHelmet"), self.cache))
-        output = str(self.out / "renders/DamagedHelmet.style-unlit.gpu0.png")
+                                              if s.name == "BoomBox"), self.cache))
+        output = str(self.out / "renders/BoomBox.style-unlit.gpu0.png")
         self.assertIn(["--no-config", "--output", output, "--size", "4x4", "--backend", "gpu", "--gpu", "0",
                        "--no-fxaa", "--supersample", "1", "--max-anisotropy", "1", "--style", "unlit", model],
                       [c["args"] for c in calls])
@@ -273,7 +273,7 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertNotIn("gpu0/gpu0-strips", [r["pair"] for r in report["rows"]])
 
     def test_missing_sample_scene_is_a_usage_error(self):
-        proc, _, calls = self.run_parity({}, "--scene", "DamagedHelmet")
+        proc, _, calls = self.run_parity({}, "--scene", "BoomBox")
         self.assertEqual(proc.returncode, 2)
         self.assertIn("fetch_scenes.py", proc.stderr)
         self.assertEqual(calls, [])

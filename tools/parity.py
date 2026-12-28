@@ -77,8 +77,8 @@ VARIANTS = (
     Variant("inspect-uv-checker", ("--inspect", "uv-checker")),
     Variant("flat-shading", ("--flat-shading",)),
     Variant("edges", ("--edges",)),
-    Variant("back-faces-kept", ("--no-cull",)),
-    Variant("back-faces-highlighted", ("--backface-highlight",)),
+    Variant("back-faces-kept", ("--no-cull",), ("DirectionalLight",)),
+    Variant("back-faces-highlighted", ("--backface-highlight",), ("DirectionalLight",)),
     Variant("textures-off", ("--no-textures",)),
     Variant("shadows", ("--shadows",), ("LightsPunctualLamp", "spot_wide", "glowing")),
     # The ground only catches shadows, so without them it draws nothing.

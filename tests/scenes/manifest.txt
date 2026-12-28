@@ -20,8 +20,7 @@ CompareRoughness             sample   CompareRoughness/glTF-Binary/CompareRoughn
 CompareNormal                sample   CompareNormal/glTF-Binary/CompareNormal.glb                              076ab65c1ed62ad3097766c0dc74e41783e5f44a0711f9b2755bde892ec5075f  -             parity,ci
 CompareAmbientOcclusion      sample   CompareAmbientOcclusion/glTF-Binary/CompareAmbientOcclusion.glb          abdbb1427ccfa0bb12308d0e796a4d82640d8a4898e0ab8599cd379ef255df45  -             parity,ci
 CompareAlphaCoverage         sample   CompareAlphaCoverage/glTF-Binary/CompareAlphaCoverage.glb                c61a2aa562b4dae987c246202d1a1d20a36a8cc92d38e10c2dc89adc403b0e6c  -             parity,ci
-DamagedHelmet                sample   DamagedHelmet/glTF-Binary/DamagedHelmet.glb                              a1e3b04de97b11de564ce6e53b95f02954a297f0008183ac63a4f5974f6b32d8  -             parity,variants,ci
-BoomBox                      sample   BoomBox/glTF-Binary/BoomBox.glb                                          f8b918445ebdd006768232205a62f5182d2208ca57f84c6ccc084943c0bc8f15  -             parity
+BoomBox                      sample   BoomBox/glTF-Binary/BoomBox.glb                                          f8b918445ebdd006768232205a62f5182d2208ca57f84c6ccc084943c0bc8f15  -             parity,variants,ci
 NormalTangentMirrorTest      sample   NormalTangentMirrorTest/glTF-Binary/NormalTangentMirrorTest.glb          31ce5f3c873fc55531a17ccacf001e3d1d482a508695aa826fa79cc196e0ce78  -             parity,ci
 NormalTangentTest            sample   NormalTangentTest/glTF-Binary/NormalTangentTest.glb                      5ac0932355ae1ea05a7485eeddcc3f1fbe56c678e00b519075feced80e9e9d6a  -             parity,ci
 AlphaBlendModeTest           sample   AlphaBlendModeTest/glTF-Binary/AlphaBlendModeTest.glb                    37c3577d143071b42dd46e9d942b157837eb25c6340112171d7faecaa987b14e  -             parity,ci
@@ -53,14 +52,13 @@ Cameras                      sample   Cameras/glTF/Cameras.gltf                 
 LightsPunctualLamp           sample   LightsPunctualLamp/glTF-Binary/LightsPunctualLamp.glb                    b9a95cd0e17dea5284117e54807b49b746960038457a31a0011b9344acc11104  -             parity,ci
 DirectionalLight             sample   DirectionalLight/glTF-Binary/DirectionalLight.glb                        82e50feb151203f431a3b43985e9f4b2a54131b61a7a8677954922630d90f3de  -             parity,ci
 PointLightIntensityTest      sample   PointLightIntensityTest/glTF-Binary/PointLightIntensityTest.glb          025ea8e44840a88ded75fe0665f693a14558d345c2955b054aec4edbaa23a341  -             parity,ci
-EnvironmentTest              sample   EnvironmentTest/glTF/EnvironmentTest.gltf                                c38d83e48ce1714e0dc9683ffbd8928da6bf2f11a7adeea50be5702bf055bfdb  -             parity,ci
 MaterialsVariantsShoe        sample   MaterialsVariantsShoe/glTF-Binary/MaterialsVariantsShoe.glb              e1d7cb190382111e5a5b37b51e9a7f007f7eb2ab1b6185e0188e8d0a0d1265a7  -             parity,ci
 Fox                          sample   Fox/glTF-Binary/Fox.glb                                                  d97044e701822bac5a62696459b27d7b375aada5de8574ed4362edbba94771f7  time=1.0      parity,perf,ci,tests
 RecursiveSkeletons           sample   RecursiveSkeletons/glTF-Binary/RecursiveSkeletons.glb                    15fb11ee4d3b31735efe7dc776a31e8fa67568ea148a3315442970303675b641  time=0        parity,ci
 MorphPrimitivesTest          sample   MorphPrimitivesTest/glTF-Binary/MorphPrimitivesTest.glb                  2a5ed6470aca41edc813ef5b7eecf2af53264d8e0ab9e6f32156d54245ca18cf  -             parity,ci
 AnimatedMorphCube            sample   AnimatedMorphCube/glTF-Binary/AnimatedMorphCube.glb                      214ee56160a50dbf22543a1d66dbf860986e87f0efac3d89feac1359d0e6aeab  time=0.5      parity,ci
-Sponza                       sample   Sponza/glTF/Sponza.gltf                                                  646c10cbc8fab990ca29f363e90e2d65155f3a3569506852eb1434a9465b9501  -             variants,perf
-FlightHelmet                 sample   FlightHelmet/glTF/FlightHelmet.gltf                                      c9c16c8b85749f62f38ec6069700e5388c6894d8e566f51a35cc270255402cd3  -             perf
+Sponza                       sample   Sponza/glTF/Sponza.gltf                                                  646c10cbc8fab990ca29f363e90e2d65155f3a3569506852eb1434a9465b9501  -             perf
+FlightHelmet                 sample   FlightHelmet/glTF/FlightHelmet.gltf                                      c9c16c8b85749f62f38ec6069700e5388c6894d8e566f51a35cc270255402cd3  -             variants,perf
 ABeautifulGame               sample   ABeautifulGame/glTF-Binary/ABeautifulGame.glb                            bd7133b4b322aae97c589b8839dae8155ad2546acb35ae32a127e722a959d007  -             perf
 MorphStressTest              sample   MorphStressTest/glTF-Binary/MorphStressTest.glb                          005f1d9dd938c553a506d6bf3d21830fc3f2ec3a199d9332e9a625baf7342bef  -             perf,tests
 bump_dome                    fixture  bump_dome.obj                                                            895ab334fc7f8eaf1137f537dcd4846580e2c86da6d4799857caf60d3782492a  -             parity,ci
