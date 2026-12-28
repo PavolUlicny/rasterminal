@@ -163,9 +163,9 @@ shared `simd/`, `math/`, `texture/` and `geometry/`. The two meet only at the pl
 `tools/check_layers.py` states what each folder may include, and `src/render/cpu/simd/begin.h` how
 region headers work.
 
-`src/CMakeLists.txt` and `tests/CMakeLists.txt` list files explicitly: add a source to its module's `SOURCES` and a test to
-`rasterminal_tests`. Vendored C files go in the `rasterminal_c` library, built with C-only
-flags and without LTO. New work goes here:
+`src/CMakeLists.txt` and `tests/CMakeLists.txt` list files explicitly: add a source to its module's
+`SOURCES` and a test to `rasterminal_tests`. Vendored C files go in the `rasterminal_c` library,
+built with C-only flags and without LTO. New work goes here:
 
 - A terminal graphics protocol: a presenter in `src/output/<protocol>/` that implements
   `output::Presenter` and states its `Traits`, and an `output::Protocol` value that

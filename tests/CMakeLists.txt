@@ -156,11 +156,9 @@ add_executable(rasterminal_tests
 rasterminal_executable(rasterminal_tests)
 target_link_libraries(rasterminal_tests PRIVATE rasterminal_app rasterminal_test_opts)
 # tests/allocations.cpp replaces operator new and delete with malloc and free. Inlined by
-# LTO into other tests' vectors, GCC 13 loses track of the allocation: it warns that free gets an
-# offset into it, and that a push_back after a reallocation writes past the old block. A pragma
-# does not reach the link.
-target_link_options(rasterminal_tests PRIVATE
-  "$<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object;-Wno-stringop-overflow>")
+# LTO into other tests' vectors, GCC 13 loses track of the allocation: it warns that a
+# push_back after a reallocation writes past the old block. A pragma does not reach the link.
+target_link_options(rasterminal_tests PRIVATE $<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow>)
 rasterminal_cpu_isa(rasterminal_tests SOURCES
   render/cpu/backdrop_checks_isa.cpp render/cpu/probes_isa.cpp render/cpu/simd_checks_isa.cpp)
 # What cpu_levels.expected cannot see: a build that takes one level of several.

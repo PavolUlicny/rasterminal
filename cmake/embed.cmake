@@ -7,7 +7,6 @@
 # Included without ITEMS_FILE, it only defines its functions: rasterminal_embed for the build, which
 # runs the script, and rasterminal_embed_array for other scripts.
 
-
 # rasterminal_embed_array(<symbol> <file> <u8 or u32> <type var> <count var> <body var>): the
 # element type, the element count and the initializer of `<file>` as an array.
 function(rasterminal_embed_array symbol file kind type_var count_var body_var)

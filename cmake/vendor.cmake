@@ -77,7 +77,6 @@ foreach(lib cgltf stb meshoptimizer/src draco/src
     ${PROJECT_SOURCE_DIR}/vendor/${lib})
 endforeach()
 
-
 # List libwebp sources separately because a unity include collides on file-local symbols.
 # SIMD implementations self-gate on architecture macros. Portable builds keep the SSE2
 # baseline and omit per-file SSE4.1 or AVX2 flags to preserve CPU-independent code generation.

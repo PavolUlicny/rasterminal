@@ -104,10 +104,9 @@ target_link_libraries(rasterminal_hwy PUBLIC rasterminal_hwy_headers PRIVATE ras
 # level, the wide and the scalar evaluation of a shared formula must give identical bits, and
 # reassociation, reciprocal rewrites or fused multiply-adds would be applied to the scalar code and
 # the vector code differently. -fno-math-errno changes no result and keeps sqrt inline. They throw
-# nothing. -Wno-psabi: 256-bit vector
-# arguments change the calling convention without AVX, but those functions are called only from
-# the same object. Debug builds optimize them too: Highway's wrappers and ours are several calls
-# deep, and without inlining the tests take three times as long.
+# nothing. -Wno-psabi: 256-bit vector arguments change the calling convention without AVX, but those
+# functions are called only from the same object. Debug builds optimize them too: Highway's wrappers
+# and ours are several calls deep, and without inlining the tests take three times as long.
 set(RASTERMINAL_ISA_OPTS ${RASTERMINAL_RELEASE_OPTS})
 list(REMOVE_ITEM RASTERMINAL_ISA_OPTS -ffast-math /fp:fast)
 set(RASTERMINAL_ISA_OPTS "$<${RASTERMINAL_OPTIMIZED}:${RASTERMINAL_ISA_OPTS}>" ${RASTERMINAL_STRICT_FP})
