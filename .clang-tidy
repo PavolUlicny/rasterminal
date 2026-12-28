@@ -1,5 +1,6 @@
 # Positional braces read better than designated ones for vector and matrix aggregates, and the
-# code states signed/unsigned conversions with explicit casts where std::cmp_* would repeat them.
+# code states signed/unsigned conversions with explicit casts where std::cmp_* would repeat them. The leaks unix.Malloc reports are in vendored
+# headers, whose findings the header filter does not hide.
 Checks: >-
   bugprone-*,
   cert-*,
@@ -16,6 +17,7 @@ Checks: >-
   -bugprone-easily-swappable-parameters,
   -cert-err33-c,
   -clang-analyzer-security.ArrayBound,
+  -clang-analyzer-unix.Malloc,
   -misc-non-private-member-variables-in-classes,
   -cppcoreguidelines-avoid-magic-numbers,
   -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
