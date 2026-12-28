@@ -523,7 +523,7 @@ namespace viewer
                 .option = Option::BackgroundColor,
                 .name = "background-color",
                 .kind = ValueKind::Color,
-                .default_text = "measured",
+                .default_text = "a dark gray that suits --graphics",
                 .value_name = "COLOR[/COLOR]",
                 .help = "Background color as #rrggbb or r,g,b. Two colors separated by / make a gradient, top then "
                         "bottom.",

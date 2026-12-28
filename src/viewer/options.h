@@ -135,7 +135,7 @@ namespace viewer
         // Word: the allowed words. Other kinds: words accepted besides a value, such as `auto` and
         // `none`.
         std::span<const std::string_view> words;
-        std::string_view default_text; // as --help shows it, "measured" values included
+        std::string_view default_text; // as --help shows it
         std::string_view value_name;   // placeholder in --help, such as "N" or "WxH"
         std::string_view help;
         OptionSection section = OptionSection::Files;
