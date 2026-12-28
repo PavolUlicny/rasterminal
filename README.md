@@ -1,10 +1,13 @@
-# rasterminal
+# rasterminal (WIP)
 
 [![CI](https://github.com/PavolUlicny/rasterminal/actions/workflows/ci.yml/badge.svg)](https://github.com/PavolUlicny/rasterminal/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/PavolUlicny/rasterminal?include_prereleases&sort=semver)](https://github.com/PavolUlicny/rasterminal/releases)
 [![License: MIT](https://img.shields.io/github/license/PavolUlicny/rasterminal?color=blue)](LICENSE)
 
 **A fast, portable 3D model viewer and renderer.**
+
+> [!WARNING]
+> **Work in progress.** rasterminal is changing substantially. Options, keys and the code itself can change at any time, and there is no stable release yet.
 
 rasterminal opens glTF, FBX, OBJ, STL, PLY and over 40 other formats. View models interactively in a terminal, also over SSH, or render them to PNG on a machine with no display. It draws on the GPU, or on the CPU with the same features.
 
@@ -106,11 +109,14 @@ Measure your own machine with `rasterminal --bench 200 model.glb`. Sending frame
 - [Testing](docs/testing.md)
 - [Changelog](CHANGELOG.md)
 
-rasterminal is not at 1.0 yet, so options and keys can change between releases. A desktop window is planned.
+A desktop window is planned.
 
 ## Contributing
 
-Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and the rules.
+> [!IMPORTANT]
+> I don't recommend contributing code right now. The code is changing substantially, so a pull request may no longer fit by the time I review it.
+
+Bug reports and ideas are welcome in the [issues](https://github.com/PavolUlicny/rasterminal/issues/new/choose). [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and the rules.
 
 ## License
 

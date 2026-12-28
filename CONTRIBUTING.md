@@ -1,5 +1,8 @@
 # Contributing
 
+> [!IMPORTANT]
+> I don't recommend contributing code right now. The code is changing substantially, so a pull request may no longer fit by the time I review it. Bug reports and ideas are welcome.
+
 Report bugs and suggest features through the [issue forms](https://github.com/PavolUlicny/rasterminal/issues/new/choose). Before you start on anything larger than a small fix, open an issue so we can agree on the design.
 
 ## Setup
