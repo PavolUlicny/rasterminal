@@ -100,7 +100,7 @@ namespace viewer
                 .default_text = "{model}_{n}.png",
                 .value_name = "PATH",
                 .help = "Where the screenshot key saves, relative to the working directory. Takes the templates of "
-                        "--output.",
+                        "--output except {frame}.",
                 .section = FILES,
             },
             OptionInfo{
@@ -205,7 +205,7 @@ namespace viewer
                         "name, or metal or vulkan for the first device of that API. The list puts Metal's devices "
                         "first. auto takes the first hardware device and never a CPU-type device. With --backend auto "
                         "too, a value that names none of the devices found is an error, but finding no device at all "
-                        "still falls back to the CPU.",
+                        "still falls back to the CPU. A value that matches nothing prints the list.",
                 .section = OUTPUT,
             },
             OptionInfo{
@@ -254,7 +254,7 @@ namespace viewer
                 .option = Option::Hud,
                 .name = "hud",
                 .default_text = "on",
-                .help = "Show the HUD.",
+                .help = "Show the HUD, the status line at the bottom.",
                 .section = OUTPUT,
             },
             OptionInfo{
@@ -279,7 +279,8 @@ namespace viewer
                 .default_text = "auto",
                 .value_name = "N",
                 .help = "Render at N times the output size, then downsample: 1 to 4, or auto, the largest factor "
-                        "whose samples per frame fit the budget measured for this output and backend.",
+                        "whose samples per frame fit the budget measured for this terminal output and backend. With "
+                        "--output, auto is 4 unless the GPU cannot render that large.",
                 .section = OUTPUT,
             },
             OptionInfo{
@@ -359,7 +360,7 @@ namespace viewer
                 .name = "cull",
                 .default_text = "on",
                 .help = "Cull back faces of single-sided materials, as glTF specifies. Formats that do not state "
-                        "sidedness (OBJ, STL, most assimp formats) count as double-sided, so open meshes keep their "
+                        "sidedness (OBJ, STL, most Assimp formats) count as double-sided, so open meshes keep their "
                         "back faces. --no-cull never culls.",
                 .section = LOOK,
             },
@@ -367,7 +368,7 @@ namespace viewer
                 .option = Option::BackfaceHighlight,
                 .name = "backface-highlight",
                 .default_text = "off",
-                .help = "Highlight back faces.",
+                .help = "Highlight back faces, whatever --cull says.",
                 .section = LOOK,
             },
             OptionInfo{
@@ -466,7 +467,8 @@ namespace viewer
                 .option = Option::Headlight,
                 .name = "headlight",
                 .default_text = "off",
-                .help = "Light from the camera.",
+                .help =
+                    "Light from the camera. With --environment none it starts on if the scene has no light of its own.",
                 .section = LIGHTING,
             },
             OptionInfo{
@@ -480,7 +482,7 @@ namespace viewer
                 .option = Option::Ground,
                 .name = "ground",
                 .default_text = "off",
-                .help = "Catch shadows on a ground under the model.",
+                .help = "Catch shadows on a ground under the model. Needs --shadows.",
                 .section = LIGHTING,
             },
             OptionInfo{
@@ -538,7 +540,8 @@ namespace viewer
                 .words = AUTO_WORD,
                 .default_text = "auto",
                 .value_name = "CAMERA",
-                .help = "auto frames the model; a name or index picks a scene camera.",
+                .help = "auto frames the model; a name or index picks a scene camera, which keeps its own view and "
+                        "projection whatever --view, --yaw, --pitch, --zoom, --projection and --fov say.",
                 .section = CAMERA,
             },
             OptionInfo{
@@ -566,7 +569,7 @@ namespace viewer
                 .kind = ValueKind::Number,
                 .default_text = "0 with --view, else -17.2",
                 .value_name = "DEGREES",
-                .help = "Tilt up or down, applied after --view.",
+                .help = "Tilt up or down, applied after --view. Negative looks down on the model.",
                 .section = CAMERA,
             },
             OptionInfo{

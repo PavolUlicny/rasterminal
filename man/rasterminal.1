@@ -83,7 +83,7 @@ List the supported formats and exit.
 .TP
 \fB\-\-\%screenshot\-file\fR \fIPATH\fR
 Where the screenshot key saves, relative to the working directory. Takes the
-templates of \-\-output. Default: {model}_{n}.png.
+templates of \-\-output except {frame}. Default: {model}_{n}.png.
 .TP
 \fB\-\-\%screenshot\-size\fR \fIWxH\fR
 Screenshot size. Screenshots render offscreen, without the HUD. Default: the
@@ -124,7 +124,7 @@ a device's name, or metal or vulkan for the first device of that API. The list
 puts Metal's devices first. auto takes the first hardware device and never a
 CPU-type device. With \-\-backend auto too, a value that names none of the
 devices found is an error, but finding no device at all still falls back to the
-CPU. Default: auto.
+CPU. A value that matches nothing prints the list. Default: auto.
 .TP
 \fB\-\-\%graphics\fR \fIPROTOCOL\fR
 Terminal graphics protocol. Values: auto, kitty, sixel, blocks. Default: auto.
@@ -140,7 +140,7 @@ Sixel palette size: auto, N colors, or an adaptive range MIN-MAX, each from 2 to
 Frame rate limit, from 1 to 1000, or none. Default: 30.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%hud\fR
-Show the HUD. Default: on.
+Show the HUD, the status line at the bottom. Default: on.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%show\-fps\fR
 Show frames per second in the HUD. Default: off.
@@ -150,8 +150,9 @@ Smooth edges with FXAA. Default: off.
 .TP
 \fB\-\-\%supersample\fR \fIN\fR
 Render at N times the output size, then downsample: 1 to 4, or auto, the largest
-factor whose samples per frame fit the budget measured for this output and
-backend. Default: auto.
+factor whose samples per frame fit the budget measured for this terminal output
+and backend. With \-\-output, auto is 4 unless the GPU cannot render that large.
+Default: auto.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%transparent\-background\fR
 Leave the background transparent in PNG output and kitty graphics. Default: off.
@@ -182,11 +183,11 @@ Color of edges and of the wireframe style's lines, as #rrggbb or r,g,b. Default:
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%cull\fR
 Cull back faces of single-sided materials, as glTF specifies. Formats that do
-not state sidedness (OBJ, STL, most assimp formats) count as double-sided, so
+not state sidedness (OBJ, STL, most Assimp formats) count as double-sided, so
 open meshes keep their back faces. \-\-no\-cull never culls. Default: on.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%backface\-highlight\fR
-Highlight back faces. Default: off.
+Highlight back faces, whatever \-\-cull says. Default: off.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%textures\fR
 Draw textures. Default: on.
@@ -223,13 +224,14 @@ Environment rotation around the up axis. Default: 0.
 Use the file's own lights. Default: on.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%headlight\fR
-Light from the camera. Default: off.
+Light from the camera. With \-\-environment none it starts on if the scene has
+no light of its own. Default: off.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%shadows\fR
 Cast shadows. Default: off.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%ground\fR
-Catch shadows on a ground under the model. Default: off.
+Catch shadows on a ground under the model. Needs \-\-shadows. Default: off.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%ao\fR
 Screen-space ambient occlusion. Default: off.
@@ -251,7 +253,9 @@ top then bottom. Default: a dark gray that suits \-\-graphics.
 .SS Camera
 .TP
 \fB\-\-\%camera\fR \fICAMERA\fR
-auto frames the model; a name or index picks a scene camera. Default: auto.
+auto frames the model; a name or index picks a scene camera, which keeps its own
+view and projection whatever \-\-view, \-\-yaw, \-\-pitch, \-\-zoom,
+\-\-projection and \-\-fov say. Default: auto.
 .TP
 \fB\-\-\%view\fR \fIVIEW\fR
 Standard view. Values: front, back, left, right, top, bottom, iso. Default:
@@ -261,7 +265,8 @@ front.
 Turn around the up axis, applied after \-\-view. Default: 0.
 .TP
 \fB\-\-\%pitch\fR \fIDEGREES\fR
-Tilt up or down, applied after \-\-view. Default: 0 with \-\-view, else \-17.2.
+Tilt up or down, applied after \-\-view. Negative looks down on the model.
+Default: 0 with \-\-view, else \-17.2.
 .TP
 \fB\-\-\%zoom\fR \fIFACTOR\fR
 Zoom, above 0, applied after \-\-view. Default: 1.
@@ -426,7 +431,7 @@ Switch the up axis between +y and +z. Action: \fB\%cycle\-up\fR.
 .TP
 \fBTab\fR
 Toggle first-person mode. Action: \fB\%toggle\-first\-person\fR.
-.SS First person
+.SS First person (only in that mode)
 .TP
 \fBW\fR
 Move forward. Action: \fB\%move\-forward\fR.
@@ -552,6 +557,9 @@ Quit. Action: \fB\%quit\fR.
 Quit.
 .\" generated: end
 .PP
+The first-person keys work only in first-person mode, where they replace the
+other actions on the same keys.
+.PP
 Terminals without the kitty keyboard protocol report no key releases, so there
 a held movement key moves at the terminal's key repeat rate, and only the key
 pressed last repeats. The
@@ -600,6 +608,26 @@ is an error, not
 ends the options, so every argument after it is a file. A lone
 .B \-
 is a file name.
+.SH FILE NAME TEMPLATES
+.B \-\-output
+and
+.B \-\-screenshot\-file
+fill in these parts of a name:
+.TP
+.B {model}
+The model's file name without its extension.
+.TP
+.B {n}
+The first number from 1 that gives a name not in use. Without it, an existing
+file is overwritten.
+.TP
+.B {date}
+The local date as YYYYMMDD.
+.TP
+.BR {frame} ", " {frame:4}
+The number of the animation frame, the second form padded to 4 digits. Only
+.B \-\-output
+takes these.
 .SH CONFIGURATION
 .B rasterminal
 reads a configuration file before the command line, which overrides it:
@@ -674,10 +702,13 @@ and
 .B shift+
 prefixes, in any case.
 .B shift+
-applies to letters and named keys; on other characters, bind the character the
+applies to letters and to named keys other than
+.BR space ;
+on other characters, bind the character the
 terminal sends instead.
 .B none
-unbinds the action. Lines for an action replace its default keys, and several
+unbinds the action. Ctrl+C, Ctrl+Z and the mouse actions cannot be bound. Lines
+for an action replace its default keys, and several
 lines give it several keys. For example:
 .PP
 .RS
@@ -694,11 +725,12 @@ key.quit = ctrl+q
 Success.
 .TP
 .B 1
-A file failed to load or render, or the terminal could not be used.
+A file failed to load or render, an option names a camera, animation, variant or
+GPU that does not exist, or the terminal could not be used.
 .TP
 .B 2
-A usage error: an unknown option, a bad value, or an error in the configuration
-file.
+A usage error: an unknown option, a malformed value, a directory without a
+supported model, or an error in the configuration file.
 .TP
 .BI 128+ N
 On POSIX systems, the viewer was ended by signal

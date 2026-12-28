@@ -73,7 +73,7 @@ namespace app
         case viewer::Section::Camera:
             return "Camera";
         case viewer::Section::FirstPerson:
-            return "First person";
+            return "First person (only in that mode)";
         case viewer::Section::Look:
             return "Look";
         case viewer::Section::Lighting:
