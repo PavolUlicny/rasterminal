@@ -10,6 +10,7 @@ root=$(dirname "$0")/..
 
 mkdir "$name"
 cp "$binary" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES" "$root/README.md" "$name/"
+cp -r "$root/docs" "$name/"
 case $(uname -s) in
 MINGW* | MSYS*)
   cmake -E tar cf "$name.zip" --format=zip "$name"
