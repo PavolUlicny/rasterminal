@@ -104,8 +104,9 @@ else()
 endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   target_compile_options(rasterminal_warnings INTERFACE -Wlogical-op -Wduplicated-cond -Wduplicated-branches)
-  # The same cast can be meaningful on LP64 and redundant on ILP32.
-  if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+  # The same cast can be meaningful on LP64 and redundant on ILP32. GCC before 13 also warns
+  # where only this platform or template instantiation makes the two types equal.
+  if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
     target_compile_options(rasterminal_warnings INTERFACE -Wuseless-cast)
   endif()
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
