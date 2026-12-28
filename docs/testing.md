@@ -84,6 +84,7 @@ Pass the flags through `CFLAGS`, `CXXFLAGS` and `LDFLAGS` when configuring, and 
 | `RASTERMINAL_GPU_VULKAN_FALLBACKS=1` | Acts like a driver without dynamic rendering, geometry shaders, 32-bit draw indices and multi-draw indirect. |
 | `RASTERMINAL_GPU_METAL_RESIDENCY=fallback` | Acts like a system without residency sets. |
 | `RASTERMINAL_GPU_HIDE_METAL=1` | Lists only Vulkan devices. |
+| `RASTERMINAL_GPU_COMPILE_DELAY=MS` | Makes every GPU pipeline take this much longer to compile, so looks stay unfinished for a while. |
 | `RASTERMINAL_GPU_LOSE_AFTER=N` | Pretends to lose the device after N frames. |
 | `RASTERMINAL_GPU_LOSE_AFTER_UPLOADS=N` | Pretends to lose it after N scene uploads. |
 | `RASTERMINAL_GPU_MEMORY_BUDGET=BYTES` | Lowers the GPU memory budget, so textures shrink to fit. |

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "src/platform/stack_thread.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/selection.h"
 #include "src/render/gpu/vulkan/barriers.h"
@@ -8,8 +9,10 @@
 #include "src/render/gpu/vulkan/vk.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -55,6 +58,9 @@ namespace render::gpu::vulkan
         [[nodiscard]] SamplerHandle create_sampler(const SamplerDesc &desc) override;
         [[nodiscard]] PipelineHandle create_pipeline(const ComputePipelineDesc &desc) override;
         [[nodiscard]] PipelineHandle create_pipeline(const RasterPipelineDesc &desc) override;
+        [[nodiscard]] bool pipelines_compiled(std::chrono::steady_clock::time_point deadline) override;
+        void finish_pipelines() override;
+        [[nodiscard]] size_t pipeline_count() const override { return m_pipelines.size() - 1; }
         void destroy(BufferHandle handle) override;
         void destroy(TextureHandle handle) override;
 
@@ -108,7 +114,9 @@ namespace render::gpu::vulkan
 
         struct Pipeline
         {
+            std::unique_ptr<platform::StackJob<VkPipeline>> job; // until `resolve` takes its result
             VkPipeline pipeline = VK_NULL_HANDLE;
+            const char *name = "";
             VkPipelineBindPoint bind_point = VK_PIPELINE_BIND_POINT_COMPUTE;
             uint32_t push_constant_bytes = 0;
             bool writes_depth = false;
@@ -164,6 +172,12 @@ namespace render::gpu::vulkan
         [[nodiscard]] Buffer &buffer(BufferHandle handle);
         [[nodiscard]] const Buffer &buffer(BufferHandle handle) const;
         [[nodiscard]] Texture &texture(TextureHandle handle);
+        // Starts `compile` on a thread of its own and adds the pipeline it makes.
+        PipelineHandle add_pipeline(Pipeline made, std::function<VkPipeline()> compile);
+        // The driver's part of a raster pipeline, on its job's thread. `pass` is set with m_render_passes.
+        [[nodiscard]] VkPipeline compile(const RasterPipelineDesc &desc, VkRenderPass pass) const;
+        // The compiled pipeline, waiting for it. Throws the driver's refusal.
+        VkPipeline resolve(Pipeline &pipeline);
         VkImageView single_view(Texture &texture, uint32_t level, uint32_t layer);
         // Free the GPU objects and empty the record, leaving the index to the caller.
         void release(Buffer &buffer) noexcept;
@@ -214,6 +228,7 @@ namespace render::gpu::vulkan
         std::vector<Texture> m_textures;
         std::vector<VkSampler> m_samplers;
         std::vector<Pipeline> m_pipelines;
+        std::chrono::milliseconds m_compile_delay{ 0 };
         std::vector<uint32_t> m_free_buffers;
         std::vector<uint32_t> m_free_textures;
 

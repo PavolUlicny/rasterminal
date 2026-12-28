@@ -1,5 +1,6 @@
 #include "src/render/gpu/metal/device.h"
 
+#include "src/platform/stack_thread.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/metal_shader.h"
 
@@ -8,12 +9,21 @@
 #include <dispatch/dispatch.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace render::gpu::metal
 {
@@ -73,6 +83,15 @@ namespace render::gpu::metal
             return shader.variants[static_cast<size_t>(value - shader.variant_values.begin())];
         }
 
+        // Throws for a shader that cannot be compiled with these constants, on the caller's thread.
+        void check_library(const MetalShader &shader, std::span<const SpecConstant> constants)
+        {
+            if (choose_library(shader, constants).bytes.empty())
+            {
+                throw std::invalid_argument("the shader has no Metal library");
+            }
+        }
+
         // Only the constants the library declares, typed as it declares them: Metal refuses values
         // for constants a function lacks.
         MTLFunctionConstantValues *constant_values(const MetalShader &shader, std::span<const SpecConstant> constants)
@@ -112,10 +131,7 @@ namespace render::gpu::metal
 
     id<MTLLibrary> MetalDevice::library(const MetalLibrary &source)
     {
-        if (source.bytes.empty())
-        {
-            throw std::invalid_argument("the shader has no Metal library");
-        }
+        const std::scoped_lock lock(m_libraries_mutex);
         __strong id<MTLLibrary> &cached = m_libraries[source.bytes.data()];
         if (cached != nil)
         {
@@ -173,56 +189,120 @@ namespace render::gpu::metal
         return made;
     }
 
+    PipelineHandle MetalDevice::add_pipeline(Pipeline made, std::function<Compiled()> compile)
+    {
+        made.job = std::make_unique<platform::StackJob<Compiled>>(
+            platform::WORKER_STACK_BYTES,
+            [compile = std::move(compile), delay = m_compile_delay]
+            {
+                std::this_thread::sleep_for(delay);
+                Compiled compiled;
+                std::exception_ptr refusal;
+                @autoreleasepool
+                {
+                    // An exception that leaves the pool's scope skips its drain.
+                    try
+                    {
+                        compiled = compile();
+                    }
+                    catch (...)
+                    {
+                        refusal = std::current_exception();
+                    }
+                }
+                if (refusal)
+                {
+                    std::rethrow_exception(refusal);
+                }
+                return compiled;
+            }
+        );
+        m_pipelines.push_back(std::move(made));
+        return PipelineHandle{ static_cast<uint32_t>(m_pipelines.size() - 1) };
+    }
+
+    void MetalDevice::resolve(Pipeline &pipeline)
+    {
+        if (pipeline.job)
+        {
+            const std::unique_ptr<platform::StackJob<Compiled>> job = std::move(pipeline.job);
+            pipeline.compiled = job->result().get();
+        }
+    }
+
+    bool MetalDevice::pipelines_compiled(std::chrono::steady_clock::time_point deadline)
+    {
+        return std::ranges::all_of(
+            m_pipelines, [deadline](const Pipeline &p)
+            { return !p.job || p.job->result().wait_until(deadline) == std::future_status::ready; }
+        );
+    }
+
+    void MetalDevice::finish_pipelines()
+    {
+        for (Pipeline &pipeline : m_pipelines)
+        {
+            resolve(pipeline);
+        }
+    }
+
     PipelineHandle MetalDevice::create_pipeline(const ComputePipelineDesc &desc)
     {
-        @autoreleasepool
+        if (desc.push_constant_bytes > MAX_PUSH_CONSTANT_BYTES)
         {
-            if (desc.push_constant_bytes > MAX_PUSH_CONSTANT_BYTES)
-            {
-                throw std::invalid_argument("a pipeline's push constants exceed 128 bytes");
-            }
-            if (desc.shader.metal == nullptr)
-            {
-                throw std::invalid_argument("the shader has no Metal library");
-            }
-            const MetalShader &shader = *desc.shader.metal;
-            MTLComputePipelineDescriptor *const descriptor = [[MTLComputePipelineDescriptor alloc] init];
-            descriptor.computeFunction = function(shader, desc.constants);
-            descriptor.label = label(desc.name);
-            NSError *error = nil;
-            const id<MTLComputePipelineState> state =
-                [m_device newComputePipelineStateWithDescriptor:descriptor
-                                                        options:MTLPipelineOptionNone
-                                                     reflection:nil
-                                                          error:&error];
-            if (state == nil)
-            {
-                throw std::runtime_error(
-                    "compute pipeline " + std::string(desc.name) + ": " + text(error.localizedDescription)
-                );
-            }
-            const auto &threads = shader.threads;
-            const uint64_t group = uint64_t{ threads[0] } * threads[1] * threads[2];
-            if (group == 0 || group > state.maxTotalThreadsPerThreadgroup)
-            {
-                throw std::runtime_error(
-                    "compute pipeline " + std::string(desc.name) + " needs " + std::to_string(group) +
-                    " threads per group, and the GPU runs at most " +
-                    std::to_string(state.maxTotalThreadsPerThreadgroup)
-                );
-            }
-
-            const Pipeline made{
-                .state = state,
-                .bindings = shader.bindings,
-                .threads = MTLSizeMake(threads[0], threads[1], threads[2]),
-                .push_constant_bytes = desc.push_constant_bytes,
-                .push_index = push_index(shader.bindings),
-                .reads_textures = reads_textures(shader.bindings),
-            };
-            m_pipelines.push_back(made);
-            return PipelineHandle{ static_cast<uint32_t>(m_pipelines.size() - 1) };
+            throw std::invalid_argument("a pipeline's push constants exceed 128 bytes");
         }
+        if (desc.shader.metal == nullptr)
+        {
+            throw std::invalid_argument("the shader has no Metal library");
+        }
+        const MetalShader &shader = *desc.shader.metal;
+        check_library(shader, desc.constants);
+        const auto &threads = shader.threads;
+        Pipeline made;
+        made.bindings = shader.bindings;
+        made.threads = MTLSizeMake(threads[0], threads[1], threads[2]);
+        made.push_constant_bytes = desc.push_constant_bytes;
+        made.push_index = push_index(shader.bindings);
+        made.reads_textures = reads_textures(shader.bindings);
+        return add_pipeline(
+            std::move(made),
+            [this, owned = desc, constants = std::vector(desc.constants.begin(), desc.constants.end())]
+            {
+                ComputePipelineDesc own = owned;
+                own.constants = constants;
+                return compile(own);
+            }
+        );
+    }
+
+    MetalDevice::Compiled MetalDevice::compile(const ComputePipelineDesc &desc)
+    {
+        const MetalShader &shader = *desc.shader.metal;
+        MTLComputePipelineDescriptor *const descriptor = [[MTLComputePipelineDescriptor alloc] init];
+        descriptor.computeFunction = function(shader, desc.constants);
+        descriptor.label = label(desc.name);
+        NSError *error = nil;
+        const id<MTLComputePipelineState> state = [m_device newComputePipelineStateWithDescriptor:descriptor
+                                                                                          options:MTLPipelineOptionNone
+                                                                                       reflection:nil
+                                                                                            error:&error];
+        if (state == nil)
+        {
+            throw std::runtime_error(
+                "compute pipeline " + std::string(desc.name) + ": " + text(error.localizedDescription)
+            );
+        }
+        const auto &threads = shader.threads;
+        const uint64_t group = uint64_t{ threads[0] } * threads[1] * threads[2];
+        if (group == 0 || group > state.maxTotalThreadsPerThreadgroup)
+        {
+            throw std::runtime_error(
+                "compute pipeline " + std::string(desc.name) + " needs " + std::to_string(group) +
+                " threads per group, and the GPU runs at most " + std::to_string(state.maxTotalThreadsPerThreadgroup)
+            );
+        }
+        return { .compute = state };
     }
 
     PipelineHandle MetalDevice::create_pipeline(const RasterPipelineDesc &desc)
@@ -240,42 +320,10 @@ namespace render::gpu::metal
             }
             const MetalShader &vertex = *desc.vertex.metal;
             const MetalShader *const fragment = desc.fragment.metal;
-
-            MTLRenderPipelineDescriptor *const descriptor = [[MTLRenderPipelineDescriptor alloc] init];
-            descriptor.label = label(desc.name);
-            descriptor.vertexFunction = function(vertex, desc.constants);
+            check_library(vertex, desc.constants);
             if (fragment != nullptr)
             {
-                descriptor.fragmentFunction = function(*fragment, desc.constants);
-            }
-            descriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
-            for (size_t i = 0; i < desc.color_formats.size(); i++)
-            {
-                MTLRenderPipelineColorAttachmentDescriptor *const color = descriptor.colorAttachments[i];
-                color.pixelFormat = format_info(desc.color_formats[i]).format;
-                if (desc.premultiplied_over)
-                {
-                    color.blendingEnabled = YES;
-                    color.sourceRGBBlendFactor = MTLBlendFactorOne;
-                    color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-                    color.rgbBlendOperation = MTLBlendOperationAdd;
-                    color.sourceAlphaBlendFactor = MTLBlendFactorOne;
-                    color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-                    color.alphaBlendOperation = MTLBlendOperationAdd;
-                }
-            }
-            if (desc.depth_format)
-            {
-                descriptor.depthAttachmentPixelFormat = format_info(*desc.depth_format).format;
-            }
-            NSError *error = nil;
-            const id<MTLRenderPipelineState> state = [m_device newRenderPipelineStateWithDescriptor:descriptor
-                                                                                              error:&error];
-            if (state == nil)
-            {
-                throw std::runtime_error(
-                    "raster pipeline " + std::string(desc.name) + ": " + text(error.localizedDescription)
-                );
+                check_library(*fragment, desc.constants);
             }
 
             MTLDepthStencilDescriptor *const depth = [[MTLDepthStencilDescriptor alloc] init];
@@ -293,23 +341,70 @@ namespace render::gpu::metal
 
             const std::span<const MetalBinding> fragment_bindings =
                 fragment != nullptr ? fragment->bindings : std::span<const MetalBinding>{};
-            const Pipeline made{
-                .render = state,
-                .bindings = vertex.bindings,
-                .fragment_bindings = fragment_bindings,
-                .push_constant_bytes = desc.push_constant_bytes,
-                .push_index = push_index(vertex.bindings),
-                .fragment_push_index = push_index(fragment_bindings),
-                .reads_textures = reads_textures(vertex.bindings) || reads_textures(fragment_bindings),
-                .depth = depth_state,
-                .cull = desc.cull == CullMode::Back ? MTLCullModeBack : MTLCullModeNone,
-                .winding = desc.front_face == FrontFace::Clockwise ? MTLWindingClockwise : MTLWindingCounterClockwise,
-                .depth_bias_constant = desc.depth_bias_constant,
-                .depth_bias_slope = desc.depth_bias_slope,
-                .writes_depth = desc.depth_write && desc.depth_format.has_value(),
-            };
-            m_pipelines.push_back(made);
-            return PipelineHandle{ static_cast<uint32_t>(m_pipelines.size() - 1) };
+            Pipeline made;
+            made.raster = true;
+            made.bindings = vertex.bindings;
+            made.fragment_bindings = fragment_bindings;
+            made.push_constant_bytes = desc.push_constant_bytes;
+            made.push_index = push_index(vertex.bindings);
+            made.fragment_push_index = push_index(fragment_bindings);
+            made.reads_textures = reads_textures(vertex.bindings) || reads_textures(fragment_bindings);
+            made.depth = depth_state;
+            made.cull = desc.cull == CullMode::Back ? MTLCullModeBack : MTLCullModeNone;
+            made.winding = desc.front_face == FrontFace::Clockwise ? MTLWindingClockwise : MTLWindingCounterClockwise;
+            made.depth_bias_constant = desc.depth_bias_constant;
+            made.depth_bias_slope = desc.depth_bias_slope;
+            made.writes_depth = desc.depth_write && desc.depth_format.has_value();
+            return add_pipeline(
+                std::move(made),
+                [this, owned = desc, constants = std::vector(desc.constants.begin(), desc.constants.end())]
+                {
+                    RasterPipelineDesc own = owned;
+                    own.constants = constants;
+                    return compile(own);
+                }
+            );
         }
+    }
+
+    MetalDevice::Compiled MetalDevice::compile(const RasterPipelineDesc &desc)
+    {
+        MTLRenderPipelineDescriptor *const descriptor = [[MTLRenderPipelineDescriptor alloc] init];
+        descriptor.label = label(desc.name);
+        descriptor.vertexFunction = function(*desc.vertex.metal, desc.constants);
+        if (desc.fragment.metal != nullptr)
+        {
+            descriptor.fragmentFunction = function(*desc.fragment.metal, desc.constants);
+        }
+        descriptor.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
+        for (size_t i = 0; i < desc.color_formats.size(); i++)
+        {
+            MTLRenderPipelineColorAttachmentDescriptor *const color = descriptor.colorAttachments[i];
+            color.pixelFormat = format_info(desc.color_formats[i]).format;
+            if (desc.premultiplied_over)
+            {
+                color.blendingEnabled = YES;
+                color.sourceRGBBlendFactor = MTLBlendFactorOne;
+                color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                color.rgbBlendOperation = MTLBlendOperationAdd;
+                color.sourceAlphaBlendFactor = MTLBlendFactorOne;
+                color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                color.alphaBlendOperation = MTLBlendOperationAdd;
+            }
+        }
+        if (desc.depth_format)
+        {
+            descriptor.depthAttachmentPixelFormat = format_info(*desc.depth_format).format;
+        }
+        NSError *error = nil;
+        const id<MTLRenderPipelineState> state = [m_device newRenderPipelineStateWithDescriptor:descriptor
+                                                                                          error:&error];
+        if (state == nil)
+        {
+            throw std::runtime_error(
+                "raster pipeline " + std::string(desc.name) + ": " + text(error.localizedDescription)
+            );
+        }
+        return { .render = state };
     }
 } // namespace render::gpu::metal

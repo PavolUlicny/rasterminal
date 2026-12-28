@@ -12,15 +12,19 @@
 #import <Metal/Metal.h>
 
 #include "src/platform/expected.h"
+#include "src/platform/stack_thread.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/metal_shader.h"
 #include "src/render/gpu/selection.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -77,6 +81,9 @@ namespace render::gpu::metal
         [[nodiscard]] SamplerHandle create_sampler(const SamplerDesc &desc) override;
         [[nodiscard]] PipelineHandle create_pipeline(const ComputePipelineDesc &desc) override;
         [[nodiscard]] PipelineHandle create_pipeline(const RasterPipelineDesc &desc) override;
+        [[nodiscard]] bool pipelines_compiled(std::chrono::steady_clock::time_point deadline) override;
+        void finish_pipelines() override;
+        [[nodiscard]] size_t pipeline_count() const override { return m_pipelines.size() - 1; }
         void destroy(BufferHandle handle) override;
         void destroy(TextureHandle handle) override;
 
@@ -117,11 +124,19 @@ namespace render::gpu::metal
             std::vector<uint32_t> slots; // texture slots that name it
         };
 
+        // What a compile makes: one of the two.
+        struct Compiled
+        {
+            id<MTLComputePipelineState> compute = nil;
+            id<MTLRenderPipelineState> render = nil;
+        };
+
         // A compute pipeline, or a raster one with the state Metal sets per render encoder.
         struct Pipeline
         {
-            id<MTLComputePipelineState> state = nil;
-            id<MTLRenderPipelineState> render = nil;
+            std::unique_ptr<platform::StackJob<Compiled>> job; // until `resolve` takes its result
+            Compiled compiled;
+            bool raster = false;
             // The compute or vertex function's arguments, then the fragment function's.
             std::span<const MetalBinding> bindings;
             std::span<const MetalBinding> fragment_bindings;
@@ -172,6 +187,13 @@ namespace render::gpu::metal
         [[nodiscard]] Texture &texture(TextureHandle handle);
         [[nodiscard]] id<MTLBuffer> new_shared_buffer(uint64_t size, NSString *name);
         static id<MTLTexture> single_view(Texture &tex, uint32_t level, uint32_t layer);
+        // Starts `compile` on a thread of its own and adds the pipeline it makes.
+        PipelineHandle add_pipeline(Pipeline made, std::function<Compiled()> compile);
+        // Waits for the pipeline's compile. Throws the driver's refusal.
+        static void resolve(Pipeline &pipeline);
+        // library, function and the two below run on the compiling threads.
+        [[nodiscard]] Compiled compile(const ComputePipelineDesc &desc);
+        [[nodiscard]] Compiled compile(const RasterPipelineDesc &desc);
         [[nodiscard]] id<MTLLibrary> library(const MetalLibrary &source);
         [[nodiscard]] id<MTLFunction> function(const MetalShader &shader, std::span<const SpecConstant> constants);
         void make_resident(id<MTLResource> resource);
@@ -215,9 +237,12 @@ namespace render::gpu::metal
         std::vector<Texture> m_textures;
         std::vector<id<MTLSamplerState>> m_samplers;
         std::vector<Pipeline> m_pipelines;
+        std::chrono::milliseconds m_compile_delay{ 0 };
         std::vector<uint32_t> m_free_buffers;
         std::vector<uint32_t> m_free_textures;
-        // Libraries by the address of their embedded bytes, compiled once.
+        // Libraries by the address of their embedded bytes, compiled once. Compiling threads share
+        // them under the mutex.
+        std::mutex m_libraries_mutex;
         std::unordered_map<const uint8_t *, id<MTLLibrary>> m_libraries;
 
         // Set 0, by handle index.

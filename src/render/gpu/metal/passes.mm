@@ -121,8 +121,8 @@ namespace render::gpu::metal
             {
                 throw std::invalid_argument("bind: not a pipeline");
             }
-            const MetalDevice::Pipeline &bound = m_device->m_pipelines[pipeline.index];
-            if ((bound.render != nil) != m_raster)
+            MetalDevice::Pipeline &bound = m_device->m_pipelines[pipeline.index];
+            if (bound.raster != m_raster)
             {
                 throw std::invalid_argument(
                     "bind: a raster pipeline needs a pass with targets, and a compute one a pass without"
@@ -133,6 +133,7 @@ namespace render::gpu::metal
             {
                 throw std::invalid_argument("bind: a pipeline that writes depth in a pass with read-only depth");
             }
+            MetalDevice::resolve(bound);
             m_pipeline = pipeline.index;
             m_push_owed = bound.push_constant_bytes != 0;
             m_push_given = false;
@@ -534,7 +535,7 @@ namespace render::gpu::metal
             const MetalDevice::Pipeline &pipeline = m_device->m_pipelines[m_pipeline];
             if (m_pipeline_dirty)
             {
-                [encoder setComputePipelineState:pipeline.state];
+                [encoder setComputePipelineState:pipeline.compiled.compute];
                 bind_rows(
                     pipeline.bindings,
                     [&](id<MTLBuffer> buffer, uint32_t index) { [encoder setBuffer:buffer offset:0 atIndex:index]; },
@@ -566,7 +567,7 @@ namespace render::gpu::metal
             const id<MTLRenderCommandEncoder> encoder = m_render;
             if (m_pipeline_dirty)
             {
-                [encoder setRenderPipelineState:pipeline.render];
+                [encoder setRenderPipelineState:pipeline.compiled.render];
                 [encoder setDepthStencilState:pipeline.depth];
                 [encoder setCullMode:pipeline.cull];
                 [encoder setFrontFacingWinding:pipeline.winding];

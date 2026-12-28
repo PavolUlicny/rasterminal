@@ -322,6 +322,9 @@ namespace render
                 m_geometry.upload(scene, progress);
                 m_materials.upload(scene, plan.textures, gpu::Environments::slots_used(scene), progress);
                 m_environments.upload(scene, plan.environments, progress);
+                // The constructors' pipelines compiled meanwhile. A driver that refuses one fails the
+                // upload, which --backend auto answers with the CPU backend.
+                m_device->finish_pipelines();
             }
 
             // Fills m_image and m_stats.
@@ -993,16 +996,17 @@ namespace render
         return make_backend(request_of(options), transparency, ao, {});
     }
 
-    // The memory, pool and loss test hooks (docs/testing.md) apply only here, to the backends the
+    // The memory, pool, compile delay and loss test hooks (docs/testing.md) apply only here, to the backends the
     // program makes. The device hooks (RASTERMINAL_GPU_HIDE_METAL, RASTERMINAL_GPU_METAL_RESIDENCY
     // and RASTERMINAL_GPU_VULKAN_FALLBACKS) apply to every overload through make_backend.
     platform::Expected<std::unique_ptr<Backend>, FallbackReason> create_gpu_backend(const GpuOptions &options)
     {
         const auto budget = hook("RASTERMINAL_GPU_MEMORY_BUDGET", 1);
         const auto pool = hook("RASTERMINAL_GPU_POOL_LIMIT", 1);
+        const auto compile_delay = hook("RASTERMINAL_GPU_COMPILE_DELAY", 0);
         const auto lose_after = hook("RASTERMINAL_GPU_LOSE_AFTER", 0);
         const auto lose_after_uploads = hook("RASTERMINAL_GPU_LOSE_AFTER_UPLOADS", 0);
-        for (const auto *parsed : { &budget, &pool, &lose_after, &lose_after_uploads })
+        for (const auto *parsed : { &budget, &pool, &compile_delay, &lose_after, &lose_after_uploads })
         {
             if (!*parsed)
             {
@@ -1011,6 +1015,7 @@ namespace render
         }
         gpu::DeviceRequest request = request_of(options);
         request.memory_budget = budget->value_or(0);
+        request.compile_delay = std::chrono::milliseconds(compile_delay->value_or(0));
         gpu::TransparencyOptions transparency;
         transparency.pool_limit = pool->value_or(0);
         return make_backend(

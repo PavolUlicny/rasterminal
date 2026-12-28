@@ -205,6 +205,7 @@ namespace render::gpu::metal
     void MetalDevice::setup(id<MTLDevice> device, const DeviceRequest &request)
     {
         m_device = device;
+        m_compile_delay = request.compile_delay;
         // The passes' fences order every access they declare, which is all Apple GPUs need. Apple's
         // paravirtual device still renders some frames wrong with untracked resources, even with
         // each pass in its own command buffer waited to completion, so there Metal tracks hazards

@@ -55,7 +55,7 @@ namespace render::gpu::vulkan
             {
                 throw std::invalid_argument("bind: not a pipeline");
             }
-            const auto &bound = m_device->m_pipelines[pipeline.index];
+            auto &bound = m_device->m_pipelines[pipeline.index];
             if ((bound.bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) != m_raster)
             {
                 throw std::invalid_argument(
@@ -66,7 +66,7 @@ namespace render::gpu::vulkan
             {
                 throw std::invalid_argument("bind: a pipeline that writes depth in a pass with read-only depth");
             }
-            m_device->m_vk.vkCmdBindPipeline(m_device->m_cmd, bound.bind_point, bound.pipeline);
+            m_device->m_vk.vkCmdBindPipeline(m_device->m_cmd, bound.bind_point, m_device->resolve(bound));
             m_bound = true;
             m_push_owed = bound.push_constant_bytes != 0;
         }

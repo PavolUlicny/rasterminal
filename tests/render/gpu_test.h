@@ -17,6 +17,7 @@
 #include "tests/test.h"
 
 #include <cstddef>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -80,7 +81,7 @@ namespace gpu_test
       public:
         Gpu() : Gpu(render::gpu::VulkanFallbacks{}) {}
         // A Vulkan device takes `forced` besides what RASTERMINAL_GPU_VULKAN_FALLBACKS forces.
-        explicit Gpu(const render::gpu::VulkanFallbacks &forced);
+        explicit Gpu(const render::gpu::VulkanFallbacks &forced, std::chrono::milliseconds compile_delay = {});
         ~Gpu();
         Gpu(const Gpu &) = delete;
         Gpu &operator=(const Gpu &) = delete;
@@ -90,8 +91,12 @@ namespace gpu_test
         render::gpu::Device &operator*() const { return *m_device; }
         render::gpu::Device *operator->() const { return m_device.get(); }
 
-        // Fails the test on any validation message so far.
-        void expect_clean() const { expect_none(*m_messages); }
+        // Fails the test on any validation message so far, those of pipelines still compiling included.
+        void expect_clean() const
+        {
+            m_device->finish_pipelines();
+            expect_none(*m_messages);
+        }
 
       private:
         std::shared_ptr<Messages> m_messages;

@@ -6,12 +6,14 @@
 // the readback buffer from those declarations, and pass code never issues one.
 //
 // Threading: a Device is used from one thread at a time. Resource creation, writes and slot
-// updates happen between execute calls; execute returns after the GPU finished the frame.
+// updates happen between execute calls; execute returns after the GPU finished the frame. Drivers
+// compile pipelines on threads of the device's own, which touch nothing else in it.
 
 #include "src/platform/expected.h"
 #include "src/render/gpu/metal_shader.h"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -113,9 +115,10 @@ namespace render::gpu
         // Lowers DeviceInfo::memory_budget to this many bytes when nonzero and smaller
         // (RASTERMINAL_GPU_MEMORY_BUDGET).
         uint64_t memory_budget = 0;
-        bool hide_metal = false;               // RASTERMINAL_GPU_HIDE_METAL=1: list no Metal device
-        bool metal_residency_fallback = false; // RASTERMINAL_GPU_METAL_RESIDENCY=fallback: no residency set
-        VulkanFallbacks vulkan_fallbacks;      // RASTERMINAL_GPU_VULKAN_FALLBACKS=1 sets every one
+        std::chrono::milliseconds compile_delay{ 0 }; // RASTERMINAL_GPU_COMPILE_DELAY: added to every compile
+        bool hide_metal = false;                      // RASTERMINAL_GPU_HIDE_METAL=1: list no Metal device
+        bool metal_residency_fallback = false;        // RASTERMINAL_GPU_METAL_RESIDENCY=fallback: no residency set
+        VulkanFallbacks vulkan_fallbacks;             // RASTERMINAL_GPU_VULKAN_FALLBACKS=1 sets every one
     };
 
     // Why no device was created: the missing baseline feature, a selector matching nothing, or no
@@ -240,7 +243,8 @@ namespace render::gpu
         float anisotropy = 1.0f;
     };
 
-    // A shader entry point, one of the constants the build generates from the embedded shaders.
+    // A shader entry point, one of the constants the build generates from the embedded shaders. What
+    // it and a pipeline's name point at must outlive the device, since pipelines compile later.
     struct Shader
     {
         std::span<const std::byte> code; // SPIR-V, for Vulkan
@@ -437,8 +441,17 @@ namespace render::gpu
         [[nodiscard]] virtual BufferHandle create_buffer(const BufferDesc &desc) = 0;
         [[nodiscard]] virtual TextureHandle create_texture(const TextureDesc &desc) = 0;
         [[nodiscard]] virtual SamplerHandle create_sampler(const SamplerDesc &desc) = 0;
+        // Pipelines compile on their own threads. A bind waits for its pipeline and throws the
+        // driver's refusal, which ends the device's use as a loss does.
         [[nodiscard]] virtual PipelineHandle create_pipeline(const ComputePipelineDesc &desc) = 0;
         [[nodiscard]] virtual PipelineHandle create_pipeline(const RasterPipelineDesc &desc) = 0;
+        // Waits until `deadline` at most for the pipelines created so far; whether all have ended
+        // compiling, a refused one included.
+        [[nodiscard]] virtual bool pipelines_compiled(std::chrono::steady_clock::time_point deadline) = 0;
+        // Waits for the pipelines created so far and throws the first refusal.
+        virtual void finish_pipelines() = 0;
+        // Created so far.
+        [[nodiscard]] virtual size_t pipeline_count() const = 0;
         virtual void destroy(BufferHandle buffer) = 0;
         virtual void destroy(TextureHandle texture) = 0;
 

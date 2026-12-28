@@ -3,6 +3,7 @@
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/selection.h"
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -10,11 +11,13 @@
 
 namespace gpu_test
 {
-    Gpu::Gpu(const render::gpu::VulkanFallbacks &forced) : m_messages(std::make_shared<Messages>())
+    Gpu::Gpu(const render::gpu::VulkanFallbacks &forced, std::chrono::milliseconds compile_delay)
+        : m_messages(std::make_shared<Messages>())
     {
         render::gpu::DeviceRequest request;
         request.selector = device_selector();
         request.on_message = collect_into(m_messages);
+        request.compile_delay = compile_delay;
         if (const std::optional<std::string> hook_error = render::gpu::apply_device_hooks(request))
         {
             no_gpu("no GPU device: " + *hook_error);

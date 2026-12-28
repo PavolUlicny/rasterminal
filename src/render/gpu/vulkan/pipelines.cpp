@@ -1,15 +1,22 @@
 #include "src/render/gpu/vulkan/device.h"
 
+#include "src/platform/stack_thread.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/vulkan/vk.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstdint>
+#include <functional>
+#include <future>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace render::gpu::vulkan
@@ -35,10 +42,6 @@ namespace render::gpu::vulkan
 
             VkShaderModule load(const Shader &shader)
             {
-                if (shader.code.empty() || shader.code.size() % 4 != 0)
-                {
-                    throw std::invalid_argument("SPIR-V must be a whole number of words");
-                }
                 const VkShaderModuleCreateInfo create_info{
                     .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
                     .codeSize = shader.code.size(),
@@ -83,6 +86,21 @@ namespace render::gpu::vulkan
             VkSpecializationInfo info{};
         };
 
+        void check_code(const Shader &shader)
+        {
+            if (shader.code.empty() || shader.code.size() % 4 != 0)
+            {
+                throw std::invalid_argument("SPIR-V must be a whole number of words");
+            }
+        }
+
+        std::vector<VkFormat> vk_formats(std::span<const Format> formats)
+        {
+            std::vector<VkFormat> out(formats.size());
+            std::ranges::transform(formats, out.begin(), [](Format format) { return format_info(format).format; });
+            return out;
+        }
+
         void check_push_constants(uint32_t bytes)
         {
             if (bytes > MAX_PUSH_CONSTANT_BYTES)
@@ -92,36 +110,116 @@ namespace render::gpu::vulkan
         }
     } // namespace
 
+    PipelineHandle VulkanDevice::add_pipeline(Pipeline made, std::function<VkPipeline()> compile)
+    {
+        made.job = std::make_unique<platform::StackJob<VkPipeline>>(
+            platform::WORKER_STACK_BYTES,
+            [compile = std::move(compile), delay = m_compile_delay]
+            {
+                std::this_thread::sleep_for(delay);
+                return compile();
+            }
+        );
+        m_pipelines.push_back(std::move(made));
+        return PipelineHandle{ static_cast<uint32_t>(m_pipelines.size() - 1) };
+    }
+
+    VkPipeline VulkanDevice::resolve(Pipeline &pipeline)
+    {
+        if (pipeline.job)
+        {
+            const std::unique_ptr<platform::StackJob<VkPipeline>> job = std::move(pipeline.job);
+            pipeline.pipeline = job->result().get();
+            name_object(VK_OBJECT_TYPE_PIPELINE, std::bit_cast<uint64_t>(pipeline.pipeline), pipeline.name);
+        }
+        return pipeline.pipeline;
+    }
+
+    bool VulkanDevice::pipelines_compiled(std::chrono::steady_clock::time_point deadline)
+    {
+        return std::ranges::all_of(
+            m_pipelines, [deadline](const Pipeline &p)
+            { return !p.job || p.job->result().wait_until(deadline) == std::future_status::ready; }
+        );
+    }
+
+    void VulkanDevice::finish_pipelines()
+    {
+        for (Pipeline &pipeline : m_pipelines)
+        {
+            resolve(pipeline);
+        }
+    }
+
     PipelineHandle VulkanDevice::create_pipeline(const ComputePipelineDesc &desc)
     {
         check_push_constants(desc.push_constant_bytes);
-        Modules modules(m_device, m_vk);
-        const Specialization specialization(desc.constants);
-        const std::string entry(desc.shader.entry);
-        const VkComputePipelineCreateInfo create_info{
-            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-            .stage = {
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                .module = modules.load(desc.shader),
-                .pName = entry.c_str(),
-                .pSpecializationInfo = &specialization.info,
-            },
-            .layout = m_layout,
-        };
-        Pipeline made{ .bind_point = VK_PIPELINE_BIND_POINT_COMPUTE, .push_constant_bytes = desc.push_constant_bytes };
-        check_result(
-            m_vk.vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &create_info, nullptr, &made.pipeline),
-            "vkCreateComputePipelines"
+        check_code(desc.shader);
+        return add_pipeline(
+            { .job = nullptr,
+              .name = desc.name,
+              .bind_point = VK_PIPELINE_BIND_POINT_COMPUTE,
+              .push_constant_bytes = desc.push_constant_bytes },
+            [this, shader = desc.shader, constants = std::vector(desc.constants.begin(), desc.constants.end())]
+            {
+                Modules modules(m_device, m_vk);
+                const Specialization specialization(constants);
+                const std::string entry(shader.entry);
+                const VkComputePipelineCreateInfo create_info{
+                    .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                    .stage = {
+                        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                        .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                        .module = modules.load(shader),
+                        .pName = entry.c_str(),
+                        .pSpecializationInfo = &specialization.info,
+                    },
+                    .layout = m_layout,
+                };
+                VkPipeline pipeline = VK_NULL_HANDLE;
+                check_result(
+                    m_vk.vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &create_info, nullptr, &pipeline),
+                    "vkCreateComputePipelines"
+                );
+                return pipeline;
+            }
         );
-        name_object(VK_OBJECT_TYPE_PIPELINE, std::bit_cast<uint64_t>(made.pipeline), desc.name);
-        m_pipelines.push_back(made);
-        return PipelineHandle{ static_cast<uint32_t>(m_pipelines.size() - 1) };
     }
 
     PipelineHandle VulkanDevice::create_pipeline(const RasterPipelineDesc &desc)
     {
         check_push_constants(desc.push_constant_bytes);
+        check_code(desc.vertex);
+        if (!desc.fragment.code.empty())
+        {
+            check_code(desc.fragment);
+        }
+        // Found here, since the cache of render passes belongs to this thread.
+        VkRenderPass pass = VK_NULL_HANDLE;
+        if (m_render_passes)
+        {
+            pass = render_pass(RenderPassKey::compatible(
+                vk_formats(desc.color_formats),
+                desc.depth_format ? format_info(*desc.depth_format).format : VK_FORMAT_UNDEFINED
+            ));
+        }
+        return add_pipeline(
+            { .job = nullptr,
+              .name = desc.name,
+              .bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS,
+              .push_constant_bytes = desc.push_constant_bytes,
+              .writes_depth = desc.depth_write && desc.depth_format.has_value() },
+            [this, owned = desc, constants = std::vector(desc.constants.begin(), desc.constants.end()), pass]
+            {
+                RasterPipelineDesc own = owned;
+                own.constants = constants;
+                return compile(own, pass);
+            }
+        );
+    }
+
+    VkPipeline VulkanDevice::compile(const RasterPipelineDesc &desc, VkRenderPass pass) const
+    {
         Modules modules(m_device, m_vk);
         const Specialization specialization(desc.constants);
         const std::string vertex_entry(desc.vertex.entry);
@@ -209,10 +307,7 @@ namespace render::gpu::vulkan
             .pDynamicStates = dynamic_states.data(),
         };
 
-        std::vector<VkFormat> color_formats(desc.color_formats.size());
-        std::ranges::transform(
-            desc.color_formats, color_formats.begin(), [](Format format) { return format_info(format).format; }
-        );
+        const std::vector<VkFormat> color_formats = vk_formats(desc.color_formats);
         const VkPipelineRenderingCreateInfo rendering{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
             .colorAttachmentCount = static_cast<uint32_t>(color_formats.size()),
@@ -233,21 +328,13 @@ namespace render::gpu::vulkan
             .pColorBlendState = &blend,
             .pDynamicState = &dynamic,
             .layout = m_layout,
-            .renderPass = m_render_passes
-                              ? render_pass(RenderPassKey::compatible(color_formats, rendering.depthAttachmentFormat))
-                              : VK_NULL_HANDLE,
+            .renderPass = pass,
         };
-        Pipeline made{
-            .bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS,
-            .push_constant_bytes = desc.push_constant_bytes,
-            .writes_depth = desc.depth_write && desc.depth_format.has_value(),
-        };
+        VkPipeline pipeline = VK_NULL_HANDLE;
         check_result(
-            m_vk.vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &create_info, nullptr, &made.pipeline),
+            m_vk.vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &create_info, nullptr, &pipeline),
             "vkCreateGraphicsPipelines"
         );
-        name_object(VK_OBJECT_TYPE_PIPELINE, std::bit_cast<uint64_t>(made.pipeline), desc.name);
-        m_pipelines.push_back(made);
-        return PipelineHandle{ static_cast<uint32_t>(m_pipelines.size() - 1) };
+        return pipeline;
     }
 } // namespace render::gpu::vulkan

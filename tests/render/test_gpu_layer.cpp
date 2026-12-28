@@ -355,6 +355,58 @@ TEST(gpu_layer, compute_reads_push_and_specialization_constants)
     gpu.expect_clean();
 }
 
+TEST(gpu_layer, pipelines_compile_on_their_own_threads)
+{
+    using Clock = std::chrono::steady_clock;
+    constexpr std::chrono::milliseconds delay{ 300 };
+    const Gpu gpu({}, delay);
+    ASSERT_EQ(gpu->pipeline_count(), size_t{ 0 });
+    ASSERT_TRUE(gpu->pipelines_compiled(Clock::now()));
+    std::array<PipelineHandle, 2> fills;
+    for (uint32_t i = 0; i < fills.size(); ++i)
+    {
+        // Gone before the compile reads it.
+        const std::vector<SpecConstant> constants = { SpecConstant{ .id = 0, .value = 7 + i } };
+        fills.at(i) = gpu->create_pipeline(ComputePipelineDesc{
+            .shader = test_shaders::layer_fill, .constants = constants, .push_constant_bytes = 24, .name = "fill" });
+    }
+    ASSERT_EQ(gpu->pipeline_count(), size_t{ 2 });
+    ASSERT_FALSE(gpu->pipelines_compiled(Clock::now()));
+
+    constexpr uint32_t count = 64;
+    const BufferHandle values =
+        gpu->create_buffer({ .size = count * sizeof(uint32_t), .usage = { .storage = true, .transfer_src = true } });
+    const BufferHandle readback = readback_buffer(*gpu, count * sizeof(uint32_t));
+    gpu->bind_storage_buffer(0, values);
+    std::array<std::byte, 24> push{};
+    const std::array<uint32_t, 2> words = { count, 0 };
+    std::memcpy(push.data() + 16, words.data(), sizeof(words));
+    for (uint32_t i = 0; i < fills.size(); ++i)
+    {
+        const std::array passes = {
+            Pass{ .name = "fill",
+                  .accesses = { { .buffer = values, .usage = Usage::StorageWrite } },
+                  .record =
+                      [&](Commands &c)
+                  {
+                      c.bind(fills.at(i));
+                      c.push_constants(push);
+                      c.dispatch(1, 1, 1);
+                  } },
+            read_back(values, readback, count * sizeof(uint32_t)),
+            host_read(readback),
+        };
+        ASSERT_TRUE(gpu->execute(passes));
+        ASSERT_EQ(read_words(*gpu, readback, count).back(), 7 + i);
+    }
+    ASSERT_TRUE(gpu->pipelines_compiled(Clock::now()));
+
+    // The device goes while this one compiles.
+    static_cast<void>(gpu->create_pipeline(ComputePipelineDesc{
+        .shader = test_shaders::layer_fill, .push_constant_bytes = 24, .name = "unused" }));
+    ASSERT_FALSE(gpu->pipelines_compiled(Clock::now()));
+}
+
 // Each case gets its own device, since a throwing execute leaves the device lost.
 TEST(gpu_layer, a_missing_target_level_or_layer_throws)
 {

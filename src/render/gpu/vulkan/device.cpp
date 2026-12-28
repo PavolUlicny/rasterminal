@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -158,6 +159,7 @@ namespace render::gpu::vulkan
         {
             return platform::Unexpected{ DeviceError{ .message = listed.name + ": " + failure, .devices = {} } };
         }
+        device->m_compile_delay = request.compile_delay;
         if (request.memory_budget != 0)
         {
             device->m_info.memory_budget = std::min(device->m_info.memory_budget, request.memory_budget);
@@ -473,8 +475,19 @@ namespace render::gpu::vulkan
                 m_vk.vkDestroySampler(m_device, sampler, nullptr);
             }
         }
-        for (const Pipeline &pipeline : m_pipelines)
+        for (Pipeline &pipeline : m_pipelines)
         {
+            if (pipeline.job)
+            {
+                try
+                {
+                    pipeline.pipeline = pipeline.job->result().get();
+                }
+                catch (const std::exception &)
+                {
+                    continue; // refused, and never bound
+                }
+            }
             if (pipeline.pipeline != VK_NULL_HANDLE)
             {
                 m_vk.vkDestroyPipeline(m_device, pipeline.pipeline, nullptr);
