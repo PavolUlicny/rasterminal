@@ -204,6 +204,11 @@ namespace render::gpu
         {
             return;
         }
+        need_pipelines(std::ranges::any_of(m_draws.lifted, [](const CommandRange &range) { return range.count > 0; }));
+    }
+
+    void Shadows::need_pipelines(bool lifted)
+    {
         const bool pulled = m_device->info().pulled_triangles;
         const auto create = [&](bool masked, CullMode cull, FrontFace front, const char *name)
         {
@@ -225,9 +230,7 @@ namespace render::gpu
             m_opaque = create(false, CullMode::None, FrontFace::CounterClockwise, "shadow map");
             m_masked = create(true, CullMode::None, FrontFace::CounterClockwise, "shadow map masked");
         }
-        const bool any_lifted =
-            std::ranges::any_of(m_draws.lifted, [](const CommandRange &range) { return range.count > 0; });
-        if (any_lifted && m_lifted[0].index == 0)
+        if (lifted && m_lifted[0].index == 0)
         {
             for (const bool masked : { false, true })
             {
@@ -239,6 +242,21 @@ namespace render::gpu
                     );
                 }
             }
+        }
+    }
+
+    void Shadows::compile(const frame::FrameDesc &frame)
+    {
+        if (!frame.shadow_maps.empty())
+        {
+            need_pipelines(std::ranges::any_of(
+                frame.draws,
+                [](const frame::Draw &draw)
+                {
+                    return (draw.draw_class == frame::DrawClass::Opaque || draw.draw_class == frame::DrawClass::Mask) &&
+                           draw.casters != frame::CasterFaces::Both && draw.instance_count > 0;
+                }
+            ));
         }
     }
 

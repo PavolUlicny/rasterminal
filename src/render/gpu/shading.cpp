@@ -105,6 +105,11 @@ namespace render::gpu
                      .kind = { static_cast<uint32_t>(light.type), static_cast<uint32_t>(light.decay),
                                light.has_attenuation ? 1U : 0U, light.shadow_map } };
         }
+
+        bool reads_matcap(const ShadeVariant &variant)
+        {
+            return variant.style == frame::Style::Solid && variant.solid_lighting == frame::SolidLighting::Matcap;
+        }
     } // namespace
 
     std::array<SpecConstant, SHADE_CONSTANTS> shade_constants(const ShadeVariant &variant)
@@ -127,9 +132,78 @@ namespace render::gpu
         } };
     }
 
+    ShadeVariants shade_variants(const frame::FrameDesc &frame, const SceneMaterials &materials, bool maps, bool ao)
+    {
+        const frame::Look &look = frame.look;
+        // The Wireframe style shades only points and lines, as Unlit does.
+        const bool wireframe = look.style == frame::Style::Wireframe;
+        const bool ground = frame.ground.on && !wireframe;
+        const auto impostor = [](const frame::Draw &draw)
+        {
+            return (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines) &&
+                   draw.instance_count > 0;
+        };
+        const ShadeFeatures opaque = materials.features(look.textures, false);
+        const ShadeFeatures blend = materials.features(look.textures, true);
+        ShadeFeatures fragment_features = blend;
+        ShadeVariant variant{ .features = opaque,
+                              .shadows = maps,
+                              .ground = ground,
+                              .ao = ao,
+                              .impostors = std::ranges::any_of(frame.draws, impostor) };
+        // The Solid and Unlit styles read no material feature but the opacity, which every variant
+        // has.
+        switch (look.style)
+        {
+        case frame::Style::Solid:
+            variant.features = {};
+            fragment_features = { .layers = blend.layers & TRANSMISSION_LAYER };
+            variant.style = frame::Style::Solid;
+            variant.solid_lighting = look.solid_lighting;
+            variant.solid_color = look.solid_color;
+            variant.flat_shading = look.flat_shading;
+            break;
+        case frame::Style::Unlit:
+        case frame::Style::Wireframe:
+            variant.features = {};
+            fragment_features = { .layers = blend.layers & TRANSMISSION_LAYER };
+            variant.style = frame::Style::Unlit;
+            break;
+        case frame::Style::Pbr:
+            variant.flat_shading = look.flat_shading;
+            break;
+        }
+        // Wireframe ignores the views. In the other styles a view replaces the color and reads only its own inputs: the
+        // normals view the normal maps and flat shading, the others neither.
+        if (look.inspect != frame::Inspect::None && !wireframe)
+        {
+            const bool normals = look.inspect == frame::Inspect::Normals;
+            variant.features = { .tangents = normals && opaque.tangents };
+            fragment_features = {};
+            variant.style = frame::Style::Pbr;
+            variant.solid_lighting = frame::SolidLighting::Studio;
+            variant.solid_color = frame::SolidColor::Material;
+            variant.flat_shading = normals && look.flat_shading;
+            variant.inspect = look.inspect;
+        }
+        // Edges and the highlight belong to triangles, which Wireframe frames do not shade.
+        variant.edges = look.edges && !wireframe;
+        variant.back_faces = look.back_faces == frame::BackFaces::Highlighted && !wireframe;
+        ShadeVariant fragments = variant;
+        fragments.features = fragment_features;
+        fragments.ground = false; // they never shade the catcher
+        fragments.ao = false;
+        fragments.inspect = frame::Inspect::None;
+        fragments.edges = false;
+        fragments.back_faces = false;
+        fragments.impostors = false;
+        return { .opaque = variant, .fragments = fragments };
+    }
+
     Shading::Shading(Device &device) : m_device(&device)
     {
-        m_pipeline = pipeline_for(ShadeVariant{});
+        // Plain scenes run this one, and it compiles while the scene loads.
+        compile({});
         m_frame =
             m_device->create_buffer({ .size = sizeof(ShadeFrame), .usage = { .storage = true }, .name = "shade frame" }
             );
@@ -170,6 +244,25 @@ namespace render::gpu
             .shader = shaders::shade, .constants = constants, .name = "shade" });
         m_variants.emplace_back(variant, made);
         return made;
+    }
+
+    PipelineHandle Shading::matcap_pipeline()
+    {
+        if (m_matcap_pipeline.index == 0)
+        {
+            m_matcap_pipeline = m_device->create_pipeline(ComputePipelineDesc{
+                .shader = shaders::matcap_fill, .push_constant_bytes = sizeof(MatcapPush), .name = "matcap" });
+        }
+        return m_matcap_pipeline;
+    }
+
+    void Shading::compile(const ShadeVariant &variant)
+    {
+        static_cast<void>(pipeline_for(variant));
+        if (reads_matcap(variant) && !m_matcap_filled)
+        {
+            static_cast<void>(matcap_pipeline());
+        }
     }
 
     // Grows by doubling, so counts that creep up do not recreate every frame.
@@ -228,8 +321,6 @@ namespace render::gpu
                                               .name = "matcap" });
         m_device->set_texture_slot(MATCAP_SLOT, m_matcap, View::Default);
         m_device->bind_storage_image(MATCAP_BINDING, m_matcap, 0);
-        m_matcap_pipeline = m_device->create_pipeline(ComputePipelineDesc{
-            .shader = shaders::matcap_fill, .push_constant_bytes = sizeof(MatcapPush), .name = "matcap" });
     }
 
     void Shading::write_node_colors(const frame::FrameDesc &frame)
@@ -266,63 +357,12 @@ namespace render::gpu
             throw std::invalid_argument("a light names a shadow map the frame does not have");
         }
         const uint32_t maps = inputs.shadows != nullptr ? inputs.shadows->count() : 0;
-        // The Wireframe style shades only points and lines, as Unlit does.
         const bool wireframe = look.style == frame::Style::Wireframe;
-        const bool ground = frame.ground.on && !wireframe;
-        const auto impostor = [](const frame::Draw &draw)
-        {
-            return (draw.draw_class == frame::DrawClass::Points || draw.draw_class == frame::DrawClass::Lines) &&
-                   draw.instance_count > 0;
-        };
-        const ShadeFeatures opaque = materials.features(look.textures, false);
-        const ShadeFeatures blend = materials.features(look.textures, true);
-        m_fragment_features = blend;
-        m_variant = { .features = opaque,
-                      .shadows = maps > 0,
-                      .ground = ground,
-                      .ao = inputs.ao.index != 0,
-                      .impostors = std::ranges::any_of(frame.draws, impostor) };
-        // The Solid and Unlit styles read no material feature but the opacity, which every variant
-        // has.
-        switch (look.style)
-        {
-        case frame::Style::Solid:
-            m_variant.features = {};
-            m_fragment_features = { .layers = blend.layers & TRANSMISSION_LAYER };
-            m_variant.style = frame::Style::Solid;
-            m_variant.solid_lighting = look.solid_lighting;
-            m_variant.solid_color = look.solid_color;
-            m_variant.flat_shading = look.flat_shading;
-            break;
-        case frame::Style::Unlit:
-        case frame::Style::Wireframe:
-            m_variant.features = {};
-            m_fragment_features = { .layers = blend.layers & TRANSMISSION_LAYER };
-            m_variant.style = frame::Style::Unlit;
-            break;
-        case frame::Style::Pbr:
-            m_variant.flat_shading = look.flat_shading;
-            break;
-        }
-        // Wireframe ignores the views. In the other styles a view replaces the color and reads only its own inputs: the
-        // normals view the normal maps and flat shading, the others neither.
-        if (look.inspect != frame::Inspect::None && !wireframe)
-        {
-            const bool normals = look.inspect == frame::Inspect::Normals;
-            m_variant.features = { .tangents = normals && opaque.tangents };
-            m_fragment_features = {};
-            m_variant.style = frame::Style::Pbr;
-            m_variant.solid_lighting = frame::SolidLighting::Studio;
-            m_variant.solid_color = frame::SolidColor::Material;
-            m_variant.flat_shading = normals && look.flat_shading;
-            m_variant.inspect = look.inspect;
-        }
-        // Edges and the highlight belong to triangles, which Wireframe frames do not shade.
-        m_variant.edges = look.edges && !wireframe;
-        m_variant.back_faces = look.back_faces == frame::BackFaces::Highlighted && !wireframe;
-        m_pipeline = pipeline_for(m_variant);
+        const ShadeVariants variants = shade_variants(frame, materials, maps > 0, inputs.ao.index != 0);
+        m_variant = variants.opaque;
+        m_fragments = variants.fragments;
         const bool solid = m_variant.style == frame::Style::Solid;
-        const bool matcap = solid && m_variant.solid_lighting == frame::SolidLighting::Matcap;
+        const bool matcap = reads_matcap(m_variant);
         const bool random = solid && m_variant.solid_color == frame::SolidColor::Random;
         m_fill_matcap = false;
         if (matcap)
@@ -349,7 +389,7 @@ namespace render::gpu
         {
             throw std::invalid_argument("the scene has image-based light but no BRDF table");
         }
-        const bool transmission = ((m_variant.features.layers | m_fragment_features.layers) & TABLE_LAYERS) != 0 &&
+        const bool transmission = ((m_variant.features.layers | m_fragments.features.layers) & TABLE_LAYERS) != 0 &&
                                   m_variant.style == frame::Style::Pbr;
         if (shades && transmission && !has_table)
         {
@@ -466,7 +506,7 @@ namespace render::gpu
             m_device->bind_storage_buffer(EDGE_MASKS_BINDING, geometry.edge_masks());
             m_accesses.push_back({ .buffer = geometry.edge_masks(), .usage = Usage::StorageRead });
         }
-        if (ground)
+        if (m_variant.ground)
         {
             m_accesses.push_back({ .buffer = inputs.ground, .usage = Usage::StorageRead });
         }
@@ -486,7 +526,7 @@ namespace render::gpu
                                    .size = { MATCAP_SIZE, 0, 0, 0 } };
             passes.push_back(Pass{ .name = "matcap",
                                    .accesses = { { .texture = m_matcap, .usage = Usage::StorageWrite } },
-                                   .record = [pipeline = m_matcap_pipeline, push](Commands &c)
+                                   .record = [pipeline = matcap_pipeline(), push](Commands &c)
                                    {
                                        constexpr uint32_t groups = (MATCAP_SIZE + GROUP_SIZE - 1) / GROUP_SIZE;
                                        c.bind(pipeline);
@@ -497,7 +537,7 @@ namespace render::gpu
         passes.push_back(Pass{
             .name = "shade",
             .accesses = m_accesses,
-            .record = [pipeline = m_pipeline, width = m_width, height = m_height](Commands &c)
+            .record = [pipeline = pipeline_for(m_variant), width = m_width, height = m_height](Commands &c)
             {
                 c.bind(pipeline);
                 c.dispatch((width + GROUP_SIZE - 1) / GROUP_SIZE, (height + GROUP_SIZE - 1) / GROUP_SIZE, 1);

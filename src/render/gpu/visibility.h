@@ -147,6 +147,9 @@ namespace render::gpu
         // Destroys the targets, which the next grow() creates at its size, and clears the frame.
         void release_targets();
 
+        // Starts compiling what the raster pass of `frame` runs.
+        void compile(const frame::FrameDesc &frame);
+
         // Writes the instance and draw tables, the indirect commands of `frame`'s opaque, masked,
         // point and line draws and the ground catcher's plane, and keeps what id_at and depth_at
         // need. Call after grow() with the frame's render size. Throws std::invalid_argument for a
@@ -190,8 +193,10 @@ namespace render::gpu
         [[nodiscard]] std::optional<Texel> probe(uint32_t x, uint32_t y) const;
         void
         reserve_buffer(BufferHandle &buffer, uint64_t &capacity, uint64_t size, BufferUsage usage, const char *name);
-        void create_pipeline(size_t pipeline);
-        void create_quad_pipeline(size_t kind);
+        // Each creates its pipeline the first time.
+        void need_pipeline(size_t pipeline);
+        void need_quad_pipeline(size_t kind);
+        void need_ground_pipeline();
         [[nodiscard]] CommandRange commands_of(size_t first_group, size_t last_group) const;
 
         Device *m_device;

@@ -189,6 +189,7 @@ if(RASTERMINAL_GPU)
     render/test_gpu_memory.cpp
     render/test_gpu_overlay.cpp
     render/test_gpu_points_lines.cpp
+    render/test_gpu_ready.cpp
     render/test_gpu_shading.cpp
     render/test_gpu_shadows.cpp
     render/test_gpu_shared_math.cpp

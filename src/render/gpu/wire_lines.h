@@ -47,7 +47,12 @@ namespace render::gpu
         WireLines(WireLines &&) = delete;
         WireLines &operator=(WireLines &&) = delete;
 
-        // Whether `frame` draws lines: it is a Wireframe frame with a triangle draw. Then adds the
+        // Whether `frame` draws lines: it is a Wireframe frame with a triangle draw.
+        [[nodiscard]] static bool draws(const frame::FrameDesc &frame);
+        // Starts compiling what a frame that draws lines runs.
+        void compile();
+
+        // Returns whether `frame` draws lines. Then adds the
         // segments of primitives no earlier frame drew, which executes on the device, writes the
         // commands and the frame record, and creates the target at the render size; otherwise
         // frees them. Call after the visibility pass's prepare, which checks the draws. Throws

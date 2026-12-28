@@ -68,6 +68,9 @@ namespace render::gpu
         // shader byte offsets also keep below 4 GiB.
         [[nodiscard]] static uint64_t max_render_pixels(uint64_t max_buffer_bytes);
 
+        // Starts compiling what `frame` runs when a node of it can refract, and returns whether one can.
+        bool compile(const frame::FrameDesc &frame);
+
         // Whether a node of `frame` can refract at its render size, for a frame that shades blend
         // draws in the PBR style. Then the buffer grows to the render capacity, or to the frame's
         // size where the capacity's would not fit one buffer, and the frame's block goes out with
@@ -85,6 +88,10 @@ namespace render::gpu
         [[nodiscard]] BufferHandle buffer() const { return m_buffer; }
 
       private:
+        // Creates each the first time.
+        [[nodiscard]] PipelineHandle resolve_pipeline();
+        [[nodiscard]] PipelineHandle mip_pipeline();
+
         Device *m_device;
         PipelineHandle m_resolve;
         PipelineHandle m_mip;

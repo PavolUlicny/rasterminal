@@ -81,6 +81,20 @@ namespace render::gpu
         BufferHandle backdrop;
     };
 
+    // What the post pass's pipeline depends on.
+    struct PostVariant
+    {
+        uint32_t supersample = 1;
+        bool fxaa = false;
+        bool lists = false; // composites fragment lists
+        Overlay overlay = Overlay::None;
+        bool wire = false;         // composites Wireframe lines
+        bool shaded = true;        // PostFrame::shaded
+        bool transmission = false; // PostFrame::transmission, refract and disperse; false without lists
+        bool refract = false;
+        bool disperse = false; // false without refract
+    };
+
     class Post
     {
       public:
@@ -92,6 +106,9 @@ namespace render::gpu
         Post &operator=(const Post &) = delete;
         Post(Post &&) = delete;
         Post &operator=(Post &&) = delete;
+
+        // Starts compiling what a frame of `variant` runs, the FXAA pass included.
+        void compile(const PostVariant &variant);
 
         // Creates the FXAA planes for an output of `width` by `height` when `fxaa` is on, the
         // alpha plane only with `alpha`, and frees what the frame does not use. Call before
@@ -109,21 +126,12 @@ namespace render::gpu
         void release_planes();
 
       private:
-        // The post variant by supersample factor, FXAA, fragment lists, overlay, Wireframe lines,
-        // whether shading ran, transmission nodes, the backdrop and dispersion, created on first use.
-        [[nodiscard]] PipelineHandle pipeline(
-            uint32_t supersample,
-            bool fxaa,
-            bool lists,
-            Overlay overlay,
-            bool wire,
-            bool shaded,
-            bool transmission,
-            bool refract,
-            bool disperse
-        );
+        // Creates each the first time.
+        [[nodiscard]] PipelineHandle pipeline(const PostVariant &variant);
+        [[nodiscard]] PipelineHandle fxaa_pipeline();
 
         Device *m_device;
+        // By every field of PostVariant.
         std::array<PipelineHandle, size_t{ MAX_SUPERSAMPLE } * 2 * 2 * 3 * 2 * 2 * 2 * 2 * 2> m_pipelines{};
         PipelineHandle m_fxaa;
         TextureHandle m_noise;

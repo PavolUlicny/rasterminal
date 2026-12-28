@@ -1,6 +1,7 @@
 #include "src/render/gpu/ao.h"
 
 #include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
 #include "src/render/ao.h"
 #include "src/render/gpu/layer.h"
 #include "src/render/gpu/scene_geometry.h"
@@ -161,24 +162,21 @@ namespace render::gpu
         m_device->bind_storage_image(AO_BINDING, m_final, 0);
     }
 
-    bool Ao::prepare(const frame::FrameDesc &frame, const AoInputs &inputs)
+    bool Ao::runs(const frame::FrameDesc &frame, bool needed)
     {
-        const frame::View &view = frame.view;
-        const bool runs = inputs.needed && frame.look.ao && std::isfinite(frame.ao_radius) && frame.ao_radius > 0.0f &&
-                          rasters_anything(frame);
-        if (!runs)
-        {
-            release();
-            return false;
-        }
-        PipelineHandle &prepass = m_prepass.at(frame.look.flat_shading ? 1 : 0);
+        return needed && frame.look.ao && std::isfinite(frame.ao_radius) && frame.ao_radius > 0.0f &&
+               rasters_anything(frame);
+    }
+
+    void Ao::compile(const frame::Look &look)
+    {
+        PipelineHandle &prepass = m_prepass.at(look.flat_shading ? 1 : 0);
         if (prepass.index == 0)
         {
-            const std::array<SpecConstant, 1> flat = { { { .id = 2, .value = frame.look.flat_shading ? 1U : 0U } } };
+            const std::array<SpecConstant, 1> flat = { { { .id = 2, .value = look.flat_shading ? 1U : 0U } } };
             prepass = m_device->create_pipeline(ComputePipelineDesc{
                 .shader = shaders::ao_prepass, .constants = flat, .name = "ao prepass" });
         }
-        m_prepared = prepass;
         if (m_main.index == 0)
         {
             const std::array<SpecConstant, 2> counts = { { { .id = 0, .value = m_options.counts.slices },
@@ -188,6 +186,18 @@ namespace render::gpu
             m_denoise =
                 m_device->create_pipeline(ComputePipelineDesc{ .shader = shaders::ao_denoise, .name = "ao denoise" });
         }
+    }
+
+    bool Ao::prepare(const frame::FrameDesc &frame, const AoInputs &inputs)
+    {
+        const frame::View &view = frame.view;
+        if (!runs(frame, inputs.needed))
+        {
+            release();
+            return false;
+        }
+        compile(frame.look);
+        m_prepared = m_prepass.at(frame.look.flat_shading ? 1 : 0);
         if (view.render_width != m_width || view.render_height != m_height)
         {
             release();

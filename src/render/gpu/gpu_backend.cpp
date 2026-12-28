@@ -207,6 +207,19 @@ namespace render
                 scene.upload_data_dropped = true;
             }
 
+            [[nodiscard]] bool ready(const frame::FrameDesc &frame, std::chrono::milliseconds wait) override
+            {
+                return guarded(
+                    [&]
+                    {
+                        compile(frame);
+                        return m_device->pipelines_compiled(Clock::now() + wait);
+                    }
+                );
+            }
+
+            [[nodiscard]] bool compiling() override { return !m_device->pipelines_compiled(Clock::now()); }
+
             const Image &render(const frame::FrameDesc &frame) override
             {
                 guarded(
@@ -327,10 +340,79 @@ namespace render
                 m_device->finish_pipelines();
             }
 
+            // What reads a frame's shadow maps and AO, which run only for that. PBR surfaces read
+            // both, and so does the ground catcher; the Solid style's studio lighting reads AO. An
+            // inspection view lights no surface. The Wireframe style has no surfaces and no ground:
+            // its points and lines shade as Unlit, its triangles draw as lines only.
+            struct Reads
+            {
+                explicit Reads(const frame::FrameDesc &frame)
+                    : wireframe(frame.look.style == frame::Style::Wireframe),
+                      lit(frame.look.inspect == frame::Inspect::None && frame.look.style == frame::Style::Pbr),
+                      shadows(lit || (frame.ground.on && !wireframe)),
+                      ao(shadows ||
+                         (frame.look.inspect == frame::Inspect::None && frame.look.style == frame::Style::Solid &&
+                          frame.look.solid_lighting == frame::SolidLighting::Studio))
+                {
+                }
+
+                bool wireframe;
+                bool lit;
+                bool shadows;
+                bool ao;
+            };
+
+            // Starts compiling every pipeline render_frame would create for `frame`. One it misses
+            // compiles in render_frame, which waits for it.
+            void compile(const frame::FrameDesc &frame)
+            {
+                const frame::View &view = frame.view;
+                if (view.output_width == 0 || view.output_height == 0 || view.supersample < 1 ||
+                    view.supersample > gpu::MAX_SUPERSAMPLE)
+                {
+                    return; // nothing to draw, or for render to refuse
+                }
+                const Reads reads(frame);
+                m_visibility.compile(frame);
+                if (reads.shadows)
+                {
+                    m_shadows.compile(frame);
+                }
+                const bool ao = gpu::Ao::runs(frame, reads.ao);
+                if (ao)
+                {
+                    m_ao.compile(frame.look);
+                }
+                const gpu::ShadeVariants variants =
+                    gpu::shade_variants(frame, m_materials, reads.shadows && !frame.shadow_maps.empty(), ao);
+                const bool shaded = !reads.wireframe || variants.opaque.impostors;
+                if (shaded)
+                {
+                    m_shading.compile(variants.opaque);
+                }
+                const bool blend = !reads.wireframe && m_transparency.compile(frame, variants.fragments);
+                const bool refract = blend && reads.lit && m_refraction.compile(frame);
+                const bool lines = gpu::WireLines::draws(frame);
+                if (lines)
+                {
+                    m_wire.compile();
+                }
+                m_post.compile({ .supersample = view.supersample,
+                                 .fxaa = frame.look.fxaa,
+                                 .lists = blend,
+                                 .overlay = gpu::overlay_of(variants.opaque),
+                                 .wire = lines,
+                                 .shaded = shaded,
+                                 .transmission = blend && m_transmission.present,
+                                 .refract = refract,
+                                 .disperse = refract && m_transmission.dispersion });
+            }
+
             // Fills m_image and m_stats.
             void render_frame(const frame::FrameDesc &frame)
             {
                 const Clock::time_point start = Clock::now();
+                const size_t pipelines = m_device->pipeline_count();
                 const frame::View &view = frame.view;
                 const uint32_t n = view.supersample;
                 if (n < 1 || n > gpu::MAX_SUPERSAMPLE)
@@ -367,19 +449,8 @@ namespace render
                 m_visibility.grow(view.render_width, view.render_height);
                 m_shading.grow(view.render_width, view.render_height);
                 m_visibility.prepare(frame, m_geometry, m_materials);
-                // Shadow maps and AO run only when something reads them. PBR surfaces read both,
-                // and so does the ground catcher; the Solid style's studio lighting reads AO. An
-                // inspection view lights no surface. The Wireframe style has no surfaces and no
-                // ground: its points and lines shade as Unlit, its triangles draw as lines only.
-                const frame::Look &look = frame.look;
-                const bool wireframe = look.style == frame::Style::Wireframe;
-                const bool surfaces = look.inspect == frame::Inspect::None;
-                const bool lit = surfaces && look.style == frame::Style::Pbr;
-                const bool studio = surfaces && look.style == frame::Style::Solid &&
-                                    look.solid_lighting == frame::SolidLighting::Studio;
-                const bool ground = frame.ground.on && !wireframe;
-                const bool shadows = lit || ground;
-                if (shadows || frame.shadow_maps.empty())
+                const Reads reads(frame);
+                if (reads.shadows || frame.shadow_maps.empty())
                 {
                     // Without maps this frees the cached ones.
                     m_shadows.prepare(frame, m_visibility, m_environments);
@@ -390,7 +461,7 @@ namespace render
                     m_shadows.release();
                 }
                 const bool ao = m_ao.prepare(
-                    frame, { .needed = lit || studio || ground,
+                    frame, { .needed = reads.ao,
                              .geometry = &m_geometry,
                              .instances = m_visibility.instance_buffer(),
                              .draws = m_visibility.draw_buffer(),
@@ -402,7 +473,7 @@ namespace render
                     frame, { .geometry = &m_geometry,
                              .materials = &m_materials,
                              .environments = &m_environments,
-                             .shadows = shadows ? &m_shadows : nullptr,
+                             .shadows = reads.shadows ? &m_shadows : nullptr,
                              .instances = m_visibility.instance_buffer(),
                              .draws = m_visibility.draw_buffer(),
                              .instance_draws = m_visibility.instance_draw_buffer(),
@@ -411,17 +482,17 @@ namespace render
                              .ao = ao ? m_ao.result() : gpu::TextureHandle{} }
                 );
 
-                const bool blend = !wireframe && m_transparency.prepare(
-                                                     frame, { .geometry = &m_geometry,
-                                                              .variant = m_shading.variant(),
-                                                              .reads = m_shading.reads(),
-                                                              .instances = m_visibility.instance_buffer(),
-                                                              .depth = m_visibility.depth_target() }
-                                                 );
+                const bool blend = !reads.wireframe && m_transparency.prepare(
+                                                           frame, { .geometry = &m_geometry,
+                                                                    .variant = m_shading.fragments(),
+                                                                    .reads = m_shading.reads(),
+                                                                    .instances = m_visibility.instance_buffer(),
+                                                                    .depth = m_visibility.depth_target() }
+                                                       );
                 // A frame refracts only where PBR shades its glass; other styles composite every
                 // transmission node as a layer.
-                const bool refract =
-                    blend && lit && m_refraction.prepare(frame, m_render_capacity_width, m_render_capacity_height);
+                const bool refract = blend && reads.lit &&
+                                     m_refraction.prepare(frame, m_render_capacity_width, m_render_capacity_height);
                 const bool lines = m_wire.prepare(
                     frame, { .geometry = &m_geometry,
                              .instances = m_visibility.instance_buffer(),
@@ -429,7 +500,7 @@ namespace render
                              .instance_draws = m_visibility.instance_draw_buffer() }
                 );
                 // A Wireframe frame without points or lines has nothing to shade, and nothing to pick.
-                const bool shaded = !wireframe || m_visibility.rasters();
+                const bool shaded = !reads.wireframe || m_visibility.rasters();
                 if (!shaded)
                 {
                     m_visibility.clear_frame();
@@ -450,7 +521,7 @@ namespace render
                     .uploaded = &env,
                     .radiance = m_shading.radiance(),
                     .overlay = m_shading.overlay(),
-                    .overlay_color = wireframe ? frame.look.wire_color : frame.look.edge_color,
+                    .overlay_color = reads.wireframe ? frame.look.wire_color : frame.look.edge_color,
                     .wire = lines ? m_wire.coverage() : gpu::TextureHandle{},
                     .shaded = shaded,
                     .pixels = m_pixels,
@@ -483,7 +554,7 @@ namespace render
                 m_stats.passes.clear();
                 m_stats.readback_ms = 0.0;
                 m_passes.clear();
-                if (shadows)
+                if (reads.shadows)
                 {
                     m_shadows.append_passes(m_passes);
                 }
@@ -517,6 +588,7 @@ namespace render
                 m_stats.pool_growths = report.growths - m_growths;
                 m_stats.transparent_nodes = blend ? m_needed : 0;
                 m_stats.truncated = report.truncated;
+                m_stats.new_pipelines = m_device->pipeline_count() - pipelines;
                 m_growths = report.growths;
                 if (m_report != nullptr)
                 {

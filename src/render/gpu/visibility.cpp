@@ -84,6 +84,16 @@ namespace render::gpu
                    (draw.flip_winding ? 1U : 0U);
         }
 
+        // Of a points or lines draw.
+        DrawKind quad_kind(const frame::Draw &draw)
+        {
+            if (draw.draw_class == frame::DrawClass::Lines)
+            {
+                return DrawKind::Lines;
+            }
+            return draw.point_shape == frame::PointShape::Sphere ? DrawKind::Spheres : DrawKind::Circles;
+        }
+
         constexpr size_t pipeline_of(size_t group)
         {
             return (group >= MASKED_GROUPS ? MASKED_PIPELINES : 0U) + (group % MASKED_PIPELINES);
@@ -145,7 +155,7 @@ namespace render::gpu
         static_assert(sizeof(Texel) == 12);
         for (size_t pipeline = 0; pipeline < MASKED_PIPELINES; ++pipeline)
         {
-            create_pipeline(pipeline);
+            need_pipeline(pipeline);
         }
         m_probe_pipeline = m_device->create_pipeline(ComputePipelineDesc{
             .shader = shaders::visibility_probe, .push_constant_bytes = sizeof(ProbePush), .name = "probe" });
@@ -190,8 +200,12 @@ namespace render::gpu
         m_device->destroy(m_ids);
     }
 
-    void Visibility::create_pipeline(size_t pipeline)
+    void Visibility::need_pipeline(size_t pipeline)
     {
+        if (m_pipelines.at(pipeline).index != 0)
+        {
+            return;
+        }
         static constexpr std::array<const char *, PIPELINES> names = {
             "visibility cull none ccw",        "visibility cull none cw",         "visibility cull back ccw",
             "visibility cull back cw",         "visibility masked cull none ccw", "visibility masked cull none cw",
@@ -213,8 +227,12 @@ namespace render::gpu
 
     // `kind` is DrawKind::Circles, Spheres or Lines less one. Quads face either way, so nothing is
     // culled.
-    void Visibility::create_quad_pipeline(size_t kind)
+    void Visibility::need_quad_pipeline(size_t kind)
     {
+        if (m_quad_pipelines.at(kind).index != 0)
+        {
+            return;
+        }
         static constexpr std::array<const char *, 3> names = { "visibility circles", "visibility spheres",
                                                                "visibility lines" };
         const bool lines = kind == 2;
@@ -228,6 +246,55 @@ namespace render::gpu
             .name = names.at(kind),
         };
         m_quad_pipelines.at(kind) = m_device->create_pipeline(desc);
+    }
+
+    void Visibility::need_ground_pipeline()
+    {
+        if (m_ground_pipeline.index != 0)
+        {
+            return;
+        }
+        m_ground_pipeline = m_device->create_pipeline(RasterPipelineDesc{
+            .vertex = m_pulled ? shaders::visibility_ground_pulled : shaders::visibility_ground,
+            .fragment = m_pulled ? shaders::visibility_fragment_pulled : shaders::visibility_fragment,
+            .push_constant_bytes = sizeof(RasterPush),
+            .cull = CullMode::Back,
+            .front_face = FrontFace::CounterClockwise,
+            .color_formats = { Format::RG32Uint },
+            .name = "visibility ground",
+        });
+    }
+
+    void Visibility::compile(const frame::FrameDesc &frame)
+    {
+        const bool wireframe = frame.look.style == frame::Style::Wireframe;
+        for (const frame::Draw &draw : frame.draws)
+        {
+            if (draw.instance_count == 0)
+            {
+                continue;
+            }
+            switch (draw.draw_class)
+            {
+            case frame::DrawClass::Points:
+            case frame::DrawClass::Lines:
+                need_quad_pipeline(static_cast<size_t>(quad_kind(draw)) - 1);
+                break;
+            case frame::DrawClass::Opaque:
+            case frame::DrawClass::Mask:
+                if (!wireframe)
+                {
+                    need_pipeline(pipeline_of(group_of(draw)));
+                }
+                break;
+            case frame::DrawClass::Blend:
+                break;
+            }
+        }
+        if (frame.ground.on && !wireframe)
+        {
+            need_ground_pipeline();
+        }
     }
 
     // Grows by doubling, so a scene whose instance count creeps up does not recreate every frame.
@@ -348,9 +415,7 @@ namespace render::gpu
                 // Points and lines are opaque whatever their material. Their sizes are output
                 // pixels, so a supersampled render draws them that many times larger.
                 const bool points = draw.draw_class == frame::DrawClass::Points;
-                const DrawKind kind = !points                                         ? DrawKind::Lines
-                                      : draw.point_shape == frame::PointShape::Sphere ? DrawKind::Spheres
-                                                                                      : DrawKind::Circles;
+                const DrawKind kind = quad_kind(draw);
                 record[2] |= static_cast<uint32_t>(kind) << KIND_SHIFT;
                 record[3] = std::bit_cast<uint32_t>(draw.size * static_cast<float>(view.supersample));
                 // The stream limits keep six vertices per element within 32 bits: a point is a
@@ -387,9 +452,9 @@ namespace render::gpu
         for (size_t group = 0; group < m_buckets.size(); ++group)
         {
             const std::vector<IndexedCommand> &bucket = m_buckets.at(group);
-            if (!bucket.empty() && m_pipelines.at(pipeline_of(group)).index == 0)
+            if (!bucket.empty())
             {
-                create_pipeline(pipeline_of(group));
+                need_pipeline(pipeline_of(group));
             }
             any_masked = any_masked || (group >= MASKED_GROUPS && !bucket.empty());
             m_groups.at(group) = { static_cast<uint32_t>(m_command_list.size()), static_cast<uint32_t>(bucket.size()) };
@@ -398,18 +463,7 @@ namespace render::gpu
         m_ground_on = frame.ground.on && !wireframe;
         if (m_ground_on)
         {
-            if (m_ground_pipeline.index == 0)
-            {
-                m_ground_pipeline = m_device->create_pipeline(RasterPipelineDesc{
-                    .vertex = m_pulled ? shaders::visibility_ground_pulled : shaders::visibility_ground,
-                    .fragment = m_pulled ? shaders::visibility_fragment_pulled : shaders::visibility_fragment,
-                    .push_constant_bytes = sizeof(RasterPush),
-                    .cull = CullMode::Back,
-                    .front_face = FrontFace::CounterClockwise,
-                    .color_formats = { Format::RG32Uint },
-                    .name = "visibility ground",
-                });
-            }
+            need_ground_pipeline();
             const frame::GroundPlane &plane = frame.ground;
             const std::array<float, 4> values = { plane.center.x, plane.center.y, plane.center.z, plane.half_extent };
             m_device->write_buffer(m_ground, 0, std::as_bytes(std::span(values)));
@@ -418,9 +472,9 @@ namespace render::gpu
         for (size_t kind = 0; kind < m_quad_buckets.size(); ++kind)
         {
             const std::vector<DrawCommand> &bucket = m_quad_buckets.at(kind);
-            if (!bucket.empty() && m_quad_pipelines.at(kind).index == 0)
+            if (!bucket.empty())
             {
-                create_quad_pipeline(kind);
+                need_quad_pipeline(kind);
             }
             m_quad_groups.at(kind) = { static_cast<uint32_t>(m_quad_list.size()),
                                        static_cast<uint32_t>(bucket.size()) };

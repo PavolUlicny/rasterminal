@@ -82,7 +82,12 @@ namespace render::gpu
         Ao &operator=(Ao &&) = delete;
 
         // Whether `frame` runs AO: something needs it, the look asks for it, the radius is positive
-        // and the raster draws something. Then writes the frame's values and binds what the passes read,
+        // and the raster draws something.
+        [[nodiscard]] static bool runs(const frame::FrameDesc &frame, bool needed);
+        // Starts compiling what a frame of `look` that runs AO runs.
+        void compile(const frame::Look &look);
+
+        // Returns whether `frame` runs AO. Then writes the frame's values and binds what the passes read,
         // creating the targets at the render size; otherwise frees everything. The prepass reads
         // the scene buffers at the bindings the shading pass's prepare sets.
         bool prepare(const frame::FrameDesc &frame, const AoInputs &inputs);

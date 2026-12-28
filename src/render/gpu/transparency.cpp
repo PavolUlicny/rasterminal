@@ -157,6 +157,20 @@ namespace render::gpu
         return made;
     }
 
+    bool Transparency::compile(const frame::FrameDesc &frame, const ShadeVariant &variant)
+    {
+        bool any = false;
+        for (const frame::Draw &draw : frame.draws)
+        {
+            if (draw.draw_class == frame::DrawClass::Blend && draw.instance_count > 0)
+            {
+                static_cast<void>(pipeline_for(variant, group_key(draw.cull_back, draw.flip_winding)));
+                any = true;
+            }
+        }
+        return any;
+    }
+
     void Transparency::create_pool(uint64_t nodes)
     {
         m_device->destroy(m_pool);
@@ -224,14 +238,12 @@ namespace render::gpu
                              .first_instance = draw.first_instance });
         }
         m_command_list.clear();
-        ShadeVariant variant = inputs.variant;
-        variant.ground = false; // transparent fragments never shade the ground catcher
         for (size_t key = 0; key < m_buckets.size(); ++key)
         {
             const std::vector<IndexedCommand> &bucket = m_buckets.at(key);
             m_groups.at(key) = { .first = static_cast<uint32_t>(m_command_list.size()),
                                  .count = static_cast<uint32_t>(bucket.size()) };
-            m_group_pipelines.at(key) = bucket.empty() ? PipelineHandle{} : pipeline_for(variant, key);
+            m_group_pipelines.at(key) = bucket.empty() ? PipelineHandle{} : pipeline_for(inputs.variant, key);
             m_command_list.insert(m_command_list.end(), bucket.begin(), bucket.end());
         }
         if (m_command_list.empty())

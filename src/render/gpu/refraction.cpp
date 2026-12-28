@@ -100,6 +100,42 @@ namespace render::gpu
         return limit > sizeof(BackdropBlock) ? (limit - sizeof(BackdropBlock)) / BACKDROP_BYTES_PER_PIXEL : 0;
     }
 
+    PipelineHandle Refraction::resolve_pipeline()
+    {
+        if (m_resolve.index == 0)
+        {
+            m_resolve = m_device->create_pipeline(ComputePipelineDesc{ .shader = shaders::backdrop_resolve,
+                                                                       .push_constant_bytes = sizeof(BackdropPush),
+                                                                       .name = "backdrop resolve" });
+        }
+        return m_resolve;
+    }
+
+    PipelineHandle Refraction::mip_pipeline()
+    {
+        if (m_mip.index == 0)
+        {
+            m_mip = m_device->create_pipeline(ComputePipelineDesc{
+                .shader = shaders::backdrop_mip, .push_constant_bytes = sizeof(BackdropPush), .name = "backdrop mip" });
+        }
+        return m_mip;
+    }
+
+    bool Refraction::compile(const frame::FrameDesc &frame)
+    {
+        const frame::View &view = frame.view;
+        const BackdropPlan plan = plan_backdrop(m_facts, frame.look.textures, view.render_width, view.render_height);
+        if (plan.refract)
+        {
+            static_cast<void>(resolve_pipeline());
+            if (plan.built_top > 0)
+            {
+                static_cast<void>(mip_pipeline());
+            }
+        }
+        return plan.refract;
+    }
+
     bool Refraction::prepare(const frame::FrameDesc &frame, uint32_t capacity_width, uint32_t capacity_height)
     {
         const frame::View &view = frame.view;
@@ -165,12 +201,6 @@ namespace render::gpu
 
     Pass Refraction::resolve_pass(const PostFrame &frame, TextureHandle depth)
     {
-        if (m_resolve.index == 0)
-        {
-            m_resolve = m_device->create_pipeline(ComputePipelineDesc{ .shader = shaders::backdrop_resolve,
-                                                                       .push_constant_bytes = sizeof(BackdropPush),
-                                                                       .name = "backdrop resolve" });
-        }
         // Written here rather than in prepare or set_empty_lists, which may both run before one
         // execute, and writes between two executes must not overlap.
         if (m_block_dirty)
@@ -209,7 +239,7 @@ namespace render::gpu
         accesses.insert(accesses.end(), frame.lists.begin(), frame.lists.end());
         return Pass{ .name = "backdrop",
                      .accesses = std::move(accesses),
-                     .record = [pipeline = m_resolve, push](Commands &c)
+                     .record = [pipeline = resolve_pipeline(), push](Commands &c)
                      {
                          c.bind(pipeline);
                          c.push_constants(std::as_bytes(std::span(&push, 1)));
@@ -225,11 +255,6 @@ namespace render::gpu
         {
             return;
         }
-        if (m_mip.index == 0)
-        {
-            m_mip = m_device->create_pipeline(ComputePipelineDesc{
-                .shader = shaders::backdrop_mip, .push_constant_bytes = sizeof(BackdropPush), .name = "backdrop mip" });
-        }
         // One pass per level: each reads the one before, which needs its barrier.
         for (uint32_t k = 1; k <= m_block.built_top; ++k)
         {
@@ -239,7 +264,7 @@ namespace render::gpu
             passes.push_back(Pass{
                 .name = "backdrop mips",
                 .accesses = { { .buffer = m_buffer, .usage = Usage::StorageReadWrite } },
-                .record = [pipeline = m_mip, push, width = level.width, height = level.height](Commands &c)
+                .record = [pipeline = mip_pipeline(), push, width = level.width, height = level.height](Commands &c)
                 {
                     c.bind(pipeline);
                     c.push_constants(std::as_bytes(std::span(&push, 1)));

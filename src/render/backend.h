@@ -12,6 +12,7 @@
 #include "src/prep/prepared_scene.h"
 #include "src/render/image.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -94,6 +95,8 @@ namespace render
         uint32_t strips = 0;
         uint32_t pool_growths = 0;
         uint64_t transparent_nodes = 0; // the fragments' nodes, over all strips
+        // GPU pipelines the frame needed that no ready() had asked for.
+        size_t new_pipelines = 0;
         // One row's transparent fragments overflowed their capped storage, the GPU's pool or a
         // CPU thread's arena, and the frame dropped some.
         bool truncated = false;
@@ -128,6 +131,16 @@ namespace render
         // joint sets and morph targets; materials, environments without their texels, notes and the
         // metadata stay.
         virtual void release_uploaded(prep::PreparedScene &scene) = 0;
+
+        // Starts compiling what rendering `frame` needs that is not compiled yet, waits up to
+        // `wait` for it and returns whether it is done. render waits for as long as it takes, so
+        // this is for a caller with something else to show meanwhile. Throws DeviceLost.
+        [[nodiscard]] virtual bool ready(const frame::FrameDesc & /*frame*/, std::chrono::milliseconds /*wait*/)
+        {
+            return true;
+        }
+        // Whether something a ready() asked for is still compiling.
+        [[nodiscard]] virtual bool compiling() { return false; }
 
         // Draws one frame at frame.view's render size, which is within limits(). Throws
         // DeviceLost.

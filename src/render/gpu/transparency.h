@@ -91,7 +91,7 @@ namespace render::gpu
     struct TransparencyInputs
     {
         const SceneGeometry *geometry = nullptr;
-        ShadeVariant variant;          // the shading pass's, whose code the fragments run
+        ShadeVariant variant;          // the shading pass's for fragments
         std::span<const Access> reads; // what shading reads for a pixel's material and lights
         BufferHandle instances;
         TextureHandle depth; // the visibility depth, tested read-only
@@ -113,6 +113,10 @@ namespace render::gpu
         // What the scene's materials transmit, whose nodes keep extras beside the pool. Call after release.
         void set_scene(const prep::TransmissionFacts &facts) { m_facts = facts; }
         [[nodiscard]] uint32_t bytes_per_pixel() const { return transparency_bytes_per_pixel(m_facts); }
+
+        // Starts compiling what `frame`'s blend draws run with `variant`, the shading pass's for
+        // fragments. Returns whether there are any.
+        bool compile(const frame::FrameDesc &frame, const ShadeVariant &variant);
 
         // Writes the indirect commands of `frame`'s blend draws and returns whether there are
         // any. With some, it creates or grows the pool and the head pointers for the render size

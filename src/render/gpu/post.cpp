@@ -91,42 +91,55 @@ namespace render::gpu
         m_device->destroy(m_noise);
     }
 
-    PipelineHandle Post::pipeline(
-        uint32_t supersample,
-        bool fxaa,
-        bool lists,
-        Overlay overlay,
-        bool wire,
-        bool shaded,
-        bool transmission,
-        bool refract,
-        bool disperse
-    )
+    PipelineHandle Post::pipeline(const PostVariant &variant)
     {
-        const auto kind = static_cast<uint32_t>(overlay);
-        size_t key = ((((((size_t{ supersample } - 1) * 2) + (fxaa ? 1 : 0)) * 2) + (lists ? 1 : 0)) * 3) + kind;
-        key = (((((key * 2) + (wire ? 1 : 0)) * 2) + (shaded ? 1 : 0)) * 2) + (transmission ? 1 : 0);
-        key = (((key * 2) + (refract ? 1 : 0)) * 2) + (disperse ? 1 : 0);
+        const auto kind = static_cast<uint32_t>(variant.overlay);
+        size_t key =
+            ((((((size_t{ variant.supersample } - 1) * 2) + (variant.fxaa ? 1 : 0)) * 2) + (variant.lists ? 1 : 0)) * 3
+            ) +
+            kind;
+        key = (((((key * 2) + (variant.wire ? 1 : 0)) * 2) + (variant.shaded ? 1 : 0)) * 2) +
+              (variant.transmission ? 1 : 0);
+        key = (((key * 2) + (variant.refract ? 1 : 0)) * 2) + (variant.disperse ? 1 : 0);
         PipelineHandle &made = m_pipelines.at(key);
         if (made.index == 0)
         {
             const std::array<SpecConstant, 8> constants = {
-                SpecConstant{ .id = SUPERSAMPLE_CONSTANT, .value = supersample },
-                SpecConstant{ .id = FXAA_CONSTANT, .value = fxaa ? 1U : 0U },
+                SpecConstant{ .id = SUPERSAMPLE_CONSTANT, .value = variant.supersample },
+                SpecConstant{ .id = FXAA_CONSTANT, .value = variant.fxaa ? 1U : 0U },
                 SpecConstant{ .id = OVERLAY_CONSTANT, .value = kind },
-                SpecConstant{ .id = WIRE_CONSTANT, .value = wire ? 1U : 0U },
-                SpecConstant{ .id = SHADED_CONSTANT, .value = shaded ? 1U : 0U },
-                SpecConstant{ .id = TRANSMISSION_CONSTANT, .value = transmission ? 1U : 0U },
-                SpecConstant{ .id = REFRACT_CONSTANT, .value = refract ? 1U : 0U },
-                SpecConstant{ .id = DISPERSE_CONSTANT, .value = disperse ? 1U : 0U },
+                SpecConstant{ .id = WIRE_CONSTANT, .value = variant.wire ? 1U : 0U },
+                SpecConstant{ .id = SHADED_CONSTANT, .value = variant.shaded ? 1U : 0U },
+                SpecConstant{ .id = TRANSMISSION_CONSTANT, .value = variant.transmission ? 1U : 0U },
+                SpecConstant{ .id = REFRACT_CONSTANT, .value = variant.refract ? 1U : 0U },
+                SpecConstant{ .id = DISPERSE_CONSTANT, .value = variant.disperse ? 1U : 0U },
             };
-            made = m_device->create_pipeline(ComputePipelineDesc{ .shader =
-                                                                      lists ? shaders::post_transparent : shaders::post,
-                                                                  .constants = constants,
-                                                                  .push_constant_bytes = sizeof(PostPush),
-                                                                  .name = lists ? "post transparent" : "post" });
+            made = m_device->create_pipeline(ComputePipelineDesc{
+                .shader = variant.lists ? shaders::post_transparent : shaders::post,
+                .constants = constants,
+                .push_constant_bytes = sizeof(PostPush),
+                .name = variant.lists ? "post transparent" : "post" });
         }
         return made;
+    }
+
+    PipelineHandle Post::fxaa_pipeline()
+    {
+        if (m_fxaa.index == 0)
+        {
+            m_fxaa = m_device->create_pipeline(ComputePipelineDesc{
+                .shader = shaders::fxaa, .push_constant_bytes = sizeof(FxaaPush), .name = "fxaa" });
+        }
+        return m_fxaa;
+    }
+
+    void Post::compile(const PostVariant &variant)
+    {
+        static_cast<void>(pipeline(variant));
+        if (variant.fxaa)
+        {
+            static_cast<void>(fxaa_pipeline());
+        }
     }
 
     void Post::release_planes()
@@ -255,10 +268,15 @@ namespace render::gpu
         {
             accesses.push_back({ .buffer = frame.backdrop, .usage = Usage::StorageRead });
         }
-        const PipelineHandle chosen = pipeline(
-            n, frame.fxaa, lists, frame.overlay, wire, frame.shaded, lists && frame.transmission, refract,
-            refract && frame.disperse
-        );
+        const PipelineHandle chosen = pipeline({ .supersample = n,
+                                                 .fxaa = frame.fxaa,
+                                                 .lists = lists,
+                                                 .overlay = frame.overlay,
+                                                 .wire = wire,
+                                                 .shaded = frame.shaded,
+                                                 .transmission = lists && frame.transmission,
+                                                 .refract = refract,
+                                                 .disperse = refract && frame.disperse });
         return Pass{ .name = "post",
                      .accesses = std::move(accesses),
                      .record = [pipeline = chosen, push, columns = frame.width / n](Commands &c)
@@ -273,11 +291,6 @@ namespace render::gpu
 
     Pass Post::fxaa_pass(const PostFrame &frame)
     {
-        if (m_fxaa.index == 0)
-        {
-            m_fxaa = m_device->create_pipeline(ComputePipelineDesc{
-                .shader = shaders::fxaa, .push_constant_bytes = sizeof(FxaaPush), .name = "fxaa" });
-        }
         const FxaaPush push{ .width = m_plane_width,
                              .height = m_plane_height,
                              .dither = frame.dither ? 1U : 0U,
@@ -294,7 +307,7 @@ namespace render::gpu
         }
         return Pass{ .name = "fxaa",
                      .accesses = std::move(accesses),
-                     .record = [pipeline = m_fxaa, push](Commands &c)
+                     .record = [pipeline = fxaa_pipeline(), push](Commands &c)
                      {
                          c.bind(pipeline);
                          c.push_constants(std::as_bytes(std::span(&push, 1)));

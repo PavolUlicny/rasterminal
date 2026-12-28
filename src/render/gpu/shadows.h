@@ -36,6 +36,9 @@ namespace render::gpu
         // Frees every map; the next frame with maps renders them all. Call when the scene changes.
         void release();
 
+        // Starts compiling what rendering `frame`'s maps runs.
+        void compile(const frame::FrameDesc &frame);
+
         // Fits the slots to `frame`'s maps, chooses which to render and writes the records. A slot
         // renders when it is new, its map or the textures toggle changed, or the frame's casters
         // did (frame::Dirty::shadow_casters_changed); slots past the frame's maps are freed. Call
@@ -63,6 +66,8 @@ namespace render::gpu
         };
 
         void free(Slot &slot);
+        // Creates the pipelines the first time, those of lifted draws once `lifted`.
+        void need_pipelines(bool lifted);
 
         Device *m_device;
         PipelineHandle m_opaque;

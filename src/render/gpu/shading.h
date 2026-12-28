@@ -72,6 +72,27 @@ namespace render::gpu
     inline constexpr size_t SHADE_CONSTANTS = 11;
     [[nodiscard]] std::array<SpecConstant, SHADE_CONSTANTS> shade_constants(const ShadeVariant &variant);
 
+    // A frame's variants, of the opaque pass and of its transparent fragments, which run the same
+    // code without the ground, AO, the overlay and points.
+    struct ShadeVariants
+    {
+        ShadeVariant opaque;
+        ShadeVariant fragments;
+    };
+    // `maps` and `ao`: whether the frame reads shadow maps and runs ambient occlusion.
+    [[nodiscard]] ShadeVariants
+    shade_variants(const frame::FrameDesc &frame, const SceneMaterials &materials, bool maps, bool ao);
+
+    // How the radiance target of a frame shaded by `variant` carries its overlay.
+    [[nodiscard]] inline Overlay overlay_of(const ShadeVariant &variant)
+    {
+        if (variant.inspect != frame::Inspect::None)
+        {
+            return Overlay::View;
+        }
+        return variant.edges || variant.back_faces ? Overlay::Packed : Overlay::None;
+    }
+
     // What the shading pass reads besides the frame.
     struct ShadingInputs
     {
@@ -104,6 +125,9 @@ namespace render::gpu
         // Destroys the radiance target, which the next grow() creates at its size.
         void release_target();
 
+        // Starts compiling what a frame of `variant` runs.
+        void compile(const ShadeVariant &variant);
+
         // Writes the frame's tables and binds what the pass reads. Call after the visibility and
         // shadow passes' prepare, which check the draws and the maps. Throws
         // std::invalid_argument for a light naming a map the frame does not have.
@@ -117,34 +141,17 @@ namespace render::gpu
 
         [[nodiscard]] TextureHandle radiance() const { return m_radiance; }
         // How the prepared frame's radiance target carries its overlay.
-        [[nodiscard]] Overlay overlay() const
-        {
-            if (m_variant.inspect != frame::Inspect::None)
-            {
-                return Overlay::View;
-            }
-            return m_variant.edges || m_variant.back_faces ? Overlay::Packed : Overlay::None;
-        }
-        // The prepared frame's variant without AO, the overlay and points, which transparent fragments run,
-        // and what a pixel's material and lighting read: the tables, the maps and the environment,
-        // without the targets.
-        [[nodiscard]] ShadeVariant variant() const
-        {
-            ShadeVariant fragments = m_variant;
-            fragments.features = m_fragment_features;
-            fragments.ao = false;
-            fragments.inspect = frame::Inspect::None;
-            fragments.edges = false;
-            fragments.back_faces = false;
-            fragments.impostors = false;
-            return fragments;
-        }
+        [[nodiscard]] Overlay overlay() const { return overlay_of(m_variant); }
+        // The variant the prepared frame's transparent fragments run, and what a pixel's material and lighting read:
+        // the tables, the maps and the environment, without the targets.
+        [[nodiscard]] const ShadeVariant &fragments() const { return m_fragments; }
         [[nodiscard]] const std::vector<Access> &reads() const { return m_reads; }
 
       private:
         void reserve(BufferHandle &buffer, uint64_t &capacity, uint64_t size, const char *name);
 
         [[nodiscard]] PipelineHandle pipeline_for(const ShadeVariant &variant);
+        [[nodiscard]] PipelineHandle matcap_pipeline();
         // Creates the matcap image the first time a frame reads it.
         void prepare_matcap();
         void write_node_colors(const frame::FrameDesc &frame);
@@ -153,9 +160,7 @@ namespace render::gpu
         // The device keeps pipelines until it is destroyed, so a variant is created once.
         std::vector<std::pair<ShadeVariant, PipelineHandle>> m_variants;
         ShadeVariant m_variant;
-        // What transparent fragments of the prepared frame compile; variant() puts them in.
-        ShadeFeatures m_fragment_features;
-        PipelineHandle m_pipeline;
+        ShadeVariant m_fragments;
         TextureHandle m_radiance;
         uint32_t m_capacity_width = 0;
         uint32_t m_capacity_height = 0;

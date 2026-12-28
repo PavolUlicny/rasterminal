@@ -76,6 +76,13 @@ namespace render::gpu
         {
             c.dispatch(std::min(blocks, MAX_GROUPS), (blocks + MAX_GROUPS - 1) / MAX_GROUPS, 1);
         }
+
+        bool draws_triangles(const frame::Draw &draw)
+        {
+            return (draw.draw_class == frame::DrawClass::Opaque || draw.draw_class == frame::DrawClass::Mask ||
+                    draw.draw_class == frame::DrawClass::Blend) &&
+                   draw.instance_count > 0;
+        }
     } // namespace
 
     WireLines::~WireLines()
@@ -281,6 +288,33 @@ namespace render::gpu
         m_segment_count = static_cast<uint32_t>(total);
     }
 
+    bool WireLines::draws(const frame::FrameDesc &frame)
+    {
+        return frame.look.style == frame::Style::Wireframe && std::ranges::any_of(frame.draws, draws_triangles);
+    }
+
+    void WireLines::compile()
+    {
+        if (m_pipeline.index != 0)
+        {
+            return;
+        }
+        m_pipeline = m_device->create_pipeline(RasterPipelineDesc{
+            .vertex = shaders::wire_vertex,
+            .fragment = shaders::wire_fragment,
+            .depth_test = false,
+            .depth_write = false,
+            .color_formats = { Format::R16Float },
+            .depth_format = std::nullopt,
+            .premultiplied_over = true,
+            .name = "wire lines",
+        });
+        m_count_pipeline = m_device->create_pipeline(ComputePipelineDesc{
+            .shader = shaders::wire_count, .push_constant_bytes = sizeof(uint32_t), .name = "wire count" });
+        m_write_pipeline = m_device->create_pipeline(ComputePipelineDesc{
+            .shader = shaders::wire_write, .push_constant_bytes = sizeof(uint32_t), .name = "wire write" });
+    }
+
     bool WireLines::prepare(const frame::FrameDesc &frame, const WireInputs &inputs)
     {
         const SceneGeometry &geometry = *inputs.geometry;
@@ -292,10 +326,7 @@ namespace render::gpu
             for (size_t d = 0; d < frame.draws.size(); ++d)
             {
                 const frame::Draw &draw = frame.draws[d];
-                const bool triangles = draw.draw_class == frame::DrawClass::Opaque ||
-                                       draw.draw_class == frame::DrawClass::Mask ||
-                                       draw.draw_class == frame::DrawClass::Blend;
-                if (!triangles || draw.instance_count == 0)
+                if (!draws_triangles(draw))
                 {
                     continue;
                 }
@@ -326,23 +357,7 @@ namespace render::gpu
         const auto repeated = std::ranges::unique(m_unbuilt, {}, &Pending::record);
         m_unbuilt.erase(repeated.begin(), repeated.end());
 
-        if (m_pipeline.index == 0)
-        {
-            m_pipeline = m_device->create_pipeline(RasterPipelineDesc{
-                .vertex = shaders::wire_vertex,
-                .fragment = shaders::wire_fragment,
-                .depth_test = false,
-                .depth_write = false,
-                .color_formats = { Format::R16Float },
-                .depth_format = std::nullopt,
-                .premultiplied_over = true,
-                .name = "wire lines",
-            });
-            m_count_pipeline = m_device->create_pipeline(ComputePipelineDesc{
-                .shader = shaders::wire_count, .push_constant_bytes = sizeof(uint32_t), .name = "wire count" });
-            m_write_pipeline = m_device->create_pipeline(ComputePipelineDesc{
-                .shader = shaders::wire_write, .push_constant_bytes = sizeof(uint32_t), .name = "wire write" });
-        }
+        compile();
         if (!m_unbuilt.empty())
         {
             build(geometry);
