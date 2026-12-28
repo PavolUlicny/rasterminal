@@ -207,11 +207,11 @@ namespace app
             }
             if (!report.passes.empty())
             {
-                out += "  pass         median (ms)\n";
+                out += "  pass                         median (ms)\n";
                 for (const Stage &pass : report.passes)
                 {
                     std::string line = "  " + std::string(pass.name);
-                    line.resize(11, ' ');
+                    line.resize(27, ' ');
                     const std::string number = fixed(summarize(pass.samples).median, 3);
                     line += std::string(10 - std::min<size_t>(number.size(), 9), ' ') + number;
                     out += line + "\n";
