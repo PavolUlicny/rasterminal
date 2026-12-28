@@ -16,7 +16,7 @@ After any update, remove the old `build` directory, then rebuild and test:
 ```bash
 rm -rf build
 cmake -B build
-cmake --build build --target check -j
+cmake --build build --target check -j 8
 ```
 
 | Library | Version | Commit | Upstream | License |
