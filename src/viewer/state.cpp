@@ -166,15 +166,6 @@ namespace viewer
             }
             return "environment";
         }
-
-        bool same_camera(const frame::FreeCamera &a, const frame::FreeCamera &b)
-        {
-            const auto same = [](const dvec3 &u, const dvec3 &v) { return u.x == v.x && u.y == v.y && u.z == v.z; };
-            const dquat &p = a.orientation;
-            const dquat &q = b.orientation;
-            return same(a.position, b.position) && p.x == q.x && p.y == q.y && p.z == q.z && p.w == q.w &&
-                   a.projection == b.projection && a.yfov == b.yfov && a.ymag == b.ymag && a.znear == b.znear;
-        }
     } // namespace
 
     std::optional<dvec3> surface_point(const frame::View &view, double x, double y, float depth)
@@ -940,7 +931,7 @@ namespace viewer
     bool State::commit_camera()
     {
         const frame::FreeCamera camera = free_camera(m_camera);
-        const bool changed = m_input.scene_camera != m_camera.scene_camera || !same_camera(m_input.camera, camera);
+        const bool changed = m_input.scene_camera != m_camera.scene_camera || m_input.camera != camera;
         m_input.scene_camera = m_camera.scene_camera;
         m_input.camera = camera;
         return changed;

@@ -161,8 +161,8 @@ namespace frame
         float half_extent = 0.0f;           // along x and z: four times the bounds' radius
     };
 
-    // What changed since the previous frame. The view and the per-frame instance matrices change
-    // with every camera move and are not tracked.
+    // What changed since the last frame a backend rendered (Runtime::refill). The view and the
+    // per-frame instance matrices change with every camera move and are not tracked.
     struct Dirty
     {
         bool geometry = false;   // primitives or deformed streams, including a new scene
@@ -176,6 +176,17 @@ namespace frame
         // ShadowMap (same_shadow_map) and Look::textures, which decides masked coverage, are
         // unchanged. Lights, the environment and --up reach a map only through its matrices.
         [[nodiscard]] bool shadow_casters_changed() const noexcept { return geometry || transforms || materials; }
+
+        // What changed over both.
+        [[nodiscard]] friend Dirty operator|(const Dirty &a, const Dirty &b) noexcept
+        {
+            return { .geometry = a.geometry || b.geometry,
+                     .transforms = a.transforms || b.transforms,
+                     .materials = a.materials || b.materials,
+                     .lights = a.lights || b.lights,
+                     .environment = a.environment || b.environment,
+                     .up_axis = a.up_axis || b.up_axis };
+        }
     };
 
     struct FrameDesc

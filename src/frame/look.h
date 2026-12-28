@@ -102,5 +102,7 @@ namespace frame
         bool fxaa = false;
         bool dither = false; // set by the app for kitty shared memory and PNG output only
         bool transparent_background = false;
+
+        bool operator==(const Look &) const = default;
     };
 } // namespace frame

@@ -45,7 +45,11 @@ namespace frame
         // Fills `out` in place, keeping its arrays' capacity. Pass the same `out` every frame:
         // deformed streams are rewritten only when they change. With the same scene and only the
         // camera moving, or the same animation playing, nothing is allocated.
-        void update(const FrameInput &input, FrameDesc &out);
+        void update(const FrameInput &input, FrameDesc &out) { fill(input, out, false); }
+
+        // update for an `out` that no backend rendered since the last fill: what that fill marked
+        // changed stays marked, in FrameDesc::dirty and Deformed::changed.
+        void refill(const FrameInput &input, FrameDesc &out) { fill(input, out, true); }
 
         // World bounds at the rest pose for the current up axis (world_bounds below), valid after
         // an update. Animation does not move them, so the shadow anchor stays put.
@@ -120,6 +124,7 @@ namespace frame
             double zfar = 0.0; // infinity for none
         };
 
+        void fill(const FrameInput &input, FrameDesc &out, bool keep_changes);
         void start();
         void find_deformed();
         void place_rest(scene::Axis up);
@@ -133,7 +138,7 @@ namespace frame
         [[nodiscard]] bool place_items();
         void place_lights();
         [[nodiscard]] bool lights_moved() const;
-        [[nodiscard]] bool deform_entries(FrameDesc &out);
+        [[nodiscard]] bool deform_entries(FrameDesc &out, bool keep_changes);
         void fill_draws(const FrameInput &input, const dvec3 &eye, FrameDesc &out) const;
         void fill_lights(const FrameInput &input, const Eye &eye, FrameDesc &out) const;
         void note_casters();

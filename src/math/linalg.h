@@ -48,6 +48,8 @@ struct vec3
         return *this;
     }
 
+    bool operator==(const vec3 &) const = default;
+
     [[nodiscard]] float length() const noexcept { return std::sqrt((x * x) + (y * y) + (z * z)); }
     [[nodiscard]] constexpr float length_sq() const noexcept { return (x * x) + (y * y) + (z * z); }
 };

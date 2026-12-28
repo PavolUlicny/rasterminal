@@ -644,7 +644,7 @@ namespace frame
 
     // Recomputes the drawn entries whose inputs changed: the node's morph weights, its skin's
     // joint matrices, or the entry was not drawn last frame. Returns whether any did.
-    bool Runtime::deform_entries(FrameDesc &out)
+    bool Runtime::deform_entries(FrameDesc &out, bool keep_changes)
     {
         if (out.deformed.size() != m_entries.size())
         {
@@ -663,8 +663,9 @@ namespace frame
             const prep::PreparedPrimitive &primitive = mesh.primitives[entry.primitive];
             const bool stale = !entry.valid || (entry.skin != scene::NONE && m_skins[entry.skin].changed) ||
                                (!primitive.targets.empty() && m_animator.weights_changed(entry.node));
-            streams.changed = entry.drawn && stale;
-            if (!streams.changed)
+            const bool deforms = entry.drawn && stale;
+            streams.changed = deforms || (keep_changes && streams.changed);
+            if (!deforms)
             {
                 continue;
             }
@@ -925,7 +926,7 @@ namespace frame
         ground.half_extent = static_cast<float>(4.0 * m_bounds.radius);
     }
 
-    void Runtime::update(const FrameInput &input, FrameDesc &out)
+    void Runtime::fill(const FrameInput &input, FrameDesc &out, bool keep_changes)
     {
         const bool fresh = !m_started;
         if (fresh)
@@ -967,7 +968,7 @@ namespace frame
             note_casters();
         }
         fill_draws(input, eye.position, out);
-        const bool deformed = deform_entries(out);
+        const bool deformed = deform_entries(out, keep_changes);
         fill_lights(input, eye, out);
         out.shadow_anchor = m_bounds.center;
         out.eye_from_anchor = to_vec3(eye.position - m_bounds.center);
@@ -994,7 +995,7 @@ namespace frame
         out.scene_diameter = static_cast<float>(2.0 * m_bounds.radius);
         out.ao_radius = static_cast<float>(AO_RADIUS_SHARE * 2.0 * m_bounds.radius);
 
-        Dirty &dirty = out.dirty;
+        Dirty dirty;
         dirty.geometry = fresh || levels_changed || deformed;
         dirty.transforms = moved;
         // An inspection view draws blend materials as opaque (fill_draws), which changes the casters.
@@ -1007,6 +1008,7 @@ namespace frame
                             input.look.environment != previous.look.environment ||
                             input.look.environment_rotation != previous.look.environment_rotation;
         dirty.up_axis = up_changed;
+        out.dirty = keep_changes ? dirty | out.dirty : dirty;
 
         m_previous = input;
         m_started = true;

@@ -1587,6 +1587,37 @@ TEST(frame, deformed_streams_change_with_time_not_with_the_camera)
     assert_vec3_near(out.deformed[0].positions[0], { 0.0f, 0.0f, 2.3f }, 1e-6f);
 }
 
+// A backend renders only the last of these fills, and must still learn of the pose and the
+// material that changed on the way.
+TEST(frame, refill_keeps_the_changes_of_an_unrendered_fill)
+{
+    prep::PreparedScene s = skinned_strip(5);
+    s.materials.resize(2);
+    s.meshes[0].primitives[0].variant_materials = { 1 };
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.5), out);
+    runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.5), out);
+    ASSERT_FALSE(out.dirty.geometry || out.dirty.transforms || out.dirty.materials || out.deformed[0].changed);
+
+    frame::FrameInput asked = playing({ 0.0, 0.0, 10.0 }, 0, 0.6);
+    asked.variant = 0;
+    asked.look.shadows = true;
+    runtime.update(asked, out);
+    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms && out.dirty.materials && out.deformed[0].changed);
+
+    const frame::FrameInput held = playing({ 0.0, 0.0, 10.0 }, 0, 0.6);
+    runtime.refill(held, out);
+    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms && out.dirty.materials && out.deformed[0].changed);
+    ASSERT_TRUE(out.shadow_maps.empty());
+    ASSERT_EQ(out.draws[0].material, uint32_t{ 0 });
+    runtime.refill(held, out);
+    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms && out.dirty.materials && out.deformed[0].changed);
+
+    runtime.update(held, out);
+    ASSERT_FALSE(out.dirty.geometry || out.dirty.transforms || out.dirty.materials || out.deformed[0].changed);
+}
+
 // Animation 0 moves a lamp's parent; animation 1 holds the parent still elsewhere and drives a
 // morph.
 TEST(frame, dirty_flags_follow_the_animation)

@@ -15,6 +15,8 @@ struct dvec3
     double x = 0.0;
     double y = 0.0;
     double z = 0.0;
+
+    bool operator==(const dvec3 &) const = default;
 };
 
 // Unit quaternion, x y z w as in glTF.
@@ -24,6 +26,8 @@ struct dquat
     double y = 0.0;
     double z = 0.0;
     double w = 1.0;
+
+    bool operator==(const dquat &) const = default;
 };
 
 // Column-major 4x4: m[column * 4 + row], as in glTF.

@@ -23,6 +23,8 @@ namespace frame
         double yfov = 0.6981317; // perspective, radians
         double ymag = 1.0;       // orthographic half height, world units
         double znear = 0.01;     // orbit_near or first_person_near in camera.h, by mode
+
+        bool operator==(const FreeCamera &) const = default;
     };
 
     struct FrameInput
@@ -46,5 +48,7 @@ namespace frame
         uint32_t output_width = 0;
         uint32_t output_height = 0;
         uint32_t supersample = 1; // the effective factor, after the app fitted it to the backend's limits
+
+        bool operator==(const FrameInput &) const = default;
     };
 } // namespace frame
