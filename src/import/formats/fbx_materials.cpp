@@ -58,6 +58,16 @@ namespace importer::fbx
             };
         }
 
+        // The Opacity the material itself states. The file's defaults can state one too, which
+        // would hide a TransparencyFactor of the material's own.
+        std::optional<float> stated_opacity(const ufbx_material &m) noexcept
+        {
+            ufbx_props own = m.props;
+            own.defaults = nullptr;
+            const ufbx_prop *prop = ufbx_find_prop(&own, "Opacity");
+            return prop != nullptr ? std::optional<float>(static_cast<float>(prop->value_real)) : std::nullopt;
+        }
+
         bool connected(const ufbx_material_map &map) noexcept
         {
             return map.texture != nullptr && map.texture_enabled;
@@ -781,16 +791,22 @@ namespace importer::fbx
                 authored_opacity = map_value(m.pbr.opacity, 1.0f);
                 authored_map = &m.pbr.opacity;
             }
+            else if (const std::optional<float> stated = stated_opacity(m))
+            {
+                // Maya multiplies TransparencyFactor with TransparentColor, so an opaque material
+                // has factor 1 and a black color. Blender writes the diffuse color there and means
+                // the factor alone. Both also write the result as Opacity.
+                authored_opacity = *stated;
+                authored_map = &m.fbx.transparency_factor;
+            }
             else if (m.fbx.transparency_factor.has_value)
             {
-                // FBX writes transparency as a factor. Blender also writes TransparentColor as
-                // the diffuse color, so the color is not multiplied in.
                 authored_opacity = 1.0f - map_value(m.fbx.transparency_factor, 0.0f);
                 authored_map = &m.fbx.transparency_factor;
             }
             // The map replaces the opacity value, whose factor is then neutral. A map on
-            // TransparentColor replaces a value the opacity does not read, so it has none to give
-            // back. A Phong material with an opacity map cuts out rather than blends, so a
+            // TransparentColor gives none back, since only some exporters mean opacity by that
+            // color. A Phong material with an opacity map cuts out rather than blends, so a
             // restore also blends.
             const float opacity = out.opacity_texture.valid() ? 1.0f : authored_opacity;
             if (out.opacity_texture.valid() && opacity_map == authored_map && authored_opacity < 1.0f)

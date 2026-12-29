@@ -11,6 +11,7 @@
 #include "src/platform/path.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -3038,6 +3039,63 @@ TEST(fbx_scene, standard_surface_units)
     const std::optional<scene::Sheen> &negative = result.scene.materials[6].sheen;
     ASSERT_TRUE(negative.has_value());
     ASSERT_NEAR(negative->roughness, -0.5, 1e-6);
+}
+
+// Maya scales TransparentColor by TransparencyFactor, and Blender writes the diffuse color there.
+// Opacity holds the result of both.
+TEST(fbx_scene, stated_opacity_wins_over_transparency)
+{
+    struct Case
+    {
+        const char *name;
+        const char *color;
+        const char *factor;
+        const char *opacity;
+        double expected;
+    };
+    const std::array<Case, 3> cases = { {
+        { "maya_opaque", "0,0,0", "1", "1", 1.0 },
+        { "maya_half", "0.5,0.5,0.5", "1", "0.5", 0.5 },
+        { "blender", "1,0,0", "0.25", "0.75", 0.75 },
+    } };
+    const std::string authored = R"(P: "TransparencyFactor", "Number", "", "A",0.25)";
+    for (const Case &c : cases)
+    {
+        std::string objects = material_objects(kPlainTextureProperties, "");
+        const std::string stated = std::string(R"(P: "TransparentColor", "Color", "", "A",)") + c.color +
+                                   "\n\t\t\tP: \"TransparencyFactor\", \"Number\", \"\", \"A\"," + c.factor +
+                                   "\n\t\t\tP: \"Opacity\", \"double\", \"Number\", \"\"," + c.opacity;
+        objects.replace(objects.find(authored), authored.size(), stated);
+        const scene::Scene model = import_fbx_ok(c.name, objects, kMaterialConnections);
+        ASSERT_TRUE(model.materials[0].phong.has_value());
+        ASSERT_NEAR(model.materials[0].phong->opacity, c.expected, 1e-6);
+        ASSERT_NEAR(model.materials[0].base_color.w, c.expected, 1e-6);
+    }
+}
+
+// The template's Opacity belongs to the template's TransparencyFactor, not to the material's 0.25.
+TEST(fbx_scene, template_opacity_does_not_hide_transparency)
+{
+    std::string text = fbx_document(material_objects(kPlainTextureProperties, ""), kMaterialConnections);
+    text.insert(text.find("Objects:  {"), R"FBX(Definitions:  {
+	ObjectType: "Material" {
+		PropertyTemplate: "FbxSurfacePhong" {
+			Properties70:  {
+				P: "ShininessExponent", "Number", "", "A",20
+				P: "TransparencyFactor", "Number", "", "A",0
+				P: "Opacity", "double", "Number", "",1
+			}
+		}
+	}
+}
+)FBX");
+    const FbxFile file("template_opacity.fbx", text);
+    const importer::ImportResult result = importer::import_scene(
+        file.path(), importer::ImportOptions{}, importer::HandlerTable{ FBX_TABLE, std::size(FBX_TABLE) }
+    );
+    ASSERT_TRUE(result.ok);
+    ASSERT_TRUE(result.scene.materials[0].phong.has_value());
+    ASSERT_NEAR(result.scene.materials[0].phong->opacity, 0.75, 1e-6);
 }
 
 // Opacity maps on both models land in the one opacity slot. The classic map sits on
