@@ -88,7 +88,8 @@ Add a new file to the include lists in `src/render/cpu/math/shared_math.h` and `
 Clearcoat, sheen and similar features are layers on the base material. Each layer can have four hooks: surface, one per light, environment and result. Clearcoat has all four and is the one to copy. A layer needs:
 
 - a `prep::Layer` value, a parameter block and a row in `prep::LAYERS`, in `src/prep/material.h`
-- its values from the scene material, in `src/prep/materials.cpp`
+- its values from the scene material, in `src/prep/material_conversion.cpp`
+- a row for each of its factors and textures in the table of `src/scene/animation_target.cpp`, so that animations can change them. The row says which end of an animated range has the layer
 - its formulas, in `src/render/shaders/shared/`
 - its GPU hooks in `src/render/shaders/layers/`, its entries in `layers.slang` and its size and hooks in the tables of `src/render/gpu/scene_materials.cpp`
 - its CPU hooks in `src/render/cpu/shade/layers.h`, its values in `src/render/cpu/data/materials.h` and their conversion in `src/render/cpu/scene/shade_inputs.cpp`

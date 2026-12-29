@@ -57,7 +57,8 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - A native FBX loader. More files open, including ASCII files from FBX 6, and loading is about three times faster.
 - A native OFF loader, with face colors, texture coordinates and point clouds.
 - KTX2, WebP and DDS textures in every model format.
-- glTF instancing, specular-glossiness materials, node visibility, LODs and `KHR_animation_pointer` for node transforms and morph weights.
+- glTF instancing, specular-glossiness materials, node visibility, LODs and `KHR_animation_pointer`, which animates materials, texture transforms, lights, cameras and visibility too.
+- Animated lights, cameras and visibility in FBX files.
 - PBR statements in MTL files, facet colors in binary STL files, and triangle strips and several textures in PLY files.
 - MikkTSpace tangents for normal maps without stored ones.
 

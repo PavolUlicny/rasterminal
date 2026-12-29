@@ -7,7 +7,7 @@
 | Format | What it reads |
 | --- | --- |
 | glTF 2.0, GLB | PBR materials, textures, vertex colors, cameras, lights, animation, skins, morph targets, material variants, points, lines |
-| FBX, binary and ASCII | Node hierarchy, Phong and PBR materials, embedded textures, cameras, lights, animation, skins, blend shapes |
+| FBX, binary and ASCII | Node hierarchy, Phong and PBR materials, embedded textures, cameras, lights, animation (also of lights, cameras and visibility), skins, blend shapes |
 | OBJ, MTL | Polygons, smoothing groups, Phong and PBR materials with their maps |
 | PLY, ASCII and binary | Polygons, triangle strips, points, vertex and face colors, MeshLab textures |
 | STL, ASCII and binary | Triangles, VisCAM/SolidView and Materialise Magics colors |
@@ -28,7 +28,7 @@ A file with broken geometry fails with an error instead of loading in part. A mi
 | Textures | `KHR_texture_basisu`, `KHR_texture_transform`, `EXT_texture_webp`, `MSFT_texture_dds` |
 | Materials | `KHR_materials_anisotropy`, `KHR_materials_clearcoat`, `KHR_materials_diffuse_transmission`, `KHR_materials_dispersion`, `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_iridescence`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_sheen`, `KHR_materials_specular`, `KHR_materials_transmission`, `KHR_materials_unlit`, `KHR_materials_variants`, `KHR_materials_volume` |
 | Lights | `KHR_lights_punctual`, `EXT_lights_image_based` |
-| Animation | `KHR_animation_pointer`, for node transforms and morph weights |
+| Animation | `KHR_animation_pointer`, for node transforms and visibility, morph weights, materials, texture transforms, lights and cameras |
 
 - `MSFT_lod` switches levels by size on screen when the file has `MSFT_screencoverage`. Otherwise it draws the most detailed level.
 - `KHR_gaussian_splatting` draws as plain points.
