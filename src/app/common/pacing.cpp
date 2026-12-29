@@ -1,4 +1,4 @@
-#include "src/app/terminal/pacing.h"
+#include "src/app/common/pacing.h"
 
 #include <chrono>
 #include <cstdint>

@@ -1,8 +1,8 @@
-#include "src/app/terminal/gpu_messages.h"
+#include "src/app/common/gpu_messages.h"
 
-#include "src/app/terminal/progress_line.h"
+#include "src/app/common/progress_line.h"
 #include "src/platform/terminal_io.h"
-#include "src/terminal/text.h"
+#include "src/ui/text.h"
 #include "src/viewer/hud_content.h"
 
 #include <cstdio>

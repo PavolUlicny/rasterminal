@@ -41,10 +41,10 @@ add_executable(rasterminal_tests
   terminal/test_replies.cpp
   terminal/test_session.cpp
   terminal/test_terminals.cpp
-  terminal/test_text.cpp
   terminal/test_viewport.cpp
   ui/test_help.cpp
   ui/test_hud.cpp
+  ui/test_text.cpp
   ui/test_terminal_cells.cpp
   output/test_blocks.cpp
   output/test_kitty.cpp

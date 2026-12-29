@@ -2,7 +2,7 @@
 
 // Text measured and cut in terminal cells, for the layouts of this module.
 
-#include "src/terminal/text.h"
+#include "src/ui/text.h"
 
 #include <cstddef>
 #include <cstdint>

@@ -1,5 +1,5 @@
 #include "tests/test.h"
-#include "src/app/terminal/startup.h"
+#include "src/app/common/startup.h"
 #include "src/import/diagnostics.h"
 #include "src/import/import.h"
 #include "src/platform/expected.h"

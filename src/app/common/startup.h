@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/app/terminal/progress_line.h"
+#include "src/app/common/progress_line.h"
 #include "src/import/diagnostics.h"
 #include "src/platform/expected.h"
 #include "src/prep/prepared_scene.h"

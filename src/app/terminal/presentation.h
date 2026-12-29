@@ -1,0 +1,54 @@
+#pragma once
+
+// What the settings and the terminal's answers mean for the presenter, and what the viewer takes from
+// the presenter it gets.
+
+#include "src/app/common/supersample.h"
+#include "src/output/protocol.h"
+#include "src/terminal/capabilities.h"
+#include "src/terminal/cells.h"
+#include "src/terminal/color.h"
+#include "src/viewer/launch.h"
+#include "src/viewer/settings.h"
+
+#include <optional>
+#include <string>
+
+namespace app
+{
+    [[nodiscard]] ColorMode color_mode(const viewer::Settings &settings, const terminal::Capabilities &caps);
+
+    // --graphics, or the terminal's best for auto.
+    [[nodiscard]] output::Protocol
+    choose_protocol(viewer::Graphics option, const terminal::Capabilities &caps, terminal::CellMetrics cell);
+
+    // A forced protocol the terminal did not answer for still runs, since some terminals show
+    // it without saying so, but the bar says why the screen may fill with text or stay blank.
+    [[nodiscard]] std::optional<std::string>
+    undetected_protocol(viewer::Graphics option, const terminal::Capabilities &caps);
+
+    [[nodiscard]] output::PresenterOptions presenter_options(const viewer::Settings &settings, ColorMode color);
+
+    // The look defaults `protocol` shows with; `color` is the blocks presenter's mode.
+    [[nodiscard]] viewer::PresenterDefaults presenter_defaults(output::Protocol protocol, ColorMode color);
+
+    inline constexpr SampleBudgets BLOCKS_SAMPLE_BUDGETS = { .cpu = sample_budget_at(200, 224, 4, 94),
+                                                             .gpu = sample_budget_at(200, 224, 4, 26) };
+    inline constexpr SampleBudgets SIXEL_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 127),
+                                                            .gpu = sample_budget_at(1280, 720, 4, 191) };
+    inline constexpr SampleBudgets KITTY_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 170),
+                                                            .gpu = sample_budget_at(1280, 720, 4, 243) };
+    [[nodiscard]] constexpr SampleBudgets sample_budgets(output::Protocol protocol) noexcept
+    {
+        switch (protocol)
+        {
+        case output::Protocol::Blocks:
+            return BLOCKS_SAMPLE_BUDGETS;
+        case output::Protocol::Sixel:
+            return SIXEL_SAMPLE_BUDGETS;
+        case output::Protocol::Kitty:
+            break;
+        }
+        return KITTY_SAMPLE_BUDGETS;
+    }
+} // namespace app

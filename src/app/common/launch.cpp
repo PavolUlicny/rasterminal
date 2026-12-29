@@ -1,17 +1,15 @@
-#include "src/app/terminal/launch.h"
+#include "src/app/common/launch.h"
 
-#include "src/app/terminal/startup.h"
-#include "src/app/terminal/supersample.h"
+#include "src/app/common/startup.h"
+#include "src/app/common/supersample.h"
 #include "src/frame/animation.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
 #include "src/import/diagnostics.h"
-#include "src/output/protocol.h"
 #include "src/platform/expected.h"
 #include "src/prep/prepared_scene.h"
-#include "src/terminal/color.h"
-#include "src/terminal/text.h"
+#include "src/ui/text.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
@@ -24,20 +22,6 @@
 
 namespace app
 {
-    viewer::PresenterDefaults presenter_defaults(output::Protocol protocol, ColorMode color)
-    {
-        switch (protocol)
-        {
-        case output::Protocol::Blocks:
-            return color == ColorMode::Palette256 ? viewer::BLOCKS_256_DEFAULTS : viewer::BLOCKS_DEFAULTS;
-        case output::Protocol::Sixel:
-            return viewer::SIXEL_DEFAULTS;
-        case output::Protocol::Kitty:
-            break;
-        }
-        return viewer::KITTY_DEFAULTS;
-    }
-
     void print_line(std::FILE *out, std::string_view prefix, std::string_view text)
     {
         const std::string clean = sanitize_lines(text);

@@ -1,5 +1,5 @@
 #include "tests/test.h"
-#include "src/app/terminal/headless.h"
+#include "src/app/headless/headless.h"
 
 // At 30 fps a 1 s range is 30 frames: the end equals the start of the loop, so it is not rendered.
 TEST(output_sequence, forward_stops_before_the_end)

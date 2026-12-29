@@ -1,5 +1,5 @@
 #include "tests/test.h"
-#include "src/app/terminal/help.h"
+#include "src/app/common/help.h"
 #include "src/viewer/actions.h"
 #include "src/viewer/options.h"
 

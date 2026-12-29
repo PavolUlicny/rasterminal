@@ -1,5 +1,6 @@
 #include "tests/test.h"
-#include "src/app/terminal/supersample.h"
+#include "src/app/common/supersample.h"
+#include "src/app/terminal/presentation.h"
 #include "src/output/protocol.h"
 #include "src/render/backend.h"
 
@@ -141,7 +142,7 @@ namespace
 
     uint32_t auto_factor(output::Protocol protocol, const render::Info &backend, uint32_t width, uint32_t height)
     {
-        return app::budget_factor(app::sample_budget(protocol, backend), width, height, 4);
+        return app::budget_factor(app::sample_budget(app::sample_budgets(protocol), backend), width, height, 4);
     }
 } // namespace
 
@@ -180,7 +181,10 @@ TEST(supersample, software_vulkan_device_takes_the_cpu_budget)
     for (const output::Protocol protocol :
          { output::Protocol::Blocks, output::Protocol::Sixel, output::Protocol::Kitty })
     {
-        ASSERT_EQ(app::sample_budget(protocol, SOFTWARE_GPU_BACKEND), app::sample_budget(protocol, CPU_BACKEND));
+        ASSERT_EQ(
+            app::sample_budget(app::sample_budgets(protocol), SOFTWARE_GPU_BACKEND),
+            app::sample_budget(app::sample_budgets(protocol), CPU_BACKEND)
+        );
     }
     ASSERT_EQ(auto_factor(output::Protocol::Kitty, SOFTWARE_GPU_BACKEND, 1280, 720), 1u);
 }

@@ -1,6 +1,6 @@
-#include "src/app/terminal/help.h"
+#include "src/app/common/help.h"
 
-#include "src/app/terminal/bindings.h"
+#include "src/app/common/bindings.h"
 #include "src/input/bindings.h"
 #include "src/viewer/actions.h"
 #include "src/viewer/config.h"

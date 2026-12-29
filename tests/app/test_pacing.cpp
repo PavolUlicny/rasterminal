@@ -1,5 +1,5 @@
 #include "tests/test.h"
-#include "src/app/terminal/pacing.h"
+#include "src/app/common/pacing.h"
 
 #include <chrono>
 #include <optional>

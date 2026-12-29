@@ -1,6 +1,5 @@
-#include "src/app/terminal/supersample.h"
+#include "src/app/common/supersample.h"
 
-#include "src/output/protocol.h"
 #include "src/platform/expected.h"
 #include "src/render/backend.h"
 
@@ -77,20 +76,8 @@ namespace app
         return fit;
     }
 
-    uint64_t sample_budget(output::Protocol protocol, const render::Info &backend)
+    uint64_t sample_budget(const SampleBudgets &budgets, const render::Info &backend)
     {
-        SampleBudgets budgets = KITTY_SAMPLE_BUDGETS;
-        switch (protocol)
-        {
-        case output::Protocol::Blocks:
-            budgets = BLOCKS_SAMPLE_BUDGETS;
-            break;
-        case output::Protocol::Sixel:
-            budgets = SIXEL_SAMPLE_BUDGETS;
-            break;
-        case output::Protocol::Kitty:
-            break;
-        }
         return backend.kind == render::BackendKind::Gpu && !backend.software ? budgets.gpu : budgets.cpu;
     }
 

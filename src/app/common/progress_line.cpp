@@ -1,4 +1,4 @@
-#include "src/app/terminal/progress_line.h"
+#include "src/app/common/progress_line.h"
 
 #include "src/platform/progress.h"
 

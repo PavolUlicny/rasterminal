@@ -9,7 +9,7 @@
 #include "src/platform/thread_pool.h"
 #include "src/scene/image.h"
 #include "src/scene/scene.h"
-#include "src/terminal/text.h"
+#include "src/ui/text.h"
 #include "src/viewer/settings.h"
 
 #include <algorithm>

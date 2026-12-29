@@ -1,6 +1,6 @@
 #include "tests/test.h"
 
-#include "src/app/terminal/supersample.h"
+#include "src/app/common/supersample.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/shadows.h"

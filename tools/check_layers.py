@@ -9,6 +9,9 @@ the kernel table (kernels.h). A region header therefore includes nothing but reg
 names what else it uses in `// Needs:` lines of its opening comment; the per-ISA source includes
 those before it opens the region (src/render/cpu/simd/begin.h). Only src/render/cpu/simd/ and the
 level choice name Highway, and nothing uses CPU intrinsics.
+
+The app modules in TERMINAL_FREE may not reach a terminal header at any depth, so a front end without
+a terminal can use them.
 Exits 1 and lists each violation.
 """
 
@@ -22,8 +25,14 @@ ROOT = Path(__file__).resolve().parent.parent
 # Files directly under src/ that every module may include.
 SHARED = {"src/version.h"}
 
-# Allowed despite the table: output reads the image type and nothing else from render.
-EXCEPTIONS = {("output", "src/render/image.h")}
+# Allowed despite the table: output reads the image type and nothing else from render, and the parts of
+# the app that know no terminal write PNG files.
+PNG = "src/output/png/png.h"
+EXCEPTIONS = {("output", "src/render/image.h"), ("app_common", PNG), ("app_headless", PNG)}
+
+# Modules that must work without a terminal: nothing they include, at any depth, is one of these.
+TERMINAL_FREE = ("app_common", "app_headless")
+TERMINAL_HEADERS = re.compile(r"src/(?:terminal/|ui/terminal_cells\.h|output/(?!png/))")
 
 # Within render, the CPU and GPU backends stay apart.
 RENDER_SPLIT = ("src/render/cpu/", "src/render/gpu/")
@@ -94,7 +103,7 @@ def module_table():
         name, body = m.group(1), m.group(2)
         uses = re.search(r"\bUSES\b(.*?)(?:\b(?:SOURCES|LIBS)\b|$)", body, re.S)
         table[name] = set(uses.group(1).split()) if uses else set()
-    table["app"] = set(table)
+    table["app"] = set(table)  # main.cpp
     return table
 
 
@@ -102,7 +111,8 @@ def module_of(rel):
     parts = rel.split("/")
     if len(parts) < 3:
         return None
-    return parts[1]
+    # Each folder of src/app is a module of its own.
+    return "app_" + parts[2] if parts[1] == "app" and len(parts) > 3 else parts[1]
 
 
 def check_text(rel, text, table):
@@ -134,6 +144,28 @@ def check_text(rel, text, table):
         for a, b in (RENDER_SPLIT, RENDER_SPLIT[::-1]):
             if rel.startswith(a) and target.startswith(b):
                 errors.append(f"{rel}:{n}: {a} may not include {b}")
+    return errors
+
+
+def check_terminal_free(rel, cache):
+    """Returns the terminal headers a file of a TERMINAL_FREE module reaches, with the way there."""
+    errors = []
+    seen = {rel}
+    todo = [(rel,)]
+    while todo:
+        path = todo.pop()
+        if path[-1] not in cache:
+            text = (ROOT / path[-1]).read_text(errors="replace")
+            found = (INCLUDE.match(line) for line in text.splitlines())
+            cache[path[-1]] = [m.group(1) for m in found if m and (ROOT / m.group(1)).exists()]
+        for target in cache[path[-1]]:
+            if target in seen:
+                continue
+            seen.add(target)
+            if TERMINAL_HEADERS.match(target):
+                errors.append(f"{' -> '.join((*path, target))}: {module_of(rel)} may not know the terminal")
+            else:
+                todo.append((*path, target))
     return errors
 
 
@@ -195,10 +227,13 @@ def main():
     argparse.ArgumentParser(description=__doc__.split("\n")[0]).parse_args()
     table = module_table()
     errors = []
+    includes = {}
     for path in sorted((ROOT / "src").rglob("*")):
         if path.suffix in SOURCE_SUFFIXES:
             rel, text = path.relative_to(ROOT).as_posix(), path.read_text(errors="replace")
             errors += check_text(rel, text, table)
+            if module_of(rel) in TERMINAL_FREE:
+                errors += check_terminal_free(rel, includes)
             if rel.startswith(CPU_DIR):
                 errors += check_cpu(rel, text)
     for e in errors:

@@ -1,5 +1,5 @@
 #include "tests/test.h"
-#include "src/app/terminal/fps_counter.h"
+#include "src/app/common/fps_counter.h"
 
 #include <chrono>
 

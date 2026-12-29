@@ -1,6 +1,5 @@
 #pragma once
 
-#include "src/output/protocol.h"
 #include "src/platform/expected.h"
 #include "src/render/backend.h"
 
@@ -48,19 +47,12 @@ namespace app
         uint64_t cpu = 0;
         uint64_t gpu = 0;
     };
-    inline constexpr SampleBudgets BLOCKS_SAMPLE_BUDGETS = { .cpu = sample_budget_at(200, 224, 4, 94),
-                                                             .gpu = sample_budget_at(200, 224, 4, 26) };
-    inline constexpr SampleBudgets SIXEL_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 127),
-                                                            .gpu = sample_budget_at(1280, 720, 4, 191) };
-    inline constexpr SampleBudgets KITTY_SAMPLE_BUDGETS = { .cpu = sample_budget_at(1280, 720, 1, 170),
-                                                            .gpu = sample_budget_at(1280, 720, 4, 243) };
     // --output writes one image, so no frame time bounds it: every factor fits.
     inline constexpr uint64_t PNG_SAMPLE_BUDGET = UINT64_MAX;
 
-    // The budget --supersample auto has with `protocol` on `backend`. A GPU backend on a CPU-type
-    // Vulkan device takes the CPU budget: lavapipe renders 2 to 8 times slower than the CPU
-    // backend.
-    [[nodiscard]] uint64_t sample_budget(output::Protocol protocol, const render::Info &backend);
+    // The one of `budgets` that `backend` has. A GPU backend on a CPU-type Vulkan device takes the CPU
+    // budget: lavapipe renders 2 to 8 times slower than the CPU backend.
+    [[nodiscard]] uint64_t sample_budget(const SampleBudgets &budgets, const render::Info &backend);
 
     // The largest factor up to `max_factor` whose samples at width x height fit `budget`, and at
     // least 1.

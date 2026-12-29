@@ -1,11 +1,9 @@
 #pragma once
 
-#include "src/app/terminal/startup.h"
+#include "src/app/common/startup.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
-#include "src/output/protocol.h"
 #include "src/platform/expected.h"
-#include "src/terminal/color.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
@@ -36,9 +34,6 @@ namespace app
         uint32_t height,
         std::FILE *err
     );
-
-    // The look defaults `protocol` shows with; `color` is the blocks presenter's mode.
-    [[nodiscard]] viewer::PresenterDefaults presenter_defaults(output::Protocol protocol, ColorMode color);
 
     // `prefix`, then `text` with its controls other than line feeds replaced, then a newline.
     // Messages carry names from model files, which must not reach the terminal as escape

@@ -323,25 +323,41 @@ rasterminal_module(viewer
     viewer/hud_content.cpp
     viewer/launch.cpp
     viewer/state.cpp
-  USES ui terminal frame prep import scene platform math)
+  USES ui frame prep import scene platform math)
 
-# The app module without main, which the viewer and the tests share.
-rasterminal_module(app
+# The app without main, which the viewer and the tests share. Each folder of src/app is a module
+# named app_<folder>. app_common links the output module for the PNG writer alone, and
+# tools/check_layers.py keeps every terminal header out of it.
+rasterminal_module(app_common
   SOURCES
-    app/terminal/bindings.cpp
-    app/terminal/help.cpp
-    app/terminal/progress_line.cpp
-    app/terminal/gpu_messages.cpp
-    app/terminal/supersample.cpp
-    app/terminal/startup.cpp
-    app/terminal/launch.cpp
-    app/terminal/headless.cpp
-    app/terminal/bench.cpp
-    app/terminal/fps_counter.cpp
-    app/terminal/pacing.cpp
+    app/common/bindings.cpp
+    app/common/help.cpp
+    app/common/progress_line.cpp
+    app/common/gpu_messages.cpp
+    app/common/supersample.cpp
+    app/common/startup.cpp
+    app/common/launch.cpp
+    app/common/fps_counter.cpp
+    app/common/pacing.cpp
+  USES viewer input ui render frame prep import scene platform math
+  LIBS rasterminal_output)
+rasterminal_module(app_terminal
+  SOURCES
+    app/terminal/presentation.cpp
     app/terminal/interactive.cpp
-  USES viewer input ui output render terminal frame prep import scene platform math)
-add_executable(rasterminal app/terminal/main.cpp)
+  USES app_common viewer input ui output render terminal frame prep import scene platform math)
+rasterminal_module(app_headless
+  SOURCES
+    app/headless/headless.cpp
+  USES app_common viewer render frame prep import scene platform math)
+rasterminal_module(app_bench
+  SOURCES
+    app/bench/bench.cpp
+  USES app_common app_terminal viewer output render terminal frame prep import scene platform math)
+add_library(rasterminal_app INTERFACE)
+target_link_libraries(rasterminal_app INTERFACE
+  rasterminal_app_terminal rasterminal_app_headless rasterminal_app_bench)
+add_executable(rasterminal app/main.cpp)
 rasterminal_executable(rasterminal)
 target_link_libraries(rasterminal PRIVATE rasterminal_app rasterminal_release_opts)
 if(RASTERMINAL_STATIC_LIBSTDCXX AND RASTERMINAL_GNU_STYLE AND NOT APPLE)

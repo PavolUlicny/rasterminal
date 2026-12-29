@@ -1,7 +1,7 @@
 #include "src/ui/terminal_cells.h"
 
 #include "src/terminal/color.h"
-#include "src/terminal/text.h"
+#include "src/ui/text.h"
 #include "src/ui/cells.h"
 
 #include <algorithm>

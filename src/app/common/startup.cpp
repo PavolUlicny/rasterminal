@@ -1,7 +1,7 @@
-#include "src/app/terminal/startup.h"
+#include "src/app/common/startup.h"
 
-#include "src/app/terminal/gpu_messages.h"
-#include "src/app/terminal/progress_line.h"
+#include "src/app/common/gpu_messages.h"
+#include "src/app/common/progress_line.h"
 #include "src/import/context.h"
 #include "src/import/diagnostics.h"
 #include "src/import/decode/image_decode.h"

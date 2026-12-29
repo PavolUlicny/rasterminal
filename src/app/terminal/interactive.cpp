@@ -1,13 +1,14 @@
 #include "src/app/terminal/interactive.h"
 
-#include "src/app/terminal/bindings.h"
-#include "src/app/terminal/fps_counter.h"
-#include "src/app/terminal/launch.h"
-#include "src/app/terminal/pacing.h"
-#include "src/app/terminal/gpu_messages.h"
-#include "src/app/terminal/progress_line.h"
-#include "src/app/terminal/startup.h"
-#include "src/app/terminal/supersample.h"
+#include "src/app/common/bindings.h"
+#include "src/app/common/fps_counter.h"
+#include "src/app/common/launch.h"
+#include "src/app/common/pacing.h"
+#include "src/app/common/gpu_messages.h"
+#include "src/app/common/progress_line.h"
+#include "src/app/common/startup.h"
+#include "src/app/common/supersample.h"
+#include "src/app/terminal/presentation.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
@@ -78,65 +79,6 @@ namespace app
 {
     namespace
     {
-        ColorMode color_mode(const viewer::Settings &settings, const terminal::Capabilities &caps)
-        {
-            switch (settings.color)
-            {
-            case viewer::ColorDepth::Truecolor:
-                return ColorMode::TrueColor;
-            case viewer::ColorDepth::Palette256:
-                return ColorMode::Palette256;
-            case viewer::ColorDepth::Auto:
-                break;
-            }
-            return caps.truecolor ? ColorMode::TrueColor : ColorMode::Palette256;
-        }
-
-        output::Protocol
-        protocol(viewer::Graphics option, const terminal::Capabilities &caps, terminal::CellMetrics cell)
-        {
-            switch (option)
-            {
-            case viewer::Graphics::Auto:
-                break;
-            case viewer::Graphics::Blocks:
-                return output::Protocol::Blocks;
-            case viewer::Graphics::Kitty:
-                return output::Protocol::Kitty;
-            case viewer::Graphics::Sixel:
-                return output::Protocol::Sixel;
-            }
-            return output::auto_protocol(caps, cell);
-        }
-
-        // A forced protocol the terminal did not answer for still runs, since some terminals show
-        // it without saying so, but the bar says why the screen may fill with text or stay blank.
-        std::optional<std::string> undetected_protocol(viewer::Graphics option, const terminal::Capabilities &caps)
-        {
-            if (option == viewer::Graphics::Kitty && !caps.kitty_graphics)
-            {
-                return caps.multiplexer == terminal::Multiplexer::TmuxOrScreen
-                           ? "--graphics kitty: not passed through tmux or screen"
-                           : "--graphics kitty: the terminal did not report kitty graphics";
-            }
-            if (option == viewer::Graphics::Sixel && !caps.sixel)
-            {
-                return "--graphics sixel: the terminal did not report sixel";
-            }
-            return std::nullopt;
-        }
-
-        output::PresenterOptions presenter_options(const viewer::Settings &settings, const terminal::Capabilities &caps)
-        {
-            output::PresenterOptions options;
-            options.color = color_mode(settings, caps);
-            if (settings.sixel_colors)
-            {
-                options.sixel_colors = { .min = settings.sixel_colors->min, .max = settings.sixel_colors->max };
-            }
-            return options;
-        }
-
         terminal::CellRect image_viewport(const terminal::Size &size, bool hud, const output::Presenter &presenter)
         {
             return terminal::image_viewport(size, hud ? 1 : 0, presenter.traits().reserved_rows);
@@ -230,7 +172,7 @@ namespace app
                   m_settings(settings), m_runtime(std::make_unique<frame::Runtime>(loaded.scene, &pool)),
                   m_pacer(settings.max_fps), m_help(help_entries(bindings)), m_help_key(first_key(bindings, "help")),
                   m_supersample{ .asked = settings.supersample,
-                                 .auto_budget = sample_budget(protocol, m_backend->info()),
+                                 .auto_budget = sample_budget(sample_budgets(protocol), m_backend->info()),
                                  .note = {} }
             {
                 m_mapper.set_first_person(state.first_person());
@@ -451,7 +393,7 @@ namespace app
                     }
                     m_backend = std::move(*cpu);
                 }
-                m_supersample.auto_budget = sample_budget(m_protocol, m_backend->info());
+                m_supersample.auto_budget = sample_budget(sample_budgets(m_protocol), m_backend->info());
             }
 
             // Uploads `scene`, making a backend first when there is none.
@@ -1670,9 +1612,10 @@ namespace app
             }
             const terminal::Capabilities &caps = session->capabilities();
             const terminal::Size size = session->size();
-            const output::Protocol chosen = protocol(settings.graphics, caps, size.cell);
+            const ColorMode color = color_mode(settings, caps);
+            const output::Protocol chosen = choose_protocol(settings.graphics, caps, size.cell);
             const std::unique_ptr<output::Presenter> presenter =
-                output::make_presenter(chosen, caps, presenter_options(settings, caps), &pool);
+                output::make_presenter(chosen, caps, presenter_options(settings, color), &pool);
             const output::Traits traits = presenter->traits();
             if (traits.needs_cell_size && (size.cell.width == 0 || size.cell.height == 0))
             {
@@ -1682,8 +1625,7 @@ namespace app
                 );
             }
 
-            const ColorMode color = presenter_options(settings, caps).color;
-            const uint64_t auto_budget = sample_budget(chosen, loaded.backend->info());
+            const uint64_t auto_budget = sample_budget(sample_budgets(chosen), loaded.backend->info());
             // The launch camera needs an aspect before the loop knows its first size.
             const output::PixelSize pixels =
                 presenter->render_size(image_viewport(size, settings.hud, *presenter), size.cell);

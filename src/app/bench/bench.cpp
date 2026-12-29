@@ -1,10 +1,11 @@
-#include "src/app/terminal/bench.h"
+#include "src/app/bench/bench.h"
 
-#include "src/app/terminal/launch.h"
-#include "src/app/terminal/gpu_messages.h"
-#include "src/app/terminal/progress_line.h"
-#include "src/app/terminal/startup.h"
-#include "src/app/terminal/supersample.h"
+#include "src/app/common/launch.h"
+#include "src/app/common/gpu_messages.h"
+#include "src/app/common/progress_line.h"
+#include "src/app/common/startup.h"
+#include "src/app/common/supersample.h"
+#include "src/app/terminal/presentation.h"
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
@@ -114,14 +115,10 @@ namespace app
             caps.kitty_graphics = true;
             caps.sixel = true;
             caps.sixel_registers = sixel::MAX_REGISTERS;
-            output::PresenterOptions options;
-            options.color = encoder_color(settings);
-            if (settings.sixel_colors)
-            {
-                options.sixel_colors = { .min = settings.sixel_colors->min, .max = settings.sixel_colors->max };
-            }
             Encoder encoder;
-            encoder.presenter = output::make_presenter(protocol(graphics), caps, options, &pool);
+            encoder.presenter = output::make_presenter(
+                protocol(graphics), caps, presenter_options(settings, encoder_color(settings)), &pool
+            );
             const output::PixelSize per_cell = encoder.presenter->pixels_per_cell(BENCH_CELL);
             const viewer::PixelSize size = settings.bench_size;
             encoder.area = {
@@ -408,9 +405,10 @@ namespace app
             // As for a loss while rendering: the upload and device times span two backends.
             return fail("--bench: " + (*loaded)->lost.front());
         }
-        const uint64_t auto_budget = settings.bench_graphics
-                                         ? sample_budget(protocol(*settings.bench_graphics), (*loaded)->backend->info())
-                                         : BENCH_SAMPLE_BUDGET;
+        const uint64_t auto_budget =
+            settings.bench_graphics
+                ? sample_budget(sample_budgets(protocol(*settings.bench_graphics)), (*loaded)->backend->info())
+                : BENCH_SAMPLE_BUDGET;
         auto launched = launch(settings, **loaded, first_look, auto_budget, size.width, size.height, stderr);
         if (!launched)
         {

@@ -1,7 +1,7 @@
 #include "src/viewer/hud_content.h"
 
 #include "src/frame/look.h"
-#include "src/terminal/text.h"
+#include "src/ui/text.h"
 #include "src/ui/cells.h"
 #include "src/ui/hud.h"
 

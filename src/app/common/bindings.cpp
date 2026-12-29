@@ -1,4 +1,4 @@
-#include "src/app/terminal/bindings.h"
+#include "src/app/common/bindings.h"
 
 #include "src/input/bindings.h"
 #include "src/platform/control.h"

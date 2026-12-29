@@ -28,16 +28,22 @@ Each directory under `src/` is a module and its own library. A module may includ
 | `render` | `render::Backend`, the CPU and GPU backends, the shaders | `frame`, `prep`, `scene`, `platform`, `math` |
 | `terminal` | Terminal session, queries, input parsing, colors | `platform` |
 | `output` | Terminal graphics and PNG files | `terminal`, `platform`, `src/render/image.h` |
-| `ui` | HUD and help screen layout | `terminal` |
+| `ui` | Text widths, HUD and help screen layout | `terminal` |
 | `input` | Key bindings and actions | `terminal`, `platform` |
-| `viewer` | Options, config file, viewer state | `ui`, `terminal`, `frame`, `prep`, `import`, `scene`, `platform`, `math` |
-| `app` | The executable, in `src/app/terminal/` | every module |
+| `viewer` | Options, config file, viewer state | `ui`, `frame`, `prep`, `import`, `scene`, `platform`, `math` |
+| `app_common` | What every front end needs: loading, recovery from a lost GPU, key bindings, messages | every module but `terminal` and `output`, and `src/output/png/png.h` |
+| `app_terminal` | The interactive viewer in a terminal | `app_common` and every module above |
+| `app_headless` | `--output` | `app_common`, `viewer`, `render` and below, `src/output/png/png.h` |
+| `app_bench` | `--bench` | `app_common`, `app_terminal` and every module above |
+
+The app modules are the folders of `src/app/`, and `src/app/main.cpp` picks one of them.
 
 More rules that `check_layers.py` or review enforces:
 
 - Only `src/platform/` includes OS headers or branches on the OS. Exceptions stay next to the code that needs them, such as a workaround for one library.
 - Only `src/render/gpu/vulkan/` calls Vulkan, and only `src/render/gpu/metal/` calls Metal.
 - The two backends include nothing from each other.
+- `app_common` and `app_headless` reach no terminal header, not even through another module's header.
 - In the CPU backend, `*_isa.cpp` files compile once per CPU level and the rest once. They meet at the structs in `data/` and the table in `kernels.h`. `src/render/cpu/simd/begin.h` explains how to write such a file.
 
 ## Where new code goes

@@ -1,5 +1,5 @@
 #include "tests/test.h"
-#include "src/app/terminal/bench.h"
+#include "src/app/bench/bench.h"
 
 #include <vector>
 

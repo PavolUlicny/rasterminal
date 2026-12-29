@@ -1,6 +1,6 @@
 #include "tests/test.h"
-#include "src/app/terminal/gpu_messages.h"
-#include "src/app/terminal/progress_line.h"
+#include "src/app/common/gpu_messages.h"
+#include "src/app/common/progress_line.h"
 
 #include <chrono>
 #include <cstddef>
