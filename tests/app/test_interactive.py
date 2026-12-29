@@ -908,8 +908,14 @@ class InteractiveTest(support.BinaryTest):
 
     # The old look plays on until the new one and its glass are there, and the clock never stops.
     def test_an_animation_goes_on_while_a_look_compiles(self):
-        viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=self.turning_to_glass(),
-                                compile_delay=COMPILE_DELAY)
+        model = self.turning_to_glass()
+        # lavapipe leaves part of the compiling to the first draw, which would count as a pause here. Its cache on
+        # disk takes that away.
+        for style in ("pbr", "solid"):
+            viewer = self.start_gpu("--no-watch", "--play", "--style", style, model=model)
+            viewer.wait_for(b"0.9/1.0s")
+            self.quit(viewer)
+        viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=model, compile_delay=COMPILE_DELAY)
         viewer.wait_for(b"0.1/1.0s")
         viewer.send(b"s")
         self.assertLess(self.longest_pause(viewer, 2.0 * COMPILE_DELAY / 1000), 0.6 * COMPILE_DELAY / 1000)
