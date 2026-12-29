@@ -591,8 +591,9 @@ namespace prep
             {
                 NoteList own_notes;
                 std::vector<uint32_t> own_layers;
-                // An animated cutoff or base alpha keeps the mips made for the file's, which can make a distant
-                // cutout a little thinner or thicker.
+                // The mips keep the coverage of one cutoff. While an animation moves the cutoff or the base alpha, a
+                // distant cutout can come out thinner or thicker than in a file made for that moment, and a base
+                // alpha close to the cutoff can take its finest parts.
                 add_coverage(convert_material(*m_scene, material, *this, own_layers, &own_notes));
 
                 SlotRecorder recorder(*this);

@@ -1,7 +1,7 @@
 #pragma once
 
-// The programs materials evaluate with, built at upload: which texels a purpose reads, how they
-// group by footprint, and what the material asks of the kernels (data/materials.h).
+// The programs materials evaluate with, built at upload and again when an animation changes one: which texels a purpose
+// reads, how they group by footprint, and what the material asks of the kernels (data/materials.h).
 
 #include "src/prep/material.h"
 #include "src/render/cpu/data/materials.h"
@@ -19,8 +19,8 @@ namespace render::cpu
     // texture name one of the scene's.
     using MaterialSlots = std::array<prep::TextureSlot, SHADE_SLOTS>;
 
-    // Interns programs: materials that evaluate alike share one. Texture and image pointers stay
-    // those of the ShadeTextures given to bind.
+    // Interns programs: materials that evaluate alike share one, but for those with a place of their own (reserve).
+    // Texture and image pointers stay those of the ShadeTextures given to bind.
     class ProgramTable
     {
       public:

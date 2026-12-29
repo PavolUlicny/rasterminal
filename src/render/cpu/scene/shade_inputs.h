@@ -1,8 +1,8 @@
 #pragma once
 
 // What the CPU shading kernels read, built outside the per-ISA objects: the scene's
-// textures, materials and environments converted at upload, and the frame's instances and lights
-// converted per frame.
+// textures, materials and environments converted at upload, and the frame's animated materials, instances and
+// lights converted per frame.
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"

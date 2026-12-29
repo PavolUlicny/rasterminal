@@ -431,12 +431,16 @@ namespace render
                 {
                     throw std::invalid_argument("render size above the GPU's limit");
                 }
-                // Before the size check: an entry that changed must reach the buffers even when
-                // nothing is drawn, since the next frame does not mark it changed again.
+                // Before the size check, as what else reads the frame's changes there: an entry that changed must
+                // reach the buffers even when nothing is drawn, since the next frame does not mark it changed again.
                 m_geometry.place_deformed(frame);
                 m_materials.mark(frame.materials);
                 if (width == 0 || height == 0)
                 {
+                    if (frame.dirty.shadow_casters_changed())
+                    {
+                        m_shadows.release();
+                    }
                     m_image = Image{};
                     m_stats = FrameStats{};
                     m_visibility.clear_frame();

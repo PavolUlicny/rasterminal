@@ -144,7 +144,12 @@ namespace
         sliding.emissive = { 0.5f, 0.5f, 0.5f };
         // What `sliding` is at 0 s, for good.
         const scene::Material still = sliding;
-        return squares({ glass, coated, cutout, sliding, still });
+        // Transmits over a base that blends.
+        scene::Material veil;
+        veil.alpha_mode = scene::AlphaMode::Blend;
+        veil.base_color = { 1.0f, 0.6f, 0.3f, 0.5f };
+        veil.transmission.emplace();
+        return squares({ glass, coated, cutout, sliding, still, veil });
     }
 
     std::vector<Move> moves()
@@ -156,10 +161,12 @@ namespace
             { 1, ext + "clearcoat/clearcoatFactor", { 1.0f }, { -1.0f } },
             { 1, "pbrMetallicRoughness/roughnessFactor", { 0.9f }, { 0.2f } },
             { 2, "alphaCutoff", { 0.1f }, { 0.9f } },
+            { 2, "pbrMetallicRoughness/baseColorFactor", { 1, 1, 1, 1 }, { 1, 1, 1, 0.6f } },
             { 3,
               "pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
               { 0, 0 },
               { 0.5f, 1 } },
+            { 5, ext + "transmission/transmissionFactor", { -0.5f }, { 1.0f } },
             { 3, "emissiveFactor", { 0.5f, 0.5f, 0.5f }, { 1.0f, 0.0f, 0.0f } },
         };
     }
@@ -287,6 +294,11 @@ namespace
                     ASSERT_FAIL("upload " + std::to_string(uploads) + ", step " + std::to_string(i));
                 }
             }
+            // The runtime marks nothing changed, but the backend starts from the widest form again.
+            upload(backend, scene);
+            runtime.update(input_of(0, steps.back().time, steps.back().textures), frame);
+            ASSERT_FALSE(frame.materials.at(0).changed);
+            ASSERT_TRUE(bytes_of(backend.render(frame)) == expected.back());
         }
     }
 
@@ -298,6 +310,9 @@ namespace
         upload(backend, scene);
         frame::Runtime runtime(scene);
         frame::FrameDesc frame;
+        // Its shadow maps are of the wrong moment afterwards.
+        runtime.update(input_of(0, 0.0, true), frame);
+        backend.render(frame);
         for (const double time : { 0.25, 0.5, 0.75 })
         {
             frame::FrameInput input = input_of(0, time, true);

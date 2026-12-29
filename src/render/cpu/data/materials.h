@@ -1,7 +1,7 @@
 #pragma once
 
-// Textures and materials as the kernels read them. scene/shade_inputs.cpp builds them at upload,
-// and pointers stay valid until the next upload.
+// Textures and materials as the kernels read them. scene/shade_inputs.cpp builds them at upload, and between
+// frames writes the materials that an animation changes. Pointers stay valid until the next upload.
 
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
