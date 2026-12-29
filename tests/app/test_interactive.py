@@ -28,6 +28,8 @@ import support
 from support import FIXTURE, GPU_DEVICE, Gltf, moving_triangle, read_png
 
 TIMEOUT = 60
+# Of a pipeline, in milliseconds. Long next to a frame of a software renderer under a sanitizer.
+COMPILE_DELAY = 3000
 
 SYNC_BEGIN = b"\x1b[?2026h"
 SYNC_END = b"\x1b[?2026l"
@@ -877,11 +879,24 @@ class InteractiveTest(support.BinaryTest):
                          "samplers": [{"input": times, "output": places}, {"input": times, "output": factors}]}]))
         return path
 
+    def longest_pause(self, viewer, seconds):
+        """The longest time without a new image in the next `seconds`."""
+        start = last = time.monotonic()
+        mark = viewer.size()
+        longest = 0.0
+        while time.monotonic() < start + seconds:
+            if viewer.images(mark):
+                mark = viewer.size()
+                last = time.monotonic()
+            longest = max(longest, time.monotonic() - last)
+            time.sleep(0.02)
+        return longest
+
     # The first image shows at once and the camera turns, but the clock stands until the glass is compiled. Then
     # it starts by itself, from where it stood.
     def test_an_animation_waits_for_its_pipelines(self):
         viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=self.turning_to_glass(),
-                                compile_delay=1000)
+                                compile_delay=COMPILE_DELAY)
         mark = viewer.send(TURN)
         viewer.wait_images(1, mark)
         time.sleep(0.3)
@@ -894,15 +909,10 @@ class InteractiveTest(support.BinaryTest):
     # The old look plays on until the new one and its glass are there, and the clock never stops.
     def test_an_animation_goes_on_while_a_look_compiles(self):
         viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=self.turning_to_glass(),
-                                compile_delay=1000)
+                                compile_delay=COMPILE_DELAY)
         viewer.wait_for(b"0.1/1.0s")
-        mark = viewer.send(b"s")
-        time.sleep(0.8)
-        self.assertGreaterEqual(len(viewer.images(mark)), 8)
-        time.sleep(0.6)
-        mark = viewer.size()
-        time.sleep(0.5)
-        self.assertGreaterEqual(len(viewer.images(mark)), 5)
+        viewer.send(b"s")
+        self.assertLess(self.longest_pause(viewer, 2.0 * COMPILE_DELAY / 1000), 0.6 * COMPILE_DELAY / 1000)
         self.quit(viewer)
 
     # The frame the turn renders loses the device while the clock stands.
@@ -917,10 +927,9 @@ class InteractiveTest(support.BinaryTest):
     def test_an_animation_without_new_pipelines_never_waits(self):
         path = self.temporary_directory() / "moving.gltf"
         path.write_text(moving_triangle())
-        viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=path, compile_delay=1000)
-        mark = viewer.size()
-        time.sleep(0.6)
-        self.assertGreaterEqual(len(viewer.images(mark)), 5)
+        viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=path,
+                                compile_delay=COMPILE_DELAY)
+        self.assertLess(self.longest_pause(viewer, COMPILE_DELAY / 1000), 0.6 * COMPILE_DELAY / 1000)
         self.quit(viewer)
 
     # The variant's material blends, which needs pipelines of its own.
