@@ -38,7 +38,9 @@ class Gltf:
     def accessor(self, raw, component, count, kind, target, bounds=None):
         while len(self.data) % 4:
             self.data.append(0)
-        view = {"buffer": 0, "byteOffset": len(self.data), "byteLength": len(raw), "target": target}
+        view = {"buffer": 0, "byteOffset": len(self.data), "byteLength": len(raw)}
+        if target:
+            view["target"] = target
         self.data += raw
         self.doc["bufferViews"].append(view)
         acc = {"bufferView": len(self.doc["bufferViews"]) - 1, "componentType": component,
@@ -702,6 +704,91 @@ def glowing():
     return g.encode()
 
 
+def played():
+    """Materials, a texture transform, a light, a lens and a node's visibility that one animation of 2 seconds moves.
+
+    From the left, in front of a checkered wall. Above, a ball that turns to thick glass, one that gets a coat and one
+    that gets a film; below, a cutout whose cutoff rises, a turning texture and a box that comes after a second.
+    """
+    g = Gltf()
+    checker = [[(230, 230, 230, 255) if (x // 4 + y // 4) % 2 else (40, 40, 40, 255) for x in range(32)]
+               for y in range(32)]
+    corner = [[(240, 90, 60, 255) if x < 8 and y < 8 else (60, 140, 220, 255) if (x + y) % 8 else (250, 250, 250, 255)
+               for x in range(16)] for y in range(16)]
+    steps = [[(120, 200, 90, 16 * (x // 2) + 8) for x in range(32)] for _ in range(4)]
+    checker, corner, steps = (
+        {"index": g.png_texture(png_rgba(len(t[0]), len(t), t))} for t in (checker, corner, steps))
+
+    def textured(name, texture, **rest):
+        index = g.material(name, roughness=0.6, **rest)
+        g.doc["materials"][index]["pbrMetallicRoughness"]["baseColorTexture"] = texture
+        return index
+
+    wall = textured("wall", checker)
+    glass = g.material("glass", (0.6, 0.9, 0.7, 1.0), roughness=0.05,
+                       extensions={"KHR_materials_transmission": {}, "KHR_materials_volume": {}})
+    coated = g.material("coated", (0.8, 0.2, 0.15, 1.0), roughness=0.9, extensions={"KHR_materials_clearcoat": {}})
+    filmed = g.material("filmed", (0.3, 0.3, 0.35, 1.0), metallic=1.0, roughness=0.2,
+                        extensions={"KHR_materials_iridescence": {}})
+    cutout = textured("cutout", steps, alphaMode="MASK", doubleSided=True)
+    turned_texture = textured("turned", {**corner, "extensions": {"KHR_texture_transform": {}}})
+    box_material = g.material("box", (0.9, 0.7, 0.2, 1.0), roughness=0.5)
+
+    g.mesh("wall", [g.flat(quad(0.0, 0.0, -1.5, 9.0, 7.0), wall)])
+    for x, name, material in ((-1.8, "glass", glass), (0.0, "coated", coated), (1.8, "filmed", filmed)):
+        pos, nrm, idx = uv_sphere(0.75, 24, 48)
+        pos = [c + (x, 0.9, 0.0)[k % 3] for k, c in enumerate(pos)]
+        g.mesh(name, [g.primitive(pos, nrm, idx, material)])
+    g.mesh("cutout", [g.flat(quad(-1.8, -0.9, 0.0, 1.5, 1.5), cutout)])
+    g.mesh("turned", [g.flat(quad(0.0, -0.9, 0.0, 1.5, 1.5), turned_texture)])
+    g.mesh("box", [g.primitive(*box(1.8, -0.9, 0.0, 1.2, 1.2, 0.6), box_material)])
+    hidden = len(g.doc["nodes"]) - 1
+    g.doc["nodes"][hidden]["extensions"] = {"KHR_node_visibility": {"visible": False}}
+    g.doc["extensions"] = {"KHR_lights_punctual": {"lights": [
+        {"name": "lamp", "type": "point", "color": [1.0, 0.95, 0.9], "intensity": 10.0}]}}
+    g.node({"name": "lamp", "translation": [1.0, 2.0, 3.5], "extensions": {"KHR_lights_punctual": {"light": 0}}})
+    g.doc["cameras"] = [{"type": "perspective",
+                         "perspective": {"yfov": 0.8, "znear": 0.1, "aspectRatio": 1.0}}]
+    g.node({"name": "camera", "translation": [0.0, 0.0, 7.5], "camera": 0})
+
+    kinds = {1: "SCALAR", 2: "VEC2", 3: "VEC3"}
+    times = g.accessor(f32([0.0, 1.0, 2.0]), 5126, 3, "SCALAR", None, ([0.0], [2.0]))
+    animation = {"name": "all", "channels": [], "samplers": []}
+
+    def move(pointer, *keys, interpolation="LINEAR", component=5126):
+        size = len(keys[0])
+        flat = [v for key in keys for v in key]
+        raw = f32(flat) if component == 5126 else bytes(flat)
+        output = g.accessor(raw, component, len(keys), kinds[size], None)
+        animation["samplers"].append({"input": times, "output": output, "interpolation": interpolation})
+        animation["channels"].append({"sampler": len(animation["samplers"]) - 1, "target": {
+            "path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": pointer}}}})
+
+    def layer(material, extension, name):
+        return f"/materials/{material}/extensions/KHR_materials_{extension}/{name}"
+
+    transform = f"/materials/{turned_texture}/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/"
+    move(layer(glass, "transmission", "transmissionFactor"), [0.0], [0.0], [1.0])
+    move(layer(glass, "volume", "thicknessFactor"), [0.0], [0.0], [1.2])
+    move(layer(coated, "clearcoat", "clearcoatFactor"), [0.0], [0.5], [1.0])
+    move(layer(coated, "clearcoat", "clearcoatRoughnessFactor"), [0.6], [0.3], [0.0])
+    move(layer(filmed, "iridescence", "iridescenceFactor"), [0.0], [1.0], [1.0])
+    move(layer(filmed, "iridescence", "iridescenceThicknessMaximum"), [200.0], [400.0], [700.0])
+    move(f"/materials/{cutout}/alphaCutoff", [0.1], [0.5], [0.9])
+    move(transform + "offset", [0.0, 0.0], [0.25, 0.0], [0.25, 0.5])
+    move(transform + "rotation", [0.0], [0.5], [1.5])
+    move(transform + "scale", [1.0, 1.0], [2.0, 1.0], [2.0, 3.0])
+    move(f"/nodes/{hidden}/extensions/KHR_node_visibility/visible", [0], [1], [1], interpolation="STEP", component=5121)
+    move("/extensions/KHR_lights_punctual/lights/0/color", [1.0, 0.95, 0.9], [1.0, 0.5, 0.3], [0.4, 0.6, 1.0])
+    move("/extensions/KHR_lights_punctual/lights/0/intensity", [10.0], [30.0], [50.0])
+    move("/cameras/0/perspective/yfov", [0.8], [0.78], [0.72])
+    g.doc["animations"] = [animation]
+    g.doc["extensionsUsed"] = [
+        "KHR_animation_pointer", "KHR_lights_punctual", "KHR_materials_clearcoat", "KHR_materials_iridescence",
+        "KHR_materials_transmission", "KHR_materials_volume", "KHR_node_visibility", "KHR_texture_transform"]
+    return g.encode()
+
+
 def rough_diffuse_fbx():
     """Three matte spheres of one mesh, of diffuse roughness 0, 0.5 and 1 in 3ds Max's physical material.
 
@@ -1125,6 +1212,7 @@ FIXTURES = {
     "layers.gltf": layers,
     "dispersion.gltf": dispersion,
     "glowing.gltf": glowing,
+    "played.gltf": played,
     "rough_diffuse.fbx": rough_diffuse_fbx,
     "additive/glow.lwo": additive_lwo,
     "additive/glow.mdl": additive_mdl,

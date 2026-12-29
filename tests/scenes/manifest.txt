@@ -73,6 +73,8 @@ transmission                 fixture  transmission.gltf                         
 layers                       fixture  layers.gltf                                                              103b36b9addf0b4085977e645950213f8121c34bf69ebdeea0c545fd244d94ad  camera=scene  parity,ci
 dispersion                   fixture  dispersion.gltf                                                          1e349bcb179524301ed120eba72d2670087ab180cecb9dd8c605be606695a579  camera=scene  parity,ci
 glowing                      fixture  glowing.gltf                                                             0d6a00baad2264d12fcbecfbb93bd057d75efbf80bb2e47aa8eb2e9b177da214  camera=scene  parity,ci
+played_early                 fixture  played.gltf                                                              b28b751ef7fe93eec0dfa5e1d1fc6b8c5199d982e93ed0599a218e2a1a39a8f5  camera=scene,time=0.5  parity,ci
+played_late                  fixture  played.gltf                                                              b28b751ef7fe93eec0dfa5e1d1fc6b8c5199d982e93ed0599a218e2a1a39a8f5  camera=scene,time=1.6  parity,ci
 rough_diffuse                fixture  rough_diffuse.fbx                                                        ec4319ca5fd73d07d84d95a17aab2bc462e578f93893ce5d97caf361947e0af0  -             parity,ci
 sphere_10m                   bench    sphere_10m.glb                                                           26f5ddd281c24efbad5d29992d95cb525be6c2108705b88373d6df6e640ef384  -             perf
 xyzrgb_dragon                local    obj/xyzrgb_dragon.obj                                                    5d7106b58f2ac0d017758480fe607c5b6bf7d6201d930d2dd1ba7022c4d281c0  -             perf
