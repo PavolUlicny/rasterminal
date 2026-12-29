@@ -217,8 +217,8 @@ namespace viewer
         // A clock that started or stopped counts from the next frame; one that kept running keeps
         // its count.
         void restart_clock(bool was_running);
-        // Whether the clock drives frames: spin, playback or walking, while the help screen is closed.
-        [[nodiscard]] bool clock_running() const noexcept { return (m_spin || playing() || walking()) && !m_help; }
+        // Whether the clock drives frames, which the help screen stops.
+        [[nodiscard]] bool clock_running() const noexcept { return continuous() && !m_help; }
 
         frame::FrameInput m_input;
         // The camera now, in the launch camera's terms; `reset` copies m_launch over it.

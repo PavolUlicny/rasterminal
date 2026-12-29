@@ -1477,6 +1477,21 @@ TEST(viewer_state, a_held_animation_goes_on_from_its_time)
     state.apply(viewer::Action::StepForward, start);
     ASSERT_TRUE(state.frame_input().time > 0.15);
 
+    // The loop draws no frame while nothing else moves, and a spin at speed 0 moves nothing.
+    for (const bool spin : { false, true })
+    {
+        settings.spin = spin;
+        settings.spin_speed = 0.0;
+        viewer::State waiting = animated({ 10.0 }, settings);
+        waiting.start_frame(start);
+        waiting.hold_animation(true);
+        ASSERT_FALSE(waiting.continuous());
+        waiting.hold_animation(false);
+        waiting.start_frame(start + std::chrono::seconds(2));
+        ASSERT_EQ(waiting.frame_input().time, 0.0);
+    }
+    settings = playing();
+
     settings.spin = true;
     viewer::State spinning = animated({ 10.0 }, settings);
     spinning.hold_animation(true);
