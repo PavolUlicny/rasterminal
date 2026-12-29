@@ -84,10 +84,8 @@ namespace prep
             std::array<std::array<double, 4>, 2> ends{};
             for (size_t i = 0; i < field.components; ++i)
             {
-                // The conversion cuts the values to these limits, and beyond them a value counts no more: a specular
-                // factor of 1.3 is 1, which is no further from 1 than any other.
-                const double low = std::clamp(range.low.at(i), field.low, field.high);
-                const double high = std::clamp(range.high.at(i), field.low, field.high);
+                const double low = range.low.at(i);
+                const double high = range.high.at(i);
                 const bool largest = field.widest == scene::WidestEnd::Largest ||
                                      (field.widest == scene::WidestEnd::FurthestFromOne && high - 1.0 > 1.0 - low);
                 ends[0].at(i) = largest ? high : low;

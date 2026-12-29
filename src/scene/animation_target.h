@@ -83,9 +83,6 @@ namespace scene
         std::string_view path; // the pointer after "/materials/N/"
         uint32_t components = 1;
         WidestEnd widest = WidestEnd::Own;
-        // Where prep::convert_material clamps the value, for the fields with a widest end.
-        double low = 0.0;
-        double high = 0.0;
     };
 
     [[nodiscard]] uint32_t material_field_count() noexcept;

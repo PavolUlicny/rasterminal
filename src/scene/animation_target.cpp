@@ -23,8 +23,6 @@ namespace scene
     {
         using Kind = AnimationTarget::Kind;
 
-        constexpr double INF = std::numeric_limits<double>::infinity();
-
         // The places a row can name, for a const Material and one to write. `at` gives null when the
         // material lacks the extension block or the texture that the place belongs to.
         template <auto Member> struct Own
@@ -84,32 +82,31 @@ namespace scene
         constexpr std::array FACTORS = {
             factor<Own<&Material::base_color>>({ "pbrMetallicRoughness/baseColorFactor", 4 }),
             factor<Own<&Material::metallic>>({ "pbrMetallicRoughness/metallicFactor" }),
-            factor<Own<&Material::roughness>>({ "pbrMetallicRoughness/roughnessFactor", 1, LARGEST, 0.0, 1.0 }),
+            factor<Own<&Material::roughness>>({ "pbrMetallicRoughness/roughnessFactor", 1, LARGEST }),
             factor<Own<&Material::emissive>>({ "emissiveFactor", 3 }),
             factor<Own<&Material::alpha_cutoff>>({ "alphaCutoff" }),
             factor<ScaleOf<Own<&Material::normal_texture>>>({ "normalTexture/scale" }),
             factor<ScaleOf<Own<&Material::occlusion_texture>>>({ "occlusionTexture/strength" }),
             factor<Own<&Material::emissive_strength>>({ "extensions/KHR_materials_emissive_strength/emissiveStrength" }
             ),
-            factor<Own<&Material::ior>>({ "extensions/KHR_materials_ior/ior", 1, LARGEST, 1.0, INF }),
-            factor<Own<&Material::dispersion>>({ "extensions/KHR_materials_dispersion/dispersion", 1, LARGEST, 0.0,
-                                                 INF }),
+            factor<Own<&Material::ior>>({ "extensions/KHR_materials_ior/ior", 1, LARGEST }),
+            factor<Own<&Material::dispersion>>({ "extensions/KHR_materials_dispersion/dispersion", 1, LARGEST }),
             factor<In<&Material::clearcoat, &Clearcoat::factor>>({ "extensions/KHR_materials_clearcoat/clearcoatFactor",
-                                                                   1, LARGEST, 0.0, 1.0 }),
+                                                                   1, LARGEST }),
             factor<In<&Material::clearcoat, &Clearcoat::roughness>>(
                 { "extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor" }
             ),
             factor<ScaleOf<In<&Material::clearcoat, &Clearcoat::normal_texture>>>(
                 { "extensions/KHR_materials_clearcoat/clearcoatNormalTexture/scale" }
             ),
-            factor<In<&Material::sheen, &Sheen::color>>({ "extensions/KHR_materials_sheen/sheenColorFactor", 3, LARGEST,
-                                                          0.0, 1.0 }),
+            factor<In<&Material::sheen, &Sheen::color>>({ "extensions/KHR_materials_sheen/sheenColorFactor", 3,
+                                                          LARGEST }),
             factor<In<&Material::sheen, &Sheen::roughness>>({ "extensions/KHR_materials_sheen/sheenRoughnessFactor" }),
             factor<In<&Material::transmission, &Transmission::factor>>(
-                { "extensions/KHR_materials_transmission/transmissionFactor", 1, LARGEST, 0.0, 1.0 }
+                { "extensions/KHR_materials_transmission/transmissionFactor", 1, LARGEST }
             ),
             factor<In<&Material::volume, &Volume::thickness>>({ "extensions/KHR_materials_volume/thicknessFactor", 1,
-                                                                LARGEST, 0.0, INF }),
+                                                                LARGEST }),
             factor<In<&Material::volume, &Volume::attenuation_distance>>(
                 { "extensions/KHR_materials_volume/attenuationDistance" }
             ),
@@ -118,29 +115,29 @@ namespace scene
             ),
             // The specular layer is absent at 1.
             factor<In<&Material::specular, &Specular::factor>>({ "extensions/KHR_materials_specular/specularFactor", 1,
-                                                                 WidestEnd::Smallest, 0.0, 1.0 }),
+                                                                 WidestEnd::Smallest }),
             factor<In<&Material::specular, &Specular::color>>({ "extensions/KHR_materials_specular/specularColorFactor",
-                                                                3, WidestEnd::FurthestFromOne, 0.0, INF }),
+                                                                3, WidestEnd::FurthestFromOne }),
             factor<In<&Material::iridescence, &Iridescence::factor>>(
-                { "extensions/KHR_materials_iridescence/iridescenceFactor", 1, LARGEST, 0.0, 1.0 }
+                { "extensions/KHR_materials_iridescence/iridescenceFactor", 1, LARGEST }
             ),
             factor<In<&Material::iridescence, &Iridescence::ior>>(
                 { "extensions/KHR_materials_iridescence/iridescenceIor" }
             ),
             factor<In<&Material::iridescence, &Iridescence::thickness_min>>(
-                { "extensions/KHR_materials_iridescence/iridescenceThicknessMinimum", 1, LARGEST, 0.0, INF }
+                { "extensions/KHR_materials_iridescence/iridescenceThicknessMinimum", 1, LARGEST }
             ),
             factor<In<&Material::iridescence, &Iridescence::thickness_max>>(
-                { "extensions/KHR_materials_iridescence/iridescenceThicknessMaximum", 1, LARGEST, 0.0, INF }
+                { "extensions/KHR_materials_iridescence/iridescenceThicknessMaximum", 1, LARGEST }
             ),
             factor<In<&Material::anisotropy, &Anisotropy::strength>>(
-                { "extensions/KHR_materials_anisotropy/anisotropyStrength", 1, LARGEST, 0.0, 1.0 }
+                { "extensions/KHR_materials_anisotropy/anisotropyStrength", 1, LARGEST }
             ),
             factor<In<&Material::anisotropy, &Anisotropy::rotation>>(
                 { "extensions/KHR_materials_anisotropy/anisotropyRotation" }
             ),
             factor<In<&Material::diffuse_transmission, &DiffuseTransmission::factor>>(
-                { "extensions/KHR_materials_diffuse_transmission/diffuseTransmissionFactor", 1, LARGEST, 0.0, 1.0 }
+                { "extensions/KHR_materials_diffuse_transmission/diffuseTransmissionFactor", 1, LARGEST }
             ),
             factor<In<&Material::diffuse_transmission, &DiffuseTransmission::color>>(
                 { "extensions/KHR_materials_diffuse_transmission/diffuseTransmissionColorFactor", 3 }

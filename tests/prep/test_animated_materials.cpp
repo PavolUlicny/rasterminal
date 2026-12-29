@@ -248,7 +248,7 @@ TEST(prep_animated_materials, a_material_without_any_layer_left_converts_like_a_
     for (uint32_t field = 0; field < scene::material_field_count(); ++field)
     {
         const scene::MaterialField row = scene::material_field(field);
-        if (row.widest == scene::WidestEnd::Largest && row.low == 0.0)
+        if (row.widest == scene::WidestEnd::Largest && row.path != "extensions/KHR_materials_ior/ior")
         {
             const std::array<double, 4> zero{};
             animate(s, std::string(row.path), row.components, std::vector<float>(row.components, 0.0f));
@@ -285,11 +285,12 @@ TEST(prep_animated_materials, the_widest_form_has_every_layer_a_curve_reaches)
         { "clearcoat/clearcoatFactor", { 0, 0, 0, -1, 0, 0 }, cubic, prep::Layer::Clearcoat, true },
         // Below 1 at the last key, above 1 at a control point, which counts as 1.
         { "specular/specularFactor", { 0, 1, 3, 0, 0.2f, 0 }, cubic, prep::Layer::Specular, true },
-        // Further from 1 above it than below, but both 1 at the most.
+        // Further from 1 above it than below, where a factor counts as 1.
         { "specular/specularFactor", { 0.9f, 1.3f }, linear, prep::Layer::Specular, true },
         { "specular/specularFactor", { 1.0f, 1.3f }, linear, prep::Layer::Specular, false },
         { "specular/specularColorFactor", { 1, 1, 1, 1, 0.5f, 1 }, linear, prep::Layer::Specular, true },
         { "specular/specularColorFactor", { 1, 1, 1, 1, 1, 1.5f }, linear, prep::Layer::Specular, true },
+        { "specular/specularColorFactor", { -4, 1, 1, 3, 1, 1 }, linear, prep::Layer::Specular, true },
         { "sheen/sheenColorFactor", { 0, 0, 0, 0, 0, 0.1f }, linear, prep::Layer::Sheen, true },
         { "transmission/transmissionFactor", { 0, 1 }, linear, prep::Layer::Transmission, true },
         { "dispersion/dispersion", { 0, 1 }, linear, prep::Layer::Dispersion, true },
@@ -366,6 +367,27 @@ TEST(prep_animated_materials, the_blur_of_glass_is_the_largest_of_the_animation)
     const prep::MaterialResult prepared = prep::prepare_materials(s, nullptr);
     ASSERT_TRUE(prepared.transmission.present);
     ASSERT_NEAR(prepared.transmission.max_blur, 0.6f, 1e-6f);
+
+    // The curve is 0.2 at both keys and 0.45 between them. Its control points are at 0.533.
+    s.animations[0].samplers[1].interpolation = scene::Interpolation::CubicSpline;
+    s.animations[0].samplers[1].values = { 0.0f, 0.2f, 1.0f, -1.0f, 0.2f, 0.0f };
+    s.animations[0].samplers[1].times = { 0.0, 1.0 };
+    ASSERT_NEAR(prep::prepare_materials(s, nullptr).transmission.max_blur, 0.2f + (1.0f / 3.0f), 1e-6f);
+}
+
+// Only a format that leaves the alpha mode open lets the texels decide it.
+TEST(prep_animated_materials, texels_decide_an_open_alpha_mode)
+{
+    scene::Material m;
+    m.base_color_texture.texture = 0;
+    m.roughness = 0.0f;
+    scene::Scene s = scene_of(m, 1);
+    animate(s, "pbrMetallicRoughness/roughnessFactor", 1, { 0.0f, 1.0f });
+    const prep::MaterialResult prepared = prep::prepare_materials(s, nullptr);
+    std::vector<uint32_t> layers;
+    const prep::Material frame = prep::convert_animated(s, prepared.animated.at(0), 0, s.materials[0], layers);
+    ASSERT_TRUE(prepared.materials[1].alpha_class == prep::AlphaClass::Blend);
+    ASSERT_TRUE(frame.alpha_class == prep::AlphaClass::Blend);
 }
 
 // The mips of a cutout keep the coverage of the cutoffs they were made for, and those of a blended material
