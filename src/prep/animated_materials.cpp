@@ -167,12 +167,13 @@ namespace prep
                     continue;
                 }
                 const uint32_t bit = 1U << static_cast<uint32_t>(info.layer);
+                const auto words = static_cast<std::ptrdiff_t>(info.words);
                 if ((kept & bit) != 0)
                 {
-                    block += info.words;
+                    block += words;
                     continue;
                 }
-                block = layers.erase(block, block + info.words);
+                block = layers.erase(block, block + words);
                 material.layer_mask &= ~bit;
                 if (info.layer == Layer::Transmission)
                 {
