@@ -1,3 +1,4 @@
+#include "tests/material_fixtures.h"
 #include "tests/test.h"
 
 #include "src/frame/animation.h"
@@ -180,6 +181,8 @@ TEST(frame_animation, independent_animations_drive_different_properties)
     const auto scene_of = [](std::vector<std::vector<scene::AnimationChannel>> channels)
     {
         scene::Scene s;
+        s.nodes.resize(3);
+        s.materials.resize(1);
         for (std::vector<scene::AnimationChannel> &list : channels)
         {
             s.animations.emplace_back().channels = std::move(list);
@@ -188,6 +191,7 @@ TEST(frame_animation, independent_animations_drive_different_properties)
     };
     using enum scene::AnimationPath;
     const std::string color = "/materials/0/pbrMetallicRoughness/baseColorFactor";
+    const std::string metallic = "/materials/0/pbrMetallicRoughness/metallicFactor";
     ASSERT_TRUE(frame::animations_independent(scene::Scene{}));
     // One animation may drive a property through several channels.
     ASSERT_TRUE(frame::animations_independent(scene_of({ { channel(0, Rotation), channel(0, Rotation) } })));
@@ -201,6 +205,14 @@ TEST(frame_animation, independent_animations_drive_different_properties)
                                                          { channel(scene::NONE, Pointer, "/nodes/2/scale") } })));
     ASSERT_FALSE(frame::animations_independent(scene_of({ { channel(scene::NONE, Pointer, color) },
                                                           { channel(scene::NONE, Pointer, color) } })));
+    ASSERT_TRUE(frame::animations_independent(scene_of({ { channel(scene::NONE, Pointer, color) },
+                                                         { channel(scene::NONE, Pointer, metallic) } })));
+    const scene::AnimationChannel first = channel(scene::NONE, Pointer, "/nodes/1/weights/0");
+    const scene::AnimationChannel second = channel(scene::NONE, Pointer, "/nodes/1/weights/1");
+    ASSERT_TRUE(frame::animations_independent(scene_of({ { first }, { second } })));
+    ASSERT_FALSE(frame::animations_independent(scene_of({ { second }, { channel(1, Weights) } })));
+    ASSERT_FALSE(frame::animations_independent(scene_of({ { channel(1, Weights) }, { second } })));
+    ASSERT_TRUE(frame::animations_independent(scene_of({ { channel(1, Weights), second }, { channel(2, Weights) } })));
 }
 
 TEST(frame_animation, playback_time_loops_both_ways)
@@ -379,6 +391,7 @@ TEST(frame_animation, pointer_channels_other_than_node_paths_are_noted_once)
     color.sampler = 0;
     color.path = scene::AnimationPath::Pointer;
     color.pointer = "/materials/0/pbrMetallicRoughness/baseColorFactor";
+    s.metadata.materials.resize(1);
     a.channels = { color, color };
     scene::AnimationChannel moved;
     moved.sampler = 1;
@@ -399,51 +412,58 @@ TEST(frame_animation, pointer_channels_other_than_node_paths_are_noted_once)
     ASSERT_NEAR(instance_translation(out, 0).z, 2.0f, 1e-6f);
 }
 
-// scene.h forbids it, but a scene built in code can animate a matrix node: the matrix splits
-// into translation, rotation and scale once, and the channel replaces only the rotation.
-TEST(frame_animation, a_matrix_node_animated_in_rotation_keeps_translation_and_scale)
+// Only the last column moves, so a matrix that no translation, rotation and scale can express stays.
+TEST(frame_animation, a_pointer_moves_the_translation_of_a_matrix)
 {
     prep::PreparedScene s = scene_with_mesh();
     scene::Node node;
     node.mesh = 0;
-    node.local.matrix = from_trs({ 1.0, 2.0, 3.0 }, from_axis_angle({ 1.0, 0.0, 0.0 }, 0.4), { 2.0, 3.0, 4.0 });
+    dmat4 sheared = from_trs({ 1.0, 2.0, 3.0 }, dquat{}, { 2.0, 3.0, 4.0 });
+    sheared.m[4] = 0.5;
+    node.local.matrix = sheared;
     add_root(s, node);
-    const dquat turn = from_axis_angle({ 0.0, 1.0, 0.0 }, PI / 2.0);
-    const auto f = [](double v) { return static_cast<float>(v); };
-    s.metadata.animations.push_back(animation_of(
-        0, scene::AnimationPath::Rotation, sampler_of({ 0.0 }, { f(turn.x), f(turn.y), f(turn.z), f(turn.w) }, 4)
-    ));
+    scene::Animation a = animation_of(0, scene::AnimationPath::Pointer, sampler_of({ 0.0 }, { 7, 8, 9 }, 3));
+    a.channels[0].pointer = "/nodes/0/translation";
+    s.metadata.animations.push_back(a);
 
     frame::Runtime runtime(s);
     frame::FrameDesc out;
     runtime.update(input_at_time(0, 0.0), out);
-    ASSERT_TRUE(runtime.notes().empty());
     const frame::InstanceTransform &t = out.instances[0];
-    assert_vec3_near({ t.rows[0].w, t.rows[1].w, t.rows[2].w }, { 1.0f, 2.0f, 3.0f }, 1e-6f);
-    // Ry(90) * diag(2, 3, 4): x goes to -z scaled by 2, z to +x scaled by 4.
-    assert_vec3_near({ t.rows[0].x, t.rows[1].x, t.rows[2].x }, { 0.0f, 0.0f, -2.0f }, 1e-6f);
-    assert_vec3_near({ t.rows[0].y, t.rows[1].y, t.rows[2].y }, { 0.0f, 3.0f, 0.0f }, 1e-6f);
-    assert_vec3_near({ t.rows[0].z, t.rows[1].z, t.rows[2].z }, { 4.0f, 0.0f, 0.0f }, 1e-6f);
-
-    // A sheared matrix loses the shear, with a note.
-    prep::PreparedScene sheared = s;
-    dmat4 m;
-    m.m[4] = 0.5;
-    sheared.metadata.nodes[0].local.matrix = m;
-    frame::Runtime other(sheared);
-    other.update(input_at_time(0, 0.0), out);
-    ASSERT_EQ(other.notes().size(), size_t{ 1 });
+    assert_vec3_near({ t.rows[0].w, t.rows[1].w, t.rows[2].w }, { 7.0f, 8.0f, 9.0f }, 1e-6f);
+    assert_vec3_near({ t.rows[0].x, t.rows[1].x, t.rows[2].x }, { 2.0f, 0.0f, 0.0f }, 1e-6f);
+    assert_vec3_near({ t.rows[0].y, t.rows[1].y, t.rows[2].y }, { 0.5f, 3.0f, 0.0f }, 1e-6f);
+    runtime.update(input_at_time(scene::NONE, 0.0), out);
+    ASSERT_NEAR(instance_translation(out, 0).x, 1.0f, 1e-6f);
 }
 
-TEST(frame_animation, decompose_puts_a_mirror_in_the_x_scale)
+TEST(frame_animation, single_weights_leave_the_others)
 {
-    const dmat4 m = from_trs({ 4.0, 5.0, 6.0 }, from_axis_angle({ 0.0, 0.0, 1.0 }, 0.7), { -2.0, 3.0, 0.5 });
-    scene::Trs trs;
-    ASSERT_TRUE(frame::detail::decompose(m, trs));
-    const dmat4 back = from_trs(trs.translation, trs.rotation, trs.scale);
-    for (size_t i = 0; i < 16; ++i)
+    prep::PreparedScene s = scene_with_mesh();
+    scene::MorphTarget target;
+    target.shapes.emplace_back();
+    s.meshes[0].primitives[0].targets = { target, target, target };
+    s.meshes[0].morph_weights = { 0.25f, 0.5f, 0.75f };
+    scene::Node node;
+    node.mesh = 0;
+    add_root(s, node);
+    scene::Animation &a = s.metadata.animations.emplace_back();
+    a.samplers = { sampler_of({ 0.0 }, { 1, 2, 3 }, 3), sampler_of({ 0.0 }, { 9 }, 1) };
+    a.channels = { fixtures::pointer_channel("/nodes/0/weights/1", 1) };
+    s.metadata.animations.push_back(a);
+    s.metadata.animations[1].channels.insert(
+        s.metadata.animations[1].channels.begin(), fixtures::pointer_channel("/nodes/0/weights", 0)
+    );
+
+    frame::detail::Animator animator(s.metadata, s.meshes);
+    std::vector<dmat4> local(1);
+    const auto weights = [&](uint32_t animation)
     {
-        ASSERT_NEAR(back.m[i], m.m[i], 1e-12);
-    }
-    ASSERT_TRUE(trs.scale.x < 0.0);
+        animator.update(animation, 0.0, local, local);
+        const std::span<const float> w = animator.weights(0);
+        return std::vector<float>(w.begin(), w.end());
+    };
+    ASSERT_TRUE(weights(0) == std::vector<float>({ 0.25f, 9.0f, 0.75f }));
+    ASSERT_TRUE(weights(1) == std::vector<float>({ 1.0f, 9.0f, 3.0f }));
+    ASSERT_TRUE(weights(scene::NONE) == std::vector<float>({ 0.25f, 0.5f, 0.75f }));
 }

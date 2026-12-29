@@ -5,6 +5,7 @@
 
 #include "src/math/dlinalg.h"
 #include "src/prep/prepared_scene.h"
+#include "src/scene/animation_target.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
@@ -27,7 +28,7 @@ namespace frame
     // animations gives an empty range at 0.
     [[nodiscard]] PlaybackRange playback_range(const scene::Scene &scene, uint32_t animation);
 
-    // Whether no two animations drive the same node property or pointer. Played together, each then
+    // Whether no two animations drive the same property. Played together, each then
     // moves its own parts as it would alone, a shorter one holding its last pose; where two
     // overlap, the later one hides the other.
     [[nodiscard]] bool animations_independent(const scene::Scene &scene);
@@ -44,13 +45,8 @@ namespace frame::detail
     // time. The sampler needs at least one key.
     void sample(const scene::AnimationSampler &sampler, double t, bool rotation, uint32_t &key, std::span<double> out);
 
-    // A matrix as translation, rotation and scale. Returns false when the matrix has shear,
-    // which the result drops.
-    bool decompose(const dmat4 &m, scene::Trs &out) noexcept;
-
-    // Plays the scene's animations onto node transforms and morph weights. Channels that drive a
-    // node's translation, rotation, scale or weights play, through KHR_animation_pointer too;
-    // other pointer channels are ignored.
+    // Plays the scene's animations onto node transforms and morph weights. Channels with other
+    // targets are ignored.
     class Animator
     {
       public:
@@ -71,15 +67,14 @@ namespace frame::detail
         // Whether the last update changed the node's weights; true for every node on the first.
         [[nodiscard]] bool weights_changed(uint32_t node) const noexcept { return m_weights_changed[node] != 0; }
 
-        // One per animation with pointer channels it cannot play, one for sheared matrices.
+        // One per animation with channels it cannot play.
         [[nodiscard]] const std::vector<std::string> &notes() const noexcept { return m_notes; }
 
       private:
         struct Channel
         {
             uint32_t sampler = 0; // index into m_keys after the animation's base
-            uint32_t node = 0;
-            scene::AnimationPath path = scene::AnimationPath::Translation;
+            scene::AnimationTarget target;
         };
 
         void apply(uint32_t animation, double t);
@@ -94,7 +89,6 @@ namespace frame::detail
         std::vector<double> m_values;          // one sampled value
 
         std::vector<uint32_t> m_moved;     // nodes any translation, rotation or scale channel drives
-        std::vector<scene::Trs> m_rest;    // per node, filled for moved nodes
         std::vector<scene::Trs> m_pose;    // per node, filled for moved nodes
         std::vector<uint8_t> m_posed;      // per node: the selection drives it
         std::vector<uint32_t> m_weight_at; // per node: offset into the weight arrays, or NONE

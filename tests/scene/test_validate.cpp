@@ -1317,7 +1317,7 @@ TEST(validate, weights_channel_matches_the_target_count)
 
     s = valid_scene();
     s.animations[0].channels[3].node = 2;
-    expect_error(s, "animations[0].channels[3].sampler");
+    expect_error(s, "animations[0].channels[3].path");
 }
 
 TEST(validate, lod_level_may_not_be_an_ancestor)
@@ -1360,8 +1360,7 @@ TEST(validate, matrix_nodes_take_no_transform_channels)
     ASSERT_TRUE(scene::validate(s).empty());
 }
 
-// A pointer at a node's transform property drives what a node path would, under the same rules.
-TEST(validate, node_pointers_follow_node_path_rules)
+TEST(validate, pointers_need_a_target_and_its_components)
 {
     const auto pointer_scene = [](const std::string &pointer, uint32_t components)
     {
@@ -1387,15 +1386,30 @@ TEST(validate, node_pointers_follow_node_path_rules)
     s = pointer_scene("/nodes/1/rotation", 3);
     expect_error(s, "animations[0].channels[0].sampler");
 
+    ASSERT_TRUE(scene::validate(pointer_scene("/materials/0/emissiveFactor", 3)).empty());
+    expect_error(pointer_scene("/materials/0/emissiveFactor", 4), "animations[0].channels[0].sampler");
+    expect_error(pointer_scene("/materials/0/doubleSided", 1), "animations[0].channels[0].pointer");
+
     s = pointer_scene("/nodes/9/scale", 3);
     expect_error(s, "animations[0].channels[0].pointer");
 
     s = pointer_scene("/nodes/99999999999/scale", 3);
     expect_error(s, "animations[0].channels[0].pointer");
 
-    // Not a node property this rule covers: the pointer stays opaque.
-    s = pointer_scene("/nodes/01/rotation", 3);
+    s = pointer_scene("/nodes/01/rotation", 4);
+    expect_error(s, "animations[0].channels[0].pointer");
+
+    // A pointer alone may move the translation of a matrix.
+    s = pointer_scene("/nodes/1/translation", 3);
+    s.nodes[1].local.matrix = scene::dmat4{};
+    s.animations[0].channels.resize(1);
     ASSERT_TRUE(scene::validate(s).empty());
+
+    // The mesh of node 0 has one morph target, node 1 no mesh.
+    ASSERT_TRUE(scene::validate(pointer_scene("/nodes/0/weights/0", 1)).empty());
+    expect_error(pointer_scene("/nodes/0/weights/0", 2), "animations[0].channels[0].sampler");
+    expect_error(pointer_scene("/nodes/0/weights/1", 1), "animations[0].channels[0].pointer");
+    expect_error(pointer_scene("/nodes/1/weights", 1), "animations[0].channels[0].pointer");
 }
 
 TEST(validate, texture_transforms_must_be_finite)

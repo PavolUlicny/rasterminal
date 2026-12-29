@@ -4,14 +4,17 @@
 #include "src/import/formats/gltf_accessors.h"
 #include "src/import/formats/gltf_document.h"
 #include "src/import/formats/gltf_extensions.h"
+#include "src/scene/animation_target.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
-#include "src/scene/validate.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -61,38 +64,11 @@ namespace importer::gltf
             return false;
         }
 
-        // Component count a node path fixes, 0 when the channel's sampler decides.
-        uint32_t path_components(scene::AnimationPath path) noexcept
+        // The accessor type that holds `components` values per key.
+        cgltf_type value_type(uint32_t components) noexcept
         {
-            switch (path)
-            {
-            case scene::AnimationPath::Translation:
-            case scene::AnimationPath::Scale:
-                return 3;
-            case scene::AnimationPath::Rotation:
-                return 4;
-            case scene::AnimationPath::Weights:
-            case scene::AnimationPath::Pointer:
-                return 0;
-            }
-            return 0;
-        }
-
-        cgltf_type path_type(scene::AnimationPath path) noexcept
-        {
-            switch (path)
-            {
-            case scene::AnimationPath::Translation:
-            case scene::AnimationPath::Scale:
-                return cgltf_type_vec3;
-            case scene::AnimationPath::Rotation:
-                return cgltf_type_vec4;
-            case scene::AnimationPath::Weights:
-                return cgltf_type_scalar;
-            case scene::AnimationPath::Pointer:
-                return cgltf_type_invalid;
-            }
-            return cgltf_type_invalid;
+            constexpr cgltf_type kTypes[] = { cgltf_type_scalar, cgltf_type_vec2, cgltf_type_vec3, cgltf_type_vec4 };
+            return components >= 1 && components <= 4 ? kTypes[components - 1] : cgltf_type_invalid;
         }
 
         // Core node paths take float output, rotation and weights also normalized 8- and 16-bit
@@ -146,89 +122,129 @@ namespace importer::gltf
             return {};
         }
 
-        // What a pointer's target needs from its sampler: the value count per key, the output
-        // accessor type, and whether the values are booleans. `known` is false for pointers
-        // whose property type the importer does not model; their samplers keep the accessor's
-        // type and component count.
-        struct PointerTarget
+        // What a target needs from its sampler: how many values a key has, and the type of the output
+        // accessor, where the weights of several morph targets are several scalars.
+        struct Needs
         {
-            bool known = false;
-            uint32_t components = 0;
+            uint32_t values = 0;
             cgltf_type type = cgltf_type_invalid;
-            bool boolean = false;
         };
 
-        // Weights of a mesh: one value per morph target, which every primitive shares.
-        std::string morph_target_count(const scene::Scene &scene, uint32_t mesh, uint32_t &count)
+        // Fills `out`, or returns why the target takes no values.
+        std::string target_needs(const scene::Scene &scene, const scene::AnimationTarget &target, Needs &out)
         {
-            if (mesh == scene::NONE || mesh >= scene.meshes.size() || scene.meshes[mesh].primitives.empty())
+            using Kind = scene::AnimationTarget::Kind;
+            const uint32_t components = scene::target_components(target);
+            out = { components, value_type(components) };
+            if (target.kind != Kind::Weights && target.kind != Kind::Weight)
+            {
+                return {};
+            }
+            if (scene.nodes[target.index].mesh == scene::NONE)
             {
                 return "targets weights on a node without a mesh";
             }
-            const size_t targets = scene.meshes[mesh].primitives[0].targets.size();
-            if (targets == 0)
+            const uint32_t count = scene::morph_target_count(scene, target.index);
+            if (count == 0)
             {
                 return "targets weights on a mesh without morph targets";
             }
-            count = static_cast<uint32_t>(targets);
+            if (target.kind == Kind::Weight)
+            {
+                return target.field < count ? std::string() : "targets a weight past the mesh's morph targets";
+            }
+            out = { count, cgltf_type_scalar };
             return {};
         }
 
-        // The KHR_animation_pointer properties whose type the scene fixes. Booleans from the
-        // node extensions (KHR_node_visibility and the KHR_node_* interactivity flags) are
-        // one value per key.
-        std::string pointer_target(const std::string &pointer, const scene::Scene &scene, PointerTarget &out)
+        bool ends_with_flag(std::string_view pointer, std::string_view flag)
         {
-            uint32_t node = scene::NONE;
-            scene::AnimationPath path = scene::AnimationPath::Pointer;
-            if (scene::node_pointer(pointer, node, path))
+            return pointer.starts_with("/nodes/") && pointer.ends_with(flag);
+        }
+
+        // Flags of the interactivity extensions, which change nothing that is drawn.
+        bool interaction_flag(std::string_view pointer)
+        {
+            return ends_with_flag(pointer, "/extensions/KHR_node_selectability/selectable") ||
+                   ends_with_flag(pointer, "/extensions/KHR_node_hoverability/hoverable");
+        }
+
+        // Blender writes a dot where the object model has a slash.
+        void fix_cone_angle(std::string &pointer)
+        {
+            const size_t dot = pointer.rfind("/spot.");
+            if (dot != std::string::npos)
             {
-                if (node >= scene.nodes.size())
-                {
-                    return "targets " + pointer + ", a node that does not exist";
-                }
-                out.known = true;
-                out.type = path_type(path);
-                if (path == scene::AnimationPath::Weights)
-                {
-                    return morph_target_count(scene, scene.nodes[node].mesh, out.components);
-                }
-                out.components = path_components(path);
-                return {};
+                pointer[dot + 5] = '/';
             }
+        }
+
+        // The mesh of "/meshes/N/weights", which the object model had until January 2026.
+        std::optional<uint32_t> weights_of_mesh(std::string_view pointer)
+        {
             constexpr std::string_view kMeshes = "/meshes/";
             constexpr std::string_view kWeights = "/weights";
-            const std::string_view text = pointer;
-            if (text.size() > kMeshes.size() + kWeights.size() && text.starts_with(kMeshes) &&
-                text.substr(text.size() - kWeights.size()) == kWeights)
+            if (pointer.size() <= kMeshes.size() + kWeights.size() || !pointer.starts_with(kMeshes) ||
+                !pointer.ends_with(kWeights))
             {
-                const std::string_view digits =
-                    text.substr(kMeshes.size(), text.size() - kMeshes.size() - kWeights.size());
-                if (!digits.empty() && digits.size() <= 9 && (digits.size() == 1 || digits[0] != '0') &&
-                    digits.find_first_not_of("0123456789") == std::string_view::npos)
+                return std::nullopt;
+            }
+            const std::string_view digits =
+                pointer.substr(kMeshes.size(), pointer.size() - kMeshes.size() - kWeights.size());
+            if (digits.size() > 9 || (digits.size() > 1 && digits[0] == '0') ||
+                digits.find_first_not_of("0123456789") != std::string_view::npos)
+            {
+                return std::nullopt;
+            }
+            return static_cast<uint32_t>(std::stoul(std::string(digits)));
+        }
+
+        // A channel that plays, with its number in the file.
+        struct Playable
+        {
+            scene::AnimationChannel channel;
+            scene::AnimationTarget target;
+            size_t source = 0;
+        };
+
+        // glTF allows one channel per property and KHR_animation_pointer no array beside one of its
+        // elements, but files have both, the sample AnimationPointerUVs among them. Of two channels
+        // the later one wins. Removes the ones without effect, and adds the numbers of those that
+        // another one overrides, in part or as a whole, to `overridden`.
+        void remove_overridden(std::vector<Playable> &channels, std::vector<size_t> &overridden)
+        {
+            using Kind = scene::AnimationTarget::Kind;
+            std::set<scene::AnimationTarget> later;
+            std::vector<Playable> kept;
+            kept.reserve(channels.size());
+            for (size_t i = channels.size(); i-- > 0;)
+            {
+                const scene::AnimationTarget &target = channels[i].target;
+                const uint32_t node = target.index;
+                bool gone = later.contains(target);
+                bool partly = false;
+                if (target.kind == Kind::Weight)
                 {
-                    out.known = true;
-                    out.type = cgltf_type_scalar;
-                    return morph_target_count(
-                        scene, static_cast<uint32_t>(std::stoul(std::string(digits))), out.components
-                    );
+                    gone = gone || later.contains({ Kind::Weights, node });
+                }
+                else if (target.kind == Kind::Weights)
+                {
+                    const auto weight = later.lower_bound({ Kind::Weight, node, 0 });
+                    partly = weight != later.end() && weight->kind == Kind::Weight && weight->index == node;
+                }
+                if (gone || partly)
+                {
+                    overridden.push_back(channels[i].source);
+                }
+                if (!gone)
+                {
+                    later.insert(target);
+                    kept.push_back(std::move(channels[i]));
                 }
             }
-            for (const std::string_view flag :
-                 { "/extensions/KHR_node_visibility/visible", "/extensions/KHR_node_selectability/selectable",
-                   "/extensions/KHR_node_hoverability/hoverable" })
-            {
-                if (text.starts_with("/nodes/") && text.size() > flag.size() &&
-                    text.substr(text.size() - flag.size()) == flag)
-                {
-                    out.known = true;
-                    out.components = 1;
-                    out.type = cgltf_type_scalar;
-                    out.boolean = true;
-                    return {};
-                }
-            }
-            return {};
+            std::ranges::reverse(kept);
+            std::ranges::sort(overridden);
+            channels = std::move(kept);
         }
 
         // cgltf keeps the extras and unparsed extensions of a channel's target object and skips
@@ -251,16 +267,8 @@ namespace importer::gltf
             }
         }
 
-        // Orders '/' before every other character, so the targets within another one directly
-        // follow it.
-        bool target_less(const std::string &a, const std::string &b)
-        {
-            const auto rank = [](char c) { return c == '/' ? 0 : static_cast<int>(static_cast<unsigned char>(c)) + 1; };
-            return std::ranges::lexicographical_compare(a, b, {}, rank, rank);
-        }
-
         // Fills `out` with the scene animation, or returns the reason it is malformed. On
-        // success the channels whose target cgltf could not represent are reported as notes.
+        // success the channels that do not play are reported as notes.
         std::string read_animation(
             const cgltf_data &data,
             const scene::Scene &scene,
@@ -274,26 +282,101 @@ namespace importer::gltf
             out.name = json_text(source.name);
             read_passthrough(data, source.extras, source.extensions, source.extensions_count, out.extras);
 
-            // The component count each sampler must carry, fixed by the channels driving it.
+            // The values per key of each sampler, which the channels it drives decide.
             std::vector<uint32_t> needed(source.samplers_count, 0);
-            std::vector<uint8_t> boolean(source.samplers_count, 0);
-            const auto require = [&](size_t sampler, uint32_t components, bool is_boolean) -> std::string
+            const auto require = [&](size_t sampler, uint32_t values) -> std::string
             {
-                if ((needed[sampler] != 0 && needed[sampler] != components) ||
-                    (needed[sampler] != 0 && (boolean[sampler] != 0) != is_boolean))
+                if (needed[sampler] != 0 && needed[sampler] != values)
                 {
-                    return "sampler " + std::to_string(sampler) +
-                           " is shared by channels that need different component counts or types";
+                    return "shares sampler " + std::to_string(sampler) +
+                           " with a channel that needs another number of values";
                 }
-                needed[sampler] = components;
-                boolean[sampler] = is_boolean ? 1 : 0;
+                needed[sampler] = values;
                 return {};
             };
             std::vector<size_t> skipped_channels;
             std::vector<size_t> unsupported_channels;
             std::vector<std::pair<size_t, uint32_t>> matrix_channels;
-            std::vector<scene::AnimationChannel> channels;
+            std::vector<std::pair<size_t, std::string>> faulty_channels;
+            std::vector<Playable> channels;
             channels.reserve(source.channels_count);
+            // The channel of each "/meshes/N/weights", the last one when there are several.
+            std::map<uint32_t, Playable> mesh_weights;
+            std::vector<size_t> overridden;
+
+            // Adds the channel of a pointer, or returns why it cannot play.
+            const auto add_pointer = [&](size_t j, std::string pointer) -> std::string
+            {
+                const cgltf_animation_channel &source_channel = source.channels[j];
+                const auto sampler =
+                    static_cast<uint32_t>(cgltf_animation_sampler_index(&source, source_channel.sampler));
+                scene::AnimationChannel channel;
+                channel.sampler = sampler;
+                if (const std::optional<uint32_t> mesh = weights_of_mesh(pointer))
+                {
+                    if (*mesh >= scene.meshes.size())
+                    {
+                        return "targets " + pointer + ", a mesh that does not exist";
+                    }
+                    const auto &primitives = scene.meshes[*mesh].primitives;
+                    if (primitives.empty() || primitives[0].targets.empty())
+                    {
+                        return "targets weights on a mesh without morph targets";
+                    }
+                    std::string problem =
+                        check_output(*source_channel.sampler, cgltf_type_scalar, OutputComponents::Any);
+                    if (problem.empty())
+                    {
+                        problem = require(sampler, static_cast<uint32_t>(primitives[0].targets.size()));
+                    }
+                    if (problem.empty())
+                    {
+                        channel.path = scene::AnimationPath::Weights;
+                        read_target_passthrough(data, source_channel, channel.extras);
+                        const auto [entry, first] = mesh_weights.try_emplace(*mesh);
+                        if (!first)
+                        {
+                            overridden.push_back(entry->second.source);
+                        }
+                        entry->second = { std::move(channel), {}, j };
+                    }
+                    return problem;
+                }
+
+                fix_cone_angle(pointer);
+                channel.path = scene::AnimationPath::Pointer;
+                channel.pointer = std::move(pointer);
+                const scene::TargetLookup lookup = scene::animation_target(scene, channel);
+                if (!lookup.target)
+                {
+                    return "targets " + channel.pointer + ", " + lookup.problem;
+                }
+                Needs needs;
+                std::string problem = target_needs(scene, *lookup.target, needs);
+                const bool boolean = lookup.target->kind == scene::AnimationTarget::Kind::Visible;
+                if (problem.empty())
+                {
+                    problem = check_output(
+                        *source_channel.sampler, needs.type,
+                        boolean ? OutputComponents::UnsignedByte : OutputComponents::Any
+                    );
+                }
+                if (problem.empty() && boolean &&
+                    interpolation(source_channel.sampler->interpolation) != scene::Interpolation::Step)
+                {
+                    problem = "drives a boolean and is not STEP";
+                }
+                if (problem.empty())
+                {
+                    problem = require(sampler, needs.values);
+                }
+                if (problem.empty())
+                {
+                    read_target_passthrough(data, source_channel, channel.extras);
+                    channels.push_back({ std::move(channel), *lookup.target, j });
+                }
+                return problem;
+            };
 
             for (size_t j = 0; j < source.channels_count; ++j)
             {
@@ -301,54 +384,26 @@ namespace importer::gltf
                 if (source_channel.target_node == nullptr)
                 {
                     std::string pointer;
-                    std::string pointer_error;
-                    if (read_animation_pointer(source_channel, pointer, pointer_error))
+                    std::string problem;
+                    if (read_animation_pointer(source_channel, pointer, problem))
                     {
                         if (source_channel.sampler == nullptr)
                         {
                             return "channel " + std::to_string(j) + " has no sampler";
                         }
-                        uint32_t target = scene::NONE;
-                        scene::AnimationPath target_path = scene::AnimationPath::Pointer;
-                        if (scene::node_pointer(pointer, target, target_path) && target < scene.nodes.size() &&
-                            target_path != scene::AnimationPath::Weights &&
-                            scene.nodes[target].local.matrix.has_value())
+                        if (interaction_flag(pointer))
                         {
-                            matrix_channels.emplace_back(j, target);
                             continue;
                         }
-                        const size_t sampler_index = cgltf_animation_sampler_index(&source, source_channel.sampler);
-                        PointerTarget target_type;
-                        std::string problem = pointer_target(pointer, scene, target_type);
-                        if (problem.empty() && target_type.known)
-                        {
-                            problem = require(sampler_index, target_type.components, target_type.boolean);
-                            if (problem.empty())
-                            {
-                                problem = check_output(
-                                    *source_channel.sampler, target_type.type,
-                                    target_type.boolean ? OutputComponents::UnsignedByte : OutputComponents::Any
-                                );
-                            }
-                        }
-                        if (!problem.empty())
-                        {
-                            return "channel " + std::to_string(j) + " " + problem;
-                        }
-                        scene::AnimationChannel channel;
-                        channel.sampler = static_cast<uint32_t>(sampler_index);
-                        channel.path = scene::AnimationPath::Pointer;
-                        channel.pointer = std::move(pointer);
-                        read_target_passthrough(data, source_channel, channel.extras);
-                        channels.push_back(std::move(channel));
+                        problem = add_pointer(j, std::move(pointer));
                     }
-                    else if (!pointer_error.empty())
-                    {
-                        return "channel " + std::to_string(j) + ": " + pointer_error;
-                    }
-                    else
+                    else if (problem.empty())
                     {
                         skipped_channels.push_back(j);
+                    }
+                    if (!problem.empty())
+                    {
+                        faulty_channels.emplace_back(j, std::move(problem));
                     }
                     continue;
                 }
@@ -377,41 +432,60 @@ namespace importer::gltf
                     continue;
                 }
 
-                uint32_t components = path_components(animation_path);
-                if (animation_path == scene::AnimationPath::Weights)
-                {
-                    const std::string problem = morph_target_count(scene, scene.nodes[node].mesh, components);
-                    if (!problem.empty())
-                    {
-                        return "channel " + std::to_string(j) + " " + problem;
-                    }
-                }
-                std::string shared = require(sampler, components, false);
-                if (!shared.empty())
-                {
-                    return shared;
-                }
-                const bool float_only = animation_path == scene::AnimationPath::Translation ||
-                                        animation_path == scene::AnimationPath::Scale;
-                const std::string output = check_output(
-                    *source_channel.sampler, path_type(animation_path),
-                    float_only ? OutputComponents::Float : OutputComponents::FloatOrNormalized
-                );
-                if (!output.empty())
-                {
-                    return "channel " + std::to_string(j) + " " + output;
-                }
-
                 scene::AnimationChannel channel;
                 channel.sampler = static_cast<uint32_t>(sampler);
                 channel.node = node;
                 channel.path = animation_path;
+                const scene::TargetLookup lookup = scene::animation_target(scene, channel);
+                if (!lookup.target)
+                {
+                    return "channel " + std::to_string(j) + " targets " + lookup.problem;
+                }
+                Needs needs;
+                std::string problem = target_needs(scene, *lookup.target, needs);
+                if (problem.empty())
+                {
+                    problem = require(sampler, needs.values);
+                }
+                if (problem.empty())
+                {
+                    const bool float_only = animation_path == scene::AnimationPath::Translation ||
+                                            animation_path == scene::AnimationPath::Scale;
+                    problem = check_output(
+                        *source_channel.sampler, needs.type,
+                        float_only ? OutputComponents::Float : OutputComponents::FloatOrNormalized
+                    );
+                }
+                if (!problem.empty())
+                {
+                    return "channel " + std::to_string(j) + " " + problem;
+                }
                 read_target_passthrough(data, source_channel, channel.extras);
-                channels.push_back(std::move(channel));
+                channels.push_back({ std::move(channel), *lookup.target, j });
+            }
+
+            remove_overridden(channels, overridden);
+            // The weights of a mesh are the default of the nodes without their own, so what animates
+            // a node's own comes later and wins.
+            for (uint32_t n = 0; !mesh_weights.empty() && n < scene.nodes.size(); ++n)
+            {
+                const auto found = mesh_weights.find(scene.nodes[n].mesh);
+                if (found != mesh_weights.end() && scene.nodes[n].morph_weights.empty())
+                {
+                    scene::AnimationChannel channel = found->second.channel;
+                    channel.node = n;
+                    // Once is enough: a copy per node would multiply what the file holds.
+                    found->second.channel.extras = {};
+                    out.channels.push_back(std::move(channel));
+                }
+            }
+            for (Playable &playable : channels)
+            {
+                out.channels.push_back(std::move(playable.channel));
             }
 
             std::vector<uint8_t> used(source.samplers_count, 0);
-            for (const scene::AnimationChannel &channel : channels)
+            for (const scene::AnimationChannel &channel : out.channels)
             {
                 used[channel.sampler] = 1;
             }
@@ -475,25 +549,12 @@ namespace importer::gltf
                     }
                 }
 
-                if (boolean[k] != 0)
-                {
-                    // KHR_animation_pointer stores booleans as unsigned bytes, any nonzero one
-                    // true; the scene holds 0 or 1.
-                    std::ranges::transform(
-                        sampler.values, sampler.values.begin(), [](float value) { return value != 0.0f ? 1.0f : 0.0f; }
-                    );
-                }
                 sampler.interpolation = interpolation(source_sampler.interpolation);
-                if (boolean[k] != 0 && sampler.interpolation != scene::Interpolation::Step)
-                {
-                    return sampler_path + " drives a boolean and is not STEP";
-                }
                 if (sampler.interpolation == scene::Interpolation::CubicSpline && sampler.times.size() < 2)
                 {
                     return sampler_path + " is CUBICSPLINE with fewer than two keys";
                 }
-                sampler.components =
-                    needed[k] != 0 ? needed[k] : static_cast<uint32_t>(component_count(*source_sampler.output));
+                sampler.components = needed[k];
                 const uint64_t per_key = sampler.interpolation == scene::Interpolation::CubicSpline
                                              ? uint64_t{ sampler.components } * 3
                                              : uint64_t{ sampler.components };
@@ -527,42 +588,20 @@ namespace importer::gltf
                     std::to_string(node) + " has a matrix, channel skipped"
                 );
             }
-            // glTF lets each property be animated by one channel per animation; a node path and a
-            // pointer naming the same property count as the same target, and KHR_animation_pointer
-            // forbids an array beside one of its elements (/nodes/0/weights and /nodes/0/weights/1).
-            std::vector<std::string> targets;
-            targets.reserve(channels.size());
-            for (const scene::AnimationChannel &channel : channels)
+            for (const auto &[channel, problem] : faulty_channels)
             {
-                if (channel.path == scene::AnimationPath::Pointer)
-                {
-                    targets.push_back(channel.pointer);
-                    continue;
-                }
-                constexpr const char *kNames[] = { "translation", "rotation", "scale", "weights" };
-                targets.push_back(
-                    "/nodes/" + std::to_string(channel.node) + "/" + kNames[static_cast<size_t>(channel.path)]
+                ctx.diagnostics.note(
+                    "animation " + std::to_string(index) + " channel " + std::to_string(channel) + ": " + problem +
+                    ", skipped"
                 );
             }
-            std::ranges::sort(targets, target_less);
-            for (size_t t = 1; t < targets.size(); ++t)
+            for (const size_t j : overridden)
             {
-                const std::string &outer = targets[t - 1];
-                const std::string &inner = targets[t];
-                if (inner == outer)
-                {
-                    return "two channels target " + inner;
-                }
-                if (inner.starts_with(outer) && inner[outer.size()] == '/')
-                {
-                    return std::string("channels target both ")
-                        .append(outer)
-                        .append(" and ")
-                        .append(inner)
-                        .append(" within it");
-                }
+                ctx.diagnostics.note(
+                    "animation " + std::to_string(index) + " channel " + std::to_string(j) +
+                    ": a later channel animates the same property and wins"
+                );
             }
-            out.channels = std::move(channels);
             return {};
         }
     } // namespace

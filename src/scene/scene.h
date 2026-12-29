@@ -270,8 +270,9 @@ namespace scene
     };
 
     // Values per key: `components` floats, or three such groups (in-tangent, value,
-    // out-tangent) for CubicSpline, as glTF lays them out. Booleans are 0 or 1. Before the
-    // first key and after the last, the sampler holds the first and last value.
+    // out-tangent) for CubicSpline, as glTF lays them out. A boolean is false at 0 and true at
+    // anything else. Before the first key and after the last, the sampler holds the first and last
+    // value.
     struct AnimationSampler
     {
         std::vector<double> times; // seconds, strictly increasing

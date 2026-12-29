@@ -1,21 +1,20 @@
 #include "src/frame/animation.h"
 
 #include "src/frame/frame_input.h"
-#include "src/frame/hierarchy.h"
 #include "src/math/dlinalg.h"
 #include "src/prep/prepared_scene.h"
+#include "src/scene/animation_target.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
-#include "src/scene/validate.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -71,25 +70,32 @@ namespace frame
 
     bool animations_independent(const scene::Scene &scene)
     {
-        std::map<std::pair<uint32_t, scene::AnimationPath>, size_t> nodes;
-        std::map<std::string, size_t> pointers;
-        const auto claim = [](auto &owners, auto key, size_t animation)
-        { return owners.try_emplace(std::move(key), animation).first->second == animation; };
+        using Kind = scene::AnimationTarget::Kind;
+        std::map<scene::AnimationTarget, size_t> owners;
         for (size_t a = 0; a < scene.animations.size(); ++a)
         {
             for (const scene::AnimationChannel &channel : scene.animations[a].channels)
             {
-                uint32_t node = channel.node;
-                scene::AnimationPath path = channel.path;
-                const bool node_target =
-                    path != scene::AnimationPath::Pointer || scene::node_pointer(channel.pointer, node, path);
-                if (node_target ? !claim(nodes, std::pair{ node, path }, a) : !claim(pointers, channel.pointer, a))
+                const std::optional<scene::AnimationTarget> target = scene::animation_target(scene, channel).target;
+                if (target && owners.try_emplace(*target, a).first->second != a)
                 {
                     return false;
                 }
             }
         }
-        return true;
+        // All weights of a node overlap each single one.
+        return std::ranges::none_of(
+            owners,
+            [&](const auto &all)
+            {
+                const uint32_t node = all.first.index;
+                return all.first.kind == Kind::Weights && std::any_of(
+                                                              owners.lower_bound({ Kind::Weight, node, 0 }),
+                                                              owners.upper_bound({ Kind::Weight, node, scene::NONE }),
+                                                              [&](const auto &one) { return one.second != all.second; }
+                                                          );
+            }
+        );
     }
 } // namespace frame
 
@@ -97,6 +103,8 @@ namespace frame::detail
 {
     namespace
     {
+        using Kind = scene::AnimationTarget::Kind;
+
         // The segment [times[k], times[k + 1]) holding t, for t strictly inside the keys. The
         // neighbors of the last segment are tried before a binary search.
         uint32_t find_segment(std::span<const double> times, double t, uint32_t &key)
@@ -229,27 +237,6 @@ namespace frame::detail
         }
     }
 
-    bool decompose(const dmat4 &m, scene::Trs &out) noexcept
-    {
-        const std::array<double, 16> &a = m.m;
-        const dvec3 c0{ a[0], a[1], a[2] };
-        const dvec3 c1{ a[4], a[5], a[6] };
-        const dvec3 c2{ a[8], a[9], a[10] };
-        out.translation = { a[12], a[13], a[14] };
-        // A mirror goes into the x scale, so the rotation stays proper.
-        const double sign = dot(c0, cross(c1, c2)) < 0.0 ? -1.0 : 1.0;
-        out.scale = { sign * length(c0), length(c1), length(c2) };
-        const dvec3 x = normalize(c0) * sign;
-        const dvec3 y = normalize(c1 - (x * dot(x, c1)));
-        out.rotation = dot(x, x) == 0.0 || dot(y, y) == 0.0 ? dquat{} : rotation_quat(x, y, cross(x, y));
-
-        // Relative to the column lengths, so float-authored rotations do not count as shear.
-        constexpr double TOLERANCE = 1e-5;
-        const auto skew = [&](const dvec3 &p, const dvec3 &q)
-        { return std::abs(dot(p, q)) > TOLERANCE * length(p) * length(q); };
-        return !(skew(c0, c1) || skew(c1, c2) || skew(c0, c2));
-    }
-
     Animator::Animator(const scene::Scene &scene, std::span<const prep::PreparedMesh> meshes) : m_scene(&scene)
     {
         const size_t node_count = scene.nodes.size();
@@ -297,29 +284,38 @@ namespace frame::detail
             bool unplayed = false;
             for (const scene::AnimationChannel &source : animation.channels)
             {
-                uint32_t node = source.node;
-                scene::AnimationPath path = source.path;
-                if (path == scene::AnimationPath::Pointer && !scene::node_pointer(source.pointer, node, path))
-                {
-                    unplayed = true;
-                    continue;
-                }
-                if (node >= node_count || source.sampler >= animation.samplers.size() ||
+                const std::optional<scene::AnimationTarget> target = scene::animation_target(scene, source).target;
+                if (!target || source.sampler >= animation.samplers.size() ||
                     animation.samplers[source.sampler].times.empty())
                 {
                     continue;
                 }
-                const uint32_t have = animation.samplers[source.sampler].components;
-                const uint32_t need = path == scene::AnimationPath::Rotation  ? 4
-                                      : path == scene::AnimationPath::Weights ? m_weight_count[node]
-                                                                              : 3;
-                if (have != need)
+                switch (target->kind)
                 {
+                case Kind::Translation:
+                case Kind::Rotation:
+                case Kind::Scale:
+                    moved[target->index] = 1;
+                    break;
+                case Kind::Weights:
+                case Kind::Weight:
+                    if (target->kind == Kind::Weights
+                            ? m_weight_count[target->index] != animation.samplers[source.sampler].components
+                            : target->field >= m_weight_count[target->index])
+                    {
+                        continue;
+                    }
+                    break;
+                case Kind::Visible:
+                case Kind::Material:
+                case Kind::Light:
+                case Kind::Camera:
+                    unplayed = true;
                     continue;
                 }
+                const uint32_t have = animation.samplers[source.sampler].components;
                 components = std::max<size_t>(components, have);
-                moved[node] = moved[node] != 0 || path != scene::AnimationPath::Weights ? 1 : 0;
-                m_channels.push_back({ source.sampler, node, path });
+                m_channels.push_back({ source.sampler, *target });
             }
             if (unplayed)
             {
@@ -334,29 +330,14 @@ namespace frame::detail
         m_all = playback_range(scene, ALL_ANIMATIONS);
         m_values.resize(components);
 
-        m_rest.resize(node_count);
         m_pose.resize(node_count);
         m_posed.assign(node_count, 0);
-        bool sheared = false;
         for (size_t n = 0; n < node_count; ++n)
         {
-            if (moved[n] == 0)
+            if (moved[n] != 0)
             {
-                continue;
+                m_moved.push_back(static_cast<uint32_t>(n));
             }
-            m_moved.push_back(static_cast<uint32_t>(n));
-            // scene.h forbids these channels on a matrix node, but a scene built in code can
-            // still have them: the matrix is split once and the channels replace its parts.
-            const scene::Transform &local = scene.nodes[n].local;
-            m_rest[n] = local.trs;
-            if (local.matrix.has_value())
-            {
-                sheared = !decompose(*local.matrix, m_rest[n]) || sheared;
-            }
-        }
-        if (sheared)
-        {
-            m_notes.emplace_back("animated nodes whose matrix has shear are played without the shear");
         }
     }
 
@@ -369,32 +350,35 @@ namespace frame::detail
             const scene::AnimationSampler &sampler = source.samplers[channel.sampler];
             const std::span<double> value = std::span(m_values).first(sampler.components);
             uint32_t &key = m_keys[m_sampler_base[animation] + channel.sampler];
-            sample(sampler, t, channel.path == scene::AnimationPath::Rotation, key, value);
-            scene::Trs &pose = m_pose[channel.node];
-            switch (channel.path)
+            const scene::AnimationTarget &target = channel.target;
+            sample(sampler, t, target.kind == Kind::Rotation, key, value);
+            const uint32_t node = target.index;
+            switch (target.kind)
             {
-            case scene::AnimationPath::Translation:
-                pose.translation = { value[0], value[1], value[2] };
-                m_posed[channel.node] = 1;
+            case Kind::Translation:
+                m_pose[node].translation = { value[0], value[1], value[2] };
+                m_posed[node] = 1;
                 break;
-            case scene::AnimationPath::Rotation:
-                pose.rotation = { value[0], value[1], value[2], value[3] };
-                m_posed[channel.node] = 1;
+            case Kind::Rotation:
+                m_pose[node].rotation = { value[0], value[1], value[2], value[3] };
+                m_posed[node] = 1;
                 break;
-            case scene::AnimationPath::Scale:
-                pose.scale = { value[0], value[1], value[2] };
-                m_posed[channel.node] = 1;
+            case Kind::Scale:
+                m_pose[node].scale = { value[0], value[1], value[2] };
+                m_posed[node] = 1;
                 break;
-            case scene::AnimationPath::Weights:
-            {
-                const uint32_t at = m_weight_at[channel.node];
-                for (size_t w = 0; w < value.size(); ++w)
-                {
-                    m_next[at + w] = static_cast<float>(value[w]);
-                }
+            case Kind::Weights:
+                std::ranges::transform(
+                    value, m_next.begin() + m_weight_at[node], [](double weight) { return static_cast<float>(weight); }
+                );
                 break;
-            }
-            case scene::AnimationPath::Pointer:
+            case Kind::Weight:
+                m_next[m_weight_at[node] + target.field] = static_cast<float>(value[0]);
+                break;
+            case Kind::Visible:
+            case Kind::Material:
+            case Kind::Light:
+            case Kind::Camera:
                 break;
             }
         }
@@ -423,7 +407,7 @@ namespace frame::detail
 
         for (const uint32_t n : m_moved)
         {
-            m_pose[n] = m_rest[n];
+            m_pose[n] = m_scene->nodes[n].local.trs;
             m_posed[n] = 0;
         }
         std::ranges::copy(m_defaults, m_next.begin());
@@ -444,7 +428,20 @@ namespace frame::detail
         for (const uint32_t n : m_moved)
         {
             const scene::Trs &pose = m_pose[n];
-            local[n] = m_posed[n] != 0 ? from_trs(pose.translation, normalize(pose.rotation), pose.scale) : rest[n];
+            local[n] = rest[n];
+            if (m_posed[n] == 0)
+            {
+                continue;
+            }
+            // Only the translation of a matrix can be animated, which leaves its other columns.
+            if (m_scene->nodes[n].local.matrix)
+            {
+                local[n].m[12] = pose.translation.x;
+                local[n].m[13] = pose.translation.y;
+                local[n].m[14] = pose.translation.z;
+                continue;
+            }
+            local[n] = from_trs(pose.translation, normalize(pose.rotation), pose.scale);
         }
         for (size_t n = 0; n < m_weight_at.size(); ++n)
         {

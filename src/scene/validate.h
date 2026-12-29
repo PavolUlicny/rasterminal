@@ -45,12 +45,10 @@ namespace scene
     // - Animations with only one end of a playback range, a range that is not finite, or one
     //   that ends before it starts.
     // - Animation samplers with unsorted or non-finite times, zero components, or a value count
-    //   other than times * components (times three for CubicSpline); channels with a node path
-    //   but no node, or a pointer path with an empty pointer; translation and scale channels
-    //   whose sampler does not have 3 components, rotation 4, weights the target count of the
-    //   node's mesh; translation, rotation and scale channels on a node whose transform is a
-    //   matrix. A pointer channel that names a node property (node_pointer) meets the same
-    //   rules as the node path.
+    //   other than times * components (times three for CubicSpline).
+    // - Animation channels with a node path but no node, those animation_target finds no target for,
+    //   morph weights the node's mesh does not have, and a sampler whose components are not the
+    //   target's.
     // - Decoded images whose source channels are Unknown, and decoded image levels with a zero
     //   dimension, or whose pixel size differs from width * height * texel size.
     // - LOD groups whose thresholds are neither empty nor one fewer than the levels, that list
@@ -62,9 +60,4 @@ namespace scene
     //   order. An image-based light with a negative or non-finite intensity.
     // - A Phong or SpecularGlossiness material without its block.
     [[nodiscard]] std::string validate(const Scene &scene);
-
-    // The node and path a pointer drives when it names a node's translation, rotation, scale
-    // or weights ("/nodes/3/rotation", index in canonical decimal); false for any other
-    // pointer. An index past uint32_t gives NONE.
-    [[nodiscard]] bool node_pointer(const std::string &pointer, uint32_t &node, AnimationPath &path);
 } // namespace scene

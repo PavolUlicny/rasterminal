@@ -1322,6 +1322,7 @@ TEST(viewer_state, animations_cycle)
 TEST(viewer_state, overlapping_animations_skip_all)
 {
     scene::Scene scene = animated_scene({ 1.0, 2.0 });
+    scene.nodes.resize(std::max(scene.nodes.size(), size_t{ 1 }));
     for (scene::Animation &animation : scene.animations)
     {
         scene::AnimationChannel channel;

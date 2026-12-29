@@ -81,6 +81,7 @@ add_executable(rasterminal_tests
   import/test_assimp_prechecks.cpp
   import/test_assimp_scans.cpp
   import/test_format_assimp.cpp
+  scene/test_animation_target.cpp
   scene/test_validate.cpp
   import/test_ktx2.cpp
   import/test_webp.cpp

@@ -29,7 +29,7 @@ rasterminal_module(platform
     platform/stack_thread.cpp
   LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB} ${RASTERMINAL_FOLDER_LIBS})
 rasterminal_module(scene
-  SOURCES scene/validate.cpp
+  SOURCES scene/animation_target.cpp scene/validate.cpp
   USES math)
 rasterminal_module(import
   SOURCES

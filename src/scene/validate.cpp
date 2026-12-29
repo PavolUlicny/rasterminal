@@ -1,6 +1,7 @@
 #include "src/scene/validate.h"
 
 #include "src/math/linalg.h"
+#include "src/scene/animation_target.h"
 #include "src/scene/attributes.h"
 #include "src/scene/image.h"
 #include "src/scene/material.h"
@@ -13,7 +14,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
-#include <numeric>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1325,80 +1325,40 @@ namespace scene
                         return false;
                     }
 
-                    // A pointer naming a node's translation, rotation, scale or weights drives the
-                    // same property a node path would, and meets the same rules.
-                    uint32_t node = channel.node;
-                    AnimationPath path = channel.path;
-                    const auto node_path = [&] { return field(".node"); };
-                    if (channel.path == AnimationPath::Pointer)
-                    {
-                        if (channel.pointer.empty())
-                        {
-                            return fail(field(".pointer"), "empty pointer");
-                        }
-                        if (!ref(channel.node, s_.nodes.size(), "nodes", node_path))
-                        {
-                            return false;
-                        }
-                        if (node_pointer(channel.pointer, node, path) &&
-                            !required_ref(node, s_.nodes.size(), "nodes", [&] { return field(".pointer"); }))
-                        {
-                            return false;
-                        }
-                    }
-                    else if (!required_ref(channel.node, s_.nodes.size(), "nodes", node_path))
+                    const bool pointer = channel.path == AnimationPath::Pointer;
+                    if (pointer ? !ref(channel.node, s_.nodes.size(), "nodes", [&] { return field(".node"); })
+                                : !required_ref(channel.node, s_.nodes.size(), "nodes", [&] { return field(".node"); }))
                     {
                         return false;
                     }
-
-                    uint32_t needed = 0;
-                    const char *target = "";
-                    switch (path)
+                    const TargetLookup lookup = animation_target(s_, channel);
+                    if (!lookup.target)
                     {
-                    case AnimationPath::Translation:
-                        needed = 3;
-                        target = "translation";
-                        break;
-                    case AnimationPath::Rotation:
-                        needed = 4;
-                        target = "rotation";
-                        break;
-                    case AnimationPath::Scale:
-                        needed = 3;
-                        target = "scale";
-                        break;
-                    case AnimationPath::Weights:
-                    case AnimationPath::Pointer:
-                        break;
+                        return fail(field(pointer ? ".pointer" : ".path"), "names " + lookup.problem);
                     }
 
-                    if (needed != 0 && s_.nodes[node].local.matrix)
+                    const AnimationTarget &target = *lookup.target;
+                    uint32_t needed = target_components(target);
+                    if (target.kind == AnimationTarget::Kind::Weights || target.kind == AnimationTarget::Kind::Weight)
                     {
-                        return fail(
-                            field(channel.path == AnimationPath::Pointer ? ".pointer" : ".path"),
-                            std::string(target) + " of nodes[" + std::to_string(node) + "], whose transform is a matrix"
-                        );
-                    }
-
-                    const uint32_t components = animation.samplers[channel.sampler].components;
-                    if (path == AnimationPath::Weights)
-                    {
-                        const uint32_t mesh = s_.nodes[node].mesh;
-                        const size_t targets = mesh == NONE ? 0 : mesh_targets_[mesh];
-                        if (components != targets)
+                        const uint32_t mesh = s_.nodes[target.index].mesh;
+                        const auto targets = static_cast<uint32_t>(mesh == NONE ? 0 : mesh_targets_[mesh]);
+                        const bool one = target.kind == AnimationTarget::Kind::Weight;
+                        if (one ? target.field >= targets : targets == 0)
                         {
                             return fail(
-                                field(".sampler"), "weights needs " + std::to_string(targets) +
-                                                       " components, the morph target count of nodes[" +
-                                                       std::to_string(node) + "]'s mesh, sampler has " +
-                                                       std::to_string(components)
+                                field(pointer ? ".pointer" : ".path"), "names a morph weight that the mesh of nodes[" +
+                                                                           std::to_string(target.index) +
+                                                                           "] does not have"
                             );
                         }
+                        needed = one ? 1 : targets;
                     }
-                    if (needed != 0 && components != needed)
+                    const uint32_t components = animation.samplers[channel.sampler].components;
+                    if (components != needed)
                     {
                         return fail(
-                            field(".sampler"), std::string(target) + " needs " + std::to_string(needed) +
+                            field(".sampler"), "the target needs " + std::to_string(needed) +
                                                    " components, sampler has " + std::to_string(components)
                         );
                     }
@@ -1465,55 +1425,6 @@ namespace scene
             return true;
         }
     } // namespace
-
-    bool node_pointer(const std::string &pointer, uint32_t &node, AnimationPath &path)
-    {
-        constexpr std::string_view kPrefix = "/nodes/";
-        const std::string_view text = pointer;
-        if (!text.starts_with(kPrefix))
-        {
-            return false;
-        }
-        const size_t digits_end = text.find('/', kPrefix.size());
-        if (digits_end == std::string_view::npos)
-        {
-            return false;
-        }
-        const std::string_view digits = text.substr(kPrefix.size(), digits_end - kPrefix.size());
-        if (digits.empty() || (digits.size() > 1 && digits[0] == '0') ||
-            digits.find_first_not_of("0123456789") != std::string_view::npos)
-        {
-            return false;
-        }
-        // Saturates past uint32_t, which the range check then rejects.
-        const uint64_t index = std::accumulate(
-            digits.begin(), digits.end(), uint64_t{ 0 }, [](uint64_t value, char digit)
-            { return std::min((value * 10) + static_cast<uint64_t>(digit - '0'), uint64_t{ UINT32_MAX } + 1); }
-        );
-        const std::string_view property = text.substr(digits_end + 1);
-        if (property == "translation")
-        {
-            path = AnimationPath::Translation;
-        }
-        else if (property == "rotation")
-        {
-            path = AnimationPath::Rotation;
-        }
-        else if (property == "scale")
-        {
-            path = AnimationPath::Scale;
-        }
-        else if (property == "weights")
-        {
-            path = AnimationPath::Weights;
-        }
-        else
-        {
-            return false;
-        }
-        node = index > UINT32_MAX ? NONE : static_cast<uint32_t>(index);
-        return true;
-    }
 
     std::string validate(const Scene &scene)
     {

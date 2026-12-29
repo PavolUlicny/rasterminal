@@ -2631,7 +2631,8 @@ TEST(gltf_scene, matrix_node_transform_channels_are_skipped)
 }
 
 // A pointer at a matrix node's translation is the same channel by another name.
-TEST(gltf_scene, matrix_node_pointer_channels_are_skipped)
+// The pointer may move the translation of a matrix, and nothing else of it.
+TEST(gltf_scene, matrix_node_pointer_channels)
 {
     std::vector<uint8_t> bin;
     put_floats(bin, { 0.0f, 1.0f });
@@ -2642,7 +2643,9 @@ TEST(gltf_scene, matrix_node_pointer_channels_are_skipped)
                              R"("nodes":[{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,10,20,30,1]}],)"
                              R"("animations":[{"samplers":[{"input":0,"output":1}],"channels":[)"
                              R"({"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":)"
-                             R"({"pointer":"/nodes/0/translation"}}}}]}],)"
+                             R"({"pointer":"/nodes/0/translation"}}}},)"
+                             R"({"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":)"
+                             R"({"pointer":"/nodes/0/scale"}}}}]}],)"
                              R"("accessors":[)"
                              R"({"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
                              R"({"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],)"
@@ -2655,8 +2658,11 @@ TEST(gltf_scene, matrix_node_pointer_channels_are_skipped)
     const importer::ImportResult result = import_glb("matrix_node_pointer_channels", json, bin);
     ASSERT_TRUE(result.ok);
     ASSERT_EQ(result.scene.animations.size(), size_t{ 1 });
-    ASSERT_TRUE(result.scene.animations[0].channels.empty());
-    ASSERT_TRUE(has_note(result, "animation 0 channel 0: node 0 has a matrix, channel skipped"));
+    ASSERT_EQ(result.scene.animations[0].channels.size(), size_t{ 1 });
+    ASSERT_TRUE(result.scene.animations[0].channels[0].pointer == "/nodes/0/translation");
+    ASSERT_TRUE(
+        has_note(result, "animation 0 channel 1: targets /nodes/0/scale, the scale of a node with a matrix, skipped")
+    );
 }
 
 // glTF ignores a channel without a target node. Only its target would say that this sampler
@@ -2734,7 +2740,6 @@ TEST(gltf_scene, animation_pointer_channels)
     const size_t colour_values = bin.size();
     put_floats(bin, { 1.0f, 0.5f, 0.25f, 1.0f, 0.0f, 0.5f, 1.0f, 0.5f });
     const size_t visibility_values = bin.size();
-    // Any nonzero byte is true; the scene stores booleans as 0 or 1.
     put_u8(bin, 0u);
     put_u8(bin, 255u);
 
@@ -2776,7 +2781,7 @@ TEST(gltf_scene, animation_pointer_channels)
     ASSERT_EQ(pointers.samplers[0].components, uint32_t{ 4 });
     ASSERT_EQ(pointers.samplers[1].components, uint32_t{ 1 });
     ASSERT_TRUE(pointers.samplers[1].interpolation == scene::Interpolation::Step);
-    ASSERT_TRUE(pointers.samplers[1].values == (std::vector<float>{ 0.0f, 1.0f }));
+    ASSERT_TRUE(pointers.samplers[1].values == (std::vector<float>{ 0.0f, 255.0f }));
     ASSERT_EQ(pointers.channels.size(), size_t{ 2 });
     ASSERT_EQ(pointers.channels[0].sampler, uint32_t{ 0 });
     ASSERT_EQ(pointers.channels[0].node, scene::NONE);
@@ -2788,9 +2793,9 @@ TEST(gltf_scene, animation_pointer_channels)
     ASSERT_TRUE(pointers.channels[1].pointer == "/nodes/0/extensions/KHR_node_visibility/visible");
 
     const scene::Animation &empty_pointer = result.scene.animations[1];
-    ASSERT_EQ(empty_pointer.samplers.size(), size_t{ 0 });
+    ASSERT_EQ(empty_pointer.samplers.size(), size_t{ 1 });
     ASSERT_EQ(empty_pointer.channels.size(), size_t{ 0 });
-    ASSERT_TRUE(has_note(result, "animation 1: channel 0: KHR_animation_pointer pointer is empty, skipped"));
+    ASSERT_TRUE(has_note(result, "animation 1 channel 0: KHR_animation_pointer pointer is empty, skipped"));
 
     const scene::Animation &no_pointer = result.scene.animations[2];
     ASSERT_EQ(no_pointer.samplers.size(), size_t{ 1 });
@@ -2881,7 +2886,7 @@ TEST(gltf_scene, malformed_animation_keeps_its_slot)
 }
 
 // Each malformed animation goes with a note and the static scene stays: count mismatches,
-// times below 0 or not finite, a one-key cubic spline and two channels on one property.
+// times below 0 or not finite, and a one-key cubic spline.
 TEST(gltf_scene, animation_rules_drop_only_the_animation)
 {
     const auto import_animation = [](const std::string &name, const std::vector<float> &times,
@@ -2944,12 +2949,6 @@ TEST(gltf_scene, animation_rules_drop_only_the_animation)
           "CUBICSPLINE",
           translation,
           "animation 0: sampler 0 is CUBICSPLINE with fewer than two keys, skipped" },
-        { "anim_duplicate",
-          { 0.0f, 1.0f },
-          std::vector<float>(6, 0.0f),
-          "LINEAR",
-          translation + "," + translation,
-          "animation 0: two channels target /nodes/0/translation, skipped" },
     };
     for (const auto &test_case : cases)
     {
@@ -3009,11 +3008,11 @@ TEST(gltf_scene, animation_output_types_follow_the_target)
           nullptr },
         { "output_scalar_pointer", pointer("/nodes/0/translation"),
           R"({"componentType":5126,"count":6,"type":"SCALAR"})",
-          "animation 0: channel 0 output is SCALAR, expected VEC3, skipped" },
+          "animation 0 channel 0: output is SCALAR, expected VEC3, skipped" },
         { "output_short_pointer", pointer("/nodes/0/translation"), R"({"componentType":5122,"count":2,"type":"VEC3"})",
           nullptr },
         { "output_float_boolean", visible, R"({"componentType":5126,"count":2,"type":"SCALAR"})",
-          "animation 0: channel 0 output component type FLOAT is not allowed, skipped" },
+          "animation 0 channel 0: output component type FLOAT is not allowed, skipped" },
         { "output_byte_boolean", visible, R"({"componentType":5121,"count":2,"type":"SCALAR"})", nullptr },
     };
     for (const auto &test_case : cases)
@@ -3038,33 +3037,159 @@ TEST(gltf_scene, animation_output_types_follow_the_target)
     );
     ASSERT_TRUE(linear_boolean.ok);
     ASSERT_TRUE(linear_boolean.scene.animations[0].channels.empty());
-    ASSERT_TRUE(has_note(linear_boolean, "animation 0: sampler 0 drives a boolean and is not STEP, skipped"));
+    ASSERT_TRUE(has_note(linear_boolean, "animation 0 channel 0: drives a boolean and is not STEP, skipped"));
 }
 
-// KHR_animation_pointer forbids one animation from targeting an array and one of its elements.
-// The pointers differ as strings, so an equality check alone lets both through.
-TEST(gltf_scene, animation_array_and_element_targets_conflict)
+namespace
 {
-    std::vector<uint8_t> bin;
-    put_floats(bin, { 0.0f, 1.0f });
-    const auto channel = [](const std::string &pointer)
+    // A file with one animation. Its nodes: 0 and 1 with mesh 0, 2 with mesh 0 and its own weights, 3
+    // without a mesh. Mesh 0 has two morph targets. Material 0 has a texture, the light is a spot. The
+    // samplers are 0 one float, 1 two floats (two weights), 2 a VEC3, 3 STEP bytes, 4 a VEC2.
+    importer::ImportResult import_channels(const std::string &name, const std::vector<std::string> &pointers)
     {
-        return R"({"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":")" +
-               pointer + R"("}}}})";
+        std::vector<uint8_t> bin;
+        put_floats(bin, { 0.0f, 1.0f });
+        std::string channels;
+        for (const std::string &entry : pointers)
+        {
+            // "sampler:pointer", or "sampler:=path of node 0"
+            const std::string target = entry[2] == '='
+                                           ? R"({"node":0,"path":")" + entry.substr(3) + "\"}"
+                                           : R"({"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":")" +
+                                                 entry.substr(2) + R"("}}})";
+            channels += (channels.empty() ? "" : ",") + std::string(R"({"sampler":)") + entry[0] + R"(,"target":)" +
+                        target + "}";
+        }
+        return import_glb(
+            name,
+            R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_animation_pointer","KHR_lights_punctual"],)"
+            R"("nodes":[{"mesh":0},{"mesh":0},{"mesh":0,"weights":[0,0]},{}],)"
+            R"("meshes":[{"primitives":[{"attributes":{"POSITION":4},"targets":[{"POSITION":4},{"POSITION":4}]}]}],)"
+            R"("materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],)"
+            R"("textures":[{"source":0}],"images":[{"uri":"missing.png"}],)"
+            R"("extensions":{"KHR_lights_punctual":{"lights":[{"type":"spot","spot":{}}]}},)"
+            R"("animations":[{"samplers":[{"input":0,"output":0},{"input":0,"output":1},{"input":0,"output":2},)"
+            R"({"input":0,"output":3,"interpolation":"STEP"},{"input":0,"output":5}],"channels":[)" +
+                channels +
+                R"(]}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
+                R"({"componentType":5126,"count":4,"type":"SCALAR"},{"componentType":5126,"count":2,"type":"VEC3"},)"
+                R"({"componentType":5121,"count":2,"type":"SCALAR"},{"componentType":5126,"count":3,"type":"VEC3"},)"
+                R"({"componentType":5126,"count":2,"type":"VEC2"}],)"
+                R"("bufferViews":[{"buffer":0,"byteLength":8}],"buffers":[{"byteLength":8}]})",
+            bin
+        );
+    }
+
+    size_t notes_with(const importer::ImportResult &result, const std::string &text)
+    {
+        return static_cast<size_t>(std::ranges::count_if(
+            result.diagnostics.messages(), [&](const std::string &note) { return note.find(text) != std::string::npos; }
+        ));
+    }
+
+} // namespace
+
+TEST(gltf_scene, a_faulty_pointer_skips_only_its_channel)
+{
+    const std::string material = "/materials/0/";
+    const struct
+    {
+        const char *name;
+        std::string channel;
+        std::string note;
+    } cases[] = {
+        { "pointer_unknown", "0:" + material + "doubleSided",
+          "targets /materials/0/doubleSided, a property that cannot be animated, skipped" },
+        { "pointer_element", "0:" + material + "emissiveFactor/0",
+          "targets /materials/0/emissiveFactor/0, a property that cannot be animated, skipped" },
+        { "pointer_index", "2:/materials/7/emissiveFactor",
+          "targets /materials/7/emissiveFactor, a material that does not exist, skipped" },
+        { "pointer_block", "0:" + material + "extensions/KHR_materials_clearcoat/clearcoatFactor",
+          "a property the material does not have, skipped" },
+        { "pointer_texture", "4:" + material + "normalTexture/extensions/KHR_texture_transform/offset",
+          "a texture the material does not have, skipped" },
+        { "pointer_type", "0:" + material + "emissiveFactor", "output is SCALAR, expected VEC3, skipped" },
+        { "pointer_no_mesh", "1:/nodes/3/weights", "targets weights on a node without a mesh, skipped" },
+        { "pointer_weight", "0:/nodes/0/weights/2", "targets a weight past the mesh's morph targets, skipped" },
+        { "pointer_mesh", "1:/meshes/4/weights", "targets /meshes/4/weights, a mesh that does not exist, skipped" },
     };
-    const std::string base = "/materials/0/pbrMetallicRoughness/baseColorFactor";
-    const std::string json =
-        R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_animation_pointer"],"materials":[{}],)"
-        R"("animations":[{"samplers":[{"input":0,"output":1}],"channels":[)" +
-        channel(base + "/1") + "," + channel(base + "-other") + "," + channel(base) +
-        R"(]}],"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR"},)"
-        R"({"componentType":5126,"count":2,"type":"SCALAR"}],)"
-        R"("bufferViews":[{"buffer":0,"byteLength":8}],"buffers":[{"byteLength":8}]})";
-    const importer::ImportResult result = import_glb("animation_array_and_element", json, bin);
-    ASSERT_TRUE(result.ok);
-    ASSERT_TRUE(result.scene.animations[0].channels.empty());
-    ASSERT_TRUE(has_note(result, "animation 0: channels target both " + base + " and " + base + "/1 within it, skipped")
+    for (const auto &c : cases)
+    {
+        const importer::ImportResult result = import_channels(c.name, { c.channel, "2:=translation" });
+        ASSERT_TRUE(result.ok);
+        ASSERT_EQ(result.scene.animations[0].channels.size(), size_t{ 1 });
+        ASSERT_TRUE(result.scene.animations[0].channels[0].path == scene::AnimationPath::Translation);
+        ASSERT_EQ(notes_with(result, "animation 0 channel 0: "), size_t{ 1 });
+        ASSERT_EQ(notes_with(result, c.note), size_t{ 1 });
+    }
+}
+
+TEST(gltf_scene, the_later_of_two_channels_for_one_property_plays)
+{
+    const std::string note = ": a later channel animates the same property and wins";
+    const std::string offset =
+        "4:/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset";
+    importer::ImportResult result = import_channels(
+        "duplicates", { offset, "2:/nodes/0/translation", "2:/materials/0/emissiveFactor", offset, "2:=translation" }
     );
+    ASSERT_TRUE(result.ok);
+    const std::vector<scene::AnimationChannel> &channels = result.scene.animations[0].channels;
+    ASSERT_EQ(channels.size(), size_t{ 3 });
+    ASSERT_TRUE(channels[0].pointer == "/materials/0/emissiveFactor");
+    ASSERT_TRUE(channels[1].pointer == offset.substr(2));
+    ASSERT_TRUE(channels[2].path == scene::AnimationPath::Translation);
+    ASSERT_TRUE(has_note(result, "animation 0 channel 0" + note));
+    ASSERT_TRUE(has_note(result, "animation 0 channel 1" + note));
+    ASSERT_EQ(notes_with(result, note), size_t{ 2 });
+
+    // All weights and then one of them leaves the others to the first channel.
+    result = import_channels("weights_then_one", { "1:=weights", "0:/nodes/0/weights/1" });
+    ASSERT_EQ(result.scene.animations[0].channels.size(), size_t{ 2 });
+    ASSERT_TRUE(has_note(result, "animation 0 channel 0" + note));
+    result = import_channels("one_then_weights", { "0:/nodes/0/weights/1", "1:=weights" });
+    ASSERT_EQ(result.scene.animations[0].channels.size(), size_t{ 1 });
+    ASSERT_TRUE(has_note(result, "animation 0 channel 0" + note));
+}
+
+// The weights of a mesh are the default for nodes without their own.
+TEST(gltf_scene, weights_of_a_mesh_move_its_nodes)
+{
+    using enum scene::AnimationPath;
+    for (const bool mesh_first : { true, false })
+    {
+        std::vector<std::string> pointers{ "1:/meshes/0/weights", "1:=weights", "0:/nodes/1/weights/0" };
+        if (!mesh_first)
+        {
+            std::ranges::reverse(pointers);
+        }
+        const importer::ImportResult result =
+            import_channels(mesh_first ? "mesh_weights_first" : "mesh_weights_last", pointers);
+        ASSERT_TRUE(result.ok);
+        const std::vector<scene::AnimationChannel> &channels = result.scene.animations[0].channels;
+        // What animates a node's own weights comes later and so wins.
+        ASSERT_EQ(channels.size(), size_t{ 4 });
+        ASSERT_TRUE(channels[0].path == Weights && channels[0].node == 0);
+        ASSERT_TRUE(channels[1].path == Weights && channels[1].node == 1);
+        ASSERT_EQ(notes_with(result, "animation 0 channel"), size_t{ 0 });
+    }
+}
+
+TEST(gltf_scene, pointers_that_need_no_note)
+{
+    const importer::ImportResult result = import_channels(
+        "accepted_pointers",
+        { "3:/nodes/0/extensions/KHR_node_selectability/selectable",
+          "3:/nodes/1/extensions/KHR_node_hoverability/hoverable", "3:/nodes/3/extensions/KHR_node_visibility/visible",
+          "3:/materials/0/extensions/KHR_materials_ior/ior",
+          "0:/extensions/KHR_lights_punctual/lights/0/spot.outerConeAngle" }
+    );
+    ASSERT_TRUE(result.ok);
+    const std::vector<scene::AnimationChannel> &channels = result.scene.animations[0].channels;
+    ASSERT_EQ(channels.size(), size_t{ 3 });
+    // Visibility and the ior share a sampler, though one is a boolean.
+    ASSERT_EQ(channels[0].sampler, channels[1].sampler);
+    ASSERT_TRUE(channels[2].pointer == "/extensions/KHR_lights_punctual/lights/0/spot/outerConeAngle");
+    ASSERT_EQ(notes_with(result, "animation 0"), size_t{ 0 });
 }
 
 TEST(gltf_scene, node_object_references)
