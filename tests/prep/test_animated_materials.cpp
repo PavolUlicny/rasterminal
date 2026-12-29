@@ -292,6 +292,11 @@ TEST(prep_animated_materials, the_widest_form_has_every_layer_a_curve_reaches)
         { "specular/specularColorFactor", { 1, 1, 1, 1, 1, 1.5f }, linear, prep::Layer::Specular, true },
         { "sheen/sheenColorFactor", { 0, 0, 0, 0, 0, 0.1f }, linear, prep::Layer::Sheen, true },
         { "transmission/transmissionFactor", { 0, 1 }, linear, prep::Layer::Transmission, true },
+        { "dispersion/dispersion", { 0, 1 }, linear, prep::Layer::Dispersion, true },
+        { "ior/ior", { 1, 1.5f }, linear, prep::Layer::Dispersion, true },
+        { "iridescence/iridescenceFactor", { 0, 1 }, linear, prep::Layer::Iridescence, true },
+        { "iridescence/iridescenceThicknessMinimum", { 0, 100 }, linear, prep::Layer::Iridescence, true },
+        { "iridescence/iridescenceThicknessMaximum", { 0, 100 }, linear, prep::Layer::Iridescence, true },
     };
     for (const Case &c : cases)
     {
@@ -301,7 +306,24 @@ TEST(prep_animated_materials, the_widest_form_has_every_layer_a_curve_reaches)
         m.specular.emplace();
         m.sheen.emplace();
         m.transmission.emplace();
-        scene::Scene s = scene_of(m, 0);
+        m.iridescence.emplace();
+        if (c.layer == prep::Layer::Dispersion)
+        {
+            const bool from_ior = std::string(c.path) == "ior/ior";
+            m.ior = from_ior ? 1.0f : 1.5f;
+            m.dispersion = from_ior ? 1.0f : 0.0f;
+            m.transmission->factor = 1.0f;
+            m.volume.emplace().thickness = 1.0f;
+        }
+        if (std::string(c.path).find("Thickness") != std::string::npos)
+        {
+            m.iridescence->factor = 1.0f;
+            m.iridescence->thickness_min = 0.0f;
+            m.iridescence->thickness_max = 0.0f;
+            // Without one the maximum alone counts.
+            m.iridescence->thickness_texture.texture = 0;
+        }
+        scene::Scene s = scene_of(m, 1);
         const uint32_t components = std::string(c.path).find("Color") != std::string::npos ? 3 : 1;
         std::string path = ext;
         animate(s, path.append(c.path), components, c.values, c.interpolation);
@@ -335,6 +357,7 @@ TEST(prep_animated_materials, the_blur_of_glass_is_the_largest_of_the_animation)
     scene::Material m;
     m.alpha_mode = scene::AlphaMode::Opaque;
     m.roughness = 0.1f;
+    m.ior = 1.1f;
     m.transmission.emplace();
     scene::Scene s = scene_of(m, 0);
     animate(s, "extensions/KHR_materials_transmission/transmissionFactor", 1, { 0.0f, 1.0f });
@@ -378,6 +401,7 @@ TEST(prep_animated_materials, coverage_and_notes_are_about_the_values_of_the_fil
     m.transmission.emplace();
     m.volume.emplace().thickness = 1.0f;
     m.ior = 0.5f;
+    m.roughness = 2.0f;
     scene::Scene s = scene_of(m, 1);
     // Its control points leave [0, 1], and it brings the transmission that the file's volume lacks.
     animate(s, "alphaCutoff", 1, { 0.6f, 0.9f });
@@ -385,10 +409,12 @@ TEST(prep_animated_materials, coverage_and_notes_are_about_the_values_of_the_fil
         s, "extensions/KHR_materials_transmission/transmissionFactor", 1, { 0, 0, 9, -9, 0, 0 },
         scene::Interpolation::CubicSpline
     );
+    animate(s, "pbrMetallicRoughness/roughnessFactor", 1, { 0.0f, 1.0f });
     const prep::MaterialResult prepared = prep::prepare_materials(s, nullptr);
     ASSERT_TRUE(prepared.textures.at(0).coverage_cutoffs == std::vector<float>{ 0.25f });
-    ASSERT_EQ(prepared.notes.size(), size_t{ 1 });
-    ASSERT_TRUE(prepared.notes[0] == "material 'leaf': ior below 1, clamped");
+    ASSERT_EQ(prepared.notes.size(), size_t{ 2 });
+    ASSERT_TRUE(prepared.notes[0] == "material 'leaf': roughness outside [0, 1], clamped");
+    ASSERT_TRUE(prepared.notes[1] == "material 'leaf': ior below 1, clamped");
 }
 
 TEST(prep_animated_materials, the_traits_are_those_the_animation_reaches)

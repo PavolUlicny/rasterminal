@@ -53,6 +53,8 @@ namespace prep
         virtual ~NoteSink() = default;
 
         virtual void add(const std::string &note) = 0;
+        // The same for a layer that has no effect because of the value of another factor.
+        virtual void add_without_effect(const std::string &note) { add(note); }
     };
 
     // Converts `material`, a material of `scene`. Its layer blocks go to the end of `layers`, where

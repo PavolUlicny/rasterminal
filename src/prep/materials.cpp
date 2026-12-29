@@ -310,11 +310,14 @@ namespace prep
         {
           public:
             void add(const std::string &note) override { m_notes.push_back(note); }
+            void add_without_effect(const std::string &note) override { m_without_effect.push_back(note); }
 
             [[nodiscard]] const std::vector<std::string> &notes() const { return m_notes; }
+            [[nodiscard]] const std::vector<std::string> &without_effect() const { return m_without_effect; }
 
           private:
             std::vector<std::string> m_notes;
+            std::vector<std::string> m_without_effect;
         };
 
         // For each scene material, the first of the materials linked to it, itself included. Two are
@@ -598,11 +601,12 @@ namespace prep
                 m_out.animated.push_back({ .material = prepared_material(index),
                                            .slots = recorder.slots(),
                                            .texel_class = recorder.texel_class() });
-                // A note about the file's values holds unless the animation brings what is missing. One about the
-                // widest form alone is about a control point.
-                for (const std::string &note : own_notes.notes())
+                // The notes are about the file's values, as those of the widest form are partly about control
+                // points. But the animation can bring what a layer without effect lacks.
+                std::ranges::for_each(own_notes.notes(), [this](const std::string &note) { m_notes.add(note); });
+                for (const std::string &note : own_notes.without_effect())
                 {
-                    if (std::ranges::find(widest_notes.notes(), note) != widest_notes.notes().end())
+                    if (std::ranges::find(widest_notes.without_effect(), note) != widest_notes.without_effect().end())
                     {
                         m_notes.add(note);
                     }

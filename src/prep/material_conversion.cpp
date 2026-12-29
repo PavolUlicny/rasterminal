@@ -145,6 +145,14 @@ namespace prep
             }
 
           private:
+            void note_without_effect(const std::string &note)
+            {
+                if (m_notes != nullptr)
+                {
+                    m_notes->add_without_effect(note);
+                }
+            }
+
             template <class... Parts> void note(const Parts &...parts)
             {
                 if (m_notes != nullptr)
@@ -605,7 +613,7 @@ namespace prep
             {
                 if (!refracts && !diffuse)
                 {
-                    note("volume needs transmission, ignored");
+                    note_without_effect("volume needs transmission, ignored");
                     return;
                 }
                 const scene::Volume defaults;
@@ -629,7 +637,7 @@ namespace prep
                 {
                     if (distance > 0.0f || color.x < 1.0f || color.y < 1.0f || color.z < 1.0f)
                     {
-                        note("attenuation without thickness has no effect");
+                        note_without_effect("attenuation without thickness has no effect");
                     }
                     return;
                 }
@@ -656,7 +664,7 @@ namespace prep
                 }
                 if (!has_layer(out, Layer::Transmission) || !has_layer(out, Layer::Volume) || out.ior <= 1.0f)
                 {
-                    note("dispersion needs transmission, thickness and an ior above 1, ignored");
+                    note_without_effect("dispersion needs transmission, thickness and an ior above 1, ignored");
                     return;
                 }
                 add_layer(out, Layer::Dispersion, DispersionParams{ strength });
