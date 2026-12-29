@@ -553,11 +553,11 @@ namespace prep
                 TextureUse use = key;
                 use.image = source.image;
                 use.sampler = source.sampler;
-                TextureSlot slot;
-                slot.texture = use_index(use, view);
-                slot.uv_set = source.uv_set;
-                slot.transform = uv_matrix(ref.transform);
-                return slot;
+                TextureSlot out;
+                out.texture = use_index(use, view);
+                out.uv_set = source.uv_set;
+                out.transform = uv_matrix(ref.transform);
+                return out;
             }
 
             void prepare(const scene::Material &material, uint32_t index)
@@ -632,13 +632,13 @@ namespace prep
             normal_uvs(const Material &out, std::span<const uint32_t> layer_table, std::span<const UvSet> sets)
             {
                 std::vector<UvSet> uvs;
-                for (const TextureSlot &slot :
+                for (const TextureSlot &normal :
                      { out.normal_texture,
                        layer_params<ClearcoatParams>(out, layer_table, Layer::Clearcoat).normal_texture })
                 {
-                    if (slot.present())
+                    if (normal.present())
                     {
-                        uvs.push_back(sets[slot.uv_set]);
+                        uvs.push_back(sets[normal.uv_set]);
                     }
                 }
                 return uvs;
