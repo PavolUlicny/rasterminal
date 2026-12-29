@@ -2630,7 +2630,6 @@ TEST(gltf_scene, matrix_node_transform_channels_are_skipped)
     ASSERT_TRUE(has_note(result, "animation 0 channel 0: node 0 has a matrix, channel skipped"));
 }
 
-// A pointer at a matrix node's translation is the same channel by another name.
 // The pointer may move the translation of a matrix, and nothing else of it.
 TEST(gltf_scene, matrix_node_pointer_channels)
 {
@@ -3172,6 +3171,41 @@ TEST(gltf_scene, weights_of_a_mesh_move_its_nodes)
         ASSERT_TRUE(channels[1].path == Weights && channels[1].node == 1);
         ASSERT_EQ(notes_with(result, "animation 0 channel"), size_t{ 0 });
     }
+}
+
+// Each animation of a mesh's weights becomes a channel per node, so a small file could fill the memory.
+TEST(gltf_scene, weights_of_a_mesh_stop_at_the_import_budget)
+{
+    constexpr size_t nodes = 4000;
+    constexpr size_t animations = 400;
+    std::vector<uint8_t> bin;
+    put_floats(bin, { 0.0f, 1.0f, 0.5f, 1.0f });
+    const auto repeated = [](size_t count, const std::string &text)
+    {
+        std::string out = "[" + text;
+        for (size_t i = 1; i < count; ++i)
+        {
+            out.append(",").append(text);
+        }
+        return out + "]";
+    };
+    const std::string json =
+        R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_animation_pointer"],"nodes":)" +
+        repeated(nodes, R"({"mesh":0})") +
+        R"(,"meshes":[{"primitives":[{"attributes":{"POSITION":2},"targets":[{"POSITION":2}]}]}],"animations":)" +
+        repeated(
+            animations, R"({"samplers":[{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"path":"pointer",)"
+                        R"("extensions":{"KHR_animation_pointer":{"pointer":"/meshes/0/weights"}}}}]})"
+        ) +
+        R"(,"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},)"
+        R"({"bufferView":0,"byteOffset":8,"componentType":5126,"count":2,"type":"SCALAR"},)"
+        R"({"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}],)"
+        R"("bufferViews":[{"buffer":0,"byteLength":16}],"buffers":[{"byteLength":16}]})";
+    const importer::ImportResult result = import_glb("mesh_weights_budget", json, bin);
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.scene.animations[0].channels.size(), nodes);
+    ASSERT_TRUE(result.scene.animations.back().channels.empty());
+    ASSERT_TRUE(notes_with(result, "channel 0: moves too many nodes for the file's size, skipped") > 0);
 }
 
 TEST(gltf_scene, pointers_that_need_no_note)

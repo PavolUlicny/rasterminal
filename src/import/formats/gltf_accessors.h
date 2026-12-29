@@ -26,7 +26,8 @@ namespace importer::gltf
         ZeroFillBudget(const cgltf_data &data, uint64_t limit) noexcept;
 
         [[nodiscard]] size_t index(const cgltf_accessor &accessor) const noexcept;
-        // Records `bytes` of zero fill; false once the import has passed its limit.
+        // Records `bytes` of zero fill, or of anything else that a file can ask for without holding it;
+        // false once the import has passed its limit.
         [[nodiscard]] bool take(uint64_t bytes) noexcept;
 
       private:

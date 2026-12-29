@@ -268,12 +268,14 @@ namespace importer::gltf
         }
 
         // Fills `out` with the scene animation, or returns the reason it is malformed. On
-        // success the channels that do not play are reported as notes.
+        // success the channels that do not play are reported as notes. `default_weights` has, per mesh, the
+        // nodes that take their morph weights from it.
         std::string read_animation(
             const cgltf_data &data,
             const scene::Scene &scene,
             size_t index,
             const cgltf_animation &source,
+            std::span<const std::vector<uint32_t>> default_weights,
             scene::Animation &out,
             ImportContext &ctx,
             ZeroFillBudget &budget
@@ -467,15 +469,20 @@ namespace importer::gltf
             remove_overridden(channels, overridden);
             // The weights of a mesh are the default of the nodes without their own, so what animates
             // a node's own comes later and wins.
-            for (uint32_t n = 0; !mesh_weights.empty() && n < scene.nodes.size(); ++n)
+            for (auto &[mesh, playable] : mesh_weights)
             {
-                const auto found = mesh_weights.find(scene.nodes[n].mesh);
-                if (found != mesh_weights.end() && scene.nodes[n].morph_weights.empty())
+                const std::vector<uint32_t> &nodes = default_weights[mesh];
+                if (!budget.take(nodes.size() * sizeof(scene::AnimationChannel)))
                 {
-                    scene::AnimationChannel channel = found->second.channel;
-                    channel.node = n;
+                    faulty_channels.emplace_back(playable.source, "moves too many nodes for the file's size");
+                    continue;
+                }
+                for (const uint32_t node : nodes)
+                {
+                    scene::AnimationChannel channel = playable.channel;
+                    channel.node = node;
                     // Once is enough: a copy per node would multiply what the file holds.
-                    found->second.channel.extras = {};
+                    playable.channel.extras = {};
                     out.channels.push_back(std::move(channel));
                 }
             }
@@ -609,10 +616,19 @@ namespace importer::gltf
     void read_animations(const cgltf_data &data, scene::Scene &out, ImportContext &ctx, ZeroFillBudget &budget)
     {
         out.animations.resize(data.animations_count);
+        std::vector<std::vector<uint32_t>> default_weights(out.meshes.size());
+        for (uint32_t n = 0; n < out.nodes.size(); ++n)
+        {
+            if (out.nodes[n].mesh < out.meshes.size() && out.nodes[n].morph_weights.empty())
+            {
+                default_weights[out.nodes[n].mesh].push_back(n);
+            }
+        }
         for (size_t i = 0; i < data.animations_count; ++i)
         {
             scene::Animation animation;
-            const std::string problem = read_animation(data, out, i, data.animations[i], animation, ctx, budget);
+            const std::string problem =
+                read_animation(data, out, i, data.animations[i], default_weights, animation, ctx, budget);
             // The whole animation goes: its other channels alone would play motion the file does
             // not describe, such as a rotation without the translation keyed with it.
             if (!problem.empty())
