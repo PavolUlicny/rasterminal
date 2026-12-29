@@ -339,6 +339,7 @@ rasterminal_module(app_common
     app/common/launch.cpp
     app/common/fps_counter.cpp
     app/common/pacing.cpp
+    app/common/scene_view.cpp
   USES viewer input ui render frame prep import scene platform math
   LIBS rasterminal_output)
 rasterminal_module(app_terminal

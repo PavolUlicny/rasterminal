@@ -47,6 +47,7 @@ namespace app
         uint64_t cpu = 0;
         uint64_t gpu = 0;
     };
+
     // --output writes one image, so no frame time bounds it: every factor fits.
     inline constexpr uint64_t PNG_SAMPLE_BUDGET = UINT64_MAX;
 

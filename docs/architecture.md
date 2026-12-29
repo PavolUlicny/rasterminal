@@ -31,7 +31,7 @@ Each directory under `src/` is a module and its own library. A module may includ
 | `ui` | Text widths, HUD and help screen layout | `terminal` |
 | `input` | Key bindings and actions | `terminal`, `platform` |
 | `viewer` | Options, config file, viewer state | `ui`, `frame`, `prep`, `import`, `scene`, `platform`, `math` |
-| `app_common` | What every front end needs: loading, recovery from a lost GPU, key bindings, messages | every module but `terminal` and `output`, and `src/output/png/png.h` |
+| `app_common` | What every front end needs: the scene on screen (`scene_view.h`), loading, recovery from a lost GPU, key bindings, messages | every module but `terminal` and `output`, and `src/output/png/png.h` |
 | `app_terminal` | The interactive viewer in a terminal | `app_common` and every module above |
 | `app_headless` | `--output` | `app_common`, `viewer`, `render` and below, `src/output/png/png.h` |
 | `app_bench` | `--bench` | `app_common`, `app_terminal` and every module above |

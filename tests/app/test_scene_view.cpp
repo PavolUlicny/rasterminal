@@ -1,0 +1,383 @@
+#include "tests/test.h"
+#include "src/app/common/launch.h"
+#include "src/app/common/scene_view.h"
+#include "src/app/common/startup.h"
+#include "src/app/common/supersample.h"
+#include "src/frame/frame_desc.h"
+#include "src/frame/look.h"
+#include "src/import/diagnostics.h"
+#include "src/platform/progress.h"
+#include "src/platform/thread_pool.h"
+#include "src/prep/prepared_scene.h"
+#include "src/render/backend.h"
+#include "src/render/image.h"
+#include "src/viewer/actions.h"
+#include "src/viewer/files.h"
+#include "src/viewer/hud_content.h"
+#include "src/viewer/launch.h"
+#include "src/viewer/settings.h"
+#include "src/viewer/state.h"
+#include "tests/loader_util.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    using Clock = app::SceneView::Clock;
+    using viewer::Action;
+
+    constexpr const char *HOUSE = "tests/fixtures/z_up.stl";
+    constexpr const char *DOME = "tests/fixtures/bump_dome.obj";
+    constexpr const char *PLAYED = "tests/fixtures/played.gltf";
+    constexpr const char *MISSING = "tests/fixtures/missing.gltf";
+    constexpr viewer::PixelSize SIZE{ .width = 64, .height = 48 };
+
+    struct Faults
+    {
+        bool lose_render = false; // the next render finds the device gone
+        uint32_t renders = 0;
+    };
+
+    // The CPU backend, reported as a GPU whose device `faults` can take away.
+    class LosableBackend final : public render::Backend
+    {
+      public:
+        LosableBackend(std::unique_ptr<render::Backend> inner, Faults &faults)
+            : m_inner(std::move(inner)), m_faults(faults)
+        {
+        }
+
+        void upload(const prep::PreparedScene &scene, platform::Progress &progress) override
+        {
+            m_inner->upload(scene, progress);
+        }
+        void release_uploaded(prep::PreparedScene &scene) override { m_inner->release_uploaded(scene); }
+        const render::Image &render(const frame::FrameDesc &frame) override
+        {
+            if (std::exchange(m_faults.lose_render, false))
+            {
+                throw render::DeviceLost("lost by the test");
+            }
+            ++m_faults.renders;
+            return m_inner->render(frame);
+        }
+        void release_targets() override { m_inner->release_targets(); }
+        [[nodiscard]] std::optional<render::Hit> id_at(uint32_t x, uint32_t y) const override
+        {
+            return m_inner->id_at(x, y);
+        }
+        [[nodiscard]] float depth_at(uint32_t x, uint32_t y) const override { return m_inner->depth_at(x, y); }
+        [[nodiscard]] render::Limits limits(const frame::Look &look) const override { return m_inner->limits(look); }
+        [[nodiscard]] render::Info info() const override
+        {
+            render::Info info = m_inner->info();
+            info.kind = render::BackendKind::Gpu;
+            return info;
+        }
+        [[nodiscard]] const render::FrameStats &stats() const override { return m_inner->stats(); }
+        [[nodiscard]] std::span<const std::string> upload_notes() const override { return m_inner->upload_notes(); }
+
+      private:
+        std::unique_ptr<render::Backend> m_inner;
+        Faults &m_faults;
+    };
+
+    viewer::Settings cpu_settings()
+    {
+        viewer::Settings settings;
+        settings.backend = viewer::Backend::Cpu;
+        settings.supersample = 1;
+        settings.watch = false;
+        return settings;
+    }
+
+    // A front end with no screen: it holds what one owns and passes the time in.
+    struct Viewer
+    {
+        explicit Viewer(std::vector<std::string> files, viewer::Settings options = cpu_settings(), uint32_t losses = 0)
+            : settings(std::move(options)), pool(2)
+        {
+            platform::Progress progress;
+            auto scene = app::load_scene(settings, files.front(), pool, progress, loaded.import_notes);
+            ASSERT_TRUE(scene.has_value());
+            loaded.scene = std::move(*scene);
+            auto cpu = render::create_cpu_backend(pool, render::CpuOptions{});
+            ASSERT_TRUE(cpu.has_value());
+            loaded.backend = std::make_unique<LosableBackend>(std::move(*cpu), faults);
+            loaded.backend->upload(loaded.scene, progress);
+            loaded.losses = losses;
+            std::FILE *notes = std::tmpfile();
+            ASSERT_TRUE(notes != nullptr);
+            const auto launched = app::launch(
+                settings, loaded, viewer::launch_look(settings, viewer::PNG_DEFAULTS), BUDGET, SIZE.width, SIZE.height,
+                notes
+            );
+            std::fclose(notes);
+            ASSERT_TRUE(launched.has_value());
+            state = std::make_unique<viewer::State>(
+                settings, launched->input, launched->camera, loaded.scene.metadata, viewer::PNG_DEFAULTS.backgrounds
+            );
+            view = std::make_unique<app::SceneView>(
+                settings, std::move(files), loaded, pool, app::SampleBudgets{ .cpu = BUDGET, .gpu = BUDGET }, *state,
+                viewer::FileWatch{}
+            );
+            view->resize(SIZE);
+            static_cast<void>(view->prepare());
+        }
+
+        // Renders what is asked for, as a front end's pass does, and forgets the request.
+        [[nodiscard]] bool draw() const
+        {
+            const bool drawn = view->redraw().image && view->render(now);
+            view->redraw() = {};
+            return drawn;
+        }
+
+        // Passes until the bar shows no load. A load's end is read at most every 100 ms of `now`.
+        void finish_load()
+        {
+            for (int i = 0; i < 3000 && state->hud(std::nullopt).loading; ++i)
+            {
+                now += std::chrono::milliseconds(1);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                view->update(now);
+            }
+            ASSERT_FALSE(state->hud(std::nullopt).loading.has_value());
+        }
+
+        [[nodiscard]] std::string message() const
+        {
+            const std::optional<viewer::HudMessage> shown = state->hud(std::nullopt).message;
+            return shown ? shown->text : "";
+        }
+
+        // Every message from the one on screen on, in order.
+        std::vector<std::string> messages()
+        {
+            std::vector<std::string> all;
+            for (std::string text = message(); !text.empty(); text = message())
+            {
+                all.push_back(std::move(text));
+                // Messages of an install count from the clock, which can be ahead of `now`.
+                now = std::max(now, state->message_deadline().value_or(now));
+                static_cast<void>(state->expire_messages(now));
+            }
+            return all;
+        }
+
+        static constexpr uint64_t BUDGET = uint64_t{ 1 } << 30U;
+
+        viewer::Settings settings;
+        platform::ThreadPool pool;
+        Faults faults;
+        app::Loaded loaded;
+        std::unique_ptr<viewer::State> state;
+        std::unique_ptr<app::SceneView> view; // reads everything above
+        Clock::time_point now = Clock::now();
+    };
+} // namespace
+
+TEST(scene_view, renders_only_what_changed)
+{
+    Viewer v({ HOUSE });
+    ASSERT_TRUE(v.view->drawable());
+    ASSERT_TRUE(v.view->image() == nullptr);
+    ASSERT_TRUE(v.draw());
+    ASSERT_TRUE(v.view->image() != nullptr);
+    ASSERT_EQ(v.view->image()->width, SIZE.width);
+    ASSERT_EQ(v.view->image()->height, SIZE.height);
+
+    ASSERT_FALSE(v.view->render(v.now));
+    ASSERT_EQ(v.faults.renders, 1U);
+
+    v.view->act(Action::NextStyle, v.now);
+    ASSERT_TRUE(v.view->redraw().image);
+    ASSERT_TRUE(v.draw());
+    ASSERT_EQ(v.faults.renders, 2U);
+
+    // With no room for an image there is none, and nothing renders.
+    v.view->resize({ .width = 0, .height = 48 });
+    ASSERT_FALSE(v.view->drawable());
+    ASSERT_TRUE(v.draw());
+    ASSERT_TRUE(v.view->image() == nullptr);
+    ASSERT_EQ(v.faults.renders, 2U);
+}
+
+// The front end's own note comes after the backend's and before the scene's.
+TEST(scene_view, start_messages_keep_their_order)
+{
+    Viewer v({ HOUSE });
+    v.loaded.lost.emplace_back("first");
+    v.loaded.fallback = "no device";
+    v.loaded.import_notes.note("a warning");
+    v.loaded.import_notes.note("another");
+    v.view->announce("the front end's", v.now);
+    const std::vector<std::string> expected = { "GPU device lost; continuing on a new device", "CPU backend: no device",
+                                                "the front end's", "a warning (+1 more)" };
+    ASSERT_TRUE(v.messages() == expected);
+}
+
+TEST(scene_view, one_file_has_no_next)
+{
+    Viewer v({ HOUSE });
+    v.view->act(Action::NextFile, v.now);
+    ASSERT_TRUE(v.message() == "There is no other file");
+    ASSERT_TRUE(v.view->redraw().hud);
+    ASSERT_FALSE(v.state->hud(std::nullopt).loading.has_value());
+}
+
+TEST(scene_view, next_file_replaces_the_scene)
+{
+    Viewer v({ HOUSE, DOME });
+    ASSERT_TRUE(v.draw());
+    ASSERT_TRUE(v.view->title() == "z_up.stl");
+    v.view->act(Action::NextFile, v.now);
+    ASSERT_TRUE(v.state->hud(std::nullopt).loading.value_or("").starts_with("Loading bump_dome.obj"));
+    // The load is read again after its poll time, without input.
+    ASSERT_TRUE(v.view->deadline().has_value());
+    // The old picture stays until the new scene is there.
+    ASSERT_TRUE(v.view->image() != nullptr);
+    ASSERT_FALSE(v.view->take_events().opened);
+
+    v.finish_load();
+    ASSERT_TRUE(v.view->take_events().opened);
+    ASSERT_FALSE(v.view->take_events().opened);
+    ASSERT_TRUE(v.view->title() == "bump_dome.obj");
+    ASSERT_TRUE(v.view->image() == nullptr);
+    ASSERT_TRUE(v.draw());
+}
+
+// Steps count from the file asked for last, and a step back to the file on screen drops the load.
+TEST(scene_view, steps_queue_behind_a_load)
+{
+    Viewer v({ HOUSE, DOME, PLAYED });
+    v.view->act(Action::NextFile, v.now);
+    v.view->act(Action::NextFile, v.now);
+    ASSERT_TRUE(v.state->hud(std::nullopt).loading == "Loading played.gltf");
+    v.finish_load();
+    ASSERT_TRUE(v.view->title() == "played.gltf");
+    ASSERT_TRUE(v.view->take_events().opened);
+
+    v.view->act(Action::NextFile, v.now);
+    v.view->act(Action::PreviousFile, v.now);
+    v.finish_load();
+    ASSERT_TRUE(v.view->title() == "played.gltf");
+    ASSERT_FALSE(v.view->take_events().opened);
+}
+
+TEST(scene_view, a_failed_load_keeps_the_picture)
+{
+    Viewer v({ HOUSE, MISSING });
+    ASSERT_TRUE(v.draw());
+    const render::Image *shown = v.view->image();
+    v.view->act(Action::NextFile, v.now);
+    v.finish_load();
+    ASSERT_TRUE(v.message().starts_with(std::string(MISSING) + ": "));
+    ASSERT_TRUE(v.view->image() == shown);
+    ASSERT_TRUE(v.view->title() == "z_up.stl");
+    ASSERT_FALSE(v.view->take_events().opened);
+}
+
+// A camera only the first file has falls back to the automatic one, and the note says why.
+TEST(scene_view, options_the_next_file_lacks_fall_back)
+{
+    viewer::Settings settings = cpu_settings();
+    settings.camera = uint32_t{ 0 };
+    Viewer v({ PLAYED, HOUSE }, settings);
+    v.view->act(Action::NextFile, v.now);
+    v.finish_load();
+    ASSERT_TRUE(v.view->title() == "z_up.stl");
+    const std::vector<std::string> notes = v.messages();
+    ASSERT_EQ(notes.size(), size_t{ 1 });
+    ASSERT_TRUE(notes[0].starts_with("--camera"));
+}
+
+// The second loss leaves the CPU, so no device is made here. The keys held before it are let go.
+TEST(scene_view, recovers_from_a_lost_device)
+{
+    Viewer v({ HOUSE }, cpu_settings(), 1);
+    ASSERT_TRUE(v.draw());
+    v.faults.lose_render = true;
+    v.view->act(Action::NextStyle, v.now);
+    bool lost = false;
+    try
+    {
+        static_cast<void>(v.view->render(v.now));
+    }
+    catch (const render::DeviceLost &)
+    {
+        lost = true;
+        v.view->recover(v.now);
+    }
+    ASSERT_TRUE(lost);
+    ASSERT_FALSE(v.view->drawable());
+    ASSERT_TRUE(v.view->image() == nullptr);
+    ASSERT_TRUE(v.view->redraw().blank);
+    ASSERT_TRUE(v.view->take_events().released);
+    ASSERT_TRUE(v.message() == "GPU device lost; reloading on the CPU");
+
+    // Without a backend there is nothing to save, and a render only clears the picture.
+    v.view->act(Action::Screenshot, v.now);
+    ASSERT_TRUE(v.message() == "Screenshot: no scene on screen");
+    ASSERT_TRUE(v.draw());
+
+    v.finish_load();
+    ASSERT_TRUE(v.view->take_events().opened);
+    ASSERT_TRUE(v.view->drawable());
+    const std::vector<std::string> expected = { "Reloaded z_up.stl", "CPU backend: the GPU device was lost twice" };
+    ASSERT_TRUE(v.messages() == expected);
+    ASSERT_TRUE(v.draw());
+    ASSERT_TRUE(v.view->image() != nullptr);
+}
+
+// The picture on screen makes way for the saved one, so the next frame renders again at its size.
+TEST(scene_view, screenshot_asks_for_the_screen_again)
+{
+    const std::string path = tmp_path("rasterminal_scene_view.png");
+    std::filesystem::remove(path);
+    viewer::Settings settings = cpu_settings();
+    settings.screenshot_file = path;
+    settings.screenshot_size = viewer::PixelSize{ .width = 32, .height = 16 };
+    Viewer v({ HOUSE }, settings);
+    ASSERT_TRUE(v.draw());
+    v.view->act(Action::Screenshot, v.now);
+    ASSERT_TRUE(v.message().starts_with("Saved rasterminal_scene_view.png in "));
+    ASSERT_TRUE(std::filesystem::file_size(path) > 0);
+    ASSERT_TRUE(v.view->image() == nullptr);
+    ASSERT_TRUE(v.draw());
+    ASSERT_EQ(v.view->image()->width, SIZE.width);
+    std::filesystem::remove(path);
+}
+
+TEST(scene_view, waits_only_for_what_has_a_time)
+{
+    Viewer v({ HOUSE });
+    ASSERT_TRUE(v.draw());
+    ASSERT_FALSE(v.view->deadline().has_value());
+    ASSERT_FALSE(v.view->animating());
+
+    v.view->act(Action::NextFile, v.now);
+    ASSERT_TRUE(v.view->deadline() == v.now + viewer::MESSAGE_TIME);
+    v.now += viewer::MESSAGE_TIME;
+    v.view->redraw() = {};
+    v.view->update(v.now);
+    ASSERT_TRUE(v.view->redraw().hud);
+    ASSERT_FALSE(v.view->deadline().has_value());
+
+    // The front end paces the frames, so an animation sets no deadline of its own.
+    v.view->act(Action::ToggleSpin, v.now);
+    ASSERT_TRUE(v.view->animating());
+    ASSERT_FALSE(v.view->deadline().has_value());
+}

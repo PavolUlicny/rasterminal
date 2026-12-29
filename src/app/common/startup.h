@@ -49,8 +49,8 @@ namespace app
     };
 
     // Whether the upload went on to a new GPU device after `loaded.lost[i]`, rather than to the
-    // CPU backend.
-    [[nodiscard]] bool lost_to_gpu(const Loaded &loaded, size_t i);
+    // CPU backend. `backend` is the one it ended with, which may have left `loaded`.
+    [[nodiscard]] bool lost_to_gpu(const Loaded &loaded, const render::Backend &backend, size_t i);
 
     // The device job's result.
     struct DeviceResult

@@ -154,6 +154,7 @@ add_executable(rasterminal_tests
   app/test_fps_counter.cpp
   app/test_pacing.cpp
   app/test_startup.cpp
+  app/test_scene_view.cpp
   input/test_bindings.cpp
   input/test_mapper.cpp
   parity/image_diff.cpp

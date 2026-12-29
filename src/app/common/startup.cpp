@@ -255,9 +255,9 @@ namespace app
         }
     } // namespace
 
-    bool lost_to_gpu(const Loaded &loaded, size_t i)
+    bool lost_to_gpu(const Loaded &loaded, const render::Backend &backend, size_t i)
     {
-        return i + 1 < loaded.lost.size() || loaded.backend->info().kind == render::BackendKind::Gpu;
+        return i + 1 < loaded.lost.size() || backend.info().kind == render::BackendKind::Gpu;
     }
 
     render::GpuOptions gpu_options(const viewer::Settings &settings)

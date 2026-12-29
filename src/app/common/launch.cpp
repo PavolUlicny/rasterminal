@@ -51,7 +51,7 @@ namespace app
         {
             std::fprintf(
                 err, "note: %s; continuing on %s\n", loaded.lost[i].c_str(),
-                lost_to_gpu(loaded, i) ? "a new GPU device" : "the CPU backend"
+                lost_to_gpu(loaded, *loaded.backend, i) ? "a new GPU device" : "the CPU backend"
             );
         }
         // After two losses the last loss note already names the CPU backend.
