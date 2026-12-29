@@ -3079,9 +3079,10 @@ TEST(fbx_scene, transparency_of_each_exporter)
         text.replace(text.find(creator), creator.size(), c.creator);
         const importer::ImportResult result = import_fbx_text(c.name, text);
         ASSERT_TRUE(result.ok);
-        ASSERT_TRUE(result.scene.materials[0].phong.has_value());
-        ASSERT_NEAR(result.scene.materials[0].phong->opacity, c.expected, 1e-6);
-        ASSERT_NEAR(result.scene.materials[0].base_color.w, c.expected, 1e-6);
+        const scene::Material &classic = result.scene.materials[0];
+        ASSERT_TRUE(classic.phong.has_value());
+        ASSERT_NEAR(classic.phong->opacity, c.expected, 1e-6);
+        ASSERT_NEAR(classic.base_color.w, c.expected, 1e-6);
     }
 }
 
@@ -3103,8 +3104,9 @@ TEST(fbx_scene, template_opacity_does_not_hide_transparency)
 )FBX");
     const importer::ImportResult result = import_fbx_text("template_opacity", text);
     ASSERT_TRUE(result.ok);
-    ASSERT_TRUE(result.scene.materials[0].phong.has_value());
-    ASSERT_NEAR(result.scene.materials[0].phong->opacity, 0.75, 1e-6);
+    const scene::Material &classic = result.scene.materials[0];
+    ASSERT_TRUE(classic.phong.has_value());
+    ASSERT_NEAR(classic.phong->opacity, 0.75, 1e-6);
 }
 
 // Opacity maps on both models land in the one opacity slot. The classic map sits on
