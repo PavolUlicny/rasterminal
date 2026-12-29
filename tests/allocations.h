@@ -3,6 +3,7 @@
 // What the program asks of the global operator new, which allocations.cpp replaces.
 
 #include <cstddef>
+#include <memory> // IWYU pragma: keep, for _ITERATOR_DEBUG_LEVEL, which <cstddef> does not define
 
 namespace platform
 {
