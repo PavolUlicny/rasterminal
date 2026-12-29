@@ -54,7 +54,8 @@ namespace frame
 
         // Frames that need, for Backend::ready, every pipeline that `now`, the last frame filled, does under
         // its look while the scene's animations change how materials draw and what shows. Empty when they
-        // change neither. They cannot be rendered.
+        // change neither. They cannot be rendered. A node that its animation mirrors keeps the winding it has in
+        // `now`.
         void ahead(const FrameDesc &now, std::vector<FrameDesc> &out) const;
 
         // World bounds at the rest pose for the current up axis (world_bounds below), valid after

@@ -896,13 +896,22 @@ class InteractiveTest(support.BinaryTest):
         viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=self.turning_to_glass(),
                                 compile_delay=1000)
         viewer.wait_for(b"0.1/1.0s")
-        mark = viewer.send(b"g")
+        mark = viewer.send(b"s")
         time.sleep(0.8)
         self.assertGreaterEqual(len(viewer.images(mark)), 8)
         time.sleep(0.6)
         mark = viewer.size()
         time.sleep(0.5)
         self.assertGreaterEqual(len(viewer.images(mark)), 5)
+        self.quit(viewer)
+
+    # The frame the turn renders loses the device while the clock stands.
+    def test_device_loss_while_an_animation_waits(self):
+        viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=self.turning_to_glass(),
+                                compile_delay=1000, lose_after=1)
+        mark = viewer.send(TURN)
+        viewer.wait_for(b"GPU device lost; reloading on a new device", mark)
+        viewer.wait_images(1, mark)
         self.quit(viewer)
 
     def test_an_animation_without_new_pipelines_never_waits(self):

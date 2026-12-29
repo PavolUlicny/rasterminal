@@ -16,6 +16,7 @@
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -594,11 +595,51 @@ TEST(frame_animation, visibility_hides_and_shows_a_subtree)
     runtime.update(input, out);
     ASSERT_EQ(out.instances.size(), size_t{ 1 });
     ASSERT_TRUE(out.dirty.geometry);
+    // Two frames that show it, so that no earlier state holds the file's value.
     input.time = 1.5;
+    runtime.update(input, out);
+    input.time = 1.75;
     runtime.update(input, out);
     input.animation = scene::NONE;
     runtime.update(input, out);
     ASSERT_EQ(out.instances.size(), size_t{ 1 });
+}
+
+TEST(frame_animation, a_node_that_shows_counts_for_the_level_of_detail)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    s.meshes.push_back(s.meshes[0]);
+    scene::Node owner;
+    owner.mesh = 0;
+    owner.children = { 1 };
+    owner.lod =
+        scene::LodGroup{ .levels = { 0, 2 }, .thresholds = { 0.1 }, .metric = scene::LodMetric::ScreenCoverage };
+    add_root(s, owner);
+    scene::Node large;
+    large.parent = 0;
+    large.mesh = 0;
+    large.visible = false;
+    large.local.trs.scale = { 10.0, 10.0, 10.0 };
+    s.metadata.nodes.push_back(large);
+    scene::Node coarse;
+    coarse.mesh = 1;
+    s.metadata.nodes.push_back(coarse);
+    s.metadata.animations.emplace_back().samplers = { switched({ 0.0, 1.0, 2.0, 3.0 }, { 0, 1, 0, 0 }) };
+    s.metadata.animations[0].channels = { fixtures::pointer_channel(visible_pointer(1)) };
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    const auto mesh_at = [&](double time)
+    {
+        frame::FrameInput input = input_at_time(0, time);
+        input.camera.position = { 0.0, 0.0, 6.0 };
+        runtime.update(input, out);
+        ASSERT_TRUE(!out.draws.empty());
+        return out.draws[0].mesh;
+    };
+    ASSERT_EQ(mesh_at(0.5), 1U);
+    ASSERT_EQ(mesh_at(1.5), 0U);
+    ASSERT_EQ(mesh_at(2.5), 1U);
 }
 
 // What a node was while it did not show does not stay in its streams.
@@ -669,6 +710,10 @@ namespace
         add_root(s, node);
         s.metadata.source.format = "glTF";
         s.metadata.materials.push_back(std::move(material));
+        scene::Image &image = s.metadata.images.emplace_back();
+        image.source_channels = scene::SourceChannels::RGBA;
+        image.levels.push_back({ .width = 1, .height = 1, .pixels = { 128, 128, 128, 128 } });
+        s.metadata.textures.push_back({ .image = 0 });
         scene::Animation &a = s.metadata.animations.emplace_back();
         for (auto &[path, values] : moves)
         {
@@ -721,6 +766,9 @@ TEST(frame_animation, a_frame_has_the_values_of_its_moment)
     runtime.update(input_at_time(0, 0.5), out);
     runtime.refill(input_at_time(0, 0.5), out);
     ASSERT_TRUE(out.materials[0].changed);
+    runtime.update(input_at_time(0, 1.25), out);
+    runtime.refill(input_at_time(0, 1.75), out);
+    ASSERT_TRUE(out.materials[0].changed);
     frame::FrameDesc other;
     runtime.update(input_at_time(0, 0.5), other);
     ASSERT_TRUE(other.materials[0].changed);
@@ -766,7 +814,7 @@ TEST(frame_animation, shadow_maps_follow_only_what_they_show)
     {
         scene::Material m;
         m.alpha_mode = mode;
-        m.normal_texture.texture = 0;
+        m.base_color_texture.texture = 0;
         const prep::PreparedScene s = scene_with_material(m, { { path, { 0.1f, 0.9f } } });
         frame::Runtime runtime(s);
         frame::FrameDesc out;
@@ -779,6 +827,10 @@ TEST(frame_animation, shadow_maps_follow_only_what_they_show)
     ASSERT_FALSE(casters_change(scene::AlphaMode::Opaque, METALLIC));
     ASSERT_FALSE(casters_change(scene::AlphaMode::Mask, METALLIC));
     ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, "alphaCutoff"));
+    ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, "pbrMetallicRoughness/baseColorFactor/3"));
+    const std::string rotation = "pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/rotation";
+    ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, rotation));
+    ASSERT_FALSE(casters_change(scene::AlphaMode::Opaque, rotation));
 
     // A diffuse transmission changes which faces of a closed mesh cast.
     scene::Material m;
@@ -823,6 +875,44 @@ TEST(frame_animation, only_what_changes_pipelines_asks_ahead)
         ASSERT_EQ(frame.draws.size(), size_t{ 1 });
     }
     ASSERT_TRUE(glass[0].draws[0].draw_class != glass[1].draws[0].draw_class);
+}
+
+TEST(frame_animation, frames_ahead_cover_what_the_look_draws)
+{
+    scene::Material m;
+    m.alpha_mode = scene::AlphaMode::Opaque;
+    m.diffuse_transmission.emplace();
+    prep::PreparedScene s = scene_with_material(
+        m, { { "extensions/KHR_materials_diffuse_transmission/diffuseTransmissionFactor", { 0.0f, 1.0f } } }
+    );
+    s.meshes[0].primitives[0].closure = prep::Closure::Closed;
+    s.meshes[0].primitives[0].material = 0;
+    s.meshes[0].primitives[0].variant_materials = { 1 };
+    scene::Node mirrored;
+    mirrored.mesh = 0;
+    mirrored.local.trs.scale = { -1.0, 1.0, 1.0 };
+    add_root(s, mirrored);
+    s.environments.emplace_back().light_color = { 1.0f, 1.0f, 1.0f };
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc now;
+    frame::FrameInput input = input_at_time(0, 0.0);
+    input.look.shadows = true;
+    input.variant = 0;
+    runtime.update(input, now);
+    std::vector<frame::FrameDesc> out;
+    runtime.ahead(now, out);
+    ASSERT_EQ(out.size(), size_t{ 1 });
+    ASSERT_FALSE(out[0].shadow_maps.empty());
+    for (const frame::CasterFaces casters : { frame::CasterFaces::Both, frame::CasterFaces::Backs })
+    {
+        for (const bool flip : { false, true })
+        {
+            ASSERT_TRUE(std::ranges::any_of(
+                out[0].draws, [&](const frame::Draw &d) { return d.casters == casters && d.flip_winding == flip; }
+            ));
+        }
+    }
 }
 
 #if RASTERMINAL_COUNTS_ALLOCATIONS
