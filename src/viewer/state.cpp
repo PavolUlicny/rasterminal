@@ -514,6 +514,13 @@ namespace viewer
         restart_clock(running);
     }
 
+    void State::hold_animation(bool held)
+    {
+        const bool running = clock_running();
+        m_animation_held = held;
+        restart_clock(running);
+    }
+
     void State::restart_clock(bool was_running)
     {
         if (was_running != clock_running())

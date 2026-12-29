@@ -103,6 +103,15 @@ namespace viewer
         // calls this when it suspends.
         void pause_clock() noexcept { m_clock_from.reset(); }
 
+        // While held, an animation stands where it is, though the bar shows it playing. A spin and a walk go on.
+        void hold_animation(bool held);
+        [[nodiscard]] bool animation_held() const noexcept { return m_animation_held; }
+        // A speed of 0 holds the pose, so it needs no frames.
+        [[nodiscard]] bool playing() const noexcept
+        {
+            return m_playing && !m_animation_held && m_speed != 0.0 && span() > 0.0;
+        }
+
         // The active scene camera's pose in the frame just drawn, which the app passes after
         // each update while one is active.
         void set_scene_pose(const ScenePose &pose) noexcept { m_scene_pose = pose; }
@@ -205,8 +214,6 @@ namespace viewer
         void pause_at_rest() noexcept;
         // The selected animation's playback range length in seconds, 0 for none.
         [[nodiscard]] double span() const noexcept;
-        // A speed of 0 holds the pose, so it needs no frames.
-        [[nodiscard]] bool playing() const noexcept { return m_playing && m_speed != 0.0 && span() > 0.0; }
         // A clock that started or stopped counts from the next frame; one that kept running keeps
         // its count.
         void restart_clock(bool was_running);
@@ -238,7 +245,8 @@ namespace viewer
         bool m_all_offered = false;                 // the keys stop at ALL_ANIMATIONS
         bool m_playing;
         bool m_play_on_open; // --play, which a new file starts from
-        double m_speed;      // factor; negative plays backward
+        bool m_animation_held = false;
+        double m_speed; // factor; negative plays backward
 
         double m_walk_speed; // first-person movement, a factor of WALK_RATE
         uint32_t m_held = 0; // held movement actions, one bit each from MoveForward

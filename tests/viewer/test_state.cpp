@@ -1452,6 +1452,42 @@ TEST(viewer_state, spin_and_playback_share_the_clock)
     ASSERT_NEAR(state.frame_input().time, 0.2, 1e-12);
 }
 
+// What the app does while the GPU compiles what the animation needs.
+TEST(viewer_state, a_held_animation_goes_on_from_its_time)
+{
+    viewer::Settings settings = playing();
+    viewer::State state = animated({ 10.0 }, settings);
+    const Clock::time_point start{};
+    const auto at = [&](int ms) { state.start_frame(start + std::chrono::milliseconds(ms)); };
+    at(0);
+    at(100);
+    state.hold_animation(true);
+    ASSERT_FALSE(state.continuous());
+    ASSERT_TRUE(animation_of(state).playing);
+    at(600);
+    ASSERT_NEAR(state.frame_input().time, 0.1, 1e-12);
+    state.hold_animation(false);
+    ASSERT_TRUE(state.continuous());
+    at(1000);
+    at(1050);
+    ASSERT_NEAR(state.frame_input().time, 0.15, 1e-12);
+
+    // A step is not held.
+    state.hold_animation(true);
+    state.apply(viewer::Action::StepForward, start);
+    ASSERT_TRUE(state.frame_input().time > 0.15);
+
+    settings.spin = true;
+    viewer::State spinning = animated({ 10.0 }, settings);
+    spinning.hold_animation(true);
+    ASSERT_TRUE(spinning.continuous());
+    spinning.start_frame(start);
+    const dvec3 before = spinning.frame_input().camera.position;
+    spinning.start_frame(start + std::chrono::milliseconds(100));
+    ASSERT_EQ(spinning.frame_input().time, 0.0);
+    ASSERT_TRUE(length(spinning.frame_input().camera.position - before) > 0.0);
+}
+
 // The cursor's ray meets the surface at depth_at's distance: along the ray for perspective,
 // along the view axis from the cursor's spot for orthographic.
 TEST(viewer_state, surface_point_follows_the_projection)

@@ -20,9 +20,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <span>
@@ -196,6 +198,60 @@ namespace frame
         {
             return index < materials.size() ? prep::draw_traits(material_in(frame, materials, index))
                                             : prep::DrawTraits{};
+        }
+
+        // What a frame holds that pipelines depend on, apart from what they take from each draw.
+        constexpr uint32_t GLASS = 1U << 0U;
+        constexpr uint32_t SURFACES = 1U << 1U;
+        constexpr uint32_t IMPOSTORS = 1U << 2U;
+        constexpr uint32_t SHADOW_MAPS = 1U << 3U;
+
+        uint32_t content_of(DrawClass draw_class) noexcept
+        {
+            switch (draw_class)
+            {
+            case DrawClass::Blend:
+                return GLASS;
+            case DrawClass::Points:
+            case DrawClass::Lines:
+                return IMPOSTORS;
+            case DrawClass::Opaque:
+            case DrawClass::Mask:
+                break;
+            }
+            return SURFACES;
+        }
+
+        // Sets of contents, bit c for the content c. The result has each of `contents` with each of
+        // `states` added.
+        uint32_t joined(uint32_t contents, uint32_t states) noexcept
+        {
+            uint32_t out = 0;
+            for (uint32_t rest = states; rest != 0; rest &= rest - 1)
+            {
+                const auto state = static_cast<uint32_t>(std::countr_zero(rest));
+                for (uint32_t from = contents; from != 0; from &= from - 1)
+                {
+                    out |= 1U << (static_cast<uint32_t>(std::countr_zero(from)) | state);
+                }
+            }
+            return out;
+        }
+
+        bool casts_shadows(const scene::Light &light) noexcept
+        {
+            return light.casts_shadows && light.type != scene::LightType::Ambient;
+        }
+
+        // Whether the environment's derived light, which stands in for a file's casting lights, does.
+        bool casts_shadows(std::span<const prep::Environment> environments, uint32_t chosen) noexcept
+        {
+            if (chosen >= environments.size())
+            {
+                return false;
+            }
+            const vec3 &color = environments[chosen].light_color;
+            return (0.2126f * color.x) + (0.7152f * color.y) + (0.0722f * color.z) > 0.0f;
         }
 
         bool cuts_out(const prep::DrawTraits &material) noexcept
@@ -913,12 +969,7 @@ namespace frame
     {
         const scene::Scene &meta = m_scene->metadata;
         const auto casting = static_cast<size_t>(std::ranges::count_if(
-            m_lights,
-            [&](const LightNode &node)
-            {
-                const scene::Light &light = meta.lights[node.light];
-                return light.casts_shadows && light.type != scene::LightType::Ambient;
-            }
+            m_lights, [&](const LightNode &node) { return casts_shadows(meta.lights[node.light]); }
         ));
         if (casting > MAX_SHADOW_CASTERS)
         {
@@ -950,7 +1001,7 @@ namespace frame
                 const Light &light = out.lights[i];
                 m_shadow_lights.push_back({ light.type, node.position - m_bounds.center, node.direction,
                                             static_cast<double>(light.outer_cone) });
-                if (meta.lights[node.light].casts_shadows && light.type != LightType::Ambient)
+                if (casts_shadows(meta.lights[node.light]))
                 {
                     m_casters.push_back(static_cast<uint32_t>(i));
                 }
@@ -975,18 +1026,12 @@ namespace frame
 
         const std::vector<prep::Environment> &environments = m_scene->environments;
         const uint32_t chosen = input.look.environment;
-        if (chosen >= environments.size())
-        {
-            return;
-        }
-        const prep::Environment &environment = environments[chosen];
-        const vec3 &color = environment.light_color;
-        if ((0.2126f * color.x) + (0.7152f * color.y) + (0.0722f * color.z) <= 0.0f)
+        if (!casts_shadows(environments, chosen))
         {
             return;
         }
         // light_direction points toward the light, which travels the other way.
-        const vec3 &toward = environment.light_direction;
+        const vec3 &toward = environments[chosen].light_direction;
         const dvec3 travel = -normalize(transform_direction(
             environment_rotation,
             { static_cast<double>(toward.x), static_cast<double>(toward.y), static_cast<double>(toward.z) }
@@ -1097,6 +1142,131 @@ namespace frame
 
         m_previous = input;
         m_started = true;
+    }
+
+    void Runtime::ahead(const FrameDesc &now, std::vector<FrameDesc> &out) const
+    {
+        out.clear();
+        const std::vector<prep::AnimatedMaterial> &animated = m_scene->animated_materials;
+        if (m_hierarchy.ever_visible == m_hierarchy.always_visible &&
+            std::ranges::all_of(animated, [](const prep::AnimatedMaterial &m) { return m.traits.size() == 1; }))
+        {
+            return;
+        }
+        const scene::Scene &meta = m_scene->metadata;
+        const bool maps = now.look.shadows;
+        const bool derived = maps && casts_shadows(m_scene->environments, now.look.environment);
+        uint32_t contents = 1U << (derived ? SHADOW_MAPS : 0U);
+        std::vector<Draw> draws; // each that differs in what pipelines take from a draw
+
+        std::vector<uint32_t> stack;
+        const auto level_of = [this](uint32_t group) { return m_levels[group]; };
+        std::vector<uint8_t> stays(meta.nodes.size(), 0);
+        detail::walk(
+            meta, m_hierarchy, m_hierarchy.roots, m_hierarchy.always_visible, stack, level_of,
+            [&](uint32_t index) { stays[index] = 1; }
+        );
+        // The set of what a primitive with one of `traits` can be drawn as.
+        const auto add_draws = [&](const Item &item, std::span<const prep::DrawTraits> traits)
+        {
+            const prep::PreparedPrimitive &primitive = m_scene->meshes[item.mesh].primitives[item.primitive];
+            uint32_t states = 0;
+            for (const prep::DrawTraits &material : traits)
+            {
+                const DrawState state =
+                    draw_state_of(draw_class_of(primitive.topology, material), primitive.closure, material, now.look);
+                states |= 1U << content_of(state.draw_class);
+                const auto same = [&](const Draw &draw)
+                {
+                    return draw.draw_class == state.draw_class && draw.cull_back == state.cull_back &&
+                           draw.casters == state.casters && draw.flip_winding == item.flip;
+                };
+                if (std::ranges::none_of(draws, same))
+                {
+                    draws.push_back({ .mesh = item.mesh,
+                                      .primitive = item.primitive,
+                                      .material = item.material,
+                                      .instance_count = 1,
+                                      .draw_class = state.draw_class,
+                                      .cull_back = state.cull_back,
+                                      .flip_winding = item.flip,
+                                      .casters = state.casters,
+                                      .point_shape = now.look.point_shape });
+                }
+            }
+            return states;
+        };
+        const auto add = [&](uint32_t index)
+        {
+            const scene::Node &node = meta.nodes[index];
+            const uint32_t hidden = stays[index] != 0 ? 0U : 1U; // the set of the empty content
+            if (maps && m_previous.scene_lights && node.light < meta.lights.size() &&
+                casts_shadows(meta.lights[node.light]))
+            {
+                contents = joined(contents, hidden | (1U << SHADOW_MAPS));
+            }
+            if (node.mesh >= m_scene->meshes.size())
+            {
+                return;
+            }
+            const bool many = detail::instanced(node);
+            const size_t count = many ? node.instances.size() : 1;
+            const std::vector<prep::PreparedPrimitive> &primitives = m_scene->meshes[node.mesh].primitives;
+            uint32_t entry = m_entry_first[index];
+            for (size_t p = 0; p < primitives.size(); ++p)
+            {
+                if (primitives[p].vertex_count == 0)
+                {
+                    continue;
+                }
+                const bool deformed =
+                    entry < m_entries.size() && m_entries[entry].node == index && m_entries[entry].primitive == p;
+                Item item;
+                item.mesh = node.mesh;
+                item.primitive = static_cast<uint32_t>(p);
+                item.material = material_of(primitives[p], m_previous.variant);
+                item.node = index;
+                item.deformed = deformed ? entry++ : scene::NONE;
+                const auto found =
+                    std::ranges::lower_bound(animated, item.material, {}, &prep::AnimatedMaterial::material);
+                const prep::DrawTraits own = traits_in(now, m_scene->materials, item.material);
+                const std::span<const prep::DrawTraits> traits =
+                    found != animated.end() && found->material == item.material ? std::span(found->traits)
+                                                                                : std::span(&own, 1);
+                std::array<bool, 2> added = {};
+                uint32_t states = hidden;
+                for (size_t j = 0; j < count && !(added[0] && added[1]); ++j)
+                {
+                    item.instance = many ? static_cast<uint32_t>(j) : scene::NONE;
+                    static_cast<void>(placement_of(item, item.flip));
+                    if (!added.at(item.flip ? 1 : 0))
+                    {
+                        added.at(item.flip ? 1 : 0) = true;
+                        states |= add_draws(item, traits);
+                    }
+                }
+                contents = joined(contents, states);
+            }
+        };
+        detail::walk(meta, m_hierarchy, m_hierarchy.roots, m_hierarchy.ever_visible, stack, level_of, add);
+
+        for (uint32_t rest = contents; rest != 0; rest &= rest - 1)
+        {
+            const auto content = static_cast<uint32_t>(std::countr_zero(rest));
+            FrameDesc &frame = out.emplace_back();
+            frame.view = now.view;
+            frame.look = now.look;
+            frame.ground = now.ground;
+            frame.ao_radius = now.ao_radius;
+            std::ranges::copy_if(
+                draws, std::back_inserter(frame.draws),
+                [&](const Draw &draw) { return (content_of(draw.draw_class) & content) != 0; }
+            );
+            if ((content & SHADOW_MAPS) != 0)
+            {
+                frame.shadow_maps.emplace_back();
+            }
+        }
     }
 
     prep::WorldBounds world_bounds(const prep::PreparedScene &scene, scene::Axis up)

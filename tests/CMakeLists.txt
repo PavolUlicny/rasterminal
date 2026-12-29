@@ -184,6 +184,7 @@ if(RASTERMINAL_GPU)
   target_sources(rasterminal_tests PRIVATE
     render/gpu_test.cpp
     render/test_gpu_aa.cpp
+    render/test_gpu_ahead.cpp
     render/test_gpu_ao.cpp
     render/test_gpu_deformed.cpp
     render/test_gpu_selection.cpp

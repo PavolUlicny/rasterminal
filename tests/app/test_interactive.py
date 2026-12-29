@@ -858,6 +858,62 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_frame(lambda f: True, mark)
         self.quit(viewer)
 
+    # A moving triangle that turns to glass halfway through its animation of a second.
+    def turning_to_glass(self):
+        gltf = Gltf()
+        positions = gltf.accessor("f", (-0.5, -0.5, 0, 0.5, -0.5, 0, 0, 0.5, 0), "VEC3", True)
+        times = gltf.accessor("f", (0, 0.5, 1), "SCALAR", True)
+        places = gltf.accessor("f", (-0.5, 0, 0, 0, 0, 0, 0.5, 0, 0), "VEC3")
+        factors = gltf.accessor("f", (0, 0, 1), "SCALAR")
+        pointer = "/materials/0/extensions/KHR_materials_transmission/transmissionFactor"
+        target = {"path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": pointer}}}
+        path = self.temporary_directory() / "glass.gltf"
+        path.write_text(gltf.text(
+            extensionsUsed=["KHR_animation_pointer", "KHR_materials_transmission"],
+            materials=[{"extensions": {"KHR_materials_transmission": {}}}],
+            meshes=[{"primitives": [{"attributes": {"POSITION": positions}, "material": 0}]}],
+            animations=[{"channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}},
+                                      {"sampler": 1, "target": target}],
+                         "samplers": [{"input": times, "output": places}, {"input": times, "output": factors}]}]))
+        return path
+
+    # The first image shows at once and the camera turns, but the clock stands until the glass is compiled. Then
+    # it starts by itself, from where it stood.
+    def test_an_animation_waits_for_its_pipelines(self):
+        viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=self.turning_to_glass(),
+                                compile_delay=1000)
+        mark = viewer.send(TURN)
+        viewer.wait_images(1, mark)
+        time.sleep(0.3)
+        self.assertEqual(len(viewer.images(mark)), 1)
+        self.assertNotIn(b"0.1/1.0s", viewer.since(0))
+        viewer.wait_for(b"0.1/1.0s", mark)
+        viewer.wait_images(8, mark)
+        self.quit(viewer)
+
+    # The old look plays on until the new one and its glass are there, and the clock never stops.
+    def test_an_animation_goes_on_while_a_look_compiles(self):
+        viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=self.turning_to_glass(),
+                                compile_delay=1000)
+        viewer.wait_for(b"0.1/1.0s")
+        mark = viewer.send(b"g")
+        time.sleep(0.8)
+        self.assertGreaterEqual(len(viewer.images(mark)), 8)
+        time.sleep(0.6)
+        mark = viewer.size()
+        time.sleep(0.5)
+        self.assertGreaterEqual(len(viewer.images(mark)), 5)
+        self.quit(viewer)
+
+    def test_an_animation_without_new_pipelines_never_waits(self):
+        path = self.temporary_directory() / "moving.gltf"
+        path.write_text(moving_triangle())
+        viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=path, compile_delay=1000)
+        mark = viewer.size()
+        time.sleep(0.6)
+        self.assertGreaterEqual(len(viewer.images(mark)), 5)
+        self.quit(viewer)
+
     # The variant's material blends, which needs pipelines of its own.
     def test_a_new_variant_compiles_in_the_background(self):
         gltf = Gltf()

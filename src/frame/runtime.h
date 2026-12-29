@@ -52,6 +52,11 @@ namespace frame
         // changed stays marked, in FrameDesc::dirty, Deformed::changed and MaterialValues::changed.
         void refill(const FrameInput &input, FrameDesc &out) { fill(input, out, true); }
 
+        // Frames that need, for Backend::ready, every pipeline that `now`, the last frame filled, does under
+        // its look while the scene's animations change how materials draw and what shows. Empty when they
+        // change neither. They cannot be rendered.
+        void ahead(const FrameDesc &now, std::vector<FrameDesc> &out) const;
+
         // World bounds at the rest pose for the current up axis (world_bounds below), valid after
         // an update. Animation does not move them, so the shadow anchor stays put.
         [[nodiscard]] const prep::WorldBounds &bounds() const noexcept { return m_bounds; }

@@ -42,10 +42,12 @@ namespace frame::detail
         std::vector<uint32_t> group_of; // index into `groups` for an owner, else NONE
         std::vector<Group> groups;
         std::vector<uint32_t> roots; // the default scene's roots that are not levels
-        // Per node, whether it shows: at the rest pose, and in the rest pose or some animation. The
-        // second one decides what the bounds hold, so that what appears later is in view.
+        // Per node, whether it shows apart from its ancestors: at the rest pose, there or in some
+        // animation, and there and in all of them. The second one decides what the bounds hold, so that what
+        // appears later is in view.
         std::vector<uint8_t> visible;
         std::vector<uint8_t> ever_visible;
+        std::vector<uint8_t> always_visible;
     };
 
     [[nodiscard]] Hierarchy build_hierarchy(const scene::Scene &scene);

@@ -54,8 +54,9 @@ namespace frame::detail
             }
         }
 
-        // Marks the nodes that a key of some animation shows.
-        void show_animated(const scene::Scene &scene, std::vector<uint8_t> &visible)
+        // Marks the nodes that a key of some animation shows in `ever`, and takes those that one hides out
+        // of `always`.
+        void mark_animated(const scene::Scene &scene, std::vector<uint8_t> &ever, std::vector<uint8_t> &always)
         {
             for (const scene::Animation &animation : scene.animations)
             {
@@ -70,7 +71,11 @@ namespace frame::detail
                     const std::vector<float> &keys = animation.samplers[channel.sampler].values;
                     if (std::ranges::any_of(keys, [](float key) { return key != 0.0f; }))
                     {
-                        visible[target->index] = 1;
+                        ever[target->index] = 1;
+                    }
+                    if (std::ranges::any_of(keys, [](float key) { return key == 0.0f; }))
+                    {
+                        always[target->index] = 0;
                     }
                 }
             }
@@ -93,7 +98,8 @@ namespace frame::detail
             h.visible[i] = scene.nodes[i].visible ? 1 : 0;
         }
         h.ever_visible = h.visible;
-        show_animated(scene, h.ever_visible);
+        h.always_visible = h.visible;
+        mark_animated(scene, h.ever_visible, h.always_visible);
 
         // scene.h: a level with no parent takes the owner's place, under the owner's parent. A
         // node that is a level of several groups takes the first group's place.

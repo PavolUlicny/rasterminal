@@ -797,6 +797,34 @@ TEST(frame_animation, shadow_maps_follow_only_what_they_show)
     ASSERT_TRUE(out.dirty.caster_materials);
 }
 
+// The viewer lets an animation wait for what these frames need, so most files must have none.
+TEST(frame_animation, only_what_changes_pipelines_asks_ahead)
+{
+    const auto frames_ahead = [](const prep::PreparedScene &s)
+    {
+        frame::Runtime runtime(s);
+        frame::FrameDesc now;
+        runtime.update(input_at_time(0, 0.0), now);
+        std::vector<frame::FrameDesc> out(3);
+        runtime.ahead(now, out);
+        return out;
+    };
+    scene::Material m;
+    m.alpha_mode = scene::AlphaMode::Opaque;
+    m.transmission.emplace().factor = 0.5f;
+    ASSERT_TRUE(frames_ahead(scene_with_material(m, { { METALLIC, { 0.0f, 1.0f } } })).empty());
+    ASSERT_TRUE(frames_ahead(scene_with_material(m, { { TRANSMISSION, { 0.1f, 1.0f } } })).empty());
+    // Opaque alone and glass alone, never both.
+    const std::vector<frame::FrameDesc> glass =
+        frames_ahead(scene_with_material(m, { { TRANSMISSION, { 0.0f, 1.0f } } }));
+    ASSERT_EQ(glass.size(), size_t{ 2 });
+    for (const frame::FrameDesc &frame : glass)
+    {
+        ASSERT_EQ(frame.draws.size(), size_t{ 1 });
+    }
+    ASSERT_TRUE(glass[0].draws[0].draw_class != glass[1].draws[0].draw_class);
+}
+
 #if RASTERMINAL_COUNTS_ALLOCATIONS
 // Glass comes and goes, so its blocks and the draw list change their size over and over.
 TEST(frame_animation, playing_materials_allocates_nothing)

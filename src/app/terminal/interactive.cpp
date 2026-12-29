@@ -294,6 +294,11 @@ namespace app
                 bool operator==(const Appearance &) const = default;
             };
 
+            [[nodiscard]] static Appearance appearance(const frame::FrameInput &input)
+            {
+                return { .look = input.look, .variant = input.variant };
+            }
+
             struct Need
             {
                 bool render = false;  // a new image
@@ -374,6 +379,10 @@ namespace app
                 if (m_awaited && !m_backend->compiling())
                 {
                     m_need.render = true;
+                }
+                if (m_state.animation_held() && !m_backend->compiling())
+                {
+                    m_state.hold_animation(false);
                 }
                 if (m_state.expire_messages(now))
                 {
@@ -1359,10 +1368,29 @@ namespace app
                 }
                 m_image = &m_backend->render(m_desc);
                 m_unrendered = false;
+                // The animation starts, or goes on, once no frame of it has to wait for the compiler.
+                if (!m_shown || appearance(*m_shown) != appearance(input) || m_shown->supersample != input.supersample)
+                {
+                    m_state.hold_animation(!compile_ahead());
+                }
                 m_shown = input;
                 m_fps.frame(now);
                 note_truncation(now);
                 return true;
+            }
+
+            // Asks for the pipelines the scene's animations can need under the look of m_desc. True when the
+            // backend has everything it was asked for.
+            [[nodiscard]] bool compile_ahead()
+            {
+                std::vector<frame::FrameDesc> frames;
+                m_runtime->ahead(m_desc, frames);
+                bool ready = true;
+                for (const frame::FrameDesc &frame : frames)
+                {
+                    ready = m_backend->ready(frame, std::chrono::milliseconds{ 0 });
+                }
+                return ready;
             }
 
             // The state's input. While the backend still compiles what its look and variant need,
@@ -1378,8 +1406,8 @@ namespace app
                     return input;
                 }
                 const frame::FrameInput &shown = *m_shown;
-                const Appearance asked{ .look = input.look, .variant = input.variant };
-                if (asked == Appearance{ .look = shown.look, .variant = shown.variant })
+                const Appearance asked = appearance(input);
+                if (asked == appearance(shown))
                 {
                     m_awaited.reset();
                     return input;
@@ -1387,6 +1415,10 @@ namespace app
                 if (m_awaited != asked || !m_backend->compiling())
                 {
                     fill(input);
+                    if (m_state.playing())
+                    {
+                        static_cast<void>(compile_ahead()); // the next line answers for it too
+                    }
                     if (m_backend->ready(m_desc, COMPILE_GRACE))
                     {
                         m_awaited.reset();
@@ -1407,6 +1439,7 @@ namespace app
                 m_image = nullptr;
                 m_shown.reset();
                 m_awaited.reset();
+                m_state.hold_animation(false);
             }
 
             // After a frame, the screen's or a screenshot's.
@@ -1507,7 +1540,7 @@ namespace app
                     earlier(m_pacer.next_start());
                 }
                 // A render already asked for waits for the help screen to close.
-                if (m_awaited && !m_need.render)
+                if ((m_awaited && !m_need.render) || m_state.animation_held())
                 {
                     earlier(Clock::now() + COMPILE_POLL);
                 }
