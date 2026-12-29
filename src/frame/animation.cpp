@@ -307,9 +307,15 @@ namespace frame::detail
                     }
                     break;
                 case Kind::Visible:
-                case Kind::Material:
+                    m_moved_visible.push_back(target->index);
+                    break;
                 case Kind::Light:
+                    m_moved_lights.push_back(target->index);
+                    break;
                 case Kind::Camera:
+                    m_moved_cameras.push_back(target->index);
+                    break;
+                case Kind::Material:
                     unplayed = true;
                     continue;
                 }
@@ -320,11 +326,14 @@ namespace frame::detail
             if (unplayed)
             {
                 const std::string label = animation.name.empty() ? std::to_string(a) : "\"" + animation.name + "\"";
-                m_notes.push_back(
-                    "animation " + label +
-                    ": animated properties other than node transforms and morph weights are not played yet"
-                );
+                m_notes.push_back("animation " + label + ": animated materials are not played yet");
             }
+        }
+        for (std::vector<uint32_t> *indices : { &m_moved_lights, &m_moved_cameras, &m_moved_visible })
+        {
+            std::ranges::sort(*indices);
+            const auto [first, last] = std::ranges::unique(*indices);
+            indices->erase(first, last);
         }
         m_channel_begin.push_back(static_cast<uint32_t>(m_channels.size()));
         m_all = playback_range(scene, ALL_ANIMATIONS);
@@ -338,6 +347,27 @@ namespace frame::detail
             {
                 m_moved.push_back(static_cast<uint32_t>(n));
             }
+        }
+    }
+
+    // At the first update, so that an animator that only gives the default weights copies nothing.
+    void Animator::copy_scene()
+    {
+        if (!m_moved_lights.empty())
+        {
+            m_lights = m_scene->lights;
+        }
+        if (!m_moved_cameras.empty())
+        {
+            m_cameras = m_scene->cameras;
+        }
+        if (!m_moved_visible.empty())
+        {
+            m_visible.resize(m_scene->nodes.size());
+            std::ranges::transform(
+                m_scene->nodes, m_visible.begin(), [](const scene::Node &node) { return node.visible ? 1 : 0; }
+            );
+            m_next_visible = m_visible;
         }
     }
 
@@ -376,9 +406,15 @@ namespace frame::detail
                 m_next[m_weight_at[node] + target.field] = static_cast<float>(value[0]);
                 break;
             case Kind::Visible:
-            case Kind::Material:
+                m_next_visible[node] = value[0] != 0.0 ? 1 : 0;
+                break;
             case Kind::Light:
+                scene::set_animated_value(m_lights[target.index], target.field, value);
+                break;
             case Kind::Camera:
+                scene::set_animated_value(m_cameras[target.index], target.field, value);
+                break;
+            case Kind::Material:
                 break;
             }
         }
@@ -402,7 +438,13 @@ namespace frame::detail
         if (m_started && selection == m_selection && t == m_time)
         {
             std::ranges::fill(m_weights_changed, 0);
+            m_visible_changed = false;
+            m_lights_changed = false;
             return false;
+        }
+        if (!m_started)
+        {
+            copy_scene();
         }
 
         for (const uint32_t n : m_moved)
@@ -411,6 +453,18 @@ namespace frame::detail
             m_posed[n] = 0;
         }
         std::ranges::copy(m_defaults, m_next.begin());
+        for (const uint32_t light : m_moved_lights)
+        {
+            m_lights[light] = m_scene->lights[light];
+        }
+        for (const uint32_t camera : m_moved_cameras)
+        {
+            m_cameras[camera] = m_scene->cameras[camera];
+        }
+        for (const uint32_t n : m_moved_visible)
+        {
+            m_next_visible[n] = m_scene->nodes[n].visible ? 1 : 0;
+        }
         if (selection == ALL_ANIMATIONS)
         {
             // One clock for all: each animation holds its ends outside its own range. Later
@@ -455,6 +509,9 @@ namespace frame::detail
             m_weights_changed[n] = !m_started || !std::ranges::equal(now, before) ? 1 : 0;
         }
         std::swap(m_weights, m_next);
+        m_visible_changed = !m_visible.empty() && (!m_started || m_visible != m_next_visible);
+        std::swap(m_visible, m_next_visible);
+        m_lights_changed = !m_moved_lights.empty();
 
         m_started = true;
         m_selection = selection;

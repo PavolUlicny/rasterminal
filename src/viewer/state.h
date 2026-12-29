@@ -62,13 +62,16 @@ namespace viewer
     // (Pointer's units) in the frame `view` describes; nothing when depth is not finite.
     [[nodiscard]] std::optional<dvec3> surface_point(const frame::View &view, double x, double y, float depth);
 
-    // Where the active scene camera is in the frame on screen, which the frame module evaluates
-    // (it follows its node and any animation). World space.
+    // The active scene camera in the frame on screen, which the frame module evaluates: it follows
+    // its node and any animation. World space.
     struct ScenePose
     {
         dvec3 eye;
         dvec3 back; // the camera's +Z
         dvec3 up;   // the camera's +Y
+        scene::Projection projection = scene::Projection::Perspective;
+        double yfov = 0.0; // perspective
+        double ymag = 0.0; // orthographic
     };
 
     class State
@@ -214,7 +217,7 @@ namespace viewer
         // The camera now, in the launch camera's terms; `reset` copies m_launch over it.
         LaunchCamera m_camera;
         LaunchCamera m_launch;
-        std::vector<scene::Camera> m_scene_cameras;
+        std::vector<std::string> m_scene_camera_names;
         std::vector<std::string> m_variant_names;
         std::optional<ScenePose> m_scene_pose; // of m_camera.scene_camera
         // The scene camera a spin or walk started from, where C goes on; NONE when the free

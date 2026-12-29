@@ -216,7 +216,11 @@ namespace viewer
 
     void State::take_scene(const scene::Scene &scene)
     {
-        m_scene_cameras = scene.cameras;
+        m_scene_camera_names.clear();
+        for (const scene::Camera &camera : scene.cameras)
+        {
+            m_scene_camera_names.push_back(camera.name);
+        }
         m_variant_names = scene.variants;
         m_animation_names.clear();
         m_animation_spans.clear();
@@ -248,7 +252,7 @@ namespace viewer
         {
             m_camera.scene_center = camera.scene_center;
             m_camera.scene_radius = camera.scene_radius;
-            if (!valid(m_camera.scene_camera, m_scene_cameras.size()))
+            if (!valid(m_camera.scene_camera, m_scene_camera_names.size()))
             {
                 m_camera.scene_camera = scene::NONE;
             }
@@ -397,7 +401,7 @@ namespace viewer
             return changes;
         case Action::NextCamera:
         case Action::PreviousCamera:
-            if (m_scene_cameras.empty())
+            if (m_scene_camera_names.empty())
             {
                 show_message({ "This file has no cameras", MessageKind::Info }, now);
                 changes.hud = true;
@@ -534,7 +538,7 @@ namespace viewer
     void State::cycle_camera(int step)
     {
         // The free camera sits after the last scene camera in the ring.
-        const auto count = static_cast<int64_t>(m_scene_cameras.size());
+        const auto count = static_cast<int64_t>(m_scene_camera_names.size());
         const uint32_t shown = m_camera.scene_camera != scene::NONE ? m_camera.scene_camera : m_cycle_from;
         const int64_t current = shown == scene::NONE ? count : shown;
         int64_t next = (current + step + count + 1) % (count + 1);
@@ -781,11 +785,10 @@ namespace viewer
             return;
         }
         m_camera.scene_camera = scene::NONE;
-        if (!m_scene_pose || index >= m_scene_cameras.size())
+        if (!m_scene_pose)
         {
             return;
         }
-        const scene::Camera &camera = m_scene_cameras[index];
         const dvec3 back = normalize(m_scene_pose->back);
         const dvec3 &eye = m_scene_pose->eye;
         // The pivot goes where the view axis passes the scene's center, so orbiting keeps the
@@ -796,14 +799,14 @@ namespace viewer
             depth = m_camera.scene_radius;
         }
         m_camera.orbit = exact_camera(eye, eye - (back * depth), m_scene_pose->up);
-        m_camera.projection = camera.projection;
-        if (camera.projection == scene::Projection::Orthographic)
+        m_camera.projection = m_scene_pose->projection;
+        if (m_scene_pose->projection == scene::Projection::Orthographic)
         {
-            m_camera.ymag = camera.ymag;
+            m_camera.ymag = m_scene_pose->ymag;
         }
         else
         {
-            m_camera.yfov = camera.yfov;
+            m_camera.yfov = m_scene_pose->yfov;
         }
     }
 
@@ -1019,9 +1022,9 @@ namespace viewer
         state.look = m_input.look;
         state.headlight = m_input.headlight;
         state.headlight_automatic = m_headlight_automatic;
-        if (m_input.scene_camera < m_scene_cameras.size())
+        if (m_input.scene_camera < m_scene_camera_names.size())
         {
-            const std::string &name = m_scene_cameras[m_input.scene_camera].name;
+            const std::string &name = m_scene_camera_names[m_input.scene_camera];
             // Unnamed cameras are told apart by index, as unnamed animations are.
             state.scene_camera = name.empty() ? '#' + std::to_string(m_input.scene_camera) : name;
         }

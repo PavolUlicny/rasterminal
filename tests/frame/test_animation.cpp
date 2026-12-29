@@ -405,10 +405,7 @@ TEST(frame_animation, pointer_channels_other_than_node_paths_are_noted_once)
     frame::FrameDesc out;
     runtime.update(input_at_time(frame::ALL_ANIMATIONS, 0.5), out);
     ASSERT_EQ(runtime.notes().size(), size_t{ 1 });
-    ASSERT_TRUE(
-        runtime.notes()[0] == "animation \"colors\": animated properties other than node transforms and morph "
-                              "weights are not played yet"
-    );
+    ASSERT_TRUE(runtime.notes()[0] == "animation \"colors\": animated materials are not played yet");
     ASSERT_NEAR(instance_translation(out, 0).z, 2.0f, 1e-6f);
 }
 
@@ -466,4 +463,207 @@ TEST(frame_animation, single_weights_leave_the_others)
     ASSERT_TRUE(weights(0) == std::vector<float>({ 0.25f, 9.0f, 0.75f }));
     ASSERT_TRUE(weights(1) == std::vector<float>({ 1.0f, 9.0f, 3.0f }));
     ASSERT_TRUE(weights(scene::NONE) == std::vector<float>({ 0.25f, 0.5f, 0.75f }));
+}
+
+namespace
+{
+    // STEP keys that show and hide.
+    scene::AnimationSampler switched(std::vector<double> times, std::vector<float> values)
+    {
+        return sampler_of(std::move(times), std::move(values), 1, scene::Interpolation::Step);
+    }
+
+    std::string visible_pointer(uint32_t node)
+    {
+        return "/nodes/" + std::to_string(node) + "/extensions/KHR_node_visibility/visible";
+    }
+
+    // The scene with nothing but one frame's values, and the frame.
+    frame::FrameDesc frame_at(const prep::PreparedScene &s, const frame::FrameInput &input)
+    {
+        frame::Runtime runtime(s);
+        frame::FrameDesc out;
+        runtime.update(input, out);
+        return out;
+    }
+} // namespace
+
+TEST(frame_animation, lights_play_and_return_to_the_file)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    s.metadata.lights.resize(2);
+    s.metadata.lights[0].type = scene::LightType::Spot;
+    s.metadata.lights[0].intensity = 5.0f;
+    s.metadata.lights[0].range = 7.0f;
+    scene::Node node;
+    node.light = 0;
+    add_root(s, node);
+    node.light = 1;
+    add_root(s, node);
+    const std::string base = "/extensions/KHR_lights_punctual/lights/0/";
+    scene::Animation &a = s.metadata.animations.emplace_back();
+    a.samplers = { sampler_of({ 0.0, 1.0 }, { 1, 1, 1, 0, 0.5f, 1 }, 3), sampler_of({ 0.0, 1.0 }, { 2, 4 }, 1),
+                   sampler_of({ 0.0 }, { 0 }, 1), sampler_of({ 0.0 }, { 0.25f }, 1) };
+    a.channels = { fixtures::pointer_channel(base + "color", 0), fixtures::pointer_channel(base + "intensity", 1),
+                   fixtures::pointer_channel(base + "range", 2),
+                   fixtures::pointer_channel(base + "spot/outerConeAngle", 3) };
+    scene::Animation &other = s.metadata.animations.emplace_back();
+    other.samplers = { sampler_of({ 0.0 }, { 9 }, 1) };
+    other.channels = { fixtures::pointer_channel("/extensions/KHR_lights_punctual/lights/1/intensity") };
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input_at_time(0, 0.5), out);
+    ASSERT_TRUE(runtime.notes().empty());
+    assert_vec3_near(out.lights[0].radiance, { 1.5f, 2.25f, 3.0f }, 1e-6f);
+    ASSERT_EQ(out.lights[0].range, std::numeric_limits<float>::infinity());
+    ASSERT_EQ(out.lights[0].outer_cone, 0.25f);
+    ASSERT_EQ(out.lights[1].radiance.x, s.metadata.lights[1].intensity);
+    runtime.update(input_at_time(frame::ALL_ANIMATIONS, 0.5), out);
+    ASSERT_TRUE(out.dirty.lights);
+    ASSERT_FALSE(out.dirty.shadow_casters_changed());
+    ASSERT_NEAR(out.lights[0].radiance.x, 1.5f, 1e-6f);
+    ASSERT_EQ(out.lights[1].radiance.x, 9.0f);
+    runtime.update(input_at_time(frame::ALL_ANIMATIONS, 0.5), out);
+    ASSERT_FALSE(out.dirty.lights);
+    runtime.update(input_at_time(scene::NONE, 0.5), out);
+    assert_vec3_near(out.lights[0].radiance, { 5.0f, 5.0f, 5.0f }, 1e-6f);
+    ASSERT_EQ(out.lights[0].range, 7.0f);
+}
+
+TEST(frame_animation, a_camera_lens_plays)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    s.metadata.cameras.resize(2);
+    s.metadata.cameras[0].yfov = 1.0;
+    s.metadata.cameras[1].projection = scene::Projection::Orthographic;
+    scene::Node node;
+    node.camera = 0;
+    add_root(s, node);
+    node.camera = 1;
+    add_root(s, node);
+    scene::Animation &a = s.metadata.animations.emplace_back();
+    a.samplers = { sampler_of({ 0.0, 1.0 }, { 0.5f, 1.5f }, 1), sampler_of({ 0.0 }, { 3 }, 1) };
+    a.channels = { fixtures::pointer_channel("/cameras/0/perspective/yfov", 0),
+                   fixtures::pointer_channel("/cameras/1/orthographic/ymag", 1) };
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    frame::FrameInput input = input_at_time(0, 0.25);
+    input.scene_camera = 0;
+    runtime.update(input, out);
+    ASSERT_NEAR(runtime.cameras()[0].yfov, 0.75, 1e-9);
+    ASSERT_NEAR(out.view.projection.m[1][1], 1.0f / std::tan(0.375f), 1e-5f);
+    input.scene_camera = 1;
+    runtime.update(input, out);
+    ASSERT_NEAR(std::abs(out.view.projection.m[1][1]), 1.0f / 3.0f, 1e-6f);
+    input.animation = scene::NONE;
+    runtime.update(input, out);
+    ASSERT_EQ(runtime.cameras()[0].yfov, 1.0);
+}
+
+// A node takes its subtree and its light along, and the shadow maps know.
+TEST(frame_animation, visibility_hides_and_shows_a_subtree)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    s.metadata.lights.resize(1);
+    s.metadata.cameras.resize(1);
+    scene::Node parent;
+    parent.visible = false;
+    parent.children = { 1 };
+    add_root(s, parent);
+    scene::Node child;
+    child.parent = 0;
+    child.mesh = 0;
+    child.light = 0;
+    child.camera = 0;
+    child.instances.resize(3);
+    s.metadata.nodes.push_back(child);
+    scene::Node still;
+    still.mesh = 0;
+    add_root(s, still);
+    s.metadata.animations.emplace_back().samplers = { switched({ 0.0, 1.0, 2.0, 3.0 }, { 0, 255, 0, 0 }) };
+    s.metadata.animations[0].channels = { fixtures::pointer_channel(visible_pointer(0)) };
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    frame::FrameInput input = input_at_time(0, 0.5);
+    input.scene_camera = 0;
+    runtime.update(input, out);
+    ASSERT_EQ(out.instances.size(), size_t{ 1 });
+    ASSERT_TRUE(out.lights.empty());
+    input.time = 0.75;
+    runtime.update(input, out);
+    ASSERT_FALSE(out.dirty.shadow_casters_changed());
+    input.time = 1.5;
+    runtime.update(input, out);
+    ASSERT_EQ(out.instances.size(), size_t{ 4 });
+    ASSERT_EQ(out.lights.size(), size_t{ 1 });
+    ASSERT_TRUE(out.dirty.geometry);
+    ASSERT_TRUE(out.dirty.lights);
+    ASSERT_FALSE(out.dirty.transforms);
+    input.time = 2.5;
+    runtime.update(input, out);
+    ASSERT_EQ(out.instances.size(), size_t{ 1 });
+    ASSERT_TRUE(out.dirty.geometry);
+    input.time = 1.5;
+    runtime.update(input, out);
+    input.animation = scene::NONE;
+    runtime.update(input, out);
+    ASSERT_EQ(out.instances.size(), size_t{ 1 });
+}
+
+// What a node was while it did not show does not stay in its streams.
+TEST(frame_animation, a_morphed_node_comes_back_in_its_present_shape)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    scene::MorphTarget target;
+    target.shapes.emplace_back().positions.assign(3, { 0.0f, 0.0f, 1.0f });
+    s.meshes[0].primitives[0].targets.push_back(target);
+    scene::Node node;
+    node.mesh = 0;
+    add_root(s, node);
+    scene::Animation &a = s.metadata.animations.emplace_back();
+    a.samplers = { switched({ 0.0, 1.0, 2.0, 4.0 }, { 1, 0, 1, 1 }), sampler_of({ 0.0, 4.0 }, { 0, 4 }, 1) };
+    a.channels = { fixtures::pointer_channel(visible_pointer(0), 0), fixtures::pointer_channel("/nodes/0/weights", 1) };
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    for (const double time : { 0.5, 1.5, 1.75, 3.0 })
+    {
+        runtime.update(input_at_time(0, time), out);
+    }
+    ASSERT_EQ(out.draws.size(), size_t{ 1 });
+    ASSERT_TRUE(out.deformed[0].changed);
+    ASSERT_NEAR(out.deformed[0].positions[0].z, 3.0f, 1e-6f);
+}
+
+// The launch camera frames what appears later, and a light that an animation switches on leaves the
+// automatic headlight on, or a file without another light would open black.
+TEST(frame_animation, bounds_hold_what_an_animation_shows)
+{
+    prep::PreparedScene s = scene_with_mesh();
+    s.metadata.lights.resize(1);
+    scene::Node node;
+    node.mesh = 0;
+    add_root(s, node);
+    node.local.trs.translation = { 10.0, 0.0, 0.0 };
+    node.visible = false;
+    node.light = 0;
+    add_root(s, node);
+    node.local.trs.translation = { 0.0, 50.0, 0.0 };
+    add_root(s, node);
+    scene::Animation &a = s.metadata.animations.emplace_back();
+    a.samplers = { switched({ 0.0, 1.0 }, { 0, 1 }), switched({ 0.0, 1.0 }, { 0, 0 }) };
+    a.channels = { fixtures::pointer_channel(visible_pointer(1), 0), fixtures::pointer_channel(visible_pointer(2), 1) };
+
+    const prep::WorldBounds bounds = frame::world_bounds(s, scene::Axis::PosY);
+    ASSERT_NEAR(bounds.max.x, 11.0, 1e-9);
+    ASSERT_NEAR(bounds.max.y, 1.0, 1e-9);
+    ASSERT_FALSE(frame::has_direct_light(s.metadata));
+    ASSERT_EQ(frame_at(s, input_at_time(scene::NONE, 0.0)).instances.size(), size_t{ 1 });
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input_at_time(scene::NONE, 0.0), out);
+    ASSERT_NEAR(runtime.bounds().max.x, 11.0, 1e-9);
 }

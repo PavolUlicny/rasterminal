@@ -45,8 +45,8 @@ namespace frame::detail
     // time. The sampler needs at least one key.
     void sample(const scene::AnimationSampler &sampler, double t, bool rotation, uint32_t &key, std::span<double> out);
 
-    // Plays the scene's animations onto node transforms and morph weights. Channels with other
-    // targets are ignored.
+    // Plays the scene's animations onto node transforms, visibility, morph weights, lights and
+    // cameras.
     class Animator
     {
       public:
@@ -67,6 +67,25 @@ namespace frame::detail
         // Whether the last update changed the node's weights; true for every node on the first.
         [[nodiscard]] bool weights_changed(uint32_t node) const noexcept { return m_weights_changed[node] != 0; }
 
+        // The scene's lights and cameras with the values of the last update.
+        [[nodiscard]] const std::vector<scene::Light> &lights() const noexcept
+        {
+            return m_lights.empty() ? m_scene->lights : m_lights;
+        }
+        [[nodiscard]] const std::vector<scene::Camera> &cameras() const noexcept
+        {
+            return m_cameras.empty() ? m_scene->cameras : m_cameras;
+        }
+
+        // Per node, whether it shows apart from its ancestors. Empty when no animation moves it, or
+        // before the first update.
+        [[nodiscard]] std::span<const uint8_t> visible() const noexcept { return m_visible; }
+
+        // Whether the last update changed a node's visibility or a light; true for those that move on
+        // the first.
+        [[nodiscard]] bool visible_changed() const noexcept { return m_visible_changed; }
+        [[nodiscard]] bool lights_changed() const noexcept { return m_lights_changed; }
+
         // One per animation with channels it cannot play.
         [[nodiscard]] const std::vector<std::string> &notes() const noexcept { return m_notes; }
 
@@ -77,6 +96,7 @@ namespace frame::detail
             scene::AnimationTarget target;
         };
 
+        void copy_scene();
         void apply(uint32_t animation, double t);
 
         const scene::Scene *m_scene;
@@ -97,6 +117,17 @@ namespace frame::detail
         std::vector<float> m_weights;
         std::vector<float> m_next;
         std::vector<uint8_t> m_weights_changed;
+
+        // Copies of what the scene has, empty when nothing animates them.
+        std::vector<scene::Light> m_lights;
+        std::vector<scene::Camera> m_cameras;
+        std::vector<uint8_t> m_visible;
+        std::vector<uint8_t> m_next_visible;
+        std::vector<uint32_t> m_moved_lights;
+        std::vector<uint32_t> m_moved_cameras;
+        std::vector<uint32_t> m_moved_visible;
+        bool m_visible_changed = false;
+        bool m_lights_changed = false;
 
         bool m_started = false;
         uint32_t m_selection = scene::NONE;

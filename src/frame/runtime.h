@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,9 @@ namespace frame
         // World bounds at the rest pose for the current up axis (world_bounds below), valid after
         // an update. Animation does not move them, so the shadow anchor stays put.
         [[nodiscard]] const prep::WorldBounds &bounds() const noexcept { return m_bounds; }
+
+        // The file's cameras as the last update shows them, their lens animated too.
+        [[nodiscard]] const std::vector<scene::Camera> &cameras() const noexcept { return m_animator.cameras(); }
 
         // Load notes the runtime adds after the first update: one per kind, and one per animation
         // with properties it does not play.
@@ -130,6 +134,11 @@ namespace frame
         void place_rest(scene::Axis up);
         [[nodiscard]] bool pose_nodes(const FrameInput &input, bool up_changed);
         void place_groups();
+        // Per node, whether it shows now.
+        [[nodiscard]] std::span<const uint8_t> visible() const noexcept
+        {
+            return m_animator.visible().empty() ? m_hierarchy.visible : m_animator.visible();
+        }
         [[nodiscard]] Eye eye_for(const FrameInput &input) const;
         static void fill_view(const FrameInput &input, const Eye &eye, View &view);
         [[nodiscard]] bool select_levels(const Eye &eye, double aspect);
@@ -190,10 +199,10 @@ namespace frame
         std::vector<std::string> m_notes;
     };
 
-    // The world bounds of every primitive drawn at the rest pose of the default scene, every LOD
-    // group at level 0, after rotating `up` to +Y. Skinned and morphed primitives count as they
-    // are drawn: through the joints, at the default morph weights. The app frames the launch
-    // camera with them.
+    // The world bounds of every primitive drawn at the rest pose of the default scene, with what an
+    // animation shows later, every LOD group at level 0, after rotating `up` to +Y. Skinned and morphed primitives
+    // count as they are drawn: through the joints, at the default morph weights. The app frames the launch camera with
+    // them.
     [[nodiscard]] prep::WorldBounds world_bounds(const prep::PreparedScene &scene, scene::Axis up);
 
     // Whether a node drawn from the default scene, every LOD group at level 0, carries a light

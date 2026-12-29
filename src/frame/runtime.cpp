@@ -304,7 +304,9 @@ namespace frame
         detail::compute_worlds(m_hierarchy, m_hierarchy.local, m_up, m_world);
         detail::RestShapes rest(*m_scene, m_pool);
         dbox box;
-        detail::add_drawn_bounds(*m_scene, m_hierarchy, m_world, m_hierarchy.roots, m_stack, box, &rest);
+        detail::add_drawn_bounds(
+            *m_scene, m_hierarchy, m_world, m_hierarchy.roots, m_hierarchy.ever_visible, m_stack, box, &rest
+        );
         m_bounds = world_bounds_of(box);
     }
 
@@ -340,7 +342,9 @@ namespace frame
             dbox group;
             if (!levels.empty())
             {
-                detail::add_drawn_bounds(*m_scene, m_hierarchy, m_world, std::span(levels).first(1), m_stack, group);
+                detail::add_drawn_bounds(
+                    *m_scene, m_hierarchy, m_world, std::span(levels).first(1), visible(), m_stack, group
+                );
             }
             m_group_centers[g] = group.empty ? m_group_origins[g] : group.center();
             m_group_radii[g] = group.radius();
@@ -356,7 +360,7 @@ namespace frame
         {
             // The node's scale moves and turns the camera but does not scale it (scene.h,
             // Camera), so the axes are orthonormalized: back from +Z, up from +Y.
-            const scene::Camera &camera = meta.cameras[index];
+            const scene::Camera &camera = m_animator.cameras()[index];
             const dmat4 &world = m_world[m_camera_nodes[index]];
             dvec3 back = normalize(dvec3{ world.m[8], world.m[9], world.m[10] });
             const dvec3 y{ world.m[4], world.m[5], world.m[6] };
@@ -577,7 +581,7 @@ namespace frame
                 }
             }
         };
-        detail::walk(meta, m_hierarchy, m_hierarchy.roots, m_stack, level_of, add);
+        detail::walk(meta, m_hierarchy, m_hierarchy.roots, visible(), m_stack, level_of, add);
 
         std::ranges::sort(m_items, [](const Item &a, const Item &b) { return sort_key(a) < sort_key(b); });
         m_draws.clear();
@@ -776,7 +780,7 @@ namespace frame
         {
             for (const LightNode &node : m_lights)
             {
-                const scene::Light &source = meta.lights[node.light];
+                const scene::Light &source = m_animator.lights()[node.light];
                 Light light;
                 // A file in very small units can scale past float; the cap keeps a zero channel 0.
                 const double intensity =
@@ -941,7 +945,8 @@ namespace frame
             place_rest(input.up);
         }
         const bool moved = pose_nodes(input, up_changed);
-        if (moved)
+        const bool visible_changed = m_animator.visible_changed();
+        if (moved || visible_changed)
         {
             place_groups();
         }
@@ -949,7 +954,7 @@ namespace frame
         const Eye eye = eye_for(input);
         fill_view(input, eye, out.view);
         const bool levels_changed = select_levels(eye, viewport_aspect(input));
-        bool rebuild = up_changed || variant_changed || levels_changed;
+        bool rebuild = up_changed || variant_changed || levels_changed || visible_changed;
         if (!rebuild && moved && !place_items())
         {
             rebuild = true;
@@ -962,7 +967,8 @@ namespace frame
         {
             place_lights();
         }
-        const bool lights_changed = up_changed || (moved && lights_moved());
+        const bool lights_changed =
+            up_changed || visible_changed || m_animator.lights_changed() || (moved && lights_moved());
         if (fresh)
         {
             note_casters();
@@ -996,7 +1002,7 @@ namespace frame
         out.ao_radius = static_cast<float>(AO_RADIUS_SHARE * 2.0 * m_bounds.radius);
 
         Dirty dirty;
-        dirty.geometry = fresh || levels_changed || deformed;
+        dirty.geometry = fresh || levels_changed || visible_changed || deformed;
         dirty.transforms = moved;
         // An inspection view draws blend materials as opaque (fill_draws), which changes the casters.
         const bool inspecting_changed =
@@ -1022,7 +1028,7 @@ namespace frame
         std::vector<uint32_t> stack;
         detail::RestShapes rest(scene, nullptr);
         dbox box;
-        detail::add_drawn_bounds(scene, hierarchy, world, hierarchy.roots, stack, box, &rest);
+        detail::add_drawn_bounds(scene, hierarchy, world, hierarchy.roots, hierarchy.ever_visible, stack, box, &rest);
         return world_bounds_of(box);
     }
 
@@ -1032,7 +1038,7 @@ namespace frame
         std::vector<uint32_t> stack;
         bool found = false;
         detail::walk(
-            scene, hierarchy, hierarchy.roots, stack, [](uint32_t) { return 0u; },
+            scene, hierarchy, hierarchy.roots, hierarchy.visible, stack, [](uint32_t) { return 0u; },
             [&](uint32_t index)
             {
                 const uint32_t light = scene.nodes[index].light;

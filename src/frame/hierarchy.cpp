@@ -6,6 +6,7 @@
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/prep/prepared_scene.h"
+#include "src/scene/animation_target.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -51,6 +53,28 @@ namespace frame::detail
                 }
             }
         }
+
+        // Marks the nodes that a key of some animation shows.
+        void show_animated(const scene::Scene &scene, std::vector<uint8_t> &visible)
+        {
+            for (const scene::Animation &animation : scene.animations)
+            {
+                for (const scene::AnimationChannel &channel : animation.channels)
+                {
+                    const std::optional<scene::AnimationTarget> target = scene::animation_target(scene, channel).target;
+                    if (!target || target->kind != scene::AnimationTarget::Kind::Visible ||
+                        channel.sampler >= animation.samplers.size())
+                    {
+                        continue;
+                    }
+                    const std::vector<float> &keys = animation.samplers[channel.sampler].values;
+                    if (std::ranges::any_of(keys, [](float key) { return key != 0.0f; }))
+                    {
+                        visible[target->index] = 1;
+                    }
+                }
+            }
+        }
     } // namespace
 
     Hierarchy build_hierarchy(const scene::Scene &scene)
@@ -59,13 +83,17 @@ namespace frame::detail
         Hierarchy h;
         h.local.resize(count);
         h.world_parent.resize(count);
+        h.visible.resize(count);
         h.is_level.assign(count, 0);
         h.group_of.assign(count, scene::NONE);
         for (size_t i = 0; i < count; ++i)
         {
             h.local[i] = local_matrix(scene.nodes[i].local);
             h.world_parent[i] = scene.nodes[i].parent;
+            h.visible[i] = scene.nodes[i].visible ? 1 : 0;
         }
+        h.ever_visible = h.visible;
+        show_animated(scene, h.ever_visible);
 
         // scene.h: a level with no parent takes the owner's place, under the owner's parent. A
         // node that is a level of several groups takes the first group's place.
@@ -271,6 +299,7 @@ namespace frame::detail
         const Hierarchy &hierarchy,
         const std::vector<dmat4> &world,
         std::span<const uint32_t> starts,
+        std::span<const uint8_t> visible,
         std::vector<uint32_t> &stack,
         dbox &box,
         RestShapes *rest
@@ -310,6 +339,6 @@ namespace frame::detail
                 }
             }
         };
-        walk(meta, hierarchy, starts, stack, first_level, add);
+        walk(meta, hierarchy, starts, visible, stack, first_level, add);
     }
 } // namespace frame::detail

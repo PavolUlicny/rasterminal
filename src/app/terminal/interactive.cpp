@@ -32,6 +32,7 @@
 #include "src/prep/prepared_scene.h"
 #include "src/render/backend.h"
 #include "src/render/image.h"
+#include "src/scene/scene.h"
 #include "src/scene/types.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/color.h"
@@ -1436,8 +1437,10 @@ namespace app
             // Camera keys drop the pose, also those that come back to the camera on screen.
             void note_scene_pose()
             {
-                if (m_state.frame_input().scene_camera != scene::NONE)
+                const uint32_t index = m_state.frame_input().scene_camera;
+                if (index < m_runtime->cameras().size())
                 {
+                    const scene::Camera &camera = m_runtime->cameras()[index];
                     const frame::View &view = m_desc.view;
                     // inverse_view's columns are the camera's axes in world space.
                     const auto axis = [&view](size_t column)
@@ -1446,7 +1449,12 @@ namespace app
                         { return static_cast<double>(view.inverse_view.m[column][row]); };
                         return dvec3{ at(0), at(1), at(2) };
                     };
-                    m_state.set_scene_pose({ .eye = view.eye, .back = axis(2), .up = axis(1) });
+                    m_state.set_scene_pose({ .eye = view.eye,
+                                             .back = axis(2),
+                                             .up = axis(1),
+                                             .projection = camera.projection,
+                                             .yfov = camera.yfov,
+                                             .ymag = camera.ymag });
                 }
             }
 

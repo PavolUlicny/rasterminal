@@ -1002,12 +1002,13 @@ TEST(viewer_state, spin_stays_accurate)
 namespace
 {
     // A scene camera looking at the unit sphere from off its center line, rolled a little.
-    viewer::ScenePose scene_pose()
+    viewer::ScenePose scene_pose(scene::Projection projection = scene::Projection::Perspective)
     {
         const dvec3 eye{ 3.0, 1.5, 4.0 };
         const dvec3 back = normalize(eye - dvec3{ 0.3, -0.2, 0.1 });
         const dvec3 screen_up = normalize(cross(back, cross(dvec3{ 0.1, 1.0, 0.0 }, back)));
-        return { eye, back, screen_up };
+        // An animated lens differs from the file's.
+        return { eye, back, screen_up, projection, 0.7, 1.9 };
     }
 
     scene::Camera scene_camera(scene::Projection projection)
@@ -1036,7 +1037,7 @@ namespace
             viewer::KITTY_BACKGROUND
         );
         state.set_output_size(160, 90);
-        state.set_scene_pose(scene_pose());
+        state.set_scene_pose(scene_pose(projection));
         return state;
     }
 } // namespace
@@ -1062,14 +1063,14 @@ TEST(viewer_state, camera_input_leaves_a_scene_camera_in_place)
         if (projection == scene::Projection::Perspective)
         {
             assert_vec_near(c.position, pose.eye, 1e-9 * length(pose.eye));
-            ASSERT_NEAR(c.yfov, 0.6, 1e-15);
+            ASSERT_NEAR(c.yfov, 0.7, 1e-15);
         }
         else
         {
             // The orthographic eye may back off along the view axis, which shows the same image.
             const dvec3 offset = c.position - pose.eye;
             assert_vec_near(offset - (pose.back * dot(offset, pose.back)), {}, 1e-9 * length(pose.eye));
-            ASSERT_NEAR(c.ymag, 1.7, 1e-15);
+            ASSERT_NEAR(c.ymag, 1.9, 1e-15);
         }
         // The pivot is where the view axis passes the sphere's center.
         const double depth = dot(-pose.eye, -pose.back);
@@ -1091,7 +1092,7 @@ TEST(viewer_state, camera_input_then_applies_to_the_free_orbit)
     viewer::LaunchCamera free_orbit = framed_camera();
     const double depth = dot(-pose.eye, -pose.back);
     free_orbit.orbit = exact_camera(pose.eye, pose.eye - (pose.back * depth), pose.up);
-    free_orbit.yfov = 0.6;
+    free_orbit.yfov = 0.7;
     viewer::State expected = camera_state(free_orbit);
     expected.apply(viewer::Action::OrbitRight, Clock::now());
     assert_vec_near(camera_of(state).position, camera_of(expected).position, 1e-9 * length(pose.eye));

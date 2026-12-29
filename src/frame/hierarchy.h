@@ -42,6 +42,10 @@ namespace frame::detail
         std::vector<uint32_t> group_of; // index into `groups` for an owner, else NONE
         std::vector<Group> groups;
         std::vector<uint32_t> roots; // the default scene's roots that are not levels
+        // Per node, whether it shows: at the rest pose, and in the rest pose or some animation. The
+        // second one decides what the bounds hold, so that what appears later is in view.
+        std::vector<uint8_t> visible;
+        std::vector<uint8_t> ever_visible;
     };
 
     [[nodiscard]] Hierarchy build_hierarchy(const scene::Scene &scene);
@@ -59,15 +63,16 @@ namespace frame::detail
     // orthonormal and right-handed.
     [[nodiscard]] dquat rotation_quat(const dvec3 &x, const dvec3 &y, const dvec3 &z) noexcept;
 
-    // Calls visit(node) for each node drawn from `starts`, depth first: a hidden node hides its
-    // subtree, children that are LOD levels are left to their group, and each group draws the
-    // level select(group) returns (an index into LodGroup::levels, or NONE for none). `stack` is
+    // Calls visit(node) for each node drawn from `starts`, depth first: a node that `visible` (one
+    // entry per node) hides takes its subtree with it, children that are LOD levels are left to their group, and each
+    // group draws the level select(group) returns (an index into LodGroup::levels, or NONE for none). `stack` is
     // scratch space, kept to reuse its capacity.
     template <class Select, class Visit>
     void walk(
         const scene::Scene &scene,
         const Hierarchy &hierarchy,
         std::span<const uint32_t> starts,
+        std::span<const uint8_t> visible,
         std::vector<uint32_t> &stack,
         const Select &select,
         const Visit &visit
@@ -82,11 +87,11 @@ namespace frame::detail
         {
             const uint32_t index = stack.back();
             stack.pop_back();
-            const scene::Node &node = scene.nodes[index];
-            if (!node.visible)
+            if (visible[index] == 0)
             {
                 continue;
             }
+            const scene::Node &node = scene.nodes[index];
             bool own = true;
             const uint32_t group = hierarchy.group_of[index];
             if (group != scene::NONE)
@@ -179,7 +184,7 @@ namespace frame::detail
         Deformed m_streams;
     };
 
-    // Adds the world boxes of every primitive drawn from `starts`, with every group at level 0.
+    // Adds the world boxes of every primitive drawn from `starts` (see walk), with every group at level 0.
     // Without `rest`, each box is the primitive's stored bounds through its model matrix. With
     // it, `world` must be the rest pose, and skinned and morphed primitives are deformed as drawn.
     void add_drawn_bounds(
@@ -187,6 +192,7 @@ namespace frame::detail
         const Hierarchy &hierarchy,
         const std::vector<dmat4> &world,
         std::span<const uint32_t> starts,
+        std::span<const uint8_t> visible,
         std::vector<uint32_t> &stack,
         dbox &box,
         RestShapes *rest = nullptr
