@@ -4247,6 +4247,24 @@ TEST(fbx_scene, visibility_animation)
     ASSERT_NEAR(fade_sampler.values.back(), 0.0, 1e-6);
 }
 
+// Maya's animation layers connect a curve node to the property without a curve. ufbx bakes it as 0,
+// which would hide the node.
+TEST(fbx_scene, visibility_without_a_curve_is_not_animated)
+{
+    std::string connections = kVisibilityConnections;
+    const std::string curve = "\tC: \"OP\",530,520, \"d|X\"\n";
+    connections.erase(connections.find(curve), curve.size());
+    const scene::Scene model = import_fbx_ok(
+        "visibility_without_curve", std::string(kBlinkerObjects) + one_second_stack("Blink", "Visibility", "1,0"),
+        connections
+    );
+    ASSERT_EQ(model.animations.size(), size_t{ 1 });
+    for (const scene::AnimationChannel &channel : model.animations[0].channels)
+    {
+        ASSERT_FALSE(channel.path == scene::AnimationPath::Pointer);
+    }
+}
+
 // Visibility 0.5 is a partial fade, not hidden. The child does not inherit its parent's
 // visibility, which the scene cannot express, so it stays hidden with the parent and a note says so.
 TEST(fbx_scene, fractional_visibility_and_inheritance)

@@ -551,6 +551,20 @@ namespace importer::fbx
             return true;
         }
 
+        // Whether a curve drives the property. Maya's animation layers name properties without one,
+        // which ufbx bakes as 0.
+        bool has_curve(const ufbx_anim &anim, const ufbx_element &element, const char *prop)
+        {
+            return std::any_of(
+                anim.layers.data, anim.layers.data + anim.layers.count,
+                [&](const ufbx_anim_layer *layer)
+                {
+                    const ufbx_anim_prop *found = ufbx_find_anim_prop(layer, &element, prop);
+                    return found != nullptr && found->anim_value->curves[0] != nullptr;
+                }
+            );
+        }
+
         // Whether any key hides the node.
         bool add_visibility_channel(
             const ufbx_node &node,
@@ -642,6 +656,7 @@ namespace importer::fbx
         // and morph weights; the rest are noted once per object.
         void add_property_channels(
             const ufbx_scene &fbx,
+            const ufbx_anim &anim,
             const ufbx_baked_anim &baked,
             const scene::Scene &out,
             scene::Animation &animation,
@@ -674,7 +689,8 @@ namespace importer::fbx
                     bool held = false;
                     if (const ufbx_node *node = ufbx_as_node(&source); node != nullptr && name == "Visibility")
                     {
-                        if (add_visibility_channel(*node, prop, out, animation, ctx))
+                        if (has_curve(anim, source, "Visibility") &&
+                            add_visibility_channel(*node, prop, out, animation, ctx))
                         {
                             hiding.resize(fbx.nodes.count, 0);
                             hiding[node->typed_id] = 1;
@@ -822,7 +838,7 @@ namespace importer::fbx
                 add_weights_channel(out, n, *mesh_sources[mesh], blends, animation, ctx);
             }
 
-            add_property_channels(fbx, *baked, out, animation, ctx);
+            add_property_channels(fbx, *stack.anim, *baked, out, animation, ctx);
         }
     }
 } // namespace importer::fbx
