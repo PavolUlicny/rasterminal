@@ -911,8 +911,8 @@ class InteractiveTest(support.BinaryTest):
         model = self.turning_to_glass()
         # lavapipe leaves part of the compiling to the first draw, which would count as a pause here. Its cache on
         # disk takes that away.
-        for style in ("pbr", "solid"):
-            viewer = self.start_gpu("--no-watch", "--play", "--style", style, model=model)
+        for shadows in ("--no-shadows", "--shadows"):
+            viewer = self.start_gpu("--no-watch", "--play", shadows, model=model)
             viewer.wait_for(b"0.9/1.0s")
             self.quit(viewer)
         viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=model, compile_delay=COMPILE_DELAY)
