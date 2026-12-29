@@ -408,7 +408,8 @@ namespace frame::detail
                 break;
             case Kind::Weights:
                 std::ranges::transform(
-                    value, m_next.begin() + m_weight_at[node], [](double weight) { return static_cast<float>(weight); }
+                    value, std::span(m_next).subspan(m_weight_at[node]).begin(),
+                    [](double weight) { return static_cast<float>(weight); }
                 );
                 break;
             case Kind::Weight:

@@ -7,8 +7,11 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -34,6 +37,7 @@ namespace scene
         {
             template <typename M> static auto at(M &m) -> decltype(&((*(m.*Block)).*Member))
             {
+                // cppcheck-suppress constVariableReference -- M has the const.
                 auto &block = m.*Block;
                 return block ? &((*block).*Member) : nullptr;
             }
@@ -259,6 +263,13 @@ namespace scene
             CameraPath{ "orthographic/zfar", Projection::Orthographic, CameraField::Zfar },
         };
 
+        // The row whose path, given by `path_of`, is `path`, or the number of rows.
+        template <size_t Rows, typename Row, typename PathOf = std::identity>
+        uint32_t row_of(const std::array<Row, Rows> &rows, std::string_view path, PathOf path_of = {})
+        {
+            return static_cast<uint32_t>(std::ranges::find(rows, path, path_of) - rows.begin());
+        }
+
         // Takes `prefix` off the front of `text`.
         bool take(std::string_view &text, std::string_view prefix)
         {
@@ -279,12 +290,8 @@ namespace scene
             {
                 return false;
             }
-            uint64_t value = 0;
-            for (const char digit : digits)
-            {
-                value = std::min((value * 10) + static_cast<uint64_t>(digit - '0'), uint64_t{ NONE });
-            }
-            index = static_cast<uint32_t>(value);
+            index = NONE;
+            std::from_chars(digits.data(), digits.data() + digits.size(), index);
             text.remove_prefix(digits.size());
             return true;
         }
@@ -335,14 +342,14 @@ namespace scene
                 return refused("a material that does not exist");
             }
             const Material &material = scene.materials[index];
-            const auto *const found = std::ranges::find(FACTORS, path, [](const Factor &f) { return f.field.path; });
-            if (found != FACTORS.end())
+            const uint32_t factor = row_of(FACTORS, path, [](const Factor &f) { return f.field.path; });
+            if (factor < FACTORS.size())
             {
-                if (found->read(material) == nullptr)
+                if (FACTORS.at(factor).read(material) == nullptr)
                 {
                     return refused("a property the material does not have");
                 }
-                return { AnimationTarget{ Kind::Material, index, static_cast<uint32_t>(found - FACTORS.begin()) }, {} };
+                return { AnimationTarget{ Kind::Material, index, factor }, {} };
             }
             for (uint32_t s = 0; s < SLOTS.size(); ++s)
             {
@@ -351,8 +358,8 @@ namespace scene
                 {
                     continue;
                 }
-                const auto *const part = std::ranges::find(PARTS, rest);
-                if (part == PARTS.end())
+                const uint32_t part = row_of(PARTS, rest);
+                if (part == PARTS.size())
                 {
                     break;
                 }
@@ -361,9 +368,8 @@ namespace scene
                 {
                     return refused("a texture the material does not have");
                 }
-                const auto p = static_cast<uint32_t>(part - PARTS.begin());
                 return { AnimationTarget{ Kind::Material, index,
-                                          FACTOR_COUNT + (s * static_cast<uint32_t>(PARTS.size())) + p },
+                                          FACTOR_COUNT + (s * static_cast<uint32_t>(PARTS.size())) + part },
                          {} };
             }
             return refused("a property that cannot be animated");
@@ -375,8 +381,8 @@ namespace scene
             {
                 return refused("a light that does not exist");
             }
-            const auto *const found = std::ranges::find(LIGHT_PATHS, path);
-            if (found == LIGHT_PATHS.end())
+            const uint32_t field = row_of(LIGHT_PATHS, path);
+            if (field == LIGHT_PATHS.size())
             {
                 return refused("a property that cannot be animated");
             }
@@ -384,7 +390,7 @@ namespace scene
             {
                 return refused("a cone angle of a light that is not a spot");
             }
-            return { AnimationTarget{ Kind::Light, index, static_cast<uint32_t>(found - LIGHT_PATHS.begin()) }, {} };
+            return { AnimationTarget{ Kind::Light, index, field }, {} };
         }
 
         TargetLookup camera_target(const Scene &scene, uint32_t index, std::string_view path)
@@ -393,16 +399,16 @@ namespace scene
             {
                 return refused("a camera that does not exist");
             }
-            const auto *const found = std::ranges::find(CAMERA_PATHS, path, &CameraPath::path);
-            if (found == CAMERA_PATHS.end())
+            const uint32_t row = row_of(CAMERA_PATHS, path, &CameraPath::path);
+            if (row == CAMERA_PATHS.size())
             {
                 return refused("a property that cannot be animated");
             }
-            if (found->projection != scene.cameras[index].projection)
+            if (CAMERA_PATHS.at(row).projection != scene.cameras[index].projection)
             {
                 return refused("a property of the projection the camera does not have");
             }
-            return { AnimationTarget{ Kind::Camera, index, static_cast<uint32_t>(found->field) }, {} };
+            return { AnimationTarget{ Kind::Camera, index, static_cast<uint32_t>(CAMERA_PATHS.at(row).field) }, {} };
         }
 
         TargetLookup pointer_target(const Scene &scene, std::string_view text)
@@ -501,6 +507,7 @@ namespace scene
         return 1;
     }
 
+    // cppcheck-suppress unusedFunction -- tests walk the fields.
     uint32_t material_field_count() noexcept
     {
         return FACTOR_COUNT + static_cast<uint32_t>(SLOTS.size() * PARTS.size());
@@ -517,9 +524,9 @@ namespace scene
 
     std::array<double, 4> animated_value(const Material &material, uint32_t field)
     {
-        std::array<double, 4> out{};
         if (field < FACTOR_COUNT)
         {
+            std::array<double, 4> out{};
             const Factor &row = FACTORS.at(field);
             std::copy_n(row.read(material), row.field.components, out.begin());
             return out;
@@ -549,7 +556,7 @@ namespace scene
                 material.ior = material.ior == 0.0f ? 0.0f : std::max(narrow(value[0]), 1.0f);
                 return;
             }
-            std::transform(value.begin(), value.begin() + row.field.components, at, narrow);
+            std::ranges::transform(value.first(row.field.components), at, narrow);
             return;
         }
         const auto [row, part] = slot_part(field);
