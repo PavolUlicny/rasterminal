@@ -2081,7 +2081,10 @@ TEST(gpu_shading, records)
     m.layer_mask = lightmap_bit;
     m.layer_offset = 0;
 
-    const gpu::MaterialRecord r = gpu::material_record(scene, m, images);
+    const std::vector<gpu::TextureRecord> table = gpu::texture_records(scene, images);
+    const auto record = [&](const prep::Material &material)
+    { return gpu::material_record(material, scene.layer_table, table); };
+    const gpu::MaterialRecord r = record(m);
     ASSERT_TRUE((r.base_color == std::array<float, 4>{ 0.1f, 0.2f, 0.3f, 0.4f }));
     ASSERT_TRUE((r.emissive_ior == std::array<float, 4>{ 0.5f, 0.6f, 0.7f, 1.4f }));
     ASSERT_TRUE((r.metallic_roughness == std::array<float, 4>{ 0.25f, 0.75f, 0.625f, 0.375f }));
@@ -2121,7 +2124,6 @@ TEST(gpu_shading, records)
     ASSERT_TRUE((r.base_color_texture.u_row == std::array<float, 4>{ 1.0f, 2.0f, 3.0f, 0.0f }));
     ASSERT_TRUE((r.base_color_texture.v_row == std::array<float, 4>{ 4.0f, 5.0f, 6.0f, 0.0f }));
 
-    const std::vector<gpu::TextureRecord> table = gpu::texture_records(scene, images);
     ASSERT_EQ(table.size(), size_t{ 3 });
     const std::array<std::array<uint32_t, 3>, 3> views = {
         { { 7, 8, sampler1 }, { none, 9, sampler0 }, { 7, 8, sampler0 } }
@@ -2135,28 +2137,25 @@ TEST(gpu_shading, records)
     // The glossiness needs its own sample once its coordinates differ from the specular slot's.
     prep::Material apart = m;
     apart.glossiness_texture.transform[2] = 0.5f;
-    ASSERT_EQ(
-        gpu::material_record(scene, apart, images).flags[0],
-        gpu::MATERIAL_UNLIT | gpu::MATERIAL_SPECULAR_GLOSSINESS | gpu::MATERIAL_TANGENTS
-    );
+    ASSERT_EQ(record(apart).flags[0], gpu::MATERIAL_UNLIT | gpu::MATERIAL_SPECULAR_GLOSSINESS | gpu::MATERIAL_TANGENTS);
 
     // A coat's normal map needs tangents as the base's does.
     prep::Material coated;
     render_test::add_layer(coated, prep::Layer::Clearcoat, prep::ClearcoatParams{ .factor = 1.0f }, scene);
-    ASSERT_EQ(gpu::material_record(scene, coated, images).flags[0], 0U);
+    ASSERT_EQ(record(coated).flags[0], 0U);
     prep::Material mapped;
     render_test::add_layer(
         mapped, prep::Layer::Clearcoat, prep::ClearcoatParams{ .normal_texture = { .texture = 1 }, .factor = 1.0f },
         scene
     );
-    ASSERT_EQ(gpu::material_record(scene, mapped, images).flags[0], gpu::MATERIAL_TANGENTS);
-    ASSERT_EQ(gpu::untextured(gpu::material_record(scene, mapped, images)).flags[0], 0U);
+    ASSERT_EQ(record(mapped).flags[0], gpu::MATERIAL_TANGENTS);
+    ASSERT_EQ(gpu::untextured(record(mapped)).flags[0], 0U);
 
     // An anisotropy needs them for its direction, with a map or without.
     prep::Material brushed;
     render_test::add_layer(brushed, prep::Layer::Anisotropy, prep::AnisotropyParams{ .strength = 1.0f }, scene);
-    ASSERT_EQ(gpu::material_record(scene, brushed, images).flags[0], gpu::MATERIAL_TANGENTS);
-    ASSERT_EQ(gpu::untextured(gpu::material_record(scene, brushed, images)).flags[0], gpu::MATERIAL_TANGENTS);
+    ASSERT_EQ(record(brushed).flags[0], gpu::MATERIAL_TANGENTS);
+    ASSERT_EQ(gpu::untextured(record(brushed)).flags[0], gpu::MATERIAL_TANGENTS);
 
     // References preparation never makes: a linear-only image read as sRGB, and a layer block
     // past the table's end.
@@ -2164,7 +2163,7 @@ TEST(gpu_shading, records)
     {
         try
         {
-            static_cast<void>(gpu::material_record(scene, bad, images));
+            static_cast<void>(record(bad));
         }
         catch (const std::invalid_argument &)
         {
@@ -2186,5 +2185,9 @@ TEST(gpu_shading, records)
     scene.textures.push_back({ 2, 0 });
     const std::vector<gpu::ImageSlots> with_srgb_only = { images[0], images[1], { .srgb = 10 } };
     alpha_of_srgb.glossiness_texture.texture = 3;
-    ASSERT_EQ(gpu::material_record(scene, alpha_of_srgb, with_srgb_only).glossiness_texture.image, 10U);
+    ASSERT_EQ(
+        gpu::material_record(alpha_of_srgb, scene.layer_table, gpu::texture_records(scene, with_srgb_only))
+            .glossiness_texture.image,
+        10U
+    );
 }

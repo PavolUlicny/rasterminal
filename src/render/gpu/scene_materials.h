@@ -107,12 +107,14 @@ namespace render::gpu
         uint32_t linear = 0xFFFFFFFFU;
     };
 
-    // A material's record and the scene's texture table when image i's views took slots
-    // `images[i]`. Both throw std::invalid_argument for references preparation never makes.
-    [[nodiscard]] MaterialRecord
-    material_record(const prep::PreparedScene &scene, const prep::Material &m, std::span<const ImageSlots> images);
+    // The scene's texture table when image i's views took slots `images[i]`, and the record of a
+    // material whose layer blocks lie in `layer_table`. Both throw std::invalid_argument for
+    // references preparation never makes.
     [[nodiscard]] std::vector<TextureRecord>
     texture_records(const prep::PreparedScene &scene, std::span<const ImageSlots> images);
+    [[nodiscard]] MaterialRecord material_record(
+        const prep::Material &m, std::span<const uint32_t> layer_table, std::span<const TextureRecord> textures
+    );
 
     // The device format of a material image. RGBA8 keeps its bytes, in an sRGB format when only
     // sRGB reads need it. RGBA16 keeps its bits where the device filters RGBA16Unorm linearly;
@@ -185,7 +187,6 @@ namespace render::gpu
 
         Device *m_device;
         std::vector<TextureHandle> m_textures;
-        std::vector<ImageSlots> m_image_slots;
         // Samplers live as long as the device, which cannot destroy them, so equal ones are shared
         // across uploads.
         std::map<std::tuple<Filter, Filter, Filter, Wrap, Wrap, float>, SamplerHandle> m_samplers;
