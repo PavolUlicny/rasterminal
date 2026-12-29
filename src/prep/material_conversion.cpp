@@ -14,6 +14,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -145,11 +146,12 @@ namespace prep
             }
 
           private:
-            void note_without_effect(const std::string &note)
+            // An animated material is converted each frame, without a sink, and must not allocate then.
+            void note_without_effect(std::string_view note)
             {
                 if (m_notes != nullptr)
                 {
-                    m_notes->add_without_effect(note);
+                    m_notes->add_without_effect(std::string(note));
                 }
             }
 
