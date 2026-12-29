@@ -33,6 +33,21 @@ namespace render::cpu
             Purpose purpose
         );
 
+        // A binding with a program that no other shares and room for the entries of every slot, for a material
+        // that changes between frames.
+        [[nodiscard]] MaterialBinding reserve();
+        // Fills the program and the entries of `place`, which reserve made, with what bind gives.
+        void rebind(
+            const MaterialBinding &place,
+            const prep::Material &material,
+            uint32_t number,
+            const MaterialSlots &slots,
+            std::span<const ShadeTexture> textures,
+            Purpose purpose
+        );
+        // The same with what without_textures(binding) gives.
+        void rebind_without_textures(const MaterialBinding &place, const MaterialBinding &binding);
+
         // `binding` with every texture slot empty and, as the lightmap is its texture alone, without
         // that layer. The other layers keep their factors.
         [[nodiscard]] MaterialBinding without_textures(const MaterialBinding &binding);

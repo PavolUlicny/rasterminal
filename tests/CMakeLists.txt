@@ -91,6 +91,7 @@ add_executable(rasterminal_tests
   math/test_projection.cpp
   math/test_camera.cpp
   prep/test_material.cpp
+  prep/test_animated_materials.cpp
   prep/test_materials.cpp
   prep/test_closure.cpp
   prep/test_geometry.cpp
@@ -101,6 +102,7 @@ add_executable(rasterminal_tests
   frame/test_deform.cpp
   frame/test_runtime.cpp
   frame/test_shadows.cpp
+  render/test_animated_materials.cpp
   render/test_ao.cpp
   render/test_interfaces.cpp
   render/test_backends.cpp

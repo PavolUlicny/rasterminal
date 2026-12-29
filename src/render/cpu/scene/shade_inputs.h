@@ -72,6 +72,11 @@ namespace render::cpu
             const prep::PreparedScene &scene, uint64_t budget, platform::ThreadPool &pool, platform::Progress &progress
         );
 
+        // Takes the values of `materials`, those of a frame of the uploaded scene: all of them the first time
+        // after an upload, then the changed ones. Throws std::out_of_range for materials other than those the
+        // scene animates, and what upload throws for a layer, a texture, a channel or a UV set.
+        void update(std::span<const frame::MaterialValues> materials);
+
         // What the converted data takes.
         [[nodiscard]] uint64_t bytes() const { return m_bytes; }
 
@@ -89,15 +94,23 @@ namespace render::cpu
         [[nodiscard]] int32_t brdf_size() const { return m_brdf_size; }
 
       private:
-        // Converts material `number`, whose layer blocks lie in `table`, with checked `slots`.
-        void fill_material(
-            uint32_t number, const prep::Material &material, std::span<const uint32_t> table, const MaterialSlots &slots
-        );
+        // What an animated material's programs were made from. Its slots all have scale 1, as programs hold none.
+        struct Evaluated
+        {
+            uint32_t material = 0;
+            prep::DrawTraits traits;
+            uint32_t layer_mask = 0;
+            MaterialSlots slots{};
+
+            bool operator==(const Evaluated &) const = default;
+        };
 
         std::vector<ShadeTexture> m_textures; // per scene texture
         ProgramTable m_programs;
         std::vector<ShadeMaterial> m_materials;
         std::vector<ShadeMaterial> m_untextured;
+        std::vector<Evaluated> m_animated; // by material
+        bool m_fresh = false;              // no update since the upload
         std::vector<ConvertedEnvironment> m_environments;
         std::vector<float> m_brdf;
         int32_t m_brdf_size = 0;

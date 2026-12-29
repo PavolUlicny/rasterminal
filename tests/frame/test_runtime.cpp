@@ -774,20 +774,20 @@ TEST(frame, a_variant_remaps_a_primitives_material)
     frame::FrameInput input = input_at({ 0.0, 0.0, 10.0 });
     runtime.update(input, out);
     ASSERT_EQ(out.draws[0].material, uint32_t{ 1 });
-    ASSERT_TRUE(out.dirty.materials);
+    ASSERT_TRUE(out.dirty.caster_materials);
 
     input.variant = 0;
     runtime.update(input, out);
     ASSERT_EQ(out.draws[0].material, uint32_t{ 1 });
-    ASSERT_TRUE(out.dirty.materials);
+    ASSERT_TRUE(out.dirty.caster_materials);
 
     input.variant = 1;
     runtime.update(input, out);
     ASSERT_EQ(out.draws[0].material, uint32_t{ 2 });
-    ASSERT_TRUE(out.dirty.materials);
+    ASSERT_TRUE(out.dirty.caster_materials);
 
     runtime.update(input, out);
-    ASSERT_FALSE(out.dirty.materials);
+    ASSERT_FALSE(out.dirty.caster_materials);
 }
 
 TEST(frame, draws_are_ordered_by_class_then_mesh_and_primitive)
@@ -944,21 +944,21 @@ TEST(frame, inspection_views_draw_blend_materials_as_opaque)
     runtime.update(input, out);
     ASSERT_TRUE(out.draws.at(0).draw_class == frame::DrawClass::Blend);
     runtime.update(input, out);
-    ASSERT_FALSE(out.dirty.materials);
+    ASSERT_FALSE(out.dirty.caster_materials);
 
     input.look.inspect = frame::Inspect::Normals;
     runtime.update(input, out);
     ASSERT_TRUE(out.draws.at(0).draw_class == frame::DrawClass::Opaque);
-    ASSERT_TRUE(out.dirty.materials);
+    ASSERT_TRUE(out.dirty.caster_materials);
     input.look.inspect = frame::Inspect::UvChecker;
     runtime.update(input, out);
     ASSERT_TRUE(out.draws.at(0).draw_class == frame::DrawClass::Opaque);
-    ASSERT_FALSE(out.dirty.materials);
+    ASSERT_FALSE(out.dirty.caster_materials);
 
     input.look.inspect = frame::Inspect::None;
     runtime.update(input, out);
     ASSERT_TRUE(out.draws.at(0).draw_class == frame::DrawClass::Blend);
-    ASSERT_TRUE(out.dirty.materials);
+    ASSERT_TRUE(out.dirty.caster_materials);
 }
 
 // Prep makes masked glass blend class, but in an inspection view it is the cutout it was.
@@ -1226,18 +1226,18 @@ TEST(frame, dirty_flags_follow_the_inputs)
     frame::FrameInput input = input_at({ 0.0, 0.0, 10.0 });
     runtime.update(input, out);
     const frame::Dirty &d = out.dirty;
-    ASSERT_TRUE(d.geometry && d.transforms && d.materials && d.lights && d.environment && d.up_axis);
+    ASSERT_TRUE(d.geometry && d.transforms && d.caster_materials && d.lights && d.environment && d.up_axis);
 
     input.camera.position = { 1.0, 2.0, 3.0 };
     input.camera.orientation = axis_angle({ 1.0, 0.0, 0.0 }, 0.3);
     runtime.update(input, out);
-    ASSERT_FALSE(d.geometry || d.transforms || d.materials || d.lights || d.environment || d.up_axis);
+    ASSERT_FALSE(d.geometry || d.transforms || d.caster_materials || d.lights || d.environment || d.up_axis);
     ASSERT_FALSE(d.shadow_casters_changed());
 
     input.up = scene::Axis::PosZ;
     runtime.update(input, out);
     ASSERT_TRUE(d.transforms && d.up_axis && d.shadow_casters_changed());
-    ASSERT_FALSE(d.geometry || d.materials || d.environment);
+    ASSERT_FALSE(d.geometry || d.caster_materials || d.environment);
 
     input.headlight = true;
     runtime.update(input, out);
@@ -1520,7 +1520,7 @@ TEST(frame, gltf_with_camera_lod_variants_and_light)
     ASSERT_TRUE(drawn_meshes(out) == std::vector<uint32_t>{ 1 });
     ASSERT_EQ(out.instance_nodes[0], uint32_t{ 2 });
     assert_vec3_near(instance_translation(out, 0), { 0.0f, 0.0f, -9.0f }, 0.0f);
-    ASSERT_TRUE(out.dirty.materials && out.dirty.geometry);
+    ASSERT_TRUE(out.dirty.caster_materials && out.dirty.geometry);
 
     // The variant applies to the owner's primitive.
     input.scene_camera = scene::NONE;
@@ -1598,24 +1598,24 @@ TEST(frame, refill_keeps_the_changes_of_an_unrendered_fill)
     frame::FrameDesc out;
     runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.5), out);
     runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.5), out);
-    ASSERT_FALSE(out.dirty.geometry || out.dirty.transforms || out.dirty.materials || out.deformed[0].changed);
+    ASSERT_FALSE(out.dirty.geometry || out.dirty.transforms || out.dirty.caster_materials || out.deformed[0].changed);
 
     frame::FrameInput asked = playing({ 0.0, 0.0, 10.0 }, 0, 0.6);
     asked.variant = 0;
     asked.look.shadows = true;
     runtime.update(asked, out);
-    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms && out.dirty.materials && out.deformed[0].changed);
+    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms && out.dirty.caster_materials && out.deformed[0].changed);
 
     const frame::FrameInput held = playing({ 0.0, 0.0, 10.0 }, 0, 0.6);
     runtime.refill(held, out);
-    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms && out.dirty.materials && out.deformed[0].changed);
+    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms && out.dirty.caster_materials && out.deformed[0].changed);
     ASSERT_TRUE(out.shadow_maps.empty());
     ASSERT_EQ(out.draws[0].material, uint32_t{ 0 });
     runtime.refill(held, out);
-    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms && out.dirty.materials && out.deformed[0].changed);
+    ASSERT_TRUE(out.dirty.geometry && out.dirty.transforms && out.dirty.caster_materials && out.deformed[0].changed);
 
     runtime.update(held, out);
-    ASSERT_FALSE(out.dirty.geometry || out.dirty.transforms || out.dirty.materials || out.deformed[0].changed);
+    ASSERT_FALSE(out.dirty.geometry || out.dirty.transforms || out.dirty.caster_materials || out.deformed[0].changed);
 }
 
 // Animation 0 moves a lamp's parent; animation 1 holds the parent still elsewhere and drives a
@@ -1648,7 +1648,7 @@ TEST(frame, dirty_flags_follow_the_animation)
     runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.25), out);
     runtime.update(playing({ 0.0, 0.0, 10.0 }, 0, 0.5), out);
     ASSERT_TRUE(d.transforms && d.lights && d.shadow_casters_changed());
-    ASSERT_FALSE(d.geometry || d.materials || d.environment || d.up_axis);
+    ASSERT_FALSE(d.geometry || d.caster_materials || d.environment || d.up_axis);
     assert_vec3_near(out.lights[0].position, { 0.5f, 0.0f, -10.0f }, 1e-6f);
 
     runtime.update(playing({ 1.0, 0.0, 10.0 }, 0, 0.5), out);

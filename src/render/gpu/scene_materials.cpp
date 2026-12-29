@@ -1,10 +1,12 @@
 #include "src/render/gpu/scene_materials.h"
 
+#include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
 #include "src/platform/progress.h"
 #include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
+#include "src/render/backend.h"
 #include "src/render/gpu/environments.h"
 #include "src/render/gpu/layer.h"
 
@@ -274,6 +276,51 @@ namespace render::gpu
             return {};
         }
 
+        uint32_t layer_words(const prep::Material &m)
+        {
+            return std::accumulate(
+                prep::LAYERS.begin(), prep::LAYERS.end(), 0U, [&m](uint32_t sum, const prep::LayerInfo &info)
+                { return sum + (prep::has_layer(m, info.layer) ? info.words : 0); }
+            );
+        }
+
+        // Writes to a buffer, neighboring places in one go: a scene may animate thousands of materials.
+        class RunWriter
+        {
+          public:
+            RunWriter(Device &device, BufferHandle buffer, std::vector<std::byte> &run)
+                : m_device(&device), m_buffer(buffer), m_run(&run)
+            {
+                m_run->clear();
+            }
+
+            // `bytes` at `offset`, then zeros up to `size` in all.
+            void add(uint64_t offset, std::span<const std::byte> bytes, size_t size)
+            {
+                if (offset != m_first + m_run->size())
+                {
+                    flush();
+                    m_first = offset;
+                }
+                m_run->insert(m_run->end(), bytes.begin(), bytes.end());
+                m_run->resize(m_run->size() + (size - bytes.size()));
+            }
+
+            void flush()
+            {
+                if (!m_run->empty())
+                {
+                    m_device->write_buffer(m_buffer, m_first, *m_run);
+                    m_run->clear();
+                }
+            }
+
+          private:
+            Device *m_device;
+            BufferHandle m_buffer;
+            std::vector<std::byte> *m_run;
+            uint64_t m_first = 0;
+        };
     } // namespace
 
     MaterialRecord material_record(
@@ -415,6 +462,8 @@ namespace render::gpu
         m_device->destroy(m_texture_table);
         m_device->destroy(m_layer_table);
         m_textures.clear();
+        m_animated.clear();
+        m_table_records.clear();
         m_records = {};
         m_untextured = {};
         m_texture_table = {};
@@ -618,5 +667,86 @@ namespace render::gpu
         m_texture_table = table(std::as_bytes(std::span(textures)), "texture table");
         m_layer_table = table(std::as_bytes(std::span(scene.layer_table)), "layer table");
         m_bytes += table_bytes(scene);
+
+        for (const prep::AnimatedMaterial &animated : scene.animated_materials)
+        {
+            if (animated.material >= scene.materials.size() ||
+                (!m_animated.empty() && animated.material <= m_animated.back().material))
+            {
+                throw std::invalid_argument("the animated materials are not materials of the scene in ascending order");
+            }
+            const prep::Material &m = scene.materials[animated.material];
+            m_animated.push_back(
+                { .material = animated.material, .layer_offset = m.layer_offset, .layer_words = layer_words(m) }
+            );
+        }
+        if (!m_animated.empty())
+        {
+            m_table_records = textures;
+            // The first frame writes the animated materials' places again, and writes between two executes must
+            // not overlap.
+            if (!m_device->execute({}))
+            {
+                throw DeviceLost("the GPU device was lost during an upload");
+            }
+        }
+    }
+
+    void SceneMaterials::mark(std::span<const frame::MaterialValues> materials)
+    {
+        if (!std::ranges::equal(materials, m_animated, {}, &frame::MaterialValues::material, &Animated::material))
+        {
+            throw std::invalid_argument("a frame has values for other materials than the uploaded scene animates");
+        }
+        for (size_t i = 0; i < materials.size(); ++i)
+        {
+            m_animated[i].marked = m_animated[i].marked || materials[i].changed;
+        }
+    }
+
+    void SceneMaterials::write_marked(std::span<const frame::MaterialValues> materials)
+    {
+        const auto record_of = [&](size_t i)
+        {
+            const prep::Material &values = materials[i].values;
+            if (layer_words(values) > m_animated[i].layer_words)
+            {
+                throw std::invalid_argument("a frame's material has more layer blocks than the uploaded scene's");
+            }
+            MaterialRecord record = material_record(values, materials[i].layers, m_table_records);
+            record.flags[2] = m_animated[i].layer_offset;
+            return record;
+        };
+        for (const bool textures : { true, false })
+        {
+            RunWriter writer(*m_device, records(textures), m_run);
+            for (size_t i = 0; i < m_animated.size(); ++i)
+            {
+                if (m_animated[i].marked)
+                {
+                    const MaterialRecord record = textures ? record_of(i) : untextured(record_of(i));
+                    const uint64_t offset = uint64_t{ m_animated[i].material } * sizeof(MaterialRecord);
+                    writer.add(offset, std::as_bytes(std::span(&record, 1)), sizeof(MaterialRecord));
+                }
+            }
+            writer.flush();
+        }
+        RunWriter writer(*m_device, m_layer_table, m_run);
+        for (size_t i = 0; i < m_animated.size(); ++i)
+        {
+            Animated &animated = m_animated[i];
+            if (animated.marked)
+            {
+                const prep::Material &values = materials[i].values;
+                const std::span<const uint32_t> blocks =
+                    std::span(materials[i].layers).subspan(values.layer_offset, layer_words(values));
+                writer.add(
+                    uint64_t{ animated.layer_offset } * sizeof(uint32_t), std::as_bytes(blocks),
+                    animated.layer_words * sizeof(uint32_t)
+                );
+                animated.marked = false;
+            }
+        }
+        writer.flush();
     }
 } // namespace render::gpu

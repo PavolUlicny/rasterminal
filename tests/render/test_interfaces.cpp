@@ -22,7 +22,8 @@ static_assert(std::is_aggregate_v<ui::Field>);
 // a shadow map only through its matrices.
 TEST(interfaces, shadow_casters_change_with_geometry_transforms_and_materials)
 {
-    for (bool frame::Dirty::*flag : { &frame::Dirty::geometry, &frame::Dirty::transforms, &frame::Dirty::materials })
+    for (bool frame::Dirty::*flag :
+         { &frame::Dirty::geometry, &frame::Dirty::transforms, &frame::Dirty::caster_materials })
     {
         frame::Dirty d;
         d.*flag = true;

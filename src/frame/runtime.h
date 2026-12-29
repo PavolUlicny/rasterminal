@@ -44,12 +44,12 @@ namespace frame
         explicit Runtime(const prep::PreparedScene &scene, platform::ThreadPool *pool = nullptr);
 
         // Fills `out` in place, keeping its arrays' capacity. Pass the same `out` every frame:
-        // deformed streams are rewritten only when they change. With the same scene and only the
+        // deformed streams and materials are rewritten only when they change. With the same scene and only the
         // camera moving, or the same animation playing, nothing is allocated.
         void update(const FrameInput &input, FrameDesc &out) { fill(input, out, false); }
 
         // update for an `out` that no backend rendered since the last fill: what that fill marked
-        // changed stays marked, in FrameDesc::dirty and Deformed::changed.
+        // changed stays marked, in FrameDesc::dirty, Deformed::changed and MaterialValues::changed.
         void refill(const FrameInput &input, FrameDesc &out) { fill(input, out, true); }
 
         // World bounds at the rest pose for the current up axis (world_bounds below), valid after
@@ -59,8 +59,7 @@ namespace frame
         // The file's cameras as the last update shows them, their lens animated too.
         [[nodiscard]] const std::vector<scene::Camera> &cameras() const noexcept { return m_animator.cameras(); }
 
-        // Load notes the runtime adds after the first update: one per kind, and one per animation
-        // with properties it does not play.
+        // Load notes the runtime adds after the first update, one per kind.
         [[nodiscard]] const std::vector<std::string> &notes() const noexcept { return m_notes; }
 
       private:
@@ -143,7 +142,14 @@ namespace frame
         static void fill_view(const FrameInput &input, const Eye &eye, View &view);
         [[nodiscard]] bool select_levels(const Eye &eye, double aspect);
         [[nodiscard]] Placement placement_of(const Item &item, bool &flip) const;
-        void build_draws(uint32_t variant);
+        // What of the animated materials changed since the last frame.
+        struct MaterialChanges
+        {
+            bool classes = false; // which draw class one has
+            bool casters = false; // how one casts shadows
+        };
+        [[nodiscard]] MaterialChanges fill_materials(FrameDesc &out, bool all, bool keep_changes);
+        void build_draws(uint32_t variant, const FrameDesc &out);
         [[nodiscard]] bool place_items();
         void place_lights();
         [[nodiscard]] bool lights_moved() const;
@@ -187,6 +193,7 @@ namespace frame
         std::vector<uint32_t> m_levels;
 
         std::vector<uint32_t> m_stack;
+        MaterialValues m_converted; // kept for its capacity
         std::vector<Item> m_items;
         std::vector<Placement> m_item_placements; // by Item::sequence
         std::vector<Draw> m_draws;

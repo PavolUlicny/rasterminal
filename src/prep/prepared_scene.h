@@ -217,11 +217,40 @@ namespace prep
         float intensity = 1.0f;
     };
 
+    // What preparation made of a texture that a material samples.
+    struct ResolvedSlot
+    {
+        // The scene::TextureRef it answers.
+        uint32_t scene_texture = scene::NONE;
+        uint32_t scene_uv_set = 0;
+        std::string scene_uv_set_name;
+        bool srgb = false;
+        bool computed = false; // from the image (TextureUse), not the image itself
+        bool decoded = false;  // the image, whether or not `slot` has a texture
+        TextureSlot slot;      // the transform is that of the file
+    };
+
+    // A material whose values some animation moves. frame::FrameDesc::materials holds them for each frame, which
+    // convert_animated (animated_materials.h) makes with this.
+    struct AnimatedMaterial
+    {
+        uint32_t material = 0; // index into PreparedScene::materials
+        std::vector<ResolvedSlot> slots;
+        // What opacity reads instead of its slot's texture: blended materials can have their own.
+        uint32_t opacity_texture = NO_TEXTURE;
+        AlphaClass texel_class = AlphaClass::Opaque; // SlotSource::coverage
+        std::vector<DrawTraits> traits;              // each one it can have
+    };
+
     struct PreparedScene
     {
         std::vector<PreparedMesh> meshes;
-        std::vector<Material> materials;   // [0] is the default material
-        std::vector<uint32_t> layer_table; // parameter blocks, see Material::layer_offset
+        // [0] is the default material. An animated one has every layer and the most blur that it gets at any time, so
+        // what is prepared and uploaded by the layers holds for every frame. Its other values are the file's, and
+        // nothing may be decided from those.
+        std::vector<Material> materials;
+        std::vector<AnimatedMaterial> animated_materials; // by material, ascending
+        std::vector<uint32_t> layer_table;                // parameter blocks, see Material::layer_offset
         TransmissionFacts transmission;
         std::vector<PreparedImage> images;
         std::vector<Sampler> samplers;

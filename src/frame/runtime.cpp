@@ -11,7 +11,9 @@
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/math/projection.h"
+#include "src/prep/animated_materials.h"
 #include "src/prep/material.h"
+#include "src/prep/material_conversion.h"
 #include "src/prep/prepared_scene.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -121,7 +123,15 @@ namespace frame
             return primitive.material;
         }
 
-        DrawClass draw_class_of(scene::Topology topology, const prep::Material *material) noexcept
+        // How a frame draws a primitive with some material.
+        struct DrawState
+        {
+            DrawClass draw_class = DrawClass::Opaque;
+            bool cull_back = false;
+            CasterFaces casters = CasterFaces::Both;
+        };
+
+        DrawClass draw_class_of(scene::Topology topology, const prep::DrawTraits &material) noexcept
         {
             if (topology == scene::Topology::Points)
             {
@@ -131,11 +141,7 @@ namespace frame
             {
                 return DrawClass::Lines;
             }
-            if (material == nullptr)
-            {
-                return DrawClass::Opaque;
-            }
-            switch (material->alpha_class)
+            switch (material.alpha_class)
             {
             case prep::AlphaClass::Mask:
                 return DrawClass::Mask;
@@ -145,6 +151,56 @@ namespace frame
                 break;
             }
             return DrawClass::Opaque;
+        }
+
+        // Of a primitive that `draw_class` (draw_class_of) sorts.
+        DrawState draw_state_of(
+            DrawClass draw_class, prep::Closure closure, const prep::DrawTraits &material, const Look &look
+        ) noexcept
+        {
+            DrawState state{ .draw_class = draw_class };
+            if (draw_class == DrawClass::Points || draw_class == DrawClass::Lines)
+            {
+                return state;
+            }
+            // A volume's back faces are the far side of its medium, which its thickness stands
+            // for, so no look shows them (KHR_materials_volume ignores doubleSided).
+            state.cull_back = !material.double_sided && (look.back_faces == BackFaces::Culled || material.volume);
+            // Inspection views never mix in lit glass: blend draws join the visibility raster, and
+            // masked glass keeps its cutout there.
+            if (draw_class == DrawClass::Blend && look.inspect != Inspect::None)
+            {
+                const bool masked =
+                    material.blend_mode == prep::BlendMode::Transmission && material.coverage == prep::AlphaClass::Mask;
+                state.draw_class = masked ? DrawClass::Mask : DrawClass::Opaque;
+            }
+            // The mesh decides, not the material's double_sided, which exporters set on closed meshes too.
+            if (material.diffuse_transmission && state.draw_class != DrawClass::Blend && closure != prep::Closure::Open)
+            {
+                state.casters = closure == prep::Closure::InsideOut ? CasterFaces::Fronts : CasterFaces::Backs;
+            }
+            return state;
+        }
+
+        // What of a material the shadow maps show of a cutout.
+        bool same_cutout(const prep::Material &a, const prep::Material &b)
+        {
+            const prep::TextureSlot *p = prep::opacity_slot(a);
+            const prep::TextureSlot *q = prep::opacity_slot(b);
+            return a.alpha_cutoff == b.alpha_cutoff && a.base_color.w == b.base_color.w &&
+                   (p == nullptr) == (q == nullptr) && (p == nullptr || *p == *q);
+        }
+
+        // The defaults for a material that the scene does not have.
+        prep::DrawTraits traits_in(const FrameDesc &frame, std::span<const prep::Material> materials, uint32_t index)
+        {
+            return index < materials.size() ? prep::draw_traits(material_in(frame, materials, index))
+                                            : prep::DrawTraits{};
+        }
+
+        bool cuts_out(const prep::DrawTraits &material) noexcept
+        {
+            return material.alpha_class == prep::AlphaClass::Mask || material.coverage == prep::AlphaClass::Mask;
         }
 
         // Matches the draw order, then generation order: the order is total, so std::sort is
@@ -238,8 +294,6 @@ namespace frame
         {
             m_notes.emplace_back("blended skins are skinned linearly: preparation does not keep skin:dq_weight");
         }
-        const std::vector<std::string> &played = m_animator.notes();
-        m_notes.insert(m_notes.end(), played.begin(), played.end());
     }
 
     // Every primitive that deforms gets an entry: those with morph targets, and those with
@@ -520,7 +574,47 @@ namespace frame
         return placement;
     }
 
-    void Runtime::build_draws(uint32_t variant)
+    // Converts what the animator gives. Before the draws are built, which go by the result.
+    Runtime::MaterialChanges Runtime::fill_materials(FrameDesc &out, bool all, bool keep_changes)
+    {
+        const std::vector<prep::AnimatedMaterial> &animated = m_scene->animated_materials;
+        all = all || out.materials.size() != animated.size();
+        MaterialChanges changes;
+        if (!all && !m_animator.materials_changed())
+        {
+            for (MaterialValues &material : out.materials)
+            {
+                material.changed = keep_changes && material.changed;
+            }
+            return changes;
+        }
+        out.materials.resize(animated.size());
+        for (size_t i = 0; i < animated.size(); ++i)
+        {
+            const uint32_t index = animated[i].material;
+            m_converted.material = index;
+            m_converted.values = prep::convert_animated(
+                m_scene->metadata, animated[i], m_scene->materials[index].layer_mask, m_animator.material(index - 1),
+                m_converted.layers
+            );
+            MaterialValues &last = out.materials[i];
+            if (!all && m_converted.values == last.values && m_converted.layers == last.layers)
+            {
+                last.changed = keep_changes && last.changed;
+                continue;
+            }
+            const prep::DrawTraits now = prep::draw_traits(m_converted.values);
+            const prep::DrawTraits before = prep::draw_traits(last.values);
+            changes.classes = changes.classes || all || now.alpha_class != before.alpha_class;
+            changes.casters = changes.casters || all || now != before ||
+                              (cuts_out(now) && !same_cutout(m_converted.values, last.values));
+            m_converted.changed = true;
+            std::swap(last, m_converted);
+        }
+        return changes;
+    }
+
+    void Runtime::build_draws(uint32_t variant, const FrameDesc &out)
     {
         const scene::Scene &meta = m_scene->metadata;
         const std::vector<prep::Material> &materials = m_scene->materials;
@@ -562,9 +656,8 @@ namespace frame
                         continue;
                     }
                     const uint32_t material = material_of(primitive, variant);
-                    const prep::Material *record = material < materials.size() ? &materials[material] : nullptr;
                     Item item;
-                    item.draw_class = draw_class_of(primitive.topology, record);
+                    item.draw_class = draw_class_of(primitive.topology, traits_in(out, materials, material));
                     item.mesh = node.mesh;
                     item.primitive = static_cast<uint32_t>(p);
                     item.material = material;
@@ -726,29 +819,13 @@ namespace frame
         out.draws.assign(m_draws.begin(), m_draws.end());
         for (Draw &draw : out.draws)
         {
-            const bool surface = draw.draw_class != DrawClass::Points && draw.draw_class != DrawClass::Lines;
-            const prep::Material *material =
-                draw.material < m_scene->materials.size() ? &m_scene->materials[draw.material] : nullptr;
-            const bool single_sided = material != nullptr && !material->double_sided;
-            // A volume's back faces are the far side of its medium, which its thickness stands
-            // for, so no look shows them (KHR_materials_volume ignores doubleSided).
-            const bool volume = material != nullptr && prep::has_layer(*material, prep::Layer::Volume);
-            draw.cull_back = surface && single_sided && (look.back_faces == BackFaces::Culled || volume);
-            // Inspection views never mix in lit glass: blend draws join the visibility raster, and
-            // masked glass keeps its cutout there.
-            if (draw.draw_class == DrawClass::Blend && look.inspect != Inspect::None)
-            {
-                const bool masked = material != nullptr && material->blend_mode == prep::BlendMode::Transmission &&
-                                    material->coverage == prep::AlphaClass::Mask;
-                draw.draw_class = masked ? DrawClass::Mask : DrawClass::Opaque;
-            }
-            const prep::Closure closure = m_scene->meshes[draw.mesh].primitives[draw.primitive].closure;
-            // The mesh decides, not the material's double_sided, which exporters set on closed meshes too.
-            const bool far_casts = surface && draw.draw_class != DrawClass::Blend && closure != prep::Closure::Open &&
-                                   material != nullptr && prep::has_layer(*material, prep::Layer::DiffuseTransmission);
-            draw.casters = !far_casts                            ? CasterFaces::Both
-                           : closure == prep::Closure::InsideOut ? CasterFaces::Fronts
-                                                                 : CasterFaces::Backs;
+            const DrawState state = draw_state_of(
+                draw.draw_class, m_scene->meshes[draw.mesh].primitives[draw.primitive].closure,
+                traits_in(out, m_scene->materials, draw.material), look
+            );
+            draw.draw_class = state.draw_class;
+            draw.cull_back = state.cull_back;
+            draw.casters = state.casters;
             draw.point_shape = look.point_shape;
             draw.size = draw.draw_class == DrawClass::Points  ? look.point_size
                         : draw.draw_class == DrawClass::Lines ? look.line_width
@@ -951,17 +1028,19 @@ namespace frame
             place_groups();
         }
 
+        const MaterialChanges materials = fill_materials(out, fresh, keep_changes);
+
         const Eye eye = eye_for(input);
         fill_view(input, eye, out.view);
         const bool levels_changed = select_levels(eye, viewport_aspect(input));
-        bool rebuild = up_changed || variant_changed || levels_changed || visible_changed;
+        bool rebuild = up_changed || variant_changed || levels_changed || visible_changed || materials.classes;
         if (!rebuild && moved && !place_items())
         {
             rebuild = true;
         }
         if (rebuild)
         {
-            build_draws(input.variant);
+            build_draws(input.variant, out);
         }
         else if (moved)
         {
@@ -1007,7 +1086,7 @@ namespace frame
         // An inspection view draws blend materials as opaque (fill_draws), which changes the casters.
         const bool inspecting_changed =
             (input.look.inspect != Inspect::None) != (previous.look.inspect != Inspect::None);
-        dirty.materials = variant_changed || inspecting_changed;
+        dirty.caster_materials = variant_changed || inspecting_changed || materials.casters;
         dirty.lights = lights_changed || levels_changed || input.scene_lights != previous.scene_lights ||
                        input.headlight != previous.headlight;
         dirty.environment = fresh || (up_changed && chosen > 0) ||

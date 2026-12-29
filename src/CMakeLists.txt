@@ -109,6 +109,7 @@ set_property(SOURCE ${PROJECT_SOURCE_DIR}/vendor/glue/basisu_impl.cpp APPEND PRO
 rasterminal_strict_fp(import/triangulate.cpp import/numbers.cpp)
 rasterminal_module(prep
   SOURCES
+    prep/animated_materials.cpp
     prep/material_conversion.cpp
     prep/materials.cpp
     prep/geometry.cpp

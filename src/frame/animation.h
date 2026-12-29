@@ -11,7 +11,6 @@
 
 #include <cstdint>
 #include <span>
-#include <string>
 #include <vector>
 
 namespace frame
@@ -45,8 +44,8 @@ namespace frame::detail
     // time. The sampler needs at least one key.
     void sample(const scene::AnimationSampler &sampler, double t, bool rotation, uint32_t &key, std::span<double> out);
 
-    // Plays the scene's animations onto node transforms, visibility, morph weights, lights and
-    // cameras.
+    // Plays the scene's animations onto node transforms, visibility, morph weights, materials, lights
+    // and cameras.
     class Animator
     {
       public:
@@ -77,17 +76,22 @@ namespace frame::detail
             return m_cameras.empty() ? m_scene->cameras : m_cameras;
         }
 
+        // A material of the scene with the values of the last update.
+        [[nodiscard]] const scene::Material &material(uint32_t index) const noexcept
+        {
+            return m_materials.empty() || m_material_at[index] == scene::NONE ? m_scene->materials[index]
+                                                                              : m_materials[m_material_at[index]];
+        }
+
         // Per node, whether it shows apart from its ancestors. Empty when no animation moves it, or
         // before the first update.
         [[nodiscard]] std::span<const uint8_t> visible() const noexcept { return m_visible; }
 
-        // Whether the last update changed a node's visibility or a light; true for those that move on
-        // the first.
+        // Whether the last update changed a node's visibility, or may have changed a light or a material;
+        // true for those that move on the first.
         [[nodiscard]] bool visible_changed() const noexcept { return m_visible_changed; }
         [[nodiscard]] bool lights_changed() const noexcept { return m_lights_changed; }
-
-        // One per animation with channels it cannot play.
-        [[nodiscard]] const std::vector<std::string> &notes() const noexcept { return m_notes; }
+        [[nodiscard]] bool materials_changed() const noexcept { return m_materials_changed; }
 
       private:
         struct Channel
@@ -126,12 +130,15 @@ namespace frame::detail
         std::vector<uint32_t> m_moved_lights;
         std::vector<uint32_t> m_moved_cameras;
         std::vector<uint32_t> m_moved_visible;
+        std::vector<scene::Material> m_materials;              // those that move alone
+        std::vector<uint32_t> m_material_at;                   // per scene material: index into m_materials, or NONE
+        std::vector<scene::AnimationTarget> m_material_fields; // that move
         bool m_visible_changed = false;
         bool m_lights_changed = false;
+        bool m_materials_changed = false;
 
         bool m_started = false;
         uint32_t m_selection = scene::NONE;
         double m_time = 0.0;
-        std::vector<std::string> m_notes;
     };
 } // namespace frame::detail

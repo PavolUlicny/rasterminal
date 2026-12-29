@@ -4,6 +4,7 @@
 // geometry and texture preparation need from the materials.
 
 #include "src/prep/material.h"
+#include "src/prep/prepared_scene.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
@@ -74,6 +75,7 @@ namespace prep
     {
         std::vector<Material> materials; // [0] the default material; scene material i is i + 1
         std::vector<uint32_t> layer_table;
+        std::vector<AnimatedMaterial> animated; // PreparedScene::animated_materials
         std::vector<TextureUse> textures;
         // Per prepared material, each entry once. Materials one primitive can switch between
         // number their sets together, so an entry is the same set in all of them.

@@ -1,3 +1,4 @@
+#include "tests/allocations.h"
 #include "tests/material_fixtures.h"
 #include "tests/test.h"
 
@@ -7,8 +8,11 @@
 #include "src/frame/runtime.h"
 #include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
+#include "src/platform/thread_pool.h"
 #include "src/prep/material.h"
+#include "src/prep/materials.h"
 #include "src/prep/prepared_scene.h"
+#include "src/scene/material.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
@@ -17,6 +21,7 @@
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <string>
 #include <utility>
@@ -374,38 +379,21 @@ TEST(frame_animation, default_weights_come_from_the_node_then_the_mesh_then_zero
     ASSERT_TRUE(weights(3).empty());
 }
 
-// A pointer at a node's translation plays like the node path; a pointer at anything else is
-// noted once for its animation and not played.
-TEST(frame_animation, pointer_channels_other_than_node_paths_are_noted_once)
+TEST(frame_animation, a_pointer_moves_a_node_like_the_node_path)
 {
     prep::PreparedScene s = scene_with_mesh();
     scene::Node node;
     node.mesh = 0;
     add_root(s, node);
-
-    scene::Animation a;
-    a.name = "colors";
-    a.samplers.push_back(sampler_of({ 0.0, 1.0 }, { 0, 0, 0, 1, 1, 1, 1, 1 }, 4));
-    a.samplers.push_back(sampler_of({ 0.0, 1.0 }, { 0, 0, 0, 0, 0, 4 }, 3));
-    scene::AnimationChannel color;
-    color.sampler = 0;
-    color.path = scene::AnimationPath::Pointer;
-    color.pointer = "/materials/0/pbrMetallicRoughness/baseColorFactor";
-    s.metadata.materials.resize(1);
-    a.channels = { color, color };
-    scene::AnimationChannel moved;
-    moved.sampler = 1;
-    moved.path = scene::AnimationPath::Pointer;
-    moved.pointer = "/nodes/0/translation";
-    a.channels.push_back(moved);
+    scene::Animation a =
+        animation_of(0, scene::AnimationPath::Pointer, sampler_of({ 0.0, 1.0 }, { 0, 0, 0, 0, 0, 4 }, 3));
+    a.channels[0].pointer = "/nodes/0/translation";
     s.metadata.animations.push_back(a);
-    s.metadata.animations.push_back(animation_of(0, scene::AnimationPath::Scale, sampler_of({ 0.0 }, { 1, 1, 1 }, 3)));
 
     frame::Runtime runtime(s);
     frame::FrameDesc out;
-    runtime.update(input_at_time(frame::ALL_ANIMATIONS, 0.5), out);
-    ASSERT_EQ(runtime.notes().size(), size_t{ 1 });
-    ASSERT_TRUE(runtime.notes()[0] == "animation \"colors\": animated materials are not played yet");
+    runtime.update(input_at_time(0, 0.5), out);
+    ASSERT_TRUE(runtime.notes().empty());
     ASSERT_NEAR(instance_translation(out, 0).z, 2.0f, 1e-6f);
 }
 
@@ -667,3 +655,176 @@ TEST(frame_animation, bounds_hold_what_an_animation_shows)
     runtime.update(input_at_time(scene::NONE, 0.0), out);
     ASSERT_NEAR(runtime.bounds().max.x, 11.0, 1e-9);
 }
+
+namespace
+{
+    // One node with a triangle in `material`, whose properties the one animation moves: each through the values of
+    // consecutive seconds.
+    prep::PreparedScene
+    scene_with_material(scene::Material material, std::vector<std::pair<std::string, std::vector<float>>> moves)
+    {
+        prep::PreparedScene s = scene_with_mesh();
+        scene::Node node;
+        node.mesh = 0;
+        add_root(s, node);
+        s.metadata.source.format = "glTF";
+        s.metadata.materials.push_back(std::move(material));
+        scene::Animation &a = s.metadata.animations.emplace_back();
+        for (auto &[path, values] : moves)
+        {
+            std::vector<double> times(values.size());
+            std::iota(times.begin(), times.end(), 0.0);
+            const auto sampler = static_cast<uint32_t>(a.samplers.size());
+            a.channels.push_back(fixtures::pointer_channel("/materials/0/" + path, sampler));
+            a.samplers.push_back(sampler_of(std::move(times), std::move(values), 1));
+        }
+        prep::MaterialResult prepared = prep::prepare_materials(s.metadata, nullptr);
+        s.materials = std::move(prepared.materials);
+        s.layer_table = std::move(prepared.layer_table);
+        s.animated_materials = std::move(prepared.animated);
+        s.meshes[0].primitives[0].material = 1;
+        return s;
+    }
+
+    const std::string TRANSMISSION = "extensions/KHR_materials_transmission/transmissionFactor";
+    const std::string THICKNESS = "extensions/KHR_materials_volume/thicknessFactor";
+    const std::string METALLIC = "pbrMetallicRoughness/metallicFactor";
+} // namespace
+
+TEST(frame_animation, a_frame_has_the_values_of_its_moment)
+{
+    scene::Material m;
+    m.alpha_mode = scene::AlphaMode::Opaque;
+    m.metallic = 0.25f;
+    const prep::PreparedScene s = scene_with_material(m, { { METALLIC, { 0.0f, 1.0f, 1.0f, 0.0f } } });
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input_at_time(scene::NONE, 0.0), out);
+    ASSERT_EQ(out.materials.size(), size_t{ 1 });
+    ASSERT_EQ(out.materials[0].material, 1U);
+    ASSERT_TRUE(out.materials[0].changed);
+    ASSERT_EQ(out.materials[0].values.metallic, 0.25f);
+    runtime.update(input_at_time(0, 0.5), out);
+    ASSERT_TRUE(out.materials[0].changed);
+    ASSERT_EQ(out.materials[0].values.metallic, 0.5f);
+    ASSERT_TRUE(&frame::material_in(out, s.materials, 1) == &out.materials[0].values);
+    ASSERT_TRUE(&frame::material_in(out, s.materials, 0) == s.materials.data());
+    // At the same time, and at another with the same value.
+    runtime.update(input_at_time(0, 0.5), out);
+    ASSERT_FALSE(out.materials[0].changed);
+    runtime.update(input_at_time(0, 1.25), out);
+    ASSERT_TRUE(out.materials[0].changed);
+    runtime.update(input_at_time(0, 1.75), out);
+    ASSERT_FALSE(out.materials[0].changed);
+
+    // What no backend rendered stays marked, and another description starts from nothing.
+    runtime.update(input_at_time(0, 0.5), out);
+    runtime.refill(input_at_time(0, 0.5), out);
+    ASSERT_TRUE(out.materials[0].changed);
+    frame::FrameDesc other;
+    runtime.update(input_at_time(0, 0.5), other);
+    ASSERT_TRUE(other.materials[0].changed);
+    ASSERT_EQ(other.materials[0].values.metallic, 0.5f);
+    runtime.update(input_at_time(scene::NONE, 0.0), out);
+    ASSERT_EQ(out.materials[0].values.metallic, 0.25f);
+}
+
+TEST(frame_animation, glass_draws_as_glass_only_while_it_transmits)
+{
+    scene::Material m;
+    m.alpha_mode = scene::AlphaMode::Opaque;
+    m.sidedness = scene::Sidedness::Double;
+    m.transmission.emplace();
+    m.volume.emplace();
+    const prep::PreparedScene s =
+        scene_with_material(m, { { TRANSMISSION, { 0.0f, 0.0f, 1.0f } }, { THICKNESS, { 0.0f, 1.0f, 1.0f } } });
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    const auto draw_at = [&](double time) -> const frame::Draw &
+    {
+        runtime.update(input_at_time(0, time), out);
+        ASSERT_EQ(out.draws.size(), size_t{ 1 });
+        return out.draws[0];
+    };
+    // Without transmission the thickness means nothing.
+    ASSERT_TRUE(draw_at(0.5).draw_class == frame::DrawClass::Opaque);
+    ASSERT_FALSE(out.draws[0].cull_back);
+    ASSERT_TRUE(draw_at(1.5).draw_class == frame::DrawClass::Blend);
+    ASSERT_TRUE(out.draws[0].cull_back);
+    ASSERT_TRUE(out.dirty.caster_materials);
+    ASSERT_TRUE(draw_at(1.75).draw_class == frame::DrawClass::Blend);
+    ASSERT_FALSE(out.dirty.caster_materials);
+    ASSERT_TRUE(draw_at(0.75).draw_class == frame::DrawClass::Opaque);
+    ASSERT_FALSE(out.draws[0].cull_back);
+    ASSERT_TRUE(out.dirty.caster_materials);
+}
+
+// Redrawing the maps costs more than everything else a color animation does.
+TEST(frame_animation, shadow_maps_follow_only_what_they_show)
+{
+    const auto casters_change = [](scene::AlphaMode mode, const std::string &path)
+    {
+        scene::Material m;
+        m.alpha_mode = mode;
+        m.normal_texture.texture = 0;
+        const prep::PreparedScene s = scene_with_material(m, { { path, { 0.1f, 0.9f } } });
+        frame::Runtime runtime(s);
+        frame::FrameDesc out;
+        runtime.update(input_at_time(0, 0.25), out);
+        ASSERT_TRUE(out.dirty.caster_materials);
+        runtime.update(input_at_time(0, 0.75), out);
+        ASSERT_TRUE(out.materials[0].changed);
+        return out.dirty.shadow_casters_changed();
+    };
+    ASSERT_FALSE(casters_change(scene::AlphaMode::Opaque, METALLIC));
+    ASSERT_FALSE(casters_change(scene::AlphaMode::Mask, METALLIC));
+    ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, "alphaCutoff"));
+
+    // A diffuse transmission changes which faces of a closed mesh cast.
+    scene::Material m;
+    m.alpha_mode = scene::AlphaMode::Opaque;
+    m.diffuse_transmission.emplace();
+    prep::PreparedScene s = scene_with_material(
+        m, { { "extensions/KHR_materials_diffuse_transmission/diffuseTransmissionFactor", { 0.0f, 0.0f, 1.0f } } }
+    );
+    s.meshes[0].primitives[0].closure = prep::Closure::Closed;
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input_at_time(0, 0.5), out);
+    ASSERT_TRUE(out.draws[0].casters == frame::CasterFaces::Both);
+    runtime.update(input_at_time(0, 1.5), out);
+    ASSERT_TRUE(out.draws[0].casters == frame::CasterFaces::Backs);
+    ASSERT_TRUE(out.dirty.caster_materials);
+}
+
+#if RASTERMINAL_COUNTS_ALLOCATIONS
+// Glass comes and goes, so its blocks and the draw list change their size over and over.
+TEST(frame_animation, playing_materials_allocates_nothing)
+{
+    if (allocations::EMPTY_CONTAINERS_ALLOCATE)
+    {
+        SKIP("this standard library allocates for empty containers");
+    }
+    scene::Material m;
+    m.alpha_mode = scene::AlphaMode::Opaque;
+    m.transmission.emplace();
+    m.volume.emplace().thickness = 1.0f;
+    m.clearcoat.emplace().factor = 1.0f;
+    prep::PreparedScene s = scene_with_material(m, { { TRANSMISSION, { 0.0f, 0.0f, 1.0f, 0.0f } } });
+    platform::ThreadPool pool(1);
+    frame::Runtime runtime(s, &pool);
+    frame::FrameDesc out;
+    const auto play = [&]
+    {
+        for (int step = 0; step < 24; ++step)
+        {
+            runtime.update(input_at_time(0, step * 0.25), out);
+        }
+    };
+    play();
+    const allocations::CountedThreads counted(pool);
+    allocations::start();
+    play();
+    ASSERT_EQ(allocations::stop(), size_t{ 0 });
+}
+#endif

@@ -334,10 +334,10 @@ TEST(gpu_shadows, caching)
     ASSERT_TRUE(renders(f));
     f.dirty.transforms = false;
     ASSERT_FALSE(renders(f));
-    f.dirty.materials = true;
+    f.dirty.caster_materials = true;
     f.draws[1].material = 0;
     ASSERT_TRUE(renders(f));
-    f.dirty.materials = false;
+    f.dirty.caster_materials = false;
     ASSERT_FALSE(renders(f));
     f.look.textures = false;
     ASSERT_TRUE(renders(f));

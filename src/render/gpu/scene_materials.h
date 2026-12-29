@@ -5,6 +5,7 @@
 // sampler, the material records shade.slang reads, a second set of them without textures for frames
 // with textures off, the per-texture slot table and the scene's layer table.
 
+#include "src/frame/frame_desc.h"
 #include "src/platform/progress.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/gpu/layer.h"
@@ -153,6 +154,14 @@ namespace render::gpu
             const prep::PreparedScene &scene, const TexturePlan &plan, uint32_t first_slot, platform::Progress &progress
         );
 
+        // Notes which of `materials`, a frame's of the uploaded scene, need writing: the changed ones, and the first
+        // time after an upload all of them. Call for every frame, since the next one does not mark them changed
+        // again. Throws std::invalid_argument for materials other than those the scene animates.
+        void mark(std::span<const frame::MaterialValues> materials);
+        // Writes the noted ones as the frame has them. Call where an execute follows, which the next call needs.
+        // Throws std::invalid_argument for references preparation never makes.
+        void write_marked(std::span<const frame::MaterialValues> materials);
+
         // Destroys what the last upload made.
         void release();
 
@@ -194,6 +203,17 @@ namespace render::gpu
         BufferHandle m_untextured;
         BufferHandle m_texture_table;
         BufferHandle m_layer_table;
+        // A material that frames write, and the place of its layer blocks in the table.
+        struct Animated
+        {
+            uint32_t material = 0;
+            uint32_t layer_offset = 0;
+            uint32_t layer_words = 0;
+            bool marked = true;
+        };
+        std::vector<Animated> m_animated;           // as prep::PreparedScene::animated_materials
+        std::vector<TextureRecord> m_table_records; // what m_texture_table holds, where materials are animated
+        std::vector<std::byte> m_run;               // of write_marked, kept for its capacity
         uint32_t m_count = 0;
         uint32_t m_texture_count = 0;
         std::array<ShadeFeatures, 4> m_features; // textured opaque pass, blend; untextured opaque pass, blend

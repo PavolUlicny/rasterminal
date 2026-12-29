@@ -329,11 +329,105 @@ namespace render::cpu
             return {};
         }
 
+        // The texture slots of `material` and then its opacity slot. Throws as texture_slots does, and
+        // std::out_of_range for a slot that names a texture, a channel or a UV set out of range.
+        MaterialSlots
+        material_slots(const prep::Material &material, std::span<const uint32_t> table, size_t texture_count)
+        {
+            MaterialSlots all{};
+            std::ranges::copy(texture_slots(material, table), all.begin());
+            all.back() = opacity_source(material);
+            for (const prep::TextureSlot &s : all)
+            {
+                if (!s.present())
+                {
+                    continue;
+                }
+                if (s.texture >= texture_count)
+                {
+                    throw std::out_of_range("a material names a texture the scene does not have");
+                }
+                if (s.channel > static_cast<uint32_t>(prep::Channel::Luminance))
+                {
+                    throw std::out_of_range("a material slot names a channel that does not exist");
+                }
+                if (s.uv_set >= prep::MAX_UV_SETS)
+                {
+                    throw std::out_of_range("a material slot names a UV set past those a material can read");
+                }
+            }
+            return all;
+        }
+
         void copy3(float out[3], const vec3 &v)
         {
             out[0] = v.x;
             out[1] = v.y;
             out[2] = v.z;
+        }
+
+        // Writes what `out` has besides its bindings, from checked `slots` over `textures`.
+        void fill_values(
+            ShadeMaterial &out,
+            const prep::Material &material,
+            std::span<const uint32_t> table,
+            const MaterialSlots &slots,
+            std::span<const ShadeTexture> textures
+        )
+        {
+            auto specular = prep::layer_params<prep::SpecularParams>(material, table, prep::Layer::Specular);
+            if (material.specular_glossiness)
+            {
+                specular.f0 = { material.specular.x, material.specular.y, material.specular.z };
+            }
+            const auto rough =
+                prep::layer_params<prep::DiffuseRoughnessParams>(material, table, prep::Layer::DiffuseRoughness);
+            const auto transmission =
+                prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission);
+            const auto volume = prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume);
+            const auto split = prep::layer_params<prep::DispersionParams>(material, table, prep::Layer::Dispersion);
+            const auto film = prep::layer_params<prep::IridescenceParams>(material, table, prep::Layer::Iridescence);
+            const auto anisotropy =
+                prep::layer_params<prep::AnisotropyParams>(material, table, prep::Layer::Anisotropy);
+            const auto through =
+                prep::layer_params<prep::DiffuseTransmissionParams>(material, table, prep::Layer::DiffuseTransmission);
+            const auto sheen = prep::layer_params<prep::SheenParams>(material, table, prep::Layer::Sheen);
+            const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
+            const auto set = [&out](ValueRow row, const vec3 &xyz, float w)
+            {
+                float(&values)[4] = out.values.rows[static_cast<size_t>(row)];
+                copy3(values, xyz);
+                values[3] = w;
+            };
+            const vec4 &color = material.base_color;
+            const std::array<float, 3> &attenuation = volume.attenuation_color;
+            set(ValueRow::BaseColorMetallic, { color.x, color.y, color.z }, material.metallic);
+            set(ValueRow::EmissiveRoughness, material.emissive, material.roughness);
+            set(ValueRow::IorScales, { material.ior, material.normal_texture.scale, material.occlusion_texture.scale },
+                color.w);
+            set(ValueRow::Specular, { specular.f0[0], specular.f0[1], specular.f0[2] }, specular.weight);
+            set(ValueRow::Iridescence, { film.factor, film.ior, film.thickness_min }, film.thickness_max);
+            set(ValueRow::Anisotropy, { anisotropy.strength, anisotropy.cosine, anisotropy.sine },
+                static_cast<float>(anisotropy.rule));
+            set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
+            set(ValueRow::LayerScalars, { volume.thickness, transmission.factor, split.dispersion }, rough.roughness);
+            set(ValueRow::DiffuseTransmission, { through.color[0], through.color[1], through.color[2] },
+                through.factor);
+            set(ValueRow::Sheen, { sheen.color[0], sheen.color[1], sheen.color[2] }, sheen.roughness);
+            set(ValueRow::Clearcoat, { coat.factor, coat.roughness, coat.f0 }, coat.normal_texture.scale);
+            set(ValueRow::ClearcoatColor, { coat.color[0], coat.color[1], coat.color[2] }, 0.0f);
+
+            out.opacity = {};
+            const prep::TextureSlot &opacity = slots.at(OPACITY_SLOT);
+            if (opacity.present())
+            {
+                out.opacity.texture = &textures[opacity.texture];
+                std::ranges::copy(opacity.transform, out.opacity.transform);
+                out.opacity.uv_set = opacity.uv_set;
+                out.opacity.channel = static_cast<prep::Channel>(opacity.channel);
+            }
+            out.opacity.factor = color.w;
+            out.opacity.cutoff = material.alpha_cutoff;
         }
 
         // The shading variant of a look. The Wireframe style shades only points and lines, as Unlit
@@ -641,31 +735,16 @@ namespace render::cpu
     {
         // Check every index and size the work before allocating any of it.
         std::vector<bool> used(scene.images.size(), false);
-        // Per material, its texture slots and then its opacity slot.
-        std::vector<MaterialSlots> material_slots;
-        material_slots.reserve(scene.materials.size());
+        std::vector<MaterialSlots> slots;
+        slots.reserve(scene.materials.size());
         for (const prep::Material &material : scene.materials)
         {
-            MaterialSlots all{};
-            std::ranges::copy(texture_slots(material, scene.layer_table), all.begin());
-            all.back() = opacity_source(material);
-            for (const prep::TextureSlot &s : all)
+            slots.push_back(material_slots(material, scene.layer_table, scene.textures.size()));
+            for (const prep::TextureSlot &s : slots.back())
             {
                 if (!s.present())
                 {
                     continue;
-                }
-                if (s.texture >= scene.textures.size())
-                {
-                    throw std::out_of_range("a material names a texture the scene does not have");
-                }
-                if (s.channel > static_cast<uint32_t>(prep::Channel::Luminance))
-                {
-                    throw std::out_of_range("a material slot names a channel that does not exist");
-                }
-                if (s.uv_set >= prep::MAX_UV_SETS)
-                {
-                    throw std::out_of_range("a material slot names a UV set past those a material can read");
                 }
                 const prep::Texture &texture = scene.textures[s.texture];
                 if (texture.image >= scene.images.size() || texture.sampler >= scene.samplers.size())
@@ -674,7 +753,6 @@ namespace render::cpu
                 }
                 used[texture.image] = true;
             }
-            material_slots.push_back(all);
         }
         for (uint32_t i = 0; i < used.size(); ++i)
         {
@@ -765,73 +843,92 @@ namespace render::cpu
         std::vector<ShadeMaterial>().swap(m_untextured);
         m_programs = {};
         m_materials.assign(scene.materials.size(), {});
+        m_animated.clear();
+        m_fresh = true;
+        for (const prep::AnimatedMaterial &animated : scene.animated_materials)
+        {
+            if (animated.material >= scene.materials.size() ||
+                (!m_animated.empty() && animated.material <= m_animated.back().material))
+            {
+                throw std::out_of_range("the animated materials are not materials of the scene in ascending order");
+            }
+            m_animated.push_back({ .material = animated.material });
+        }
+        auto animated = m_animated.begin();
         for (uint32_t i = 0; i < scene.materials.size(); ++i)
         {
-            fill_material(i, scene.materials[i], scene.layer_table, material_slots[i]);
+            const prep::Material &material = scene.materials[i];
+            fill_values(m_materials[i], material, scene.layer_table, slots[i], m_textures);
+            const bool changes = animated != m_animated.end() && animated->material == i;
+            animated += changes ? 1 : 0;
+            for (size_t purpose = 0; purpose < PURPOSES; ++purpose)
+            {
+                MaterialBinding &binding = m_materials[i].binding[purpose];
+                const auto p = static_cast<Purpose>(purpose);
+                if (changes)
+                {
+                    binding = m_programs.reserve();
+                    m_programs.rebind(binding, material, i, slots[i], m_textures, p);
+                }
+                else
+                {
+                    binding = m_programs.bind(material, i, slots[i], m_textures, p);
+                }
+            }
         }
         m_bytes = total;
         progress.advance();
     }
 
-    void ShadeScene::fill_material(
-        uint32_t number, const prep::Material &material, std::span<const uint32_t> table, const MaterialSlots &slots
-    )
+    void ShadeScene::update(std::span<const frame::MaterialValues> materials)
     {
-        ShadeMaterial &out = m_materials[number];
-        auto specular = prep::layer_params<prep::SpecularParams>(material, table, prep::Layer::Specular);
-        if (material.specular_glossiness)
+        if (!std::ranges::equal(materials, m_animated, {}, &frame::MaterialValues::material, &Evaluated::material))
         {
-            specular.f0 = { material.specular.x, material.specular.y, material.specular.z };
+            throw std::out_of_range("a frame has values for other materials than the uploaded scene animates");
         }
-        const auto rough =
-            prep::layer_params<prep::DiffuseRoughnessParams>(material, table, prep::Layer::DiffuseRoughness);
-        const auto transmission =
-            prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission);
-        const auto volume = prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume);
-        const auto split = prep::layer_params<prep::DispersionParams>(material, table, prep::Layer::Dispersion);
-        const auto film = prep::layer_params<prep::IridescenceParams>(material, table, prep::Layer::Iridescence);
-        const auto anisotropy = prep::layer_params<prep::AnisotropyParams>(material, table, prep::Layer::Anisotropy);
-        const auto through =
-            prep::layer_params<prep::DiffuseTransmissionParams>(material, table, prep::Layer::DiffuseTransmission);
-        const auto sheen = prep::layer_params<prep::SheenParams>(material, table, prep::Layer::Sheen);
-        const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
-        const auto set = [&out](ValueRow row, const vec3 &xyz, float w)
+        for (size_t i = 0; i < materials.size(); ++i)
         {
-            float(&values)[4] = out.values.rows[static_cast<size_t>(row)];
-            copy3(values, xyz);
-            values[3] = w;
-        };
-        const vec4 &color = material.base_color;
-        const std::array<float, 3> &attenuation = volume.attenuation_color;
-        set(ValueRow::BaseColorMetallic, { color.x, color.y, color.z }, material.metallic);
-        set(ValueRow::EmissiveRoughness, material.emissive, material.roughness);
-        set(ValueRow::IorScales, { material.ior, material.normal_texture.scale, material.occlusion_texture.scale },
-            color.w);
-        set(ValueRow::Specular, { specular.f0[0], specular.f0[1], specular.f0[2] }, specular.weight);
-        set(ValueRow::Iridescence, { film.factor, film.ior, film.thickness_min }, film.thickness_max);
-        set(ValueRow::Anisotropy, { anisotropy.strength, anisotropy.cosine, anisotropy.sine },
-            static_cast<float>(anisotropy.rule));
-        set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
-        set(ValueRow::LayerScalars, { volume.thickness, transmission.factor, split.dispersion }, rough.roughness);
-        set(ValueRow::DiffuseTransmission, { through.color[0], through.color[1], through.color[2] }, through.factor);
-        set(ValueRow::Sheen, { sheen.color[0], sheen.color[1], sheen.color[2] }, sheen.roughness);
-        set(ValueRow::Clearcoat, { coat.factor, coat.roughness, coat.f0 }, coat.normal_texture.scale);
-        set(ValueRow::ClearcoatColor, { coat.color[0], coat.color[1], coat.color[2] }, 0.0f);
+            const frame::MaterialValues &m = materials[i];
+            if (!m.changed && !m_fresh)
+            {
+                continue;
+            }
+            const MaterialSlots slots = material_slots(m.values, m.layers, m_textures.size());
+            ShadeMaterial &out = m_materials[m.material];
+            fill_values(out, m.values, m.layers, slots, m_textures);
+            ShadeMaterial *untextured = m_untextured.empty() ? nullptr : &m_untextured[m.material];
+            if (untextured != nullptr)
+            {
+                untextured->values = out.values;
+                untextured->opacity = out.opacity;
+                untextured->opacity.texture = nullptr;
+            }
 
-        for (size_t purpose = 0; purpose < PURPOSES; ++purpose)
-        {
-            out.binding[purpose] = m_programs.bind(material, number, slots, m_textures, static_cast<Purpose>(purpose));
+            // Most animations move values alone, which leave the programs as they are.
+            Evaluated now{ .material = m.material,
+                           .traits = prep::draw_traits(m.values),
+                           .layer_mask = m.values.layer_mask,
+                           .slots = slots };
+            for (prep::TextureSlot &slot : now.slots)
+            {
+                slot.scale = 1.0f;
+            }
+            if (!m_fresh && now == m_animated[i])
+            {
+                continue;
+            }
+            m_animated[i] = now;
+            for (size_t purpose = 0; purpose < PURPOSES; ++purpose)
+            {
+                const MaterialBinding &binding = out.binding[purpose];
+                m_programs.rebind(binding, m.values, m.material, slots, m_textures, static_cast<Purpose>(purpose));
+                if (untextured != nullptr)
+                {
+                    m_programs.rebind_without_textures(untextured->binding[purpose], binding);
+                }
+            }
         }
-        const prep::TextureSlot &opacity = slots.at(OPACITY_SLOT);
-        if (opacity.present())
-        {
-            out.opacity.texture = &m_textures[opacity.texture];
-            std::ranges::copy(opacity.transform, out.opacity.transform);
-            out.opacity.uv_set = opacity.uv_set;
-            out.opacity.channel = static_cast<prep::Channel>(opacity.channel);
-        }
-        out.opacity.factor = color.w;
-        out.opacity.cutoff = material.alpha_cutoff;
+        m_fresh = false;
     }
 
     void ShadeScene::build_untextured()
@@ -841,13 +938,26 @@ namespace render::cpu
             return;
         }
         m_untextured = m_materials;
-        for (ShadeMaterial &m : m_untextured)
+        auto animated = m_animated.begin();
+        for (uint32_t i = 0; i < m_untextured.size(); ++i)
         {
+            ShadeMaterial &m = m_untextured[i];
             m.opacity.texture = nullptr;
-            std::ranges::transform(
-                m.binding, m.binding,
-                [this](const MaterialBinding &binding) { return m_programs.without_textures(binding); }
-            );
+            const bool changes = animated != m_animated.end() && animated->material == i;
+            animated += changes ? 1 : 0;
+            for (MaterialBinding &binding : m.binding)
+            {
+                if (changes)
+                {
+                    const MaterialBinding place = m_programs.reserve();
+                    m_programs.rebind_without_textures(place, binding);
+                    binding = place;
+                }
+                else
+                {
+                    binding = m_programs.without_textures(binding);
+                }
+            }
         }
     }
 

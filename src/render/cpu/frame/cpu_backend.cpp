@@ -207,6 +207,7 @@ namespace render
                     equirect_height = env.background.levels.empty() ? 0 : env.background.levels[0].height;
                 }
                 const Background background = background_of(frame, source, intensity, equirect_height);
+                m_shade.update(frame.materials);
                 if (!frame.look.textures)
                 {
                     m_shade.build_untextured();

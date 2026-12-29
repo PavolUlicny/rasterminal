@@ -16,7 +16,6 @@
 #include <numeric>
 #include <optional>
 #include <span>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -281,7 +280,6 @@ namespace frame::detail
             m_channel_begin.push_back(static_cast<uint32_t>(m_channels.size()));
             m_sampler_base.push_back(static_cast<uint32_t>(m_keys.size()));
             m_keys.resize(m_keys.size() + animation.samplers.size(), 0);
-            bool unplayed = false;
             for (const scene::AnimationChannel &source : animation.channels)
             {
                 const std::optional<scene::AnimationTarget> target = scene::animation_target(scene, source).target;
@@ -316,17 +314,12 @@ namespace frame::detail
                     m_moved_cameras.push_back(target->index);
                     break;
                 case Kind::Material:
-                    unplayed = true;
-                    continue;
+                    m_material_fields.push_back(*target);
+                    break;
                 }
                 const uint32_t have = animation.samplers[source.sampler].components;
                 components = std::max<size_t>(components, have);
                 m_channels.push_back({ source.sampler, *target });
-            }
-            if (unplayed)
-            {
-                const std::string label = animation.name.empty() ? std::to_string(a) : "\"" + animation.name + "\"";
-                m_notes.push_back("animation " + label + ": animated materials are not played yet");
             }
         }
         for (std::vector<uint32_t> *indices : { &m_moved_lights, &m_moved_cameras, &m_moved_visible })
@@ -335,6 +328,9 @@ namespace frame::detail
             const auto [first, last] = std::ranges::unique(*indices);
             indices->erase(first, last);
         }
+        std::ranges::sort(m_material_fields);
+        const auto [first_equal, end] = std::ranges::unique(m_material_fields);
+        m_material_fields.erase(first_equal, end);
         m_channel_begin.push_back(static_cast<uint32_t>(m_channels.size()));
         m_all = playback_range(scene, ALL_ANIMATIONS);
         m_values.resize(components);
@@ -368,6 +364,19 @@ namespace frame::detail
                 m_scene->nodes, m_visible.begin(), [](const scene::Node &node) { return node.visible ? 1 : 0; }
             );
             m_next_visible = m_visible;
+        }
+        if (!m_material_fields.empty())
+        {
+            m_material_at.assign(m_scene->materials.size(), scene::NONE);
+            for (const scene::AnimationTarget &field : m_material_fields)
+            {
+                uint32_t &at = m_material_at[field.index];
+                if (at == scene::NONE)
+                {
+                    at = static_cast<uint32_t>(m_materials.size());
+                    m_materials.push_back(m_scene->materials[field.index]);
+                }
+            }
         }
     }
 
@@ -415,6 +424,7 @@ namespace frame::detail
                 scene::set_animated_value(m_cameras[target.index], target.field, value);
                 break;
             case Kind::Material:
+                scene::set_animated_value(m_materials[m_material_at[target.index]], target.field, value);
                 break;
             }
         }
@@ -440,6 +450,7 @@ namespace frame::detail
             std::ranges::fill(m_weights_changed, 0);
             m_visible_changed = false;
             m_lights_changed = false;
+            m_materials_changed = false;
             return false;
         }
         if (!m_started)
@@ -464,6 +475,12 @@ namespace frame::detail
         for (const uint32_t n : m_moved_visible)
         {
             m_next_visible[n] = m_scene->nodes[n].visible ? 1 : 0;
+        }
+        for (const scene::AnimationTarget &field : m_material_fields)
+        {
+            scene::copy_animated_value(
+                m_materials[m_material_at[field.index]], m_scene->materials[field.index], field.field
+            );
         }
         if (selection == ALL_ANIMATIONS)
         {
@@ -512,6 +529,7 @@ namespace frame::detail
         m_visible_changed = !m_visible.empty() && (!m_started || m_visible != m_next_visible);
         std::swap(m_visible, m_next_visible);
         m_lights_changed = !m_moved_lights.empty();
+        m_materials_changed = !m_material_fields.empty();
 
         m_started = true;
         m_selection = selection;

@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iterator>
 #include <span>
 #include <utility>
 
@@ -240,6 +239,64 @@ namespace render::cpu
             }
             return h;
         }
+
+        // The program of scene material `number` for `purpose`. `sources` gets the texture of each texel.
+        ShadeProgram make_program(
+            const prep::Material &material,
+            uint32_t number,
+            const MaterialSlots &slots,
+            std::span<const ShadeTexture> textures,
+            Purpose purpose,
+            Sources &sources
+        )
+        {
+            ShadeProgram p;
+            p.unlit = material.unlit;
+            p.multiply = material.blend_mode == prep::BlendMode::Multiply;
+            p.specular_glossiness = material.specular_glossiness;
+            p.transmits = material.blend_mode == prep::BlendMode::Transmission;
+            p.coverage = p.transmits ? material.coverage : prep::AlphaClass::Opaque;
+            p.layer_mask = material.layer_mask;
+            group_texels(p, slots_read(material, purpose), slots, textures, sources);
+            p.needs = needs_of(p, material, purpose);
+            // The filter of the other formats reads one image for a whole vector.
+            const bool shares = std::all_of(
+                p.group, p.group + p.groups, [](const TexelGroup &g) { return g.format == prep::TexelFormat::RGBA8; }
+            );
+            p.only = shares ? 0 : number + 1;
+            return p;
+        }
+
+        ShadeProgram untextured(const ShadeProgram &textured)
+        {
+            ShadeProgram p;
+            p.unlit = textured.unlit;
+            p.multiply = textured.multiply;
+            p.specular_glossiness = textured.specular_glossiness;
+            p.transmits = textured.transmits;
+            p.coverage = textured.coverage;
+            // Without its texture the lightmap leaves the light as it is.
+            p.layer_mask = textured.layer_mask & ~(1U << static_cast<uint32_t>(prep::Layer::Lightmap));
+            p.needs = textured.needs & ~((p.layer_mask & ANISOTROPY_LAYER) != 0 ? 0U : NEEDS_TANGENTS);
+            std::ranges::fill(p.texel_of, NO_TEXEL);
+            return p;
+        }
+
+        // Writes the entries of `p`, whose texels read `sources`.
+        void fill_entries(const ShadeProgram &p, const Sources &sources, GroupSize *sizes, const int32_t **texels)
+        {
+            for (size_t g = 0; g < p.groups; ++g)
+            {
+                const ShadeTexture &t = *sources.at(p.group[g].first);
+                sizes[g] = { .width = static_cast<float>(t.width[0]),
+                             .height = static_cast<float>(t.height[0]),
+                             .last_level = t.level_count - 1,
+                             .levels = &t };
+            }
+            std::transform(
+                sources.begin(), sources.begin() + p.texels, texels, [](const ShadeTexture *t) { return t->words; }
+            );
+        }
     } // namespace
 
     MaterialBinding ProgramTable::bind(
@@ -250,54 +307,52 @@ namespace render::cpu
         Purpose purpose
     )
     {
-        ShadeProgram p;
-        p.unlit = material.unlit;
-        p.multiply = material.blend_mode == prep::BlendMode::Multiply;
-        p.specular_glossiness = material.specular_glossiness;
-        p.transmits = material.blend_mode == prep::BlendMode::Transmission;
-        p.coverage = p.transmits ? material.coverage : prep::AlphaClass::Opaque;
-        p.layer_mask = material.layer_mask;
         Sources sources{};
-        group_texels(p, slots_read(material, purpose), slots, textures, sources);
-        p.needs = needs_of(p, material, purpose);
-        // The filter of the other formats reads one image for a whole vector.
-        const bool shares = std::all_of(
-            p.group, p.group + p.groups, [](const TexelGroup &g) { return g.format == prep::TexelFormat::RGBA8; }
-        );
-        p.only = shares ? 0 : number + 1;
-
+        const ShadeProgram p = make_program(material, number, slots, textures, purpose, sources);
         const MaterialBinding out{ .program = intern(p),
                                    .sizes = static_cast<uint32_t>(m_sizes.size()),
                                    .texels = static_cast<uint32_t>(m_texels.size()) };
-        for (size_t g = 0; g < p.groups; ++g)
-        {
-            const ShadeTexture &t = *sources.at(p.group[g].first);
-            m_sizes.push_back({ .width = static_cast<float>(t.width[0]),
-                                .height = static_cast<float>(t.height[0]),
-                                .last_level = t.level_count - 1,
-                                .levels = &t });
-        }
-        std::transform(
-            sources.begin(), sources.begin() + p.texels, std::back_inserter(m_texels),
-            [](const ShadeTexture *t) { return t->words; }
-        );
+        m_sizes.resize(m_sizes.size() + p.groups);
+        m_texels.resize(m_texels.size() + p.texels);
+        fill_entries(p, sources, m_sizes.data() + out.sizes, m_texels.data() + out.texels);
         return out;
+    }
+
+    MaterialBinding ProgramTable::reserve()
+    {
+        const MaterialBinding out{ .program = static_cast<uint32_t>(m_programs.size()),
+                                   .sizes = static_cast<uint32_t>(m_sizes.size()),
+                                   .texels = static_cast<uint32_t>(m_texels.size()) };
+        // Not in m_by_hash, or a material that keeps its look could take a program that changes.
+        m_programs.emplace_back();
+        m_sizes.resize(m_sizes.size() + SHADE_SLOTS);
+        m_texels.resize(m_texels.size() + SHADE_SLOTS);
+        return out;
+    }
+
+    void ProgramTable::rebind(
+        const MaterialBinding &place,
+        const prep::Material &material,
+        uint32_t number,
+        const MaterialSlots &slots,
+        std::span<const ShadeTexture> textures,
+        Purpose purpose
+    )
+    {
+        Sources sources{};
+        ShadeProgram &p = m_programs[place.program];
+        p = make_program(material, number, slots, textures, purpose, sources);
+        fill_entries(p, sources, m_sizes.data() + place.sizes, m_texels.data() + place.texels);
     }
 
     MaterialBinding ProgramTable::without_textures(const MaterialBinding &binding)
     {
-        const ShadeProgram &textured = m_programs[binding.program];
-        ShadeProgram p;
-        p.unlit = textured.unlit;
-        p.multiply = textured.multiply;
-        p.specular_glossiness = textured.specular_glossiness;
-        p.transmits = textured.transmits;
-        p.coverage = textured.coverage;
-        // Without its texture the lightmap leaves the light as it is.
-        p.layer_mask = textured.layer_mask & ~(1U << static_cast<uint32_t>(prep::Layer::Lightmap));
-        p.needs = textured.needs & ~((p.layer_mask & ANISOTROPY_LAYER) != 0 ? 0U : NEEDS_TANGENTS);
-        std::ranges::fill(p.texel_of, NO_TEXEL);
-        return { .program = intern(p) };
+        return { .program = intern(untextured(m_programs[binding.program])) };
+    }
+
+    void ProgramTable::rebind_without_textures(const MaterialBinding &place, const MaterialBinding &binding)
+    {
+        m_programs[place.program] = untextured(m_programs[binding.program]);
     }
 
     uint32_t ProgramTable::intern(const ShadeProgram &program)

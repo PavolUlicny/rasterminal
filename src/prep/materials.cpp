@@ -2,8 +2,10 @@
 
 #include "src/math/linalg.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/animated_materials.h"
 #include "src/prep/material.h"
 #include "src/prep/material_conversion.h"
+#include "src/prep/prepared_scene.h"
 #include "src/prep/texture_mips.h"
 #include "src/scene/image.h"
 #include "src/scene/material.h"
@@ -303,6 +305,18 @@ namespace prep
             uint32_t m_current = 0;
         };
 
+        // The notes of one conversion.
+        class NoteList final : public NoteSink
+        {
+          public:
+            void add(const std::string &note) override { m_notes.push_back(note); }
+
+            [[nodiscard]] const std::vector<std::string> &notes() const { return m_notes; }
+
+          private:
+            std::vector<std::string> m_notes;
+        };
+
         // For each scene material, the first of the materials linked to it, itself included. Two are
         // linked when one primitive can draw with both, directly or through others.
         std::vector<uint32_t> linked_materials(const scene::Scene &scene)
@@ -362,7 +376,8 @@ namespace prep
         {
           public:
             Builder(const scene::Scene &scene, platform::ThreadPool *pool)
-                : m_scene(&scene), m_pool(pool), m_linked(linked_materials(scene)), m_uv_sets(scene.materials.size())
+                : m_scene(&scene), m_pool(pool), m_linked(linked_materials(scene)), m_uv_sets(scene.materials.size()),
+                  m_animated(animated_materials(scene))
             {
             }
 
@@ -401,6 +416,7 @@ namespace prep
                     use.coverage_cutoffs.erase(first, last);
                 }
                 split_blended();
+                finish_animated();
                 m_out.notes = m_notes.format(m_scene->materials);
                 return std::move(m_out);
             }
@@ -545,13 +561,15 @@ namespace prep
             {
                 m_notes.begin(index);
                 m_sets = { .linked = &m_uv_sets[m_linked[index]], .reads = {} };
-                const Material out = convert_material(*m_scene, material, *this, m_out.layer_table, &m_notes);
-                add_transmission(out);
-                if (out.alpha_class == AlphaClass::Mask ||
-                    (out.blend_mode == BlendMode::Transmission && out.coverage == AlphaClass::Mask))
+                const auto animated = m_animated.find(index);
+                const Material out = animated == m_animated.end()
+                                         ? convert_material(*m_scene, material, *this, m_out.layer_table, &m_notes)
+                                         : prepare_widest(material, animated->second.widest, index);
+                if (animated == m_animated.end())
                 {
                     add_coverage(out);
                 }
+                add_transmission(out);
 
                 m_out.normal_uvs.push_back(normal_uvs(out, m_out.layer_table, *m_sets.linked));
                 m_out.anisotropy_uvs.push_back(
@@ -559,6 +577,50 @@ namespace prep
                 );
                 m_out.materials.push_back(out);
                 m_out.uv_reads.push_back(std::move(m_sets.reads));
+            }
+
+            // Everything prepared for an animated material is prepared once, for its widest form. While a layer
+            // is at 0 that it has at other times, a frame can so differ a little from a file without the layer:
+            // tangents a coat or an anisotropy needs come with normals of unit length, they run along another UV
+            // set than the base's normal map would choose, the mips of an image that is both color and data are
+            // those of the data, and the UV checker can show the layer's UV set.
+            Material prepare_widest(const scene::Material &material, const scene::Material &widest, uint32_t index)
+            {
+                NoteList own_notes;
+                std::vector<uint32_t> own_layers;
+                // An animated cutoff or base alpha keeps the mips made for the file's, which can make a distant
+                // cutout a little thinner or thicker.
+                add_coverage(convert_material(*m_scene, material, *this, own_layers, &own_notes));
+
+                SlotRecorder recorder(*this);
+                NoteList widest_notes;
+                const Material out = convert_material(*m_scene, widest, recorder, m_out.layer_table, &widest_notes);
+                m_out.animated.push_back({ .material = prepared_material(index),
+                                           .slots = recorder.slots(),
+                                           .texel_class = recorder.texel_class() });
+                // A note about the file's values holds unless the animation brings what is missing. One about the
+                // widest form alone is about a control point.
+                for (const std::string &note : own_notes.notes())
+                {
+                    if (std::ranges::find(widest_notes.notes(), note) != widest_notes.notes().end())
+                    {
+                        m_notes.add(note);
+                    }
+                }
+                return out;
+            }
+
+            // What an animated material keeps of its finished widest form.
+            void finish_animated()
+            {
+                for (AnimatedMaterial &animated : m_out.animated)
+                {
+                    const Material &widest = m_out.materials[animated.material];
+                    const TextureSlot *opacity = opacity_slot(widest);
+                    animated.opacity_texture = opacity != nullptr ? opacity->texture : NO_TEXTURE;
+                    animated.traits =
+                        reachable_traits(*m_scene, animated, widest.layer_mask, m_animated.at(animated.material - 1));
+                }
             }
 
             static std::vector<UvSet>
@@ -596,11 +658,16 @@ namespace prep
                 return normal_mapped ? std::nullopt : std::optional(UvSet{});
             }
 
-            // Coverage-preserving mips apply to the alpha channel, so only a mask that reads
+            // Coverage-preserving mips are for masks and apply to the alpha channel, so only one that reads
             // alpha asks for them. The factor scales the texel before the cutoff compares it; past 1
             // no texel covers, and at 0 all do.
             void add_coverage(const Material &out)
             {
+                if (out.alpha_class != AlphaClass::Mask &&
+                    (out.blend_mode != BlendMode::Transmission || out.coverage != AlphaClass::Mask))
+                {
+                    return;
+                }
                 const TextureSlot *slot = opacity_slot(out);
                 const float cutoff = out.alpha_cutoff / out.base_color.w;
                 if (slot != nullptr && opacity_channel(out) == Channel::A && cutoff > 0.0f && cutoff <= 1.0f)
@@ -675,8 +742,9 @@ namespace prep
 
             const scene::Scene *m_scene;
             platform::ThreadPool *m_pool;
-            std::vector<uint32_t> m_linked;            // linked_materials
-            std::vector<std::vector<UvSet>> m_uv_sets; // per first linked material, by TextureSlot::uv_set
+            std::vector<uint32_t> m_linked;                  // linked_materials
+            std::vector<std::vector<UvSet>> m_uv_sets;       // per first linked material, by TextureSlot::uv_set
+            std::map<uint32_t, MaterialExtremes> m_animated; // by scene material
             MaterialResult m_out;
             Notes m_notes;
             UvNumbers m_sets; // of the material being prepared

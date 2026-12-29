@@ -5,6 +5,7 @@
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
 #include "src/platform/thread_pool.h"
+#include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/cpu/data/front.h"
 #include "src/render/cpu/data/tile.h"
@@ -495,7 +496,8 @@ namespace render::cpu
             {
                 throw std::length_error("a blend draw's primitive has more triangles than a fragment's index holds");
             }
-            primitive_bits = static_cast<uint32_t>(scene->materials[draw.material].blend_mode) << BLEND_MODE_SHIFT;
+            const prep::Material &material = frame::material_in(frame, scene->materials, draw.material);
+            primitive_bits = static_cast<uint32_t>(material.blend_mode) << BLEND_MODE_SHIFT;
         }
         job.elements = triangles;
         job.cull_back = draw.cull_back;

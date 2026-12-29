@@ -92,6 +92,8 @@ struct vec4
     constexpr vec4 operator-(const vec4 &o) const noexcept { return { x - o.x, y - o.y, z - o.z, w - o.w }; }
     constexpr vec4 operator*(float t) const noexcept { return { x * t, y * t, z * t, w * t }; }
 
+    bool operator==(const vec4 &) const = default;
+
     [[nodiscard]] constexpr vec3 xyz() const noexcept { return { x, y, z }; }
 };
 

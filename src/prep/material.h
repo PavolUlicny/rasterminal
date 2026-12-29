@@ -50,6 +50,8 @@ namespace prep
         float scale = 1.0f;                                   // normal scale, occlusion strength; 1 elsewhere
 
         [[nodiscard]] bool present() const noexcept { return texture != NO_TEXTURE; }
+
+        bool operator==(const TextureSlot &) const = default;
     };
 
     enum class AlphaClass : uint8_t
@@ -299,6 +301,8 @@ namespace prep
 
         uint32_t layer_mask = 0;
         uint32_t layer_offset = 0; // first word of this material's blocks in the layer table
+
+        bool operator==(const Material &) const = default;
     };
 
     // What the backends size and skip transmission work by, over every material of the scene
@@ -325,6 +329,29 @@ namespace prep
     [[nodiscard]] constexpr bool has_layer(const Material &material, Layer layer) noexcept
     {
         return (material.layer_mask & (1u << static_cast<uint32_t>(layer))) != 0;
+    }
+
+    // What of a material decides how its draws rasterize, cull, blend and cast shadows.
+    struct DrawTraits
+    {
+        AlphaClass alpha_class = AlphaClass::Opaque;
+        AlphaClass coverage = AlphaClass::Opaque;
+        BlendMode blend_mode = BlendMode::Blend;
+        bool double_sided = true;
+        bool volume = false;
+        bool diffuse_transmission = false;
+
+        bool operator==(const DrawTraits &) const = default;
+    };
+
+    [[nodiscard]] constexpr DrawTraits draw_traits(const Material &material) noexcept
+    {
+        return { .alpha_class = material.alpha_class,
+                 .coverage = material.coverage,
+                 .blend_mode = material.blend_mode,
+                 .double_sided = material.double_sided,
+                 .volume = has_layer(material, Layer::Volume),
+                 .diffuse_transmission = has_layer(material, Layer::DiffuseTransmission) };
     }
 
     // A material's parameter block for `layer`, empty when the material does not have it. The

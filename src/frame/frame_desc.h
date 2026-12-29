@@ -9,11 +9,14 @@
 
 #include "src/frame/look.h"
 #include "src/math/linalg.h"
+#include "src/prep/material.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace frame
@@ -92,6 +95,16 @@ namespace frame
         bool changed = true;        // false: same as last frame, nothing to upload
     };
 
+    // What an animated material is in this frame.
+    struct MaterialValues
+    {
+        uint32_t material = 0; // prep::PreparedScene::materials, whose entry it stands for
+        prep::Material values; // its layer_offset is a place in `layers`
+        // At most as many words as the blocks of the scene's entry.
+        std::vector<uint32_t> layers;
+        bool changed = true; // false: same as last frame, nothing to upload
+    };
+
     enum class LightType : uint8_t
     {
         Directional,
@@ -167,7 +180,9 @@ namespace frame
     {
         bool geometry = false;   // primitives or deformed streams, including a new scene
         bool transforms = false; // a node's world transform
-        bool materials = false;  // a draw's material
+        // Which material a draw has, or what shadow maps show of it: its class, the faces it casts with, or
+        // a cutout's opacity.
+        bool caster_materials = false;
         bool lights = false;
         bool environment = false; // which environment, or its rotation
         bool up_axis = false;
@@ -175,14 +190,17 @@ namespace frame
         // A backend's rendered shadow map stays valid while this is false and the map's
         // ShadowMap (same_shadow_map) and Look::textures, which decides masked coverage, are
         // unchanged. Lights, the environment and --up reach a map only through its matrices.
-        [[nodiscard]] bool shadow_casters_changed() const noexcept { return geometry || transforms || materials; }
+        [[nodiscard]] bool shadow_casters_changed() const noexcept
+        {
+            return geometry || transforms || caster_materials;
+        }
 
         // What changed over both.
         [[nodiscard]] friend Dirty operator|(const Dirty &a, const Dirty &b) noexcept
         {
             return { .geometry = a.geometry || b.geometry,
                      .transforms = a.transforms || b.transforms,
-                     .materials = a.materials || b.materials,
+                     .caster_materials = a.caster_materials || b.caster_materials,
                      .lights = a.lights || b.lights,
                      .environment = a.environment || b.environment,
                      .up_axis = a.up_axis || b.up_axis };
@@ -196,6 +214,8 @@ namespace frame
         std::vector<InstanceTransform> instances; // camera-relative, in draw order
         std::vector<uint32_t> instance_nodes;     // scene node per instance, for Backend::id_at
         std::vector<Deformed> deformed;
+        // One for each of prep::PreparedScene::animated_materials, in the same order.
+        std::vector<MaterialValues> materials;
 
         std::vector<Light> lights; // the file's lights in use, then the headlight when on
         // The derived environment light casts shadows when shadows are on, the file has
@@ -216,4 +236,12 @@ namespace frame
         mat4 environment_rotation = mat4::identity();
         Dirty dirty;
     };
+
+    // Material `index` of a scene with `materials` as `frame` shows it. It has to exist.
+    [[nodiscard]] inline const prep::Material &
+    material_in(const FrameDesc &frame, std::span<const prep::Material> materials, uint32_t index)
+    {
+        const auto found = std::ranges::lower_bound(frame.materials, index, {}, &MaterialValues::material);
+        return found != frame.materials.end() && found->material == index ? found->values : materials[index];
+    }
 } // namespace frame
