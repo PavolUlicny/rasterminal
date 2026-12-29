@@ -149,7 +149,15 @@ namespace
         veil.alpha_mode = scene::AlphaMode::Blend;
         veil.base_color = { 1.0f, 0.6f, 0.3f, 0.5f };
         veil.transmission.emplace();
-        return squares({ glass, coated, cutout, sliding, still, veil });
+        scene::Scene s = squares({ glass, coated, cutout, sliding, still, veil });
+        // Nothing shows these. The GPU backend compiles its shaders for the layers a scene has, and lavapipe
+        // rounds a color differently in a shader without the coat.
+        glass.transmission->factor = 1.0f;
+        glass.volume->thickness = 0.5f;
+        coated.clearcoat->factor = 1.0f;
+        s.materials.push_back(glass);
+        s.materials.push_back(coated);
+        return s;
     }
 
     std::vector<Move> moves()
