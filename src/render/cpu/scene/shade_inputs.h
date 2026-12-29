@@ -6,6 +6,7 @@
 
 #include "src/frame/frame_desc.h"
 #include "src/math/linalg.h"
+#include "src/prep/material.h"
 #include "src/prep/prepared_scene.h"
 #include "src/render/background.h"
 #include "src/render/cpu/data/frame.h"
@@ -17,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace platform
@@ -87,6 +89,11 @@ namespace render::cpu
         [[nodiscard]] int32_t brdf_size() const { return m_brdf_size; }
 
       private:
+        // Converts material `number`, whose layer blocks lie in `table`, with checked `slots`.
+        void fill_material(
+            uint32_t number, const prep::Material &material, std::span<const uint32_t> table, const MaterialSlots &slots
+        );
+
         std::vector<ShadeTexture> m_textures; // per scene texture
         ProgramTable m_programs;
         std::vector<ShadeMaterial> m_materials;

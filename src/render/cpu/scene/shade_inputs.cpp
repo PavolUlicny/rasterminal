@@ -765,73 +765,73 @@ namespace render::cpu
         std::vector<ShadeMaterial>().swap(m_untextured);
         m_programs = {};
         m_materials.assign(scene.materials.size(), {});
-        for (size_t i = 0; i < scene.materials.size(); ++i)
+        for (uint32_t i = 0; i < scene.materials.size(); ++i)
         {
-            const prep::Material &material = scene.materials[i];
-            ShadeMaterial &out = m_materials[i];
-            const std::span<const uint32_t> table = scene.layer_table;
-            auto specular = prep::layer_params<prep::SpecularParams>(material, table, prep::Layer::Specular);
-            if (material.specular_glossiness)
-            {
-                specular.f0 = { material.specular.x, material.specular.y, material.specular.z };
-            }
-            const auto rough =
-                prep::layer_params<prep::DiffuseRoughnessParams>(material, table, prep::Layer::DiffuseRoughness);
-            const auto transmission =
-                prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission);
-            const auto volume = prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume);
-            const auto split = prep::layer_params<prep::DispersionParams>(material, table, prep::Layer::Dispersion);
-            const auto film = prep::layer_params<prep::IridescenceParams>(material, table, prep::Layer::Iridescence);
-            const auto anisotropy =
-                prep::layer_params<prep::AnisotropyParams>(material, table, prep::Layer::Anisotropy);
-            const auto through =
-                prep::layer_params<prep::DiffuseTransmissionParams>(material, table, prep::Layer::DiffuseTransmission);
-            const auto sheen = prep::layer_params<prep::SheenParams>(material, table, prep::Layer::Sheen);
-            const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
-            const auto set = [&out](ValueRow row, const vec3 &xyz, float w)
-            {
-                float(&values)[4] = out.values.rows[static_cast<size_t>(row)];
-                copy3(values, xyz);
-                values[3] = w;
-            };
-            const vec4 &color = material.base_color;
-            const std::array<float, 3> &attenuation = volume.attenuation_color;
-            set(ValueRow::BaseColorMetallic, { color.x, color.y, color.z }, material.metallic);
-            set(ValueRow::EmissiveRoughness, material.emissive, material.roughness);
-            set(ValueRow::IorScales, { material.ior, material.normal_texture.scale, material.occlusion_texture.scale },
-                color.w);
-            set(ValueRow::Specular, { specular.f0[0], specular.f0[1], specular.f0[2] }, specular.weight);
-            set(ValueRow::Iridescence, { film.factor, film.ior, film.thickness_min }, film.thickness_max);
-            set(ValueRow::Anisotropy, { anisotropy.strength, anisotropy.cosine, anisotropy.sine },
-                static_cast<float>(anisotropy.rule));
-            set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
-            set(ValueRow::LayerScalars, { volume.thickness, transmission.factor, split.dispersion }, rough.roughness);
-            set(ValueRow::DiffuseTransmission, { through.color[0], through.color[1], through.color[2] },
-                through.factor);
-            set(ValueRow::Sheen, { sheen.color[0], sheen.color[1], sheen.color[2] }, sheen.roughness);
-            set(ValueRow::Clearcoat, { coat.factor, coat.roughness, coat.f0 }, coat.normal_texture.scale);
-            set(ValueRow::ClearcoatColor, { coat.color[0], coat.color[1], coat.color[2] }, 0.0f);
-
-            const MaterialSlots &slots = material_slots[i];
-            for (size_t purpose = 0; purpose < PURPOSES; ++purpose)
-            {
-                out.binding[purpose] = m_programs.bind(
-                    material, static_cast<uint32_t>(i), slots, m_textures, static_cast<Purpose>(purpose)
-                );
-            }
-            const prep::TextureSlot &opacity = slots.at(OPACITY_SLOT);
-            if (opacity.present())
-            {
-                out.opacity.texture = &m_textures[opacity.texture];
-                std::ranges::copy(opacity.transform, out.opacity.transform);
-                out.opacity.uv_set = opacity.uv_set;
-                out.opacity.channel = static_cast<prep::Channel>(opacity.channel);
-            }
-            out.opacity.factor = color.w;
-            out.opacity.cutoff = material.alpha_cutoff;
+            fill_material(i, scene.materials[i], scene.layer_table, material_slots[i]);
         }
         m_bytes = total;
         progress.advance();
+    }
+
+    void ShadeScene::fill_material(
+        uint32_t number, const prep::Material &material, std::span<const uint32_t> table, const MaterialSlots &slots
+    )
+    {
+        ShadeMaterial &out = m_materials[number];
+        auto specular = prep::layer_params<prep::SpecularParams>(material, table, prep::Layer::Specular);
+        if (material.specular_glossiness)
+        {
+            specular.f0 = { material.specular.x, material.specular.y, material.specular.z };
+        }
+        const auto rough =
+            prep::layer_params<prep::DiffuseRoughnessParams>(material, table, prep::Layer::DiffuseRoughness);
+        const auto transmission =
+            prep::layer_params<prep::TransmissionParams>(material, table, prep::Layer::Transmission);
+        const auto volume = prep::layer_params<prep::VolumeParams>(material, table, prep::Layer::Volume);
+        const auto split = prep::layer_params<prep::DispersionParams>(material, table, prep::Layer::Dispersion);
+        const auto film = prep::layer_params<prep::IridescenceParams>(material, table, prep::Layer::Iridescence);
+        const auto anisotropy = prep::layer_params<prep::AnisotropyParams>(material, table, prep::Layer::Anisotropy);
+        const auto through =
+            prep::layer_params<prep::DiffuseTransmissionParams>(material, table, prep::Layer::DiffuseTransmission);
+        const auto sheen = prep::layer_params<prep::SheenParams>(material, table, prep::Layer::Sheen);
+        const auto coat = prep::layer_params<prep::ClearcoatParams>(material, table, prep::Layer::Clearcoat);
+        const auto set = [&out](ValueRow row, const vec3 &xyz, float w)
+        {
+            float(&values)[4] = out.values.rows[static_cast<size_t>(row)];
+            copy3(values, xyz);
+            values[3] = w;
+        };
+        const vec4 &color = material.base_color;
+        const std::array<float, 3> &attenuation = volume.attenuation_color;
+        set(ValueRow::BaseColorMetallic, { color.x, color.y, color.z }, material.metallic);
+        set(ValueRow::EmissiveRoughness, material.emissive, material.roughness);
+        set(ValueRow::IorScales, { material.ior, material.normal_texture.scale, material.occlusion_texture.scale },
+            color.w);
+        set(ValueRow::Specular, { specular.f0[0], specular.f0[1], specular.f0[2] }, specular.weight);
+        set(ValueRow::Iridescence, { film.factor, film.ior, film.thickness_min }, film.thickness_max);
+        set(ValueRow::Anisotropy, { anisotropy.strength, anisotropy.cosine, anisotropy.sine },
+            static_cast<float>(anisotropy.rule));
+        set(ValueRow::Attenuation, { attenuation[0], attenuation[1], attenuation[2] }, volume.attenuation_distance);
+        set(ValueRow::LayerScalars, { volume.thickness, transmission.factor, split.dispersion }, rough.roughness);
+        set(ValueRow::DiffuseTransmission, { through.color[0], through.color[1], through.color[2] }, through.factor);
+        set(ValueRow::Sheen, { sheen.color[0], sheen.color[1], sheen.color[2] }, sheen.roughness);
+        set(ValueRow::Clearcoat, { coat.factor, coat.roughness, coat.f0 }, coat.normal_texture.scale);
+        set(ValueRow::ClearcoatColor, { coat.color[0], coat.color[1], coat.color[2] }, 0.0f);
+
+        for (size_t purpose = 0; purpose < PURPOSES; ++purpose)
+        {
+            out.binding[purpose] = m_programs.bind(material, number, slots, m_textures, static_cast<Purpose>(purpose));
+        }
+        const prep::TextureSlot &opacity = slots.at(OPACITY_SLOT);
+        if (opacity.present())
+        {
+            out.opacity.texture = &m_textures[opacity.texture];
+            std::ranges::copy(opacity.transform, out.opacity.transform);
+            out.opacity.uv_set = opacity.uv_set;
+            out.opacity.channel = static_cast<prep::Channel>(opacity.channel);
+        }
+        out.opacity.factor = color.w;
+        out.opacity.cutoff = material.alpha_cutoff;
     }
 
     void ShadeScene::build_untextured()
