@@ -717,11 +717,12 @@ namespace
         scene::Animation &a = s.metadata.animations.emplace_back();
         for (auto &[path, values] : moves)
         {
-            std::vector<double> times(values.size());
+            const uint32_t components = path.ends_with("baseColorFactor") ? 4 : 1;
+            std::vector<double> times(values.size() / components);
             std::iota(times.begin(), times.end(), 0.0);
             const auto sampler = static_cast<uint32_t>(a.samplers.size());
             a.channels.push_back(fixtures::pointer_channel("/materials/0/" + path, sampler));
-            a.samplers.push_back(sampler_of(std::move(times), std::move(values), 1));
+            a.samplers.push_back(sampler_of(std::move(times), std::move(values), components));
         }
         prep::MaterialResult prepared = prep::prepare_materials(s.metadata, nullptr);
         s.materials = std::move(prepared.materials);
@@ -810,12 +811,13 @@ TEST(frame_animation, glass_draws_as_glass_only_while_it_transmits)
 // Redrawing the maps costs more than everything else a color animation does.
 TEST(frame_animation, shadow_maps_follow_only_what_they_show)
 {
-    const auto casters_change = [](scene::AlphaMode mode, const std::string &path)
+    const auto casters_change = [](scene::AlphaMode mode, const std::string &path, std::vector<float> values)
     {
         scene::Material m;
         m.alpha_mode = mode;
         m.base_color_texture.texture = 0;
-        const prep::PreparedScene s = scene_with_material(m, { { path, { 0.1f, 0.9f } } });
+        const prep::PreparedScene s = scene_with_material(m, { { path, std::move(values) } });
+        ASSERT_EQ(s.animated_materials.size(), size_t{ 1 });
         frame::Runtime runtime(s);
         frame::FrameDesc out;
         runtime.update(input_at_time(0, 0.25), out);
@@ -824,13 +826,15 @@ TEST(frame_animation, shadow_maps_follow_only_what_they_show)
         ASSERT_TRUE(out.materials[0].changed);
         return out.dirty.shadow_casters_changed();
     };
-    ASSERT_FALSE(casters_change(scene::AlphaMode::Opaque, METALLIC));
-    ASSERT_FALSE(casters_change(scene::AlphaMode::Mask, METALLIC));
-    ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, "alphaCutoff"));
-    ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, "pbrMetallicRoughness/baseColorFactor/3"));
+    ASSERT_FALSE(casters_change(scene::AlphaMode::Opaque, METALLIC, { 0.1f, 0.9f }));
+    ASSERT_FALSE(casters_change(scene::AlphaMode::Mask, METALLIC, { 0.1f, 0.9f }));
+    ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, "alphaCutoff", { 0.1f, 0.9f }));
+    const std::string color = "pbrMetallicRoughness/baseColorFactor";
+    ASSERT_FALSE(casters_change(scene::AlphaMode::Mask, color, { 0, 0, 0, 0.9f, 1, 1, 1, 0.9f }));
+    ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, color, { 1, 1, 1, 0.6f, 1, 1, 1, 0.9f }));
     const std::string rotation = "pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/rotation";
-    ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, rotation));
-    ASSERT_FALSE(casters_change(scene::AlphaMode::Opaque, rotation));
+    ASSERT_TRUE(casters_change(scene::AlphaMode::Mask, rotation, { 0.1f, 0.9f }));
+    ASSERT_FALSE(casters_change(scene::AlphaMode::Opaque, rotation, { 0.1f, 0.9f }));
 
     // A diffuse transmission changes which faces of a closed mesh cast.
     scene::Material m;
