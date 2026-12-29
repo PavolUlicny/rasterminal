@@ -94,13 +94,18 @@ namespace
         std::string path_;
     };
 
-    importer::ImportResult
-    import_fbx(const std::string &name, const std::string &objects, const std::string &connections)
+    importer::ImportResult import_fbx_text(const std::string &name, const std::string &text)
     {
-        const FbxFile file(name + ".fbx", fbx_document(objects, connections));
+        const FbxFile file(name + ".fbx", text);
         return importer::import_scene(
             file.path(), importer::ImportOptions{}, importer::HandlerTable{ FBX_TABLE, std::size(FBX_TABLE) }
         );
+    }
+
+    importer::ImportResult
+    import_fbx(const std::string &name, const std::string &objects, const std::string &connections)
+    {
+        return import_fbx_text(name, fbx_document(objects, connections));
     }
 
     scene::Scene import_fbx_ok(const std::string &name, const std::string &objects, const std::string &connections)
@@ -3041,22 +3046,25 @@ TEST(fbx_scene, standard_surface_units)
     ASSERT_NEAR(negative->roughness, -0.5, 1e-6);
 }
 
-// Maya scales TransparentColor by TransparencyFactor, and Blender writes the diffuse color there.
-// Opacity holds the result of both.
-TEST(fbx_scene, stated_opacity_wins_over_transparency)
+// The numbers follow what each program writes for an opaque or half transparent material. The last
+// one is the ASCII exporter of Blender 2.79 for an alpha of 0.96.
+TEST(fbx_scene, transparency_of_each_exporter)
 {
     struct Case
     {
         const char *name;
+        const char *creator;
         const char *color;
         const char *factor;
         const char *opacity;
         double expected;
     };
-    const std::array<Case, 3> cases = { {
-        { "maya_opaque", "0,0,0", "1", "1", 1.0 },
-        { "maya_half", "0.5,0.5,0.5", "1", "0.5", 0.5 },
-        { "blender", "1,0,0", "0.25", "0.75", 0.75 },
+    constexpr const char *maya = "FBX SDK/FBX Plugins version 2020.3";
+    const std::array<Case, 4> cases = { {
+        { "maya_opaque", maya, "0,0,0", "1", "1", 1.0 },
+        { "maya_half", maya, "0.5,0.5,0.5", "1", "0.5", 0.5 },
+        { "blender", "Blender (stable FBX IO) - 2.79 (sub 0) - 3.7.17", "1,0,0", "0.25", "0.75", 0.75 },
+        { "blender_ascii", "Blender version 2.79 (sub 0)", "1,1,1", "0.04", "1.0", 0.96 },
     } };
     const std::string authored = R"(P: "TransparencyFactor", "Number", "", "A",0.25)";
     for (const Case &c : cases)
@@ -3066,10 +3074,14 @@ TEST(fbx_scene, stated_opacity_wins_over_transparency)
                                    "\n\t\t\tP: \"TransparencyFactor\", \"Number\", \"\", \"A\"," + c.factor +
                                    "\n\t\t\tP: \"Opacity\", \"double\", \"Number\", \"\"," + c.opacity;
         objects.replace(objects.find(authored), authored.size(), stated);
-        const scene::Scene model = import_fbx_ok(c.name, objects, kMaterialConnections);
-        ASSERT_TRUE(model.materials[0].phong.has_value());
-        ASSERT_NEAR(model.materials[0].phong->opacity, c.expected, 1e-6);
-        ASSERT_NEAR(model.materials[0].base_color.w, c.expected, 1e-6);
+        std::string text = fbx_document(objects, kMaterialConnections);
+        const std::string creator = "rasterminal test";
+        text.replace(text.find(creator), creator.size(), c.creator);
+        const importer::ImportResult result = import_fbx_text(c.name, text);
+        ASSERT_TRUE(result.ok);
+        ASSERT_TRUE(result.scene.materials[0].phong.has_value());
+        ASSERT_NEAR(result.scene.materials[0].phong->opacity, c.expected, 1e-6);
+        ASSERT_NEAR(result.scene.materials[0].base_color.w, c.expected, 1e-6);
     }
 }
 
@@ -3089,10 +3101,7 @@ TEST(fbx_scene, template_opacity_does_not_hide_transparency)
 	}
 }
 )FBX");
-    const FbxFile file("template_opacity.fbx", text);
-    const importer::ImportResult result = importer::import_scene(
-        file.path(), importer::ImportOptions{}, importer::HandlerTable{ FBX_TABLE, std::size(FBX_TABLE) }
-    );
+    const importer::ImportResult result = import_fbx_text("template_opacity", text);
     ASSERT_TRUE(result.ok);
     ASSERT_TRUE(result.scene.materials[0].phong.has_value());
     ASSERT_NEAR(result.scene.materials[0].phong->opacity, 0.75, 1e-6);

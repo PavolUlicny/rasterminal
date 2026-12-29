@@ -58,10 +58,17 @@ namespace importer::fbx
             };
         }
 
-        // The Opacity the material itself states. The file's defaults can state one too, which
-        // would hide a TransparencyFactor of the material's own.
+        // Maya multiplies TransparencyFactor with TransparentColor, so an opaque material has factor
+        // 1 and a black color. Blender writes the diffuse color there and means the factor alone.
+        // Both state the result as Opacity, which Blender's old ASCII exporter rounds to one decimal.
         std::optional<float> stated_opacity(const ufbx_material &m) noexcept
         {
+            if (m.element.scene->metadata.exporter == UFBX_EXPORTER_BLENDER_ASCII)
+            {
+                return std::nullopt;
+            }
+            // The file's defaults can state one too, which would hide a TransparencyFactor of the
+            // material's own.
             ufbx_props own = m.props;
             own.defaults = nullptr;
             const ufbx_prop *prop = ufbx_find_prop(&own, "Opacity");
@@ -793,9 +800,6 @@ namespace importer::fbx
             }
             else if (const std::optional<float> stated = stated_opacity(m))
             {
-                // Maya multiplies TransparencyFactor with TransparentColor, so an opaque material
-                // has factor 1 and a black color. Blender writes the diffuse color there and means
-                // the factor alone. Both also write the result as Opacity.
                 authored_opacity = *stated;
                 authored_map = &m.fbx.transparency_factor;
             }
