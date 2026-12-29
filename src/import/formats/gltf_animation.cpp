@@ -15,6 +15,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -172,10 +173,10 @@ namespace importer::gltf
         // Blender writes a dot where the object model has a slash.
         void fix_cone_angle(std::string &pointer)
         {
-            const size_t dot = pointer.rfind("/spot.");
-            if (dot != std::string::npos)
+            const size_t spot = pointer.rfind("/spot.");
+            if (spot != std::string::npos)
             {
-                pointer[dot + 5] = '/';
+                pointer[spot + 5] = '/';
             }
         }
 

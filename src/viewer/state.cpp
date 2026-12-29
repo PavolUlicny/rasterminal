@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -217,10 +218,7 @@ namespace viewer
     void State::take_scene(const scene::Scene &scene)
     {
         m_scene_camera_names.clear();
-        for (const scene::Camera &camera : scene.cameras)
-        {
-            m_scene_camera_names.push_back(camera.name);
-        }
+        std::ranges::transform(scene.cameras, std::back_inserter(m_scene_camera_names), &scene::Camera::name);
         m_variant_names = scene.variants;
         m_animation_names.clear();
         m_animation_spans.clear();

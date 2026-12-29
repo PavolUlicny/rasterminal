@@ -437,9 +437,9 @@ namespace prep
                     return {};
                 }
                 const View view = srgb ? View::Srgb : (channel == Channel::A ? View::Alpha : View::Linear);
-                TextureSlot slot = slot_for(ref, *source, TextureUse{}, view);
-                slot.channel = static_cast<uint32_t>(channel);
-                return slot;
+                TextureSlot made = slot_for(ref, *source, TextureUse{}, view);
+                made.channel = static_cast<uint32_t>(channel);
+                return made;
             }
 
             [[nodiscard]] TextureSlot computed(const scene::TextureRef &ref, const TextureUse &key) override
@@ -673,11 +673,11 @@ namespace prep
                 {
                     return;
                 }
-                const TextureSlot *slot = opacity_slot(out);
+                const TextureSlot *opacity = opacity_slot(out);
                 const float cutoff = out.alpha_cutoff / out.base_color.w;
-                if (slot != nullptr && opacity_channel(out) == Channel::A && cutoff > 0.0f && cutoff <= 1.0f)
+                if (opacity != nullptr && opacity_channel(out) == Channel::A && cutoff > 0.0f && cutoff <= 1.0f)
                 {
-                    m_out.textures[slot->texture].coverage_cutoffs.push_back(cutoff);
+                    m_out.textures[opacity->texture].coverage_cutoffs.push_back(cutoff);
                 }
             }
 
@@ -712,22 +712,22 @@ namespace prep
                 {
                     const AlphaClass alpha =
                         material.blend_mode == BlendMode::Transmission ? material.coverage : material.alpha_class;
-                    TextureSlot *slot = opacity_slot(material);
-                    if (alpha != AlphaClass::Blend || slot == nullptr || opacity_channel(material) != Channel::A ||
-                        !masked[m_out.textures[slot->texture].image])
+                    TextureSlot *opacity = opacity_slot(material);
+                    if (alpha != AlphaClass::Blend || opacity == nullptr || opacity_channel(material) != Channel::A ||
+                        !masked[m_out.textures[opacity->texture].image])
                     {
                         continue;
                     }
                     const auto [it, inserted] =
-                        split.try_emplace(slot->texture, static_cast<uint32_t>(m_out.textures.size()));
+                        split.try_emplace(opacity->texture, static_cast<uint32_t>(m_out.textures.size()));
                     if (inserted)
                     {
-                        TextureUse use = m_out.textures[slot->texture];
+                        TextureUse use = m_out.textures[opacity->texture];
                         use.coverage_cutoffs.clear();
                         use.blended = true;
                         m_out.textures.push_back(std::move(use));
                     }
-                    slot->texture = it->second;
+                    opacity->texture = it->second;
                 }
             }
 

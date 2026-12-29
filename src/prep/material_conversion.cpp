@@ -417,13 +417,13 @@ namespace prep
                     out.alpha_class = AlphaClass::Blend;
                     return;
                 }
-                const TextureSlot *slot = opacity_slot(out);
-                if (slot == nullptr)
+                const TextureSlot *opacity = opacity_slot(out);
+                if (opacity == nullptr)
                 {
                     out.alpha_class = AlphaClass::Opaque;
                     return;
                 }
-                out.alpha_class = m_slots->coverage(*slot, opacity_channel(out));
+                out.alpha_class = m_slots->coverage(*opacity, opacity_channel(out));
                 if (out.alpha_class == AlphaClass::Mask)
                 {
                     out.alpha_cutoff = 0.5f;
