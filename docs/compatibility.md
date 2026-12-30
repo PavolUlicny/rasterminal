@@ -24,7 +24,7 @@ rasterminal asks the terminal what it can draw, so others with these protocols w
 
 **The picture gets blurry while it moves.** The connection or the computer is too slow for whole frames, so rasterminal shrinks them to keep the motion smooth, and sends the sharp picture when nothing moves. `--motion-quality 100` keeps every frame sharp and lets the frame rate fall. `--target-fps` sets the frame rate to aim for.
 
-**It is slow over SSH.** Sixel and half-blocks send whole frames, so kitty graphics is the smoothest. A smaller window also sends less.
+**It is slow over SSH.** A smaller window sends less. Kitty graphics gets larger and more frequent frames through a slow connection than sixel, so prefer a terminal that has it.
 
 **It runs at 10 frames a second and looks coarse over SSH.** tmux before 3.6, GNU screen, zellij and mosh answer for the terminal, so rasterminal cannot measure the connection. While something moves it stays at a rate and a quality that slow ones can take, and it sharpens the picture when the movement stops. tmux 3.6 and later do not have this limit. On a fast connection, set `--target-fps` yourself, which lifts both.
 

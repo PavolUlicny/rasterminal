@@ -49,11 +49,10 @@ This release replaces the renderer. rasterminal now draws physically based mater
 #### Output
 
 - `--output` renders a PNG without a terminal, or an image sequence when the name has `{frame}`.
-- Over slow connections, kitty graphics stays smooth. rasterminal measures how fast the terminal answers, shrinks moving frames to match, and sends the sharp picture when nothing moves. `--target-fps` sets the frame rate to aim for and `--motion-quality` how far the quality may drop.
+- Over slow connections, motion stays smooth. rasterminal measures how fast the terminal answers, shrinks moving frames to match, and sends the sharp picture when nothing moves. `--target-fps` sets the frame rate to aim for and `--motion-quality` how far the quality may drop.
 - Inside tmux 3.6 and later, rasterminal keeps up with a slow SSH connection. In older tmux, GNU screen, zellij and mosh over SSH it draws 10 small frames a second unless `--target-fps` or `--motion-quality` says otherwise.
 - Large pictures inside tmux no longer make it throw output away and stand still, which tmux 3.7 and later did even on a fast terminal.
 - Without pixel graphics, every cell is drawn with the block character and the two colors that fit its part of the picture best, which shows far more detail than half-blocks. `--glyphs` chooses the characters, for fonts that lack some.
-- `--sixel-colors` sets the sixel palette size.
 - `--bench-graphics` measures terminal encoding, `--bench-json` prints JSON, and `--gpu-validation` turns on the graphics API's validation.
 
 #### Formats
@@ -92,9 +91,9 @@ This release replaces the renderer. rasterminal now draws physically based mater
   - `L`, `C`, `B` and `S` now mean headlight, camera, background and shadows.
 - On Linux and macOS the viewer opens the controlling terminal itself, so stdin and stdout can be redirected. `TERM=dumb` gets 256 colors instead of an error.
 - `--graphics auto` finds kitty graphics in WezTerm, Konsole, Rio and VS Code, and sixel in Contour. It checks that the terminal can draw a PNG before it trusts the answer.
-- Kitty graphics sends PNG images when it cannot use shared memory. While something moves, their colors may be off by 1 of 255.
+- Kitty graphics sends PNG images when it cannot use shared memory. When the connection is too slow for them, moving frames use 256 colors that follow the scene, and are larger and more frequent for it.
 - In zellij over SSH `--graphics auto` picks block characters, because zellij passes images on too slowly there.
-- Sixel images use a palette fitted to each frame, so colors are much closer. Detailed scenes can send larger frames.
+- Sixel images use a palette that follows the scene, so colors are much closer. Moving frames send only the part that changed, in terminals where that works.
 
 #### Loading
 
