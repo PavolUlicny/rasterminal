@@ -431,7 +431,7 @@ TEST(sixel_presenter, clears_the_screen_after_as_many_frames_as_the_terminal_can
     caps.quirks.sixel_clear_every = 3;
     const auto p = output::make_sixel_presenter(caps, nullptr);
     const TestImage img = gradient(40, 24);
-    const auto clears = [&] { return encode(*p, img).rfind("\033[2J\033[", 0) == 0; };
+    const auto clears = [&] { return encode(*p, img).starts_with("\033[2J\033["); };
     std::string seen;
     for (int i = 0; i < 8; i++)
     {

@@ -14,7 +14,7 @@ namespace terminal
             int major = 0;
             int minor = 0;
 
-            friend auto operator<=>(const Version &, const Version &) = default;
+            friend std::strong_ordering operator<=>(const Version &, const Version &) = default;
         };
 
         constexpr Version ANY_LATER = { INT_MAX, INT_MAX };

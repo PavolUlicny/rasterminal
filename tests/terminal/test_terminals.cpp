@@ -381,21 +381,27 @@ TEST(terminals, over_ssh_shared_memory_gives_way_to_png)
 // A terminal that accepts a broken PNG has not decoded it, so its name must speak for it.
 TEST(terminals, png_needs_a_refused_broken_one_or_a_known_name)
 {
-    for (const bool known : { false, true })
+    struct Case
     {
-        for (const bool good : { false, true })
-        {
-            for (const bool refused : { false, true })
-            {
-                QueryReplies replies;
-                replies.version = known ? "Konsole 26.12.0" : "Unheard Of 1.0";
-                replies.kitty_png = good;
-                replies.kitty_refused_broken_png = refused;
-                const Capabilities caps = terminal::capabilities_of(replies, platform::Multiplexer::No);
-                ASSERT_EQ(caps.kitty_graphics, good && (refused || known));
-                ASSERT_FALSE(caps.kitty_shared_memory);
-            }
-        }
+        const char *version;
+        bool good;
+        bool refused_broken;
+        bool kitty;
+    };
+    constexpr const char *KNOWN = "Konsole 26.12.0";
+    constexpr const char *UNKNOWN = "Unheard Of 1.0";
+    for (const Case c :
+         { Case{ UNKNOWN, false, false, false }, Case{ UNKNOWN, false, true, false },
+           Case{ UNKNOWN, true, false, false }, Case{ UNKNOWN, true, true, true }, Case{ KNOWN, false, false, false },
+           Case{ KNOWN, false, true, false }, Case{ KNOWN, true, false, true }, Case{ KNOWN, true, true, true } })
+    {
+        QueryReplies replies;
+        replies.version = c.version;
+        replies.kitty_png = c.good;
+        replies.kitty_refused_broken_png = c.refused_broken;
+        const Capabilities caps = terminal::capabilities_of(replies, platform::Multiplexer::No);
+        ASSERT_EQ(caps.kitty_graphics, c.kitty);
+        ASSERT_FALSE(caps.kitty_shared_memory);
     }
 }
 

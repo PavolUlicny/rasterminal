@@ -1,5 +1,6 @@
 #include "src/output/kitty/png_encoder.h"
 
+#include "src/output/buffer.h"
 #include "src/output/parallel.h"
 #include "src/platform/thread_pool.h"
 #include "src/render/image.h"
@@ -57,7 +58,7 @@ namespace
     template <size_t N>
     size_t put_chunk(uint8_t *to, const char (&type)[5], const std::array<uint8_t, N> &data) noexcept
     {
-        std::copy(data.begin(), data.end(), to + CHUNK_HEAD);
+        std::ranges::copy(data, to + CHUNK_HEAD);
         return finish_chunk(to, type, N);
     }
 
@@ -104,7 +105,7 @@ namespace kitty
     // About 300 KB for the compressor alone, so not on a pool thread's stack.
     struct PngEncoder::Worker
     {
-        tdefl_compressor compressor;
+        tdefl_compressor compressor{};
         output::detail::ByteBuffer rows;
     };
 
@@ -184,7 +185,7 @@ namespace kitty
 
         uint8_t *const file = m_file.reserve(total);
         size_t at = SIGNATURE.size();
-        std::copy(SIGNATURE.begin(), SIGNATURE.end(), file);
+        std::ranges::copy(SIGNATURE, file);
         std::array<uint8_t, 13> header = {};
         put_u32(header.data(), image.width);
         put_u32(header.data() + 4, image.height);

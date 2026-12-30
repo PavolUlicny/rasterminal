@@ -34,6 +34,7 @@
 #include "src/render/image.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
+#include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/color.h"
 #include "src/terminal/input.h"
