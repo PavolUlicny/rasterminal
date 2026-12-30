@@ -135,6 +135,7 @@ namespace kitty::HWY_NAMESPACE
 
         void round_up(const RoundedRow &rounded_row, size_t width, size_t pixel_bytes) noexcept
         {
+            // NOLINTNEXTLINE(misc-const-correctness): the loop that moves it is not in every level
             RoundedRow row = rounded_row;
 // Without byte shuffles, taking pixels apart costs more than the vectors save.
 #if PNG_VECTORS && HWY_TARGET != HWY_SSE2

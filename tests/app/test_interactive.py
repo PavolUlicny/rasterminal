@@ -1756,9 +1756,9 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_frame(kitty_frame)
         time.sleep(0.3)
         mark = viewer.send(b"\x1b[<0;%d;%dM\x1b[<32;%d;%dM\x1b[<0;%d;%dm" % (*press, *drag, *drag))
-        viewer.wait_frame(kitty_frame, mark)
+        # Moving pictures, all with id 1, are not exact. The resting one is.
+        viewer.wait_for(lambda out: any(number != 1 for number, *_ in kitty_uploads(out)), mark)
         viewer.wait_quiet()
-        # Without their ids: whether a whole moving picture or a resting one comes last depends on the time.
         (_, *first), (_, *last) = kitty_uploads(viewer.since(0))[0], kitty_uploads(viewer.since(mark))[-1]
         pixel_reports = b"\x1b[?1016h" in viewer.since(0)
         self.quit(viewer)

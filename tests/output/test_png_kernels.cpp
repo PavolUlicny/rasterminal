@@ -43,7 +43,7 @@ namespace
     void fill(Row &row, size_t size, std::mt19937 &random)
     {
         const uint32_t range = std::array<uint32_t, 4>{ 1, 5, 40, 256 }[random() % 4];
-        const uint32_t base = static_cast<uint32_t>(random()) % (257 - range);
+        const auto base = random() % (257 - range);
         for (size_t i = 0; i < size; i++)
         {
             row.data()[i] = static_cast<uint8_t>(base + (random() % range));

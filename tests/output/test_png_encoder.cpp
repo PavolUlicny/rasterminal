@@ -147,7 +147,7 @@ namespace
             width, height,
             [&random](uint32_t, uint32_t)
             {
-                const auto bits = static_cast<uint32_t>(random());
+                const auto bits = random();
                 return Color{ static_cast<uint8_t>(bits), static_cast<uint8_t>(bits >> 8u),
                               static_cast<uint8_t>(bits >> 16u), 255 };
             }
