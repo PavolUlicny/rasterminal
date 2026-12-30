@@ -88,6 +88,11 @@ namespace output
         static constexpr uint32_t MOST_FACTOR = 4;
 
         FrameSender(Presenter &presenter, const Options &options, Clock::time_point now);
+        FrameSender(const FrameSender &) = delete;
+        FrameSender &operator=(const FrameSender &) = delete;
+        FrameSender(FrameSender &&) = delete;
+        FrameSender &operator=(FrameSender &&) = delete;
+        ~FrameSender() = default;
 
         // The limit for the frame rate; none: as fast as anything is worth sending.
         void set_top(std::optional<double> fps);
@@ -165,8 +170,8 @@ namespace output
         void keep_memory(Clock::time_point now);
         void follow(const Picture &picture);
         [[nodiscard]] Step rest_step(const Picture &picture) const;
-        [[nodiscard]] uint32_t step_factor(int rung, const Picture &picture) const;
-        void append_fence(Clock::time_point now, bool behind_last_piece, std::string &out);
+        [[nodiscard]] uint32_t step_factor(int index, const Picture &picture) const;
+        void append_fence(Governor &governor, Clock::time_point now, bool behind_last_piece, std::string &out) const;
         void log(Clock::time_point now, const char *what, double a = 0.0, double b = 0.0, double c = 0.0) const;
 
         Presenter &m_presenter;

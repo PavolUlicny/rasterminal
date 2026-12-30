@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <dirent.h>
 #include <fcntl.h>
+#include <numeric>
 #include <span>
 #include <string>
 #include <string_view>
@@ -52,9 +53,15 @@ namespace platform
         // shares /dev/shm.
         void sweep()
         {
-            DIR *dir = opendir("/dev/shm");
+            const int directory = open("/dev/shm", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (directory < 0)
+            {
+                return;
+            }
+            DIR *dir = fdopendir(directory); // which closes it
             if (dir == nullptr)
             {
+                ::close(directory);
                 return;
             }
             // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing else reads this stream
@@ -64,7 +71,7 @@ namespace platform
                 {
                     continue;
                 }
-                const int fd = openat(dirfd(dir), entry->d_name, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+                const int fd = openat(directory, entry->d_name, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
                 if (fd < 0)
                 {
                     continue;
@@ -73,7 +80,7 @@ namespace platform
                 if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == geteuid() &&
                     flock(fd, LOCK_EX | LOCK_NB) == 0)
                 {
-                    unlinkat(dirfd(dir), entry->d_name, 0);
+                    unlinkat(directory, entry->d_name, 0);
                 }
                 ::close(fd);
             }
@@ -91,14 +98,10 @@ namespace platform
         m_acquired = nullptr;
         // Terminals read frames in order, so one that has opened a frame is done with all older ones. Not
         // with that one: kitty 0.32 unlinks an object before it reads it.
-        uint64_t opened = 0;
-        for (const Object &object : m_objects)
-        {
-            if (object.frame > opened && !unread(object))
-            {
-                opened = object.frame;
-            }
-        }
+        const uint64_t opened = std::transform_reduce(
+            m_objects.begin(), m_objects.end(), uint64_t{ 0 }, [](uint64_t a, uint64_t b) { return std::max(a, b); },
+            [](const Object &object) { return unread(object) ? 0 : object.frame; }
+        );
         // The one unused for longest.
         Object *oldest = nullptr;
         for (Object &object : m_objects)

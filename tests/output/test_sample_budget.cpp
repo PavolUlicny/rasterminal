@@ -21,8 +21,9 @@ namespace
     std::vector<double> steps()
     {
         std::vector<double> list = { PIXELS * 9, PIXELS * 4, PIXELS };
-        for (double side = 0.9; side > 0.09; side -= 0.1)
+        for (int tenths = 9; tenths >= 1; tenths--)
         {
+            const double side = tenths / 10.0;
             list.push_back(PIXELS * side * side);
         }
         return list;

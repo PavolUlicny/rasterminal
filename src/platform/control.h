@@ -315,18 +315,20 @@ namespace platform
             {
                 return false;
             }
-            for (const int fd : fds)
+            const auto configure = [](int fd)
             {
                 const int flags = fcntl(fd, F_GETFL);
-                if (flags < 0 || fcntl(fd, F_SETFL, static_cast<int>(static_cast<unsigned>(flags) | O_NONBLOCK)) != 0 ||
-                    fcntl(fd, F_SETFD, FD_CLOEXEC) != 0)
-                {
-                    const int error = errno;
-                    close(fds[0]);
-                    close(fds[1]);
-                    errno = error;
-                    return false;
-                }
+                return flags >= 0 &&
+                       fcntl(fd, F_SETFL, static_cast<int>(static_cast<unsigned>(flags) | O_NONBLOCK)) == 0 &&
+                       fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
+            };
+            if (!std::ranges::all_of(fds, configure))
+            {
+                const int error = errno;
+                close(fds[0]);
+                close(fds[1]);
+                errno = error;
+                return false;
             }
             return true;
         }

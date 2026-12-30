@@ -422,7 +422,7 @@ namespace app
     // The surface under the cursor in the frame on screen, if one is shown and was hit.
     std::optional<dvec3> SceneView::surface_under(const viewer::Pointer &pointer) const
     {
-        if (m_image == nullptr || m_size.width == 0)
+        if (m_image == nullptr || !m_shown || m_size.width == 0)
         {
             return std::nullopt;
         }

@@ -103,6 +103,7 @@ TEST(kept_frames, a_terminal_that_lags_loses_its_oldest_frame)
     require_kept_memory();
     platform::KeptFrames frames;
     std::vector<std::string> sent;
+    sent.reserve(6);
     for (int i = 0; i < 6; i++)
     {
         sent.push_back(send(frames, static_cast<char>('a' + i)));

@@ -48,6 +48,7 @@ namespace app
 
     struct CloseFile
     {
+        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): the unique_ptr below owns it
         void operator()(std::FILE *file) const { std::fclose(file); }
     };
     using OutputLog = std::unique_ptr<std::FILE, CloseFile>;

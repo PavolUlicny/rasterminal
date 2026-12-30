@@ -246,9 +246,10 @@ namespace output
         close(m_question);
         if (m_governor)
         {
-            append_fence(now, false, m_question);
+            Governor &governor = *m_governor;
+            append_fence(governor, now, false, m_question);
             m_question += behind();
-            m_governor->sent_probe(now);
+            governor.sent_probe(now);
         }
         return m_question;
     }
@@ -273,13 +274,13 @@ namespace output
     FrameSender::sent_moving(Clock::time_point start, Clock::time_point now, size_t bytes, std::optional<Seconds> work)
     {
         const size_t load = bytes + AROUND + (2 * m_options.carrier.size());
-        Seconds period = this->period();
+        Seconds apart = period();
         if (m_governor)
         {
-            period = m_governor->period();
+            apart = m_governor->period();
             if (m_governor->knows_speed())
             {
-                period = std::max(period, m_governor->frame_time(static_cast<double>(load)));
+                apart = std::max(apart, m_governor->frame_time(static_cast<double>(load)));
             }
         }
         if (work)
@@ -290,7 +291,7 @@ namespace output
             }
             else
             {
-                m_budget.took(*work, m_drew, period, now);
+                m_budget.took(*work, m_drew, apart, now);
             }
             if (m_motion.exact)
             {
@@ -308,7 +309,7 @@ namespace output
         if (!m_governor && m_options.target_fps)
         {
             // On a grid, so that a late start does not delay every later frame.
-            m_next = (start - m_next < ticks(period) ? m_next : start) + ticks(period);
+            m_next = (start - m_next < ticks(apart) ? m_next : start) + ticks(apart);
         }
         keep_memory(now);
         m_rest_at = !m_any && m_options.starts_small ? now : now + REST;
@@ -317,7 +318,7 @@ namespace output
         m_waited = false;
         m_shown = { .cost = rung(m_rung).cost, .whole = m_rung == best_rung(), .exact = m_motion.exact };
 
-        log(now, "work", work.value_or(Seconds(0)).count() * 1e3, m_drew / 1e6, 1.0 / period.count());
+        log(now, "work", work.value_or(Seconds(0)).count() * 1e3, m_drew / 1e6, 1.0 / apart.count());
         const Governor::State state = speed();
         log(now, "frame", rung(m_rung).look, static_cast<double>(bytes) / 1e3, state.queue * 1e3);
         log(now, "model", state.rate / 1e6, state.fixed * 1e3, state.round_trip * 1e3);
@@ -400,8 +401,8 @@ namespace output
             m_waited = true;
             const Clock::duration wait = ticks(std::min(SLOW_REST * *m_full_work, SLOW_REST_MOST));
             m_rest_after = now + wait;
-            const double sending = link_time(m_governor ? m_governor->full_bytes() : 0.0);
-            if (m_shown.whole || m_most == 1 || !picture.any_factor || sending > CHEAP)
+            const double on_link = link_time(m_governor ? m_governor->full_bytes() : 0.0);
+            if (m_shown.whole || m_most == 1 || !picture.any_factor || on_link > CHEAP)
             {
                 m_rest_at = m_moved + wait;
                 return std::nullopt;
@@ -459,15 +460,16 @@ namespace output
 
         // A part of a picture is no update of its own.
         m_after.clear();
-        std::string &questions = alone ? m_after : m_part;
         if (m_governor && bytes > 0)
         {
+            std::string &questions = alone ? m_after : m_part;
+            Governor &governor = *m_governor;
             questions += behind();
-            m_governor->sent_piece(now, bytes, last);
-            append_fence(now, last, questions);
+            governor.sent_piece(now, bytes, last);
+            append_fence(governor, now, last, questions);
             if (last)
             {
-                m_rest_at = m_governor->next_piece();
+                m_rest_at = governor.next_piece();
             }
             const Governor::State state = speed();
             log(now, "piece", static_cast<double>(bytes) / 1e3, state.queue * 1e3, state.rate / 1e6);
@@ -533,14 +535,15 @@ namespace output
 
     // ---- Answers
 
-    void FrameSender::append_fence(Clock::time_point now, bool behind_last_piece, std::string &out)
+    void
+    FrameSender::append_fence(Governor &governor, Clock::time_point now, bool behind_last_piece, std::string &out) const
     {
-        if (const std::optional<Fence> fence = m_governor->wants_fence(now, behind_last_piece))
+        if (const std::optional<Fence> fence = governor.wants_fence(now, behind_last_piece))
         {
             out += m_options.carrier;
             out += *fence == Fence::DeviceAttributes ? DEVICE_ATTRIBUTES : SECONDARY_DEVICE_ATTRIBUTES;
-            m_governor->sent_fence(now);
-            log(now, "fence", m_governor->deaf() ? 1.0 : 0.0);
+            governor.sent_fence(now);
+            log(now, "fence", governor.deaf() ? 1.0 : 0.0);
         }
     }
 

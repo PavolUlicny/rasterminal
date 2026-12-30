@@ -22,7 +22,6 @@
 #include "src/platform/terminal_io.h"
 #include "src/platform/thread_pool.h"
 #include "src/render/backend.h"
-#include "src/render/image.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/color.h"
@@ -651,6 +650,10 @@ namespace app
             // False when the terminal hung up.
             bool send_held()
             {
+                if (!m_held)
+                {
+                    return true;
+                }
                 const Finished frame = *m_held;
                 m_held.reset();
                 m_sender.sent_moving(frame.start, Clock::now(), m_frame.size(), frame.work);
@@ -659,12 +662,12 @@ namespace app
 
             [[nodiscard]] output::FrameSender::Picture picture()
             {
-                const SceneView::Samples samples = m_view.samples();
+                const SceneView::Samples wanted = m_view.samples();
                 return { .area = m_viewport,
                          .cell = m_size.cell,
-                         .supersample = samples.factor,
-                         .fixed = samples.fixed,
-                         .any_factor = samples.any_factor };
+                         .supersample = wanted.factor,
+                         .fixed = wanted.fixed,
+                         .any_factor = wanted.any_factor };
             }
 
             static SceneView::Draft draft(const output::FrameSender::Render &render)
@@ -732,10 +735,10 @@ namespace app
                 const output::FrameSender::Picture full = picture();
                 if (const std::optional<output::FrameSender::Render> step = m_sender.next_rest(now, full))
                 {
-                    const Clock::time_point start = Clock::now();
+                    const Clock::time_point began = Clock::now();
                     const bool drawn = m_view.render(now, draft(*step), false);
                     const auto drawing =
-                        drawn ? std::optional<output::FrameSender::Seconds>(Clock::now() - start) : std::nullopt;
+                        drawn ? std::optional<output::FrameSender::Seconds>(Clock::now() - began) : std::nullopt;
                     m_sender.encode_resting(*m_view.image(), full, drawing);
                     take_answers();
                 }

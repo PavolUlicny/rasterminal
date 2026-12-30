@@ -1,13 +1,17 @@
 #include "src/output/adapt/governor.h"
 
+#include "src/output/rung.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <deque>
+#include <iterator>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <span>
-#include <utility>
 
 namespace output
 {
@@ -31,7 +35,6 @@ namespace output
         constexpr double PATIENT_RATE = 5e4;
         // The time between frames while nothing answers.
         constexpr double DEAF_PERIOD = 0.1;
-        constexpr double UNKNOWN = 1e9;
         // Frames below this size say little about a link's speed.
         constexpr double SMALL_FRAME = 1e4;
         // The most a frame may cost whatever its size before the terminal counts as slow.
@@ -74,8 +77,7 @@ namespace output
     } // namespace
 
     Governor::Governor(std::span<const Rung> rungs, int first, Clock::time_point now)
-        : m_origin(now), m_rungs(rungs.begin(), rungs.end()), m_first(first), m_rung(first), m_round_trip(UNKNOWN),
-          m_shortest_trip(UNKNOWN)
+        : m_origin(now), m_rungs(rungs.begin(), rungs.end()), m_first(first), m_rung(first)
     {
         m_allowed.highest = static_cast<int>(m_rungs.size()) - 1;
     }
@@ -121,11 +123,11 @@ namespace output
     int Governor::best_rung(double period, double rate) const
     {
         int best = m_allowed.lowest;
-        for (int rung = m_allowed.lowest; rung <= m_allowed.highest; rung++)
+        for (int index = m_allowed.lowest; index <= m_allowed.highest; index++)
         {
-            if (frame_time(rung, rate) <= period)
+            if (frame_time(index, rate) <= period)
             {
-                best = rung;
+                best = index;
             }
         }
         return best;
@@ -225,24 +227,19 @@ namespace output
             return m_rungs.at(static_cast<size_t>(rung)).look >= std::min(look, best_look);
         };
         // The cap is a rate too. It needs what the next listed one above it does.
-        double top_look = m_top > STEPS[0].fps ? STEPS[0].look : 0;
-        for (const Step &step : STEPS)
-        {
-            if (step.fps >= m_top - 1)
-            {
-                top_look = step.look;
-            }
-        }
+        const auto *const below = std::ranges::find_if(STEPS, [&](const Step &step) { return step.fps < m_top - 1; });
+        const double top_look = below == std::begin(STEPS) ? STEPS[0].look : std::prev(below)->look;
         if (good(m_top, top_look))
         {
             return 1 / m_top;
         }
-        for (const Step &step : STEPS)
+        const auto *const fits = std::find_if(
+            below, std::end(STEPS),
+            [&](const Step &step) { return 1 / step.fps > m_slow_terminal && good(step.fps, step.look); }
+        );
+        if (fits != std::end(STEPS))
         {
-            if (step.fps < m_top - 1 && 1 / step.fps > m_slow_terminal && good(step.fps, step.look))
-            {
-                return 1 / step.fps;
-            }
+            return 1 / fits->fps;
         }
         return std::max(1 / std::min(17.0, m_top), m_slow_terminal / 0.85);
     }
@@ -352,11 +349,9 @@ namespace output
         {
             m_window = m_unsure ? std::max(FIRST_WINDOW, 0.5 * m_rate * way()) : window_limit();
         }
-        double open = 0;
-        for (const Question &question : m_open)
-        {
-            open += question.load;
-        }
+        const double open = std::accumulate(
+            m_open.begin(), m_open.end(), 0.0, [](double sum, const Question &question) { return sum + question.load; }
+        );
         if (std::max(m_queue, overdue(now)) > RESTING_QUEUE || open >= m_window)
         {
             return 0;
@@ -630,12 +625,7 @@ namespace output
         }
         m_jitter += 0.1 * (std::abs(queue - m_last_delay) - m_jitter);
         m_last_delay = queue;
-        double shortest = UNKNOWN;
-        for (const Delay &delay : m_delays)
-        {
-            shortest = std::min(shortest, delay.queue);
-        }
-        m_queue = std::max(0.0, shortest - m_jitter);
+        m_queue = std::max(0.0, std::ranges::min(m_delays, {}, &Delay::queue).queue - m_jitter);
     }
 
     // The time a frame took on the link and in the terminal.

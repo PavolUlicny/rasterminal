@@ -76,7 +76,7 @@ namespace speed_simulator
         double lowest_percent = 3.0;
         double highest_percent = 100.0;
         double top_fps = 60.0;
-        std::optional<double> target_fps{};
+        std::optional<double> target_fps = std::nullopt;
     };
 
     // Of the last third of a run, when the control has settled. Delays in milliseconds.

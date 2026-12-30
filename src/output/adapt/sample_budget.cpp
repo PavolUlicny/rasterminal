@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
+#include <numeric>
 #include <span>
 #include <utility>
 #include <vector>
@@ -171,11 +173,8 @@ namespace output
         const std::span<double> times = std::span(m_took).first(m_count);
         std::ranges::sort(times);
         const size_t kept = times.size() - (times.size() == JUDGED ? 3 : 1);
-        double sum = 0;
-        for (const double time : times.first(kept))
-        {
-            sum += time;
-        }
+        const std::span<const double> counted = times.first(kept);
+        const double sum = std::accumulate(counted.begin(), counted.end(), 0.0);
         m_count = 0;
         m_sum = 0;
         return std::max(times[times.size() / 2], sum / static_cast<double>(kept));
@@ -211,15 +210,9 @@ namespace output
             m_now = wanted;
             return;
         }
-        double next = m_steps.front();
-        for (const double step : m_steps)
-        {
-            if (step < m_now && step <= wanted * 1.001)
-            {
-                next = step;
-            }
-        }
-        m_now = next;
+        const auto end =
+            std::ranges::find_if(m_steps, [&](double step) { return step >= m_now || step > wanted * 1.001; });
+        m_now = end == m_steps.begin() ? m_steps.front() : *std::prev(end);
     }
 
     void SampleBudget::step_up(double took, double period, Clock::time_point now)

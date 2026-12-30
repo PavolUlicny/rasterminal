@@ -43,7 +43,7 @@ namespace
         Scenario scenario;
         Limits limits;
         // For the same link with TCP's slow start, where that makes a difference.
-        std::optional<Limits> slow_start{};
+        std::optional<Limits> slow_start = std::nullopt;
     };
 
     constexpr size_t SEEDS = 5;
@@ -104,7 +104,7 @@ namespace
         check("s to the first exact picture", result.opened, limits.opened < 1e9 ? 1e-3 : 0, limits.opened);
         check("ms for 95% of first pictures", result.stopped, 0, limits.stopped);
         check("s to the best size", result.best, 0, limits.best);
-        if (std::getenv("RASTERMINAL_SPEED_TABLE") != nullptr)
+        if (std::getenv("RASTERMINAL_SPEED_TABLE") != nullptr) // NOLINT(concurrency-mt-unsafe): nothing sets it
         {
             std::printf(
                 "%-28s %5.1f fps %5.1f%% late %4.0f first %4.0f gap %5.0f changes %3.1f rate %4.2f exact %5.2f open "

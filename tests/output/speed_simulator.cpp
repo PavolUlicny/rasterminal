@@ -141,6 +141,11 @@ namespace speed_simulator
         {
           public:
             Line(const Scenario &scenario, Dice &dice) : m_scenario(scenario), m_dice(dice) {}
+            Line(const Line &) = delete;
+            Line &operator=(const Line &) = delete;
+            Line(Line &&) = delete;
+            Line &operator=(Line &&) = delete;
+            ~Line() = default;
 
             // The bytes of one write, whose questions are at its end. Returns when the terminal is done
             // with what comes before them.

@@ -50,7 +50,7 @@ namespace output
         void set_target(std::optional<double> fps) noexcept { m_target = fps.value_or(0.0); }
 
         // The rung for a frame that starts now.
-        [[nodiscard]] int rung(Clock::time_point now, RungRange allowed);
+        [[nodiscard]] int rung(Clock::time_point time, RungRange allowed);
         // When the next moving frame may start.
         [[nodiscard]] Clock::time_point next_frame() const { return at(m_next); }
         [[nodiscard]] Seconds period() const noexcept { return Seconds(m_period); }
@@ -58,23 +58,23 @@ namespace output
         // The status request that goes out on its own before a frame, so that ssh does not pack
         // both together.
         void sent_probe(Clock::time_point now);
-        // A frame with the request behind it. Its work began at `start`, its bytes went out at `now`.
-        void sent_frame(Clock::time_point start, Clock::time_point now, size_t bytes, int rung);
+        // A frame with the request behind it. Its work began at `start_time`, its bytes went out at `time`.
+        void sent_frame(Clock::time_point start_time, Clock::time_point time, size_t bytes, int rung);
 
         // How many bytes of a resting picture may go out now; 0 while enough is on its way.
-        [[nodiscard]] size_t piece(Clock::time_point now);
-        void sent_piece(Clock::time_point now, size_t bytes, bool last);
+        [[nodiscard]] size_t piece(Clock::time_point time);
+        void sent_piece(Clock::time_point time, size_t bytes, bool last);
         // When to ask for the next piece. At once when nothing is on its way.
         [[nodiscard]] Clock::time_point next_piece() const;
 
         // Whether a fence belongs in front of the next frame or piece, or behind the last piece of a
         // resting picture. Gives up on answers that are lost.
-        [[nodiscard]] std::optional<Fence> wants_fence(Clock::time_point now, bool behind_last_piece = false);
-        void sent_fence(Clock::time_point now);
+        [[nodiscard]] std::optional<Fence> wants_fence(Clock::time_point time, bool behind_last_piece = false);
+        void sent_fence(Clock::time_point time);
 
         // An answer arrived, which can be long before the caller reads it.
-        void answered(Clock::time_point at);
-        void fence_answered(Clock::time_point at, Fence which);
+        void answered(Clock::time_point time);
+        void fence_answered(Clock::time_point time, Fence which);
         // The answers still open will never come, as after a suspend.
         void forget_answers();
 
@@ -196,6 +196,8 @@ namespace output
         [[nodiscard]] double pace() const;
         [[nodiscard]] double window_limit() const;
 
+        static constexpr double UNKNOWN = 1e9;
+
         Clock::time_point m_origin;
         std::vector<Rung> m_rungs;
         RungRange m_allowed;
@@ -212,8 +214,8 @@ namespace output
         bool m_unsure = true;
         bool m_known = false; // six frames were answered
 
-        double m_round_trip;
-        double m_shortest_trip; // since m_shortest_from
+        double m_round_trip = UNKNOWN;
+        double m_shortest_trip = UNKNOWN; // since m_shortest_from
         double m_shortest_from = 0.0;
         double m_queue = 0.0;
         double m_jitter = 0.0;
