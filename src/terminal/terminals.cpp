@@ -4,6 +4,7 @@
 #include <climits>
 #include <compare>
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 namespace terminal
@@ -30,6 +31,8 @@ namespace terminal
         };
 
         constexpr BlockGlyphs FULL = BlockGlyphs::Full;
+        // Of a terminal that keeps every image that shows. More only cost bytes.
+        constexpr uint32_t ENOUGH_IMAGES = 40;
 
         // The first row that fits counts.
         constexpr Row ROWS[] = {
@@ -37,12 +40,24 @@ namespace terminal
             // Ghostty 1.4 refuses the broken PNG, 1.3 does not.
             { .name = "ghostty ", .quirks = { .png_unproven = true, .glyphs = FULL, .erases_in_color = true } },
             { .name = "Konsole ",
-              .quirks = { .png_unproven = true, .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
+              .quirks = { .png_unproven = true,
+                          .most_sixel_images = ENOUGH_IMAGES,
+                          .sixel_over_sixel = true,
+                          .glyphs = FULL,
+                          .erases_in_color = true } },
             { .name = "WezTerm ",
-              .quirks = { .png_unproven = true, .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
+              .quirks = { .png_unproven = true,
+                          .most_sixel_images = ENOUGH_IMAGES,
+                          .sixel_over_sixel = true,
+                          .glyphs = FULL,
+                          .erases_in_color = true } },
             // It draws each new pair on a canvas and reads it back, 46 ms for 1000 of them.
             { .name = "xterm.js(",
-              .quirks = { .png_unproven = true, .glyphs = FULL, .erases_in_color = true, .slow_new_cells = true } },
+              .quirks = { .png_unproven = true,
+                          .most_sixel_images = ENOUGH_IMAGES,
+                          .glyphs = FULL,
+                          .erases_in_color = true,
+                          .slow_new_cells = true } },
             // The limit is 600,000 bytes with the escape around the image.
             { .name = "XTerm(",
               .first = { 386, 0 },
@@ -52,15 +67,31 @@ namespace terminal
             { .name = "foot(",
               .last = { 1, 16 },
               .quirks = { .cell_from_window = true,
+                          .most_sixel_images = ENOUGH_IMAGES,
                           .sixel_over_sixel = true,
                           .glyphs = FULL,
                           .erases_in_color = true } },
-            { .name = "foot(", .quirks = { .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
-            { .name = "mlterm(", .quirks = { .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
-            { .name = "contour ", .quirks = { .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
-            { .name = "VTE(", .quirks = { .glyphs = FULL, .erases_in_color = true } },
-            { .name = "iTerm2 ", .quirks = { .glyphs = FULL, .erases_in_color = true } },
-            { .name = "Rio ", .quirks = { .glyphs = FULL, .erases_in_color = true } },
+            { .name = "foot(",
+              .quirks = { .most_sixel_images = ENOUGH_IMAGES,
+                          .sixel_over_sixel = true,
+                          .glyphs = FULL,
+                          .erases_in_color = true } },
+            { .name = "mlterm(",
+              .quirks = { .most_sixel_images = ENOUGH_IMAGES,
+                          .sixel_over_sixel = true,
+                          .glyphs = FULL,
+                          .erases_in_color = true } },
+            { .name = "contour ",
+              .quirks = { .most_sixel_images = ENOUGH_IMAGES,
+                          .sixel_over_sixel = true,
+                          .glyphs = FULL,
+                          .erases_in_color = true } },
+            { .name = "VTE(",
+              .quirks = { .most_sixel_images = ENOUGH_IMAGES, .glyphs = FULL, .erases_in_color = true } },
+            { .name = "iTerm2 ",
+              .quirks = { .most_sixel_images = ENOUGH_IMAGES, .glyphs = FULL, .erases_in_color = true } },
+            { .name = "Rio ",
+              .quirks = { .most_sixel_images = ENOUGH_IMAGES, .glyphs = FULL, .erases_in_color = true } },
             { .name = "mintty ", .quirks = { .glyphs = FULL, .erases_in_color = true } },
             // What it has for glyphs is up to the terminals that watch it (capabilities_of).
             { .name = "tmux ",
@@ -95,7 +126,9 @@ namespace terminal
             }
             if (device(CONSOLE_DEVICE_TYPE, CONSOLE_DEVICE_VERSION))
             {
-                return identity.synchronized_output ? draws_blocks : Quirks{ .erases_in_color = true };
+                return identity.synchronized_output
+                           ? Quirks{ .most_sixel_images = ENOUGH_IMAGES, .glyphs = FULL, .erases_in_color = true }
+                           : Quirks{ .erases_in_color = true };
             }
             return {};
         }

@@ -6,6 +6,7 @@
 #include "src/output/sixel/encoder.h"
 #include "src/output/sixel/sixel.h"
 #include "src/output/sixel/sixel_rungs.h"
+#include "src/output/sixel/strips.h"
 #include "src/platform/thread_pool.h"
 #include "src/render/image.h"
 #include "src/terminal/capabilities.h"
@@ -22,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace output
 {
@@ -64,12 +66,6 @@ namespace output
             return (px / cell_px) + static_cast<uint32_t>(px % cell_px != 0);
         }
 
-        // The parts of one picture. xterm keeps 16 images and frees the oldest; the ones left from a
-        // smaller number of parts need room beside the new ones.
-        constexpr uint32_t MOST_PARTS = 12;
-        // The same where an image over another replaces it.
-        constexpr uint32_t MOST_PARTS_OVER = 40;
-
         // A picture above the byte limit in all its parts halves its colors down to this.
         constexpr uint32_t LEAST_COLORS = 8;
 
@@ -79,7 +75,8 @@ namespace output
             SixelPresenter(const terminal::Capabilities &caps, platform::ThreadPool *pool)
                 : m_max_w(caps.sixel_max_width), m_max_h(caps.sixel_max_height),
                   m_max_bytes(caps.quirks.sixel_max_bytes), m_clear_every(caps.quirks.sixel_clear_every),
-                  m_over(caps.quirks.sixel_over_sixel), m_rungs(caps.sixel_registers), m_encoder(pool, m_over)
+                  m_most_parts(caps.quirks.most_sixel_images), m_rungs(caps.sixel_registers),
+                  m_encoder(pool, caps.quirks.sixel_over_sixel)
             {
             }
 
@@ -233,11 +230,24 @@ namespace output
 
                 bool whole = clears || m_resting || !(place == m_place);
                 m_place = place;
+                m_strips.clear();
+                if (m_resting)
+                {
+                    m_strips = sixel::find_strips(
+                        image,
+                        { .height = full.height, .pixel = look.pixel, .cell = place.cell.height, .most = m_most_parts }
+                    );
+                }
                 const size_t start = out.size();
                 while (true)
                 {
                     look.colors = std::min(look.colors, m_most_colors);
-                    m_encoder.draw({ .image = image, .full = full, .cell = place.cell, .look = look, .whole = whole });
+                    m_encoder.draw({ .image = image,
+                                     .full = full,
+                                     .cell = place.cell,
+                                     .look = look,
+                                     .whole = whole,
+                                     .starts = m_strips });
                     if (append_parts(out) || look.colors <= LEAST_COLORS)
                     {
                         return;
@@ -254,16 +264,16 @@ namespace output
             // limit.
             bool append_parts(std::string &out)
             {
+                if (m_resting)
+                {
+                    return append_strips(out) <= limit();
+                }
                 // A part starts on a cell row, where the cursor can go, and holds whole bands.
                 const uint32_t height = m_encoder.box().height();
                 const uint32_t step = std::lcm(sixel::BAND_ROWS, m_place.cell.height);
                 // NOLINTNEXTLINE(clang-analyzer-core.DivideZero): a cell is at least a pixel high
                 const uint32_t steps = (height + step - 1) / step;
-                if (m_resting)
-                {
-                    return append_parts(out, std::min(steps, m_over ? MOST_PARTS_OVER : MOST_PARTS), step) <= limit();
-                }
-                const uint32_t most = m_max_bytes == 0 ? 1 : std::min(steps, MOST_PARTS);
+                const uint32_t most = m_max_bytes == 0 ? 1 : std::min(steps, m_most_parts);
                 m_parts = std::min(m_parts, most);
                 const size_t before = out.size();
                 while (append_parts(out, m_parts, step) > limit())
@@ -286,37 +296,56 @@ namespace output
                 return m_max_bytes == 0 ? std::numeric_limits<size_t>::max() : m_max_bytes;
             }
 
-            // The size of the largest one.
+            // Parts of the same height, which stay in place from frame to frame. The size of the largest.
             size_t append_parts(std::string &out, uint32_t parts, uint32_t step) const
             {
-                const sixel::Box &box = m_encoder.box();
-                const uint32_t steps = (box.height() + step - 1) / step;
+                const uint32_t height = m_encoder.box().height();
+                const uint32_t steps = (height + step - 1) / step;
                 size_t largest = 0;
                 for (uint32_t part = 0; part < parts; part++)
                 {
                     const uint32_t top = steps * part / parts * step;
-                    const uint32_t bottom = std::min(steps * (part + 1) / parts * step, box.height());
-                    detail::append_cursor_position(
-                        out, m_place.row + 1 + ((box.top + top) / m_place.cell.height),
-                        m_place.col + 1 + (box.left / m_place.cell.width)
-                    );
-                    const size_t start = out.size();
-                    m_encoder.append_image(out, top, bottom);
-                    largest = std::max(largest, out.size() - start);
+                    const uint32_t bottom = std::min(height, steps * (part + 1) / parts * step);
+                    largest = std::max(largest, append_rows(out, top, bottom));
                 }
                 return largest;
+            }
+
+            size_t append_strips(std::string &out) const
+            {
+                size_t largest = 0;
+                for (size_t i = 0; i < m_strips.size(); i++)
+                {
+                    const uint32_t bottom = i + 1 < m_strips.size() ? m_strips[i + 1] : m_encoder.box().height();
+                    largest = std::max(largest, append_rows(out, m_strips[i], bottom));
+                }
+                return largest;
+            }
+
+            // The image of the rows [top, bottom), and its size.
+            size_t append_rows(std::string &out, uint32_t top, uint32_t bottom) const
+            {
+                const sixel::Box &box = m_encoder.box();
+                detail::append_cursor_position(
+                    out, m_place.row + 1 + ((box.top + top) / m_place.cell.height),
+                    m_place.col + 1 + (box.left / m_place.cell.width)
+                );
+                const size_t start = out.size();
+                m_encoder.append_image(out, top, bottom);
+                return out.size() - start;
             }
 
             uint32_t m_max_w;
             uint32_t m_max_h;
             uint32_t m_max_bytes;
             uint32_t m_clear_every;
-            bool m_over;
+            uint32_t m_most_parts;
             sixel::Rungs m_rungs;
             sixel::Encoder m_encoder;
             int m_rung = std::numeric_limits<int>::max(); // the best until told otherwise
             bool m_resting = false;
             Place m_place;
+            std::vector<uint32_t> m_strips; // where those of a resting picture start
             uint32_t m_since_clear = 0;
             uint32_t m_parts = 1;                          // of moving frames
             uint32_t m_most_colors = sixel::MAX_REGISTERS; // fewer after a picture that did not fit

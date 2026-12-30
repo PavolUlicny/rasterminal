@@ -242,17 +242,26 @@ TEST(sixel_frames, nothing_stale_remains_after_any_sequence)
 
 TEST(sixel_frames, a_resting_picture_is_strips_with_room_between_them)
 {
-    for (const bool over : { false, true })
+    struct Case
+    {
+        uint32_t most;
+        uint32_t cell_height;
+    };
+    for (const Case &c : { Case{ 12, 16 }, Case{ 40, 20 }, Case{ 12, 37 } })
     {
         SixelStage::Setup setup;
-        setup.area = { .col = 2, .row = 1, .cols = 30, .rows = 60 };
-        setup.over = over;
+        setup.area = { .col = 2, .row = 1, .cols = 80, .rows = 40 };
+        setup.cell = { .width = 8, .height = c.cell_height };
+        setup.most_images = c.most;
         SixelStage stage(setup);
-        std::string out = stage.encode(stage.draw({}, stage.best()), stage.best(), true);
+        const TestImage picture = noise(stage.full());
+        std::string out = stage.encode(picture, stage.best(), true);
 
         size_t begin = 0;
         uint32_t top = stage.top();
         size_t strips = 0;
+        size_t largest = 0;
+        bool between_bands = false;
         while (begin < out.size())
         {
             const size_t end = stage.presenter().cut(out, begin + 1);
@@ -264,14 +273,19 @@ TEST(sixel_frames, a_resting_picture_is_strips_with_room_between_them)
             const SixelScreen::Image &image = stage.screen().images()[0];
             ASSERT_EQ(image.y, top);
             ASSERT_EQ(top % setup.cell.height, 0u);
-            ASSERT_EQ(image.frame.h % 6, 0);
+            between_bands = between_bands || image.frame.h % 6 != 0;
             top += static_cast<uint32_t>(image.frame.h);
+            largest = std::max(largest, end - begin);
             begin = end;
             strips++;
+            // A terminal may fill the last band, so only a strip with another one behind it can end inside.
+            ASSERT_TRUE(begin < out.size() || image.frame.h % 6 == 0);
         }
         ASSERT_EQ(top, stage.top() + stage.full().height);
-        // 60 rows of 16 pixels have a place every 48.
-        ASSERT_EQ(strips, over ? 20u : 12u);
+        ASSERT_TRUE(between_bands);
+        // The last one can take in a few before it to start between two bands.
+        ASSERT_TRUE(strips <= c.most && strips >= c.most * 3 / 4);
+        ASSERT_TRUE(largest < out.size() / strips * 5 / 2);
     }
 }
 
@@ -333,7 +347,7 @@ TEST(sixel_frames, a_picture_too_large_for_every_split_loses_colors)
         setup.max_bytes = static_cast<uint32_t>(bytes / 3);
         SixelStage stage(setup);
         stage.screen().take(stage.encode(image, stage.best(), resting));
-        ASSERT_EQ(stage.screen().images().size(), 2u);
+        ASSERT_EQ(stage.screen().images().size(), resting ? 3u : 2u);
         for (const SixelScreen::Image &shown : stage.screen().images())
         {
             ASSERT_TRUE(shown.bytes <= setup.max_bytes);
@@ -384,22 +398,6 @@ TEST(sixel_frames, the_number_of_images_only_grows_until_the_screen_is_lost)
     ASSERT_EQ(images(simple), grown);
     stage.presenter().forget(false);
     ASSERT_EQ(images(simple), 1u);
-}
-
-// 37-pixel cells share no smaller multiple with a band than 222 rows, so the picture ends in the
-// middle of a strip.
-TEST(sixel_frames, a_strip_is_never_smaller_than_what_cells_and_bands_share)
-{
-    SixelStage::Setup setup;
-    setup.area = { .col = 0, .row = 0, .cols = 10, .rows = 17 };
-    setup.cell = { .width = 18, .height = 37 };
-    SixelStage stage(setup);
-    (void)stage.show({}, stage.best(), true);
-    const std::vector<SixelScreen::Image> &images = stage.screen().images();
-    ASSERT_EQ(images.size(), 3u);
-    ASSERT_EQ(images[0].frame.h, 222);
-    ASSERT_EQ(images[1].frame.h, 222);
-    ASSERT_EQ(images[2].frame.h, static_cast<int>(stage.full().height) - 444);
 }
 
 TEST(sixel_frames, clears_the_screen_in_front_of_whole_moving_frames_only)

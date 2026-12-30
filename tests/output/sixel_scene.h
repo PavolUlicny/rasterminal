@@ -85,6 +85,7 @@ class SixelStage
         uint32_t registers = 256;
         uint32_t max_bytes = 0;
         uint32_t clear_every = 0;
+        uint32_t most_images = 12;
         bool over = true;
         platform::ThreadPool *pool = nullptr;
     };
@@ -102,6 +103,7 @@ class SixelStage
         caps.sixel_registers = setup.registers;
         caps.quirks.sixel_max_bytes = setup.max_bytes;
         caps.quirks.sixel_clear_every = setup.clear_every;
+        caps.quirks.most_sixel_images = setup.most_images;
         caps.quirks.sixel_over_sixel = setup.over;
         m_presenter = output::make_sixel_presenter(caps, setup.pool);
         m_full = m_presenter->render_size(setup.area, setup.cell);

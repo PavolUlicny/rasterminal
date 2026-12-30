@@ -18,6 +18,7 @@
 #include <cstring>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -85,15 +86,11 @@ namespace sixel
                        : m_tracker.follow(image, background, look.colors, m_pool)
         );
 
-        // A task starts where a band and a pixel of the image do.
-        const uint32_t together = std::lcm(BAND_ROWS, look.pixel) / BAND_ROWS;
-        m_group_bands = divided_up(TASK_BANDS, together) * together;
-        const uint32_t bands = divided_up(m_box.height(), BAND_ROWS);
-        m_groups.resize(divided_up(bands, m_group_bands));
+        lay_out(frame.starts, look.pixel);
         // The fit takes the longest, so it comes first.
         const size_t fits = m_tracker.fits_next() ? 1 : 0;
         output::detail::for_ranges(
-            m_pool, m_groups.size() + fits, 1,
+            m_pool, m_group_count + fits, 1,
             [&](size_t begin, size_t end, size_t slot)
             {
                 for (size_t task = begin; task < end; task++)
@@ -104,24 +101,56 @@ namespace sixel
                     }
                     else
                     {
-                        draw_group(image, look, task - fits, slot);
+                        draw_group(image, look, m_groups[task - fits], slot);
                     }
                 }
             }
         );
     }
 
-    void Encoder::draw_group(const render::Image &image, const Look &look, size_t index, size_t slot)
+    void Encoder::lay_out(std::span<const uint32_t> starts, uint32_t pixel)
     {
-        Group &group = m_groups[index];
+        // A task starts where a band and a pixel of the image do.
+        const uint32_t together = std::lcm(BAND_ROWS, pixel) / BAND_ROWS;
+        const uint32_t group_bands = divided_up(TASK_BANDS, together) * together;
+        const uint32_t height = m_box.height();
+        m_bands.clear();
+        m_group_count = 0;
+        uint32_t top = 0;
+        const auto lay = [&](uint32_t bottom)
+        {
+            while (top < bottom)
+            {
+                if (m_group_count == m_groups.size())
+                {
+                    m_groups.emplace_back();
+                }
+                Group &group = m_groups[m_group_count++];
+                group.first = static_cast<uint32_t>(m_bands.size());
+                for (group.count = 0; group.count < group_bands && top < bottom; group.count++)
+                {
+                    m_bands.push_back({ .top = top, .height = std::min(BAND_ROWS, bottom - top) });
+                    top += m_bands.back().height;
+                }
+            }
+        };
+        for (const uint32_t start : starts)
+        {
+            lay(start);
+        }
+        lay(height);
+    }
+
+    void Encoder::draw_group(const render::Image &image, const Look &look, Group &group, size_t slot)
+    {
         Slot &own = m_slots[slot];
         group.text.clear();
-        group.bands.clear();
         const uint32_t pixel = look.pixel;
         // The rows of the box that this maps at once.
         const uint32_t step = std::lcm(BAND_ROWS, pixel);
-        const uint32_t begin = static_cast<uint32_t>(index) * m_group_bands * BAND_ROWS;
-        const uint32_t end = std::min(m_box.height(), begin + (m_group_bands * BAND_ROWS));
+        Band *band = m_bands.data() + group.first;
+        const uint32_t begin = band->top;
+        const uint32_t end = band[group.count - 1].top + band[group.count - 1].height;
         const uint32_t columns = divided_up(m_box.width(), pixel);
         // Noise needs no second row: exact pictures have no larger pixels.
         const bool twice = pixel > 1;
@@ -138,13 +167,13 @@ namespace sixel
             m_mapper.map(
                 image, area, { .mix = look.exact ? palette::Mix::Noise : palette::Mix::Rows }, first, second, slot
             );
-            for (uint32_t band = 0; band < height; band += BAND_ROWS)
+            for (uint32_t above = 0; above < height; above += BAND_ROWS, band++)
             {
                 BandRows rows;
-                for (uint32_t r = 0; r < std::min(BAND_ROWS, height - band); r++)
+                for (uint32_t r = 0; r < band->height; r++)
                 {
                     const uint8_t *from = twice && r % 2 != 0 ? second : first;
-                    const uint8_t *row = from + (size_t{ (band + r) / pixel } * columns);
+                    const uint8_t *row = from + (size_t{ (above + r) / pixel } * columns);
                     size_t place = 0;
                     while (place < rows.count && rows.row[place] != row)
                     {
@@ -156,24 +185,25 @@ namespace sixel
                     }
                     rows.bits[place] |= static_cast<uint8_t>(1u << r);
                 }
+                band->text = &group.text;
+                band->begin = group.text.size();
                 own.writer.append(group.text, rows, { .columns = columns, .pixel = pixel, .pixels = m_box.width() });
-                group.bands.push_back({ .end = group.text.size(), .used = own.writer.used() });
+                band->end = group.text.size();
+                band->used = own.writer.used();
             }
         }
     }
 
     void Encoder::append_image(std::string &out, uint32_t top, uint32_t bottom) const
     {
-        const uint32_t begin = top / BAND_ROWS;
-        const uint32_t end = divided_up(bottom, BAND_ROWS);
-        const auto band = [this](uint32_t index) -> const Band &
-        { return m_groups[index / m_group_bands].bands[index % m_group_bands]; };
-
+        const auto begin = std::ranges::lower_bound(m_bands, top, {}, &Band::top);
+        const auto end = std::ranges::lower_bound(begin, m_bands.end(), bottom, {}, &Band::top);
+        const std::span<const Band> bands(begin, end);
         Registers used;
         used.set(0); // it colors what nothing covers
-        for (uint32_t index = begin; index < end; index++)
+        for (const Band &band : bands)
         {
-            used |= band(index).used;
+            used |= band.used;
         }
         append_header(out, m_box.width(), bottom - top);
         const std::vector<Color> &colors = m_mapper.palette().colors;
@@ -184,14 +214,13 @@ namespace sixel
                 append_register(out, static_cast<uint32_t>(i), colors[i]);
             }
         }
-        for (uint32_t index = begin; index < end; index++)
+        for (const Band &band : bands)
         {
-            if (index != begin)
+            if (band.top != top)
             {
                 out += '-';
             }
-            const size_t from = index % m_group_bands == 0 ? 0 : band(index - 1).end;
-            out.append(m_groups[index / m_group_bands].text, from, band(index).end - from);
+            out.append(*band.text, band.begin, band.end - band.begin);
         }
         out += FOOTER;
     }

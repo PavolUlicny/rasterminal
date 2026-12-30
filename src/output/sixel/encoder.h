@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -32,13 +33,16 @@ namespace sixel
             terminal::CellMetrics cell; // both sides at least 1
             Look look;
             bool whole = true; // else only what changed since the last frame, with `boxes`
+            // Rows of a whole frame where an image can start besides those between two bands: the bands
+            // start over there. In rising order, on pixels of the look.
+            std::span<const uint32_t> starts;
         };
         void draw(const Frame &frame);
 
-        // What the last frame drew, in the full picture. Its bands are split at will into images.
+        // What the last frame drew, in the full picture.
         [[nodiscard]] const Box &box() const noexcept { return m_box; }
-        // An image of the rows [top, bottom) of the box, which are whole bands, with the registers it
-        // needs.
+        // An image of the rows [top, bottom) of the box, with the registers it needs. Both are between
+        // two bands.
         void append_image(std::string &out, uint32_t top, uint32_t bottom) const;
 
         // The screen does not show the last frame, so the next one is whole.
@@ -49,14 +53,19 @@ namespace sixel
       private:
         struct Band
         {
-            size_t end = 0; // in the group's text
+            uint32_t top = 0; // in the box
+            uint32_t height = 0;
+            const std::string *text = nullptr; // its group's
+            size_t begin = 0;
+            size_t end = 0;
             Registers used;
         };
         // Bands that one task draws.
         struct Group
         {
+            uint32_t first = 0;
+            uint32_t count = 0;
             std::string text;
-            std::vector<Band> bands;
         };
         struct Slot
         {
@@ -64,8 +73,9 @@ namespace sixel
             BandWriter writer;
         };
 
+        void lay_out(std::span<const uint32_t> starts, uint32_t pixel);
         [[nodiscard]] render::Image flattened(const Frame &frame);
-        void draw_group(const render::Image &image, const Look &look, size_t index, size_t slot);
+        void draw_group(const render::Image &image, const Look &look, Group &group, size_t slot);
 
         platform::ThreadPool *m_pool;
         bool m_boxes;
@@ -74,8 +84,9 @@ namespace sixel
         palette::Mapper m_mapper;
         ChangedBox m_changed;
         Box m_box;
-        uint32_t m_group_bands = 1;
-        std::vector<Group> m_groups;
+        std::vector<Band> m_bands;
+        std::vector<Group> m_groups; // more than the frame needs, for their memory
+        size_t m_group_count = 0;
         std::vector<Slot> m_slots;
     };
 } // namespace sixel

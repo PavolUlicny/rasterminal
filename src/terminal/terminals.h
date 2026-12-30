@@ -37,6 +37,9 @@ namespace terminal
         // Keeps every sixel image until the screen is cleared, which has to happen after this many
         // frames; 0 for never.
         uint32_t sixel_clear_every = 0;
+        // How many images a picture may be cut into. xterm keeps 16 and frees the oldest, and those of the
+        // picture before need room too. So little counts for terminals nobody has looked at.
+        uint32_t most_sixel_images = 12;
         // In place of synchronized output (mode 2026); empty for none.
         FrameMarks frame_marks;
         // A smaller sixel image drawn over the last one leaves the rest of that on screen.

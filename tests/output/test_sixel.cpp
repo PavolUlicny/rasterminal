@@ -243,7 +243,6 @@ TEST(sixel_presenter, every_rung_shows_the_picture_at_its_place)
                         ASSERT_EQ(shown.x, stage.left());
                         ASSERT_EQ(shown.y, bottom);
                         ASSERT_EQ(shown.frame.w, static_cast<int>(stage.full().width));
-                        ASSERT_EQ(shown.frame.h % 6, 0);
                         bottom += static_cast<uint32_t>(shown.frame.h);
                         for (size_t reg = registers; reg < shown.frame.defined.size(); reg++)
                         {

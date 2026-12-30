@@ -325,6 +325,7 @@ rasterminal_module(output
     output/sixel/sixel.cpp
     output/sixel/sixel_presenter.cpp
     output/sixel/sixel_rungs.cpp
+    output/sixel/strips.cpp
   USES terminal platform simd
   LIBS rasterminal_vendor rasterminal_c)
 # The noise of the exact pictures. The renderer has a copy of its own, since neither module uses the

@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstdint>
 
-// sRGB (D65) to CIELAB and back, shared by the blocks LUT and the fitted sixel palette.
+// sRGB (D65) to CIELAB and back, shared by the blocks LUT and the palettes fitted to a picture.
 //
 // CIELAB preserves dark model hues better than OKLab here: 69.8% of measured pixels
 // mapped to gray, compared with 90.9% under OKLab.
