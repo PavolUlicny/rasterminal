@@ -227,7 +227,8 @@ TEST(sixel_frames, nothing_stale_remains_after_any_sequence)
             if (resting && random() % 2 == 0)
             {
                 // Given up after some of its images.
-                const size_t end = stage.presenter().cut(out, random() % out.size());
+                std::uniform_int_distribution<size_t> anywhere(0, out.size() - 1);
+                const size_t end = stage.presenter().cut(out, anywhere(random));
                 stage.screen().take(out.substr(0, end));
                 std::string rest;
                 stage.presenter().abandon(rest);
