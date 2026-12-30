@@ -8,6 +8,7 @@ parent in its session is orphaned, and the kernel drops Ctrl+Z's stop for those.
 """
 
 import array
+import base64
 import errno
 import fcntl
 import os
@@ -1037,8 +1038,11 @@ class InteractiveTest(support.BinaryTest):
             with self.subTest(graphics=graphics):
                 opaque = image("--graphics", graphics, reply=reply)
                 self.assertEqual(image("--graphics", graphics, "--transparent-background", reply=reply), opaque)
-        self.assertIn(b"f=24", image("--graphics", "kitty", reply=KITTY_REPLY))
-        self.assertIn(b"f=32", image("--graphics", "kitty", "--transparent-background", reply=KITTY_REPLY))
+        # The color type of the PNG: 2 is RGB, 6 RGBA.
+        for args, color_type in (((), 2), (("--transparent-background",), 6)):
+            frame = image("--graphics", "kitty", *args, reply=KITTY_REPLY)
+            start = frame.index(b";", frame.index(b"f=100")) + 1
+            self.assertEqual(base64.b64decode(frame[start:start + 64])[25], color_type)
 
     def test_explicit_kitty_needs_the_cell_size(self):
         viewer = self.start("--graphics", "kitty", cell=(0, 0))

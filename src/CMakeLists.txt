@@ -292,6 +292,7 @@ rasterminal_module(output
     output/blocks/blocks.cpp
     output/kitty/kitty.cpp
     output/kitty/kitty_presenter.cpp
+    output/kitty/png_encoder.cpp
     output/png/png.cpp
     output/protocol.cpp
     output/sixel/sixel.cpp

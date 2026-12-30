@@ -8,12 +8,9 @@
 #include "src/terminal/capabilities.h"
 #include "tests/b64_test_util.h"
 #include "tests/output_test_util.h"
+#include "tests/png_test_util.h"
 #include "tests/test.h"
 
-#include "miniz.h" // independent inflate for the transmitted frames
-
-#include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -73,20 +70,17 @@ namespace
         return b64_decode(b64);
     }
 
-    // The frame's pixels as sent, inflated when compressed.
-    std::vector<unsigned char> sent_pixels(const std::string &out, size_t expect)
+    // The transmitted file, with the dimensions the keys announce.
+    PngFile sent(const std::string &out)
     {
-        std::vector<unsigned char> data = payload(out);
-        if (first_keys(out).find(",o=z,") == std::string::npos)
-        {
-            return data;
-        }
-        std::vector<unsigned char> raw(expect);
-        const auto raw_len = static_cast<unsigned int>(raw.size());
-        mz_ulong len = raw_len;
-        ASSERT_EQ(mz_uncompress(raw.data(), &len, data.data(), static_cast<unsigned int>(data.size())), MZ_OK);
-        ASSERT_EQ(len, raw_len);
-        return raw;
+        const PngFile png = read_png(payload(out));
+        ASSERT_TRUE(png.valid);
+        const std::string keys = first_keys(out);
+        ASSERT_TRUE(keys.find(",f=100,") != std::string::npos);
+        ASSERT_TRUE(keys.find(",o=") == std::string::npos);
+        ASSERT_TRUE(keys.find(",s=" + std::to_string(png.width) + ",") != std::string::npos);
+        ASSERT_TRUE(keys.find(",v=" + std::to_string(png.height) + ",") != std::string::npos);
+        return png;
     }
 
     std::vector<unsigned char> image_bytes(const TestImage &img, size_t channels)
@@ -197,11 +191,11 @@ TEST(kitty_presenter, direct_rgb_frame_is_placed_at_the_area)
     const std::string out = encode(*p, img, { 5, 2, 10, 4 });
     ASSERT_TRUE(out.rfind("\033[3;6H\033_G", 0) == 0);
     const std::string keys = first_keys(out);
-    for (const char *key : { ",a=T,", ",t=d,", ",f=24,", ",s=20,", ",v=8,", ",c=10,", ",r=4,", ",C=1,", ",q=2," })
+    for (const char *key : { ",a=T,", ",t=d,", ",s=20,", ",v=8,", ",c=10,", ",r=4,", ",C=1,", ",q=2," })
     {
         ASSERT_TRUE(keys.find(key) != std::string::npos);
     }
-    ASSERT_TRUE(sent_pixels(out, size_t{ 20 } * 8u * 3u) == image_bytes(img, 3));
+    ASSERT_TRUE(sent(out).pixels == image_bytes(img, 3));
     ASSERT_EQ(p->stats().bytes, out.size());
 }
 
@@ -212,36 +206,40 @@ TEST(kitty_presenter, direct_rgba_frame_keeps_alpha)
         TestImage img = frame(20, 8, 2, padding);
         img.alpha = true;
         const auto p = direct();
-        const std::string out = encode(*p, img);
-        ASSERT_TRUE(first_keys(out).find(",f=32,") != std::string::npos);
-        ASSERT_TRUE(sent_pixels(out, size_t{ 20 } * 8u * 4u) == image_bytes(img, 4));
+        const PngFile png = sent(encode(*p, img));
+        ASSERT_EQ(png.channels, 4u);
+        ASSERT_TRUE(png.pixels == image_bytes(img, 4));
     }
 }
 
-TEST(kitty_presenter, chunked_deflate_inflates_to_the_frame)
+TEST(kitty_presenter, a_large_frame_is_one_file_from_many_bands)
 {
-    // 700x500 RGB is past the 1 MB threshold, so the stream is joined from chunks; an ordinary
-    // inflate must read it as one stream.
+    // 700x500 RGB is past the 1 MB threshold, so its bands are compressed apart.
     const TestImage img = frame(700, 500, 3, 4);
     platform::ThreadPool pool(4);
-    const auto p = direct(&pool);
-    const std::string out = encode(*p, img);
-    ASSERT_TRUE(first_keys(out).find(",o=z,") != std::string::npos);
-    ASSERT_TRUE(sent_pixels(out, size_t{ 700 } * 500u * 3u) == image_bytes(img, 3));
-    // Each chunk but the last ends in a sync flush. One stream over the whole frame has none.
-    const std::vector<unsigned char> stream = payload(out);
-    constexpr std::array<unsigned char, 4> SYNC_FLUSH = { 0x00, 0x00, 0xFF, 0xFF };
-    int flushes = 0;
-    for (auto at = stream.begin();; ++at)
+    const PngFile png = sent(encode(*direct(&pool), img));
+    ASSERT_TRUE(png.pixels == image_bytes(img, 3));
+    ASSERT_TRUE(png.data_chunks >= 16);
+    // One long row cannot be split.
+    const TestImage row = frame(400000, 1, 4);
+    ASSERT_TRUE(sent(encode(*direct(&pool), row)).pixels == image_bytes(row, 3));
+}
+
+TEST(kitty_presenter, pixels_that_do_not_compress_still_fit)
+{
+    TestImage img(700, 500, 0);
+    uint32_t rng = 1;
+    for (uint32_t y = 0; y < img.height; y++)
     {
-        at = std::search(at, stream.end(), SYNC_FLUSH.begin(), SYNC_FLUSH.end());
-        if (at == stream.end())
+        for (uint32_t x = 0; x < img.width; x++)
         {
-            break;
+            rng ^= rng << 13u;
+            rng ^= rng >> 17u;
+            rng ^= rng << 5u;
+            img.set(x, y, static_cast<uint8_t>(rng), static_cast<uint8_t>(rng >> 8u), static_cast<uint8_t>(rng >> 16u));
         }
-        ++flushes;
     }
-    ASSERT_TRUE(flushes >= 16);
+    ASSERT_TRUE(sent(encode(*direct(), img)).pixels == image_bytes(img, 3));
 }
 
 TEST(kitty_presenter, bytes_do_not_depend_on_the_pool)
@@ -258,10 +256,7 @@ TEST(kitty_presenter, bytes_do_not_depend_on_the_pool)
             platform::ThreadPool eight(8);
             ASSERT_TRUE(encode(*direct(&one), img) == serial);
             ASSERT_TRUE(encode(*direct(&eight), img) == serial);
-            ASSERT_TRUE(
-                sent_pixels(serial, static_cast<size_t>(img.width) * img.height * (alpha ? 4u : 3u)) ==
-                image_bytes(img, alpha ? 4u : 3u)
-            );
+            ASSERT_TRUE(sent(serial).pixels == image_bytes(img, alpha ? 4u : 3u));
         }
     }
 }
@@ -273,7 +268,7 @@ TEST(kitty_presenter, a_second_frame_replaces_the_staging_entirely)
     const auto p = direct(&pool);
     (void)encode(*p, frame(640, 480, 5, 4));
     const TestImage second = frame(640, 480, 6, 4);
-    ASSERT_TRUE(sent_pixels(encode(*p, second), size_t{ 640 } * 480u * 3u) == image_bytes(second, 3));
+    ASSERT_TRUE(sent(encode(*p, second)).pixels == image_bytes(second, 3));
 }
 
 TEST(kitty_presenter, forget_ends_a_cut_transmission_and_deletes_the_image)

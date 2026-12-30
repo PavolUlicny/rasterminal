@@ -4,8 +4,6 @@
 #include "tests/png_test_util.h"
 #include "tests/test.h"
 
-#include "miniz.h" // independent inflate for the deflated-transmit round trip
-
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -85,7 +83,7 @@ namespace
         const Apc &head = apcs[0];
         ASSERT_TRUE(has_key(head, "a=T"));
         ASSERT_TRUE(has_key(head, "t=d"));
-        ASSERT_TRUE(has_key(head, "f=24"));
+        ASSERT_TRUE(has_key(head, "f=100"));
         ASSERT_TRUE(has_key(head, "q=2"));
         ASSERT_TRUE(has_key(head, "C=1"));
         ASSERT_TRUE(has_key(head, "i=" + std::to_string(kitty::IMAGE_ID)));
@@ -146,44 +144,14 @@ TEST(kitty, single_chunk_roundtrip)
     const int h = 2;
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_direct(
-        out, rgb.data(), rgb.size(), kitty::PixelFormat::Rgb, w, h, 80, 23, /*deflated=*/false
-    );
+    kitty::append_transmit_png(out, rgb, w, h, 80, 23);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 1u);
     ASSERT_TRUE(has_key(apcs[0], "c=80"));
     ASSERT_TRUE(has_key(apcs[0], "r=23"));
     const auto decoded = decode_direct(apcs, w, h);
     ASSERT_TRUE(decoded == rgb);
-    ASSERT_FALSE(has_key(apcs[0], "o=z")); // raw form carries no compression key
-}
-
-TEST(kitty, deflated_transmit_roundtrip)
-{
-    // The caller compresses; the emitter only frames. Chunking still holds for
-    // an arbitrary-length zlib stream because padding can only ever land on the
-    // final chunk (the chunk size is a multiple of 3).
-    const int w = 40;
-    const int h = 30;
-    const auto rgb = test_rgb(w, h);
-    // mz_ulong is 32 bits on LLP64 and 64 on LP64; going through unsigned int keeps either
-    // cast from tripping -Wuseless-cast.
-    const auto src_len = static_cast<unsigned int>(rgb.size());
-    mz_ulong z_len = mz_compressBound(src_len);
-    std::vector<unsigned char> z(z_len);
-    ASSERT_EQ(mz_compress2(z.data(), &z_len, rgb.data(), src_len, 1), MZ_OK);
-    std::string out;
-    kitty::append_transmit_direct(out, z.data(), z_len, kitty::PixelFormat::Rgb, w, h, 10, 10, /*deflated=*/true);
-    const auto apcs = split_apcs(out);
-    ASSERT_TRUE(has_key(apcs[0], "o=z"));
-    const auto payload = decode_direct(apcs, w, h);
-    mz_ulong inflated_len = src_len;
-    std::vector<unsigned char> inflated(inflated_len);
-    ASSERT_EQ(
-        mz_uncompress(inflated.data(), &inflated_len, payload.data(), static_cast<unsigned int>(payload.size())), MZ_OK
-    );
-    ASSERT_EQ(inflated_len, src_len);
-    ASSERT_TRUE(inflated == rgb);
+    ASSERT_FALSE(has_key(apcs[0], "o=z")); // crashes Ghostty 1.3.1
 }
 
 TEST(kitty, exact_chunk_boundary_is_one_chunk)
@@ -193,9 +161,7 @@ TEST(kitty, exact_chunk_boundary_is_one_chunk)
     const int h = 32;
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_direct(
-        out, rgb.data(), rgb.size(), kitty::PixelFormat::Rgb, w, h, 10, 10, /*deflated=*/false
-    );
+    kitty::append_transmit_png(out, rgb, w, h, 10, 10);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 1u);
     ASSERT_EQ(apcs[0].payload.size(), 4096u);
@@ -210,9 +176,7 @@ TEST(kitty, just_past_boundary_is_two_chunks)
     const int h = 32;
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_direct(
-        out, rgb.data(), rgb.size(), kitty::PixelFormat::Rgb, w, h, 10, 10, /*deflated=*/false
-    );
+    kitty::append_transmit_png(out, rgb, w, h, 10, 10);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 2u);
     ASSERT_EQ(apcs[0].payload.size(), 4096u);
@@ -226,9 +190,7 @@ TEST(kitty, many_chunk_roundtrip)
     const int h = 60; // 18000 bytes -> 24000 chars -> 6 chunks
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_direct(
-        out, rgb.data(), rgb.size(), kitty::PixelFormat::Rgb, w, h, 120, 40, /*deflated=*/false
-    );
+    kitty::append_transmit_png(out, rgb, w, h, 120, 40);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 6u);
     const auto decoded = decode_direct(apcs, w, h);
@@ -238,12 +200,12 @@ TEST(kitty, many_chunk_roundtrip)
 TEST(kitty, shm_transmit_names_the_object)
 {
     std::string out;
-    kitty::append_transmit_shm(out, "/rasterminal-123-0", kitty::PixelFormat::Rgb, 640, 480, 80, 23);
+    kitty::append_transmit_shm(out, "/rasterminal-123-0", 640, 480, 80, 23);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 1u);
     ASSERT_TRUE(has_key(apcs[0], "a=T"));
     ASSERT_TRUE(has_key(apcs[0], "t=s"));
-    ASSERT_TRUE(has_key(apcs[0], "f=24"));
+    ASSERT_TRUE(has_key(apcs[0], "f=32"));
     ASSERT_TRUE(has_key(apcs[0], "q=2"));
     ASSERT_TRUE(has_key(apcs[0], "C=1"));
     ASSERT_TRUE(has_key(apcs[0], "p=" + std::to_string(kitty::PLACEMENT_ID)));
@@ -254,21 +216,6 @@ TEST(kitty, shm_transmit_names_the_object)
     ASSERT_FALSE(has_key(apcs[0], "m=1")); // never chunked: the payload is only a name
     const auto decoded = b64_decode(apcs[0].payload);
     ASSERT_TRUE(std::string(decoded.begin(), decoded.end()) == "/rasterminal-123-0");
-}
-
-TEST(kitty, rgba_payloads_declare_32_bits)
-{
-    std::string direct;
-    const std::vector<unsigned char> rgba(16, 7);
-    kitty::append_transmit_direct(direct, rgba.data(), rgba.size(), kitty::PixelFormat::Rgba, 2, 2, 1, 1, false);
-    const auto apcs = split_apcs(direct);
-    ASSERT_TRUE(has_key(apcs[0], "f=32"));
-    ASSERT_FALSE(has_key(apcs[0], "f=24"));
-    ASSERT_TRUE(b64_decode(apcs[0].payload) == rgba);
-
-    std::string shm;
-    kitty::append_transmit_shm(shm, "/rasterminal-123-1", kitty::PixelFormat::Rgba, 2, 2, 1, 1);
-    ASSERT_TRUE(has_key(split_apcs(shm)[0], "f=32"));
 }
 
 TEST(kitty, delete_frees_terminal_side_data)

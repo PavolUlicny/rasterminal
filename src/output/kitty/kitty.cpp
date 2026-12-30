@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <span>
 #include <string>
 
 namespace
@@ -16,17 +18,16 @@ namespace
     constexpr size_t BYTES_PER_CHUNK = 3072;
 
     // Suppress frame replies and keep full-height placements from advancing the cursor.
-    void append_transmit_keys(
-        std::string &out, char medium, kitty::PixelFormat format, int width, int height, int cols, int rows
-    )
+    void
+    append_transmit_keys(std::string &out, const char *medium_and_format, int width, int height, int cols, int rows)
     {
         out += "q=2,i=";
         append_uint(out, kitty::IMAGE_ID);
         out += ",p=";
         append_uint(out, kitty::PLACEMENT_ID);
-        out += ",a=T,t=";
-        out += medium;
-        out += format == kitty::PixelFormat::Rgba ? ",f=32,s=" : ",f=24,s=";
+        out += ",a=T,";
+        out += medium_and_format;
+        out += ",s=";
         append_uint(out, static_cast<unsigned int>(width));
         out += ",v=";
         append_uint(out, static_cast<unsigned int>(height));
@@ -48,34 +49,20 @@ namespace
 namespace kitty
 {
 
-    void append_transmit_direct(
-        std::string &out,
-        const unsigned char *data,
-        size_t data_len,
-        PixelFormat format,
-        int width,
-        int height,
-        int cols,
-        int rows,
-        bool deflated
-    )
+    void append_transmit_png(std::string &out, std::span<const uint8_t> file, int width, int height, int cols, int rows)
     {
-        const size_t chunks = std::max<size_t>(1, (data_len + BYTES_PER_CHUNK - 1) / BYTES_PER_CHUNK);
-        out.reserve(out.size() + (((data_len + 2) / 3) * 4) + (chunks * 32) + 128);
+        const size_t chunks = std::max<size_t>(1, (file.size() + BYTES_PER_CHUNK - 1) / BYTES_PER_CHUNK);
+        out.reserve(out.size() + (((file.size() + 2) / 3) * 4) + (chunks * 32) + 128);
         // Kitty forbids interleaving graphics commands within a chunk run.
         for (size_t c = 0; c < chunks; c++)
         {
             const size_t off = c * BYTES_PER_CHUNK;
-            const size_t take = std::min(BYTES_PER_CHUNK, data_len - off);
+            const size_t take = std::min(BYTES_PER_CHUNK, file.size() - off);
             const bool last = c + 1 == chunks;
             out += "\033_G";
             if (c == 0)
             {
-                append_transmit_keys(out, 'd', format, width, height, cols, rows);
-                if (deflated)
-                {
-                    out += ",o=z";
-                }
+                append_transmit_keys(out, "t=d,f=100", width, height, cols, rows);
                 if (chunks > 1)
                 {
                     out += ",m=1";
@@ -86,17 +73,15 @@ namespace kitty
                 out += last ? "q=2,m=0" : "q=2,m=1";
             }
             out += ';';
-            append_base64(out, data + off, take);
+            append_base64(out, file.data() + off, take);
             out += "\033\\";
         }
     }
 
-    void append_transmit_shm(
-        std::string &out, const char *shm_name, PixelFormat format, int width, int height, int cols, int rows
-    )
+    void append_transmit_shm(std::string &out, const char *shm_name, int width, int height, int cols, int rows)
     {
         out += "\033_G";
-        append_transmit_keys(out, 's', format, width, height, cols, rows);
+        append_transmit_keys(out, "t=s,f=32", width, height, cols, rows);
         out += ';';
         append_base64_str(out, shm_name);
         out += "\033\\";
