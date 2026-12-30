@@ -98,7 +98,8 @@ namespace app
 
         // Whether an image can be rendered: there is a backend and the size is not empty.
         [[nodiscard]] bool drawable() const noexcept { return m_backend && m_size.width != 0; }
-        // Whether frames follow each other without input.
+        // Whether frames follow each other without input. Never at an empty size, where nothing
+        // renders and a paced loop would spin.
         [[nodiscard]] bool animating() const { return drawable() && m_state.continuous(); }
         // Brings image() to the state's frame at `now`; false when the image stays as it was.
         bool render(Clock::time_point now);

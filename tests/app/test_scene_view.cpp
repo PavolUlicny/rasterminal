@@ -1,4 +1,5 @@
 #include "tests/test.h"
+#include "src/app/common/gpu_messages.h"
 #include "src/app/common/launch.h"
 #include "src/app/common/scene_view.h"
 #include "src/app/common/startup.h"
@@ -146,9 +147,11 @@ namespace
         }
 
         // Passes until the bar shows no load. A load's end is read at most every 100 ms of `now`.
+        // The limit is for a hang; sanitizer builds take seconds for these files.
         void finish_load()
         {
-            for (int i = 0; i < 3000 && state->hud(std::nullopt).loading; ++i)
+            const Clock::time_point give_up = Clock::now() + std::chrono::seconds(60);
+            while (state->hud(std::nullopt).loading && Clock::now() < give_up)
             {
                 now += std::chrono::milliseconds(1);
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -309,6 +312,9 @@ TEST(scene_view, recovers_from_a_lost_device)
 {
     Viewer v({ HOUSE }, cpu_settings(), 1);
     ASSERT_TRUE(v.draw());
+    v.view->act(Action::ToggleFirstPerson, v.now);
+    v.state->hold(Action::MoveForward, true);
+    ASSERT_TRUE(v.view->animating());
     v.faults.lose_render = true;
     v.view->act(Action::NextStyle, v.now);
     bool lost = false;
@@ -336,6 +342,7 @@ TEST(scene_view, recovers_from_a_lost_device)
     v.finish_load();
     ASSERT_TRUE(v.view->take_events().opened);
     ASSERT_TRUE(v.view->drawable());
+    ASSERT_FALSE(v.view->animating());
     const std::vector<std::string> expected = { "Reloaded z_up.stl", "CPU backend: the GPU device was lost twice" };
     ASSERT_TRUE(v.messages() == expected);
     ASSERT_TRUE(v.draw());
@@ -380,4 +387,96 @@ TEST(scene_view, waits_only_for_what_has_a_time)
     v.view->act(Action::ToggleSpin, v.now);
     ASSERT_TRUE(v.view->animating());
     ASSERT_FALSE(v.view->deadline().has_value());
+}
+
+// The value of a frame rate that no longer changes still has to reach the bar once.
+TEST(scene_view, a_shown_frame_rate_sets_a_deadline)
+{
+    viewer::Settings settings = cpu_settings();
+    settings.show_fps = true;
+    Viewer v({ HOUSE }, settings);
+    ASSERT_TRUE(v.draw());
+    const auto due = v.view->deadline();
+    ASSERT_TRUE(due.has_value());
+    v.view->update(*due);
+    ASSERT_TRUE(v.view->redraw().hud);
+    ASSERT_FALSE(v.view->deadline().has_value());
+}
+
+// The model turns under the camera, so a camera framed for the old axis could miss it.
+TEST(scene_view, a_new_up_axis_frames_the_scene_again)
+{
+    Viewer v({ HOUSE });
+    v.view->act(Action::CycleUp, v.now);
+    viewer::Settings turned = cpu_settings();
+    turned.up = v.state->frame_input().up;
+    const Viewer launched({ HOUSE }, turned);
+    ASSERT_TRUE(v.state->frame_input().camera == launched.state->frame_input().camera);
+}
+
+TEST(scene_view, watches_the_file_on_screen)
+{
+    const std::filesystem::path first = tmp_path("rasterminal_watch_a.stl");
+    const std::filesystem::path second = tmp_path("rasterminal_watch_b.stl");
+    for (const std::filesystem::path &path : { first, second })
+    {
+        std::filesystem::copy_file(HOUSE, path, std::filesystem::copy_options::overwrite_existing);
+    }
+    // Past what a coarse file clock could take for the same time.
+    const auto touch = [](const std::filesystem::path &path)
+    { std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(5)); };
+
+    viewer::Settings settings = cpu_settings();
+    settings.watch = true;
+    Viewer v({ first.string(), second.string() }, settings);
+    v.view->act(Action::NextFile, v.now);
+    v.finish_load();
+
+    touch(first);
+    v.now += viewer::FileWatch::INTERVAL;
+    v.view->update(v.now);
+    ASSERT_FALSE(v.state->hud(std::nullopt).loading.has_value());
+
+    touch(second);
+    v.now += viewer::FileWatch::INTERVAL;
+    ASSERT_TRUE(v.view->deadline().value_or(v.now + viewer::FileWatch::INTERVAL) <= v.now);
+    v.view->update(v.now);
+    v.finish_load();
+    ASSERT_TRUE(v.message() == "Reloaded rasterminal_watch_b.stl");
+    std::filesystem::remove(first);
+    std::filesystem::remove(second);
+}
+
+// The lost backend took the scene with it, so a load that ends without one has to bring it back.
+TEST(scene_view, a_load_dropped_after_a_loss_loads_the_old_file_again)
+{
+    Viewer v({ HOUSE, DOME }, cpu_settings(), 1);
+    ASSERT_TRUE(v.draw());
+    v.view->act(Action::NextFile, v.now);
+    v.view->recover(v.now);
+    ASSERT_FALSE(v.view->drawable());
+    v.view->act(Action::PreviousFile, v.now);
+    // The dropped load leaves the bar before its thread ends.
+    const Clock::time_point give_up = Clock::now() + std::chrono::seconds(60);
+    while (!v.view->drawable() && Clock::now() < give_up)
+    {
+        v.now += std::chrono::milliseconds(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        v.view->update(v.now);
+    }
+    ASSERT_TRUE(v.view->drawable());
+    ASSERT_TRUE(v.view->title() == "z_up.stl");
+}
+
+// A driver message comes from a thread that cannot wake the loop, often during a render.
+TEST(scene_view, gpu_messages_reach_the_bar)
+{
+    Viewer v({ HOUSE });
+    ASSERT_TRUE(v.draw());
+    app::gpu_messages().add("a driver note of this test");
+    const std::optional<Clock::time_point> due = v.view->deadline();
+    ASSERT_TRUE(due.has_value() && *due <= Clock::now());
+    v.view->update(v.now);
+    ASSERT_TRUE(v.message().find("a driver note of this test") != std::string::npos);
+    ASSERT_TRUE(v.view->redraw().hud);
 }

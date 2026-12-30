@@ -999,8 +999,6 @@ namespace app
         }
     }
 
-    // Fills m_desc for `input`; a scene camera's pose goes back to the state, which a camera
-    // action starts a free orbit from.
     void SceneView::fill(const frame::FrameInput &input)
     {
         if (m_unrendered)
@@ -1014,6 +1012,7 @@ namespace app
         m_unrendered = true;
     }
 
+    // A scene camera's pose goes to the state, which a camera action starts a free orbit from.
     // Camera keys drop the pose, also those that come back to the camera on screen.
     void SceneView::note_scene_pose()
     {
