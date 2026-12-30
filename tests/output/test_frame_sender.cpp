@@ -287,6 +287,26 @@ TEST(frame_sender, a_slow_link_gets_steps_in_parts)
     ASSERT_EQ(count(all, "!"), 0u);
 }
 
+// At rest no new question goes out while the old ones are open, so the wait itself has to end.
+TEST(frame_sender, a_terminal_that_goes_silent_at_rest_gets_the_exact_picture)
+{
+    Caller caller(SMALL);
+    caller.letters.scale = 1000;
+    (void)caller.move();
+    caller.answer(milliseconds(400));
+    (void)caller.move();
+    const Clock::time_point stopped = caller.now;
+    std::string all;
+    while (caller.sender.rest_deadline() && caller.now < stopped + std::chrono::minutes(2))
+    {
+        all += caller.rest();
+        caller.now += milliseconds(5);
+    }
+    ASSERT_EQ(count(all, "rest3:"), 1u);
+    ASSERT_TRUE(all.rfind(']') > all.find("rest3:"));
+    ASSERT_TRUE(caller.now - stopped < std::chrono::seconds(30));
+}
+
 TEST(frame_sender, moving_again_ends_a_picture_on_its_way)
 {
     Caller caller(SMALL);

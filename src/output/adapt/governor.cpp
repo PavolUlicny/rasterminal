@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <span>
 #include <utility>
@@ -332,6 +333,11 @@ namespace output
     {
         const double now = since_start(time);
         m_next_piece = now + PIECE;
+        // Without a piece no question goes out, whose fence would notice it.
+        if (!m_open.empty() && overdue(now) > LOST)
+        {
+            give_up();
+        }
         if (m_open.empty())
         {
             m_queue = 0;
@@ -399,6 +405,7 @@ namespace output
         m_deaf = m_deaf || m_gave_up;
         m_gave_up = true;
         drop_open();
+        m_fence_sent = -std::numeric_limits<double>::infinity(); // so the next question gets one
         m_frames.clear();
         if (!m_deaf)
         {
