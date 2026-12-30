@@ -184,6 +184,7 @@ namespace output
         [[nodiscard]] int fitting_rung(int most, Clock::time_point now) const;
         void judge_size(Clock::time_point now, size_t bytes);
         void follow(const Picture &picture);
+        void take_rungs(std::span<const Rung> rungs);
         [[nodiscard]] Step rest_step(const Picture &picture) const;
         [[nodiscard]] uint32_t step_factor(int index, const Picture &picture) const;
         void append_fence(Governor &governor, Clock::time_point now, bool behind_last_piece, std::string &out) const;

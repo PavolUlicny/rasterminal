@@ -32,14 +32,19 @@ namespace
         [[nodiscard]] output::PixelSize
         render_size(terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/) const override
         {
-            return { 1000, 1000 };
+            return { 1000, tall ? 2000U : 1000U };
         }
-        [[nodiscard]] std::span<const output::Rung> rungs() const override { return RUNGS; }
+        // A tall picture has a shorter list, where the same place means another look.
+        [[nodiscard]] std::span<const output::Rung> rungs(output::PixelSize whole) const override
+        {
+            return whole.height > 1000 ? std::span<const output::Rung>(TALL_RUNGS) : RUNGS;
+        }
         [[nodiscard]] output::PixelSize
         motion_size(int rung, terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/) const override
         {
-            const auto side = static_cast<uint32_t>(RUNGS[static_cast<size_t>(rung)].look * 1000);
-            return { side, side };
+            const double look = rungs(render_size({}, {}))[static_cast<size_t>(rung)].look;
+            const auto side = static_cast<uint32_t>(look * 1000);
+            return { side, tall ? 2 * side : side };
         }
         void set_rung(int rung, bool resting) override
         {
@@ -82,6 +87,7 @@ namespace
         size_t scale = 1;
         size_t extra_load = 0; // for each byte
         bool moving_is_exact = true;
+        bool tall = false;
         bool keeps_memory = false;
         int released = 0;
 
@@ -90,6 +96,9 @@ namespace
                                                   { .cost = 0.04, .look = 0.2, .pixels = 0.04 },
                                                   { .cost = 0.25, .look = 0.5, .pixels = 0.25 },
                                                   { .cost = 1.0, .look = 1.0, .pixels = 1.0 } };
+        static constexpr output::Rung TALL_RUNGS[] = { { .cost = 0.04, .look = 0.2, .pixels = 0.04 },
+                                                       { .cost = 0.25, .look = 0.5, .pixels = 0.25 },
+                                                       { .cost = 1.0, .look = 1.0, .pixels = 1.0 } };
         std::string m_kind;
         output::EncodeStats m_stats;
     };
@@ -767,4 +776,160 @@ TEST(frame_sender, memory_goes_back_after_a_rest)
     ASSERT_EQ(caller.letters.released, 1);
     // Nothing is left to wake up for.
     ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+}
+
+TEST(frame_sender, the_first_picture_takes_the_list_of_its_window)
+{
+    Caller caller(SMALL);
+    caller.letters.tall = true;
+    ASSERT_TRUE(caller.move().starts_with("\033[5nmove0:"));
+    ASSERT_EQ(caller.sender.quality().value_or(0), 20);
+    Caller whole(ASKS);
+    whole.letters.tall = true;
+    ASSERT_TRUE(whole.move().starts_with("\033[5nmove2:"));
+}
+
+// The two lists give the same look another place, and one of them has a place the other lacks.
+TEST(frame_sender, a_resize_in_a_drag_keeps_the_look_and_the_speed)
+{
+    Caller caller(ASKS);
+    caller.letters.scale = 1000;
+    constexpr double RATE = 1e4; // bytes a millisecond
+    const auto answer = [&](size_t bytes)
+    {
+        // Terminals answer in order, and a fence goes ahead of the frame.
+        caller.sender.answered(Answer::DeviceAttributes, caller.now + milliseconds(1));
+        caller.sender.answered(Answer::SecondaryDeviceAttributes, caller.now + milliseconds(1));
+        caller.answer(milliseconds(1 + static_cast<int>(static_cast<double>(bytes) / RATE)));
+        caller.now = std::max(caller.now, caller.sender.next_frame());
+    };
+    const auto drag = [&](int frames)
+    {
+        for (int i = 0; i < frames; i++)
+        {
+            answer(caller.move().size());
+        }
+    };
+    drag(60);
+    ASSERT_EQ(caller.render.size.width, 500u);
+    for (const bool tall : { true, false, true })
+    {
+        const double rate = caller.sender.speed().rate;
+        const double round_trip = caller.sender.speed().round_trip;
+        ASSERT_TRUE(rate > 0);
+        // Twice the pixels leave twice the bytes, so the link is made to match.
+        caller.letters.tall = tall;
+        caller.letters.scale = tall ? 500 : 1000;
+        const std::string out = caller.move();
+        // Twice the pixels may not fit at once. Half of them always do.
+        ASSERT_TRUE(tall ? caller.render.size.width <= 500u : caller.render.size.width == 500u);
+        ASSERT_EQ(caller.sender.speed().rate, rate);
+        ASSERT_EQ(caller.sender.speed().round_trip, round_trip);
+        ASSERT_TRUE(caller.sender.waiting());
+        answer(out.size());
+        drag(60);
+        ASSERT_EQ(caller.render.size.width, 500u);
+    }
+}
+
+TEST(frame_sender, a_new_list_keeps_the_rung_within_the_range)
+{
+    Caller caller({ .question = Question::Status, .starts_small = true, .worst = 50, .best = 50 });
+    for (const bool tall : { false, true, false, true })
+    {
+        caller.letters.tall = tall;
+        (void)caller.move();
+        ASSERT_EQ(caller.render.size.width, 500u);
+        ASSERT_EQ(caller.sender.quality().value_or(0), 50);
+    }
+}
+
+TEST(frame_sender, a_resize_ends_a_resting_picture_and_the_next_one_is_exact)
+{
+    for (const bool tall : { true, false })
+    {
+        Caller caller(SMALL);
+        caller.letters.scale = 1000;
+        caller.letters.tall = !tall;
+        (void)caller.move();
+        caller.answer(milliseconds(400));
+        ASSERT_TRUE(caller.rest().starts_with("|<rest"));
+        ASSERT_TRUE(caller.sender.sending());
+        caller.letters.tall = tall;
+        const std::string moving = caller.move();
+        ASSERT_TRUE(moving.starts_with("!"));
+        ASSERT_FALSE(caller.sender.sending());
+        std::string all;
+        for (int i = 0; i < 20000 && caller.sender.rest_deadline(); i++)
+        {
+            all += caller.rest();
+            caller.now += milliseconds(5);
+            caller.sender.answered(Answer::Status, caller.now);
+            caller.sender.answered(Answer::DeviceAttributes, caller.now);
+            caller.sender.answered(Answer::SecondaryDeviceAttributes, caller.now);
+        }
+        ASSERT_EQ(count(all, tall ? "rest2:" : "rest3:"), 1u);
+        ASSERT_EQ(caller.render.size.width, 1000u);
+        ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+    }
+}
+
+// Without a movement after it the look on screen is still the one from before the resize.
+TEST(frame_sender, a_resize_at_rest_keeps_the_look_it_reports)
+{
+    for (const bool tall : { true, false })
+    {
+        Caller caller({ .question = Question::Status, .starts_small = true, .worst = 50, .best = 50 });
+        caller.letters.tall = !tall;
+        (void)caller.move();
+        caller.answer(milliseconds(5));
+        ASSERT_EQ(caller.sender.quality().value_or(0), 50);
+        caller.letters.tall = tall;
+        caller.sender.restart_rest(caller.now);
+        ASSERT_FALSE(caller.rest().empty());
+        ASSERT_EQ(caller.sender.quality().value_or(0), 50);
+    }
+}
+
+// A movement whose drawing was given up changes the list while a resting picture is still going out.
+TEST(frame_sender, a_resize_while_a_step_is_on_its_way_keeps_what_the_step_was)
+{
+    Caller caller({ .question = Question::Status, .starts_small = true, .best = 10 });
+    caller.letters.scale = 1000;
+    (void)caller.move();
+    ASSERT_EQ(caller.render.size.width, 100u);
+    constexpr size_t RATE = 200; // bytes a millisecond, 5 s for the exact picture
+    caller.answer(milliseconds(10000 / RATE));
+    caller.now += milliseconds(200);
+    std::string part = caller.rest();
+    ASSERT_TRUE(part.starts_with("|<rest1:"));
+    ASSERT_TRUE(caller.sender.sending());
+    caller.letters.tall = true;
+    (void)caller.sender.next_motion(caller.now, caller.picture);
+    std::string all;
+    for (int i = 0; i < 2000 && all.find("rest") == std::string::npos; i++)
+    {
+        caller.now += milliseconds(1 + (part.size() / RATE));
+        caller.sender.answered(Answer::Status, caller.now);
+        caller.sender.answered(Answer::DeviceAttributes, caller.now);
+        caller.sender.answered(Answer::SecondaryDeviceAttributes, caller.now);
+        part = caller.rest();
+        all += part;
+    }
+    // The step looked like the roughest one of the new list, so the next one comes before the exact picture.
+    ASSERT_EQ(count(all, "rest1:"), 1u);
+    ASSERT_EQ(caller.render.size.width, 500u);
+}
+
+TEST(rung, the_nearest_look_that_is_not_better)
+{
+    constexpr output::Rung FEW[] = { { .look = 0.1 }, { .look = 0.4 }, { .look = 1.0 } };
+    constexpr output::Rung MANY[] = {
+        { .look = 0.2 }, { .look = 0.3 }, { .look = 0.4 }, { .look = 0.6 }, { .look = 1.0 }
+    };
+    ASSERT_EQ(output::same_look(FEW, 0, MANY), 0); // nothing is as rough
+    ASSERT_EQ(output::same_look(FEW, 1, MANY), 2);
+    ASSERT_EQ(output::same_look(FEW, 2, MANY), 4);
+    ASSERT_EQ(output::same_look(MANY, 1, FEW), 0);
+    ASSERT_EQ(output::same_look(MANY, 3, FEW), 1);
 }

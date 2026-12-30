@@ -99,7 +99,7 @@ namespace output
     } // namespace
 
     FrameSender::FrameSender(Presenter &presenter, const Options &options, Clock::time_point now)
-        : m_presenter(presenter), m_rungs(presenter.rungs()), m_options(options),
+        : m_presenter(presenter), m_rungs(presenter.rungs({})), m_options(options),
           m_allowed(allowed_rungs(m_rungs, options)),
           m_budget(
               options.local && options.question != Question::None ? SampleBudget::Counts::WholeFrame
@@ -164,9 +164,30 @@ namespace output
         return m_flight ? std::max(m_next, m_flight->draw_at()) : m_next;
     }
 
+    // The list depends on the window's size. A rung in use becomes the one that looks most like it.
+    void FrameSender::take_rungs(std::span<const Rung> rungs)
+    {
+        if (rungs.data() == m_rungs.data() && rungs.size() == m_rungs.size())
+        {
+            return;
+        }
+        m_allowed = allowed_rungs(rungs, m_options);
+        for (int *index : { &m_rung, &m_motion.rung })
+        {
+            *index = std::clamp(same_look(m_rungs, *index, rungs), m_allowed.lowest, m_allowed.highest);
+        }
+        m_step.rung = same_look(m_rungs, m_step.rung, rungs); // a resting picture has no range
+        m_rungs = rungs;
+        if (m_governor)
+        {
+            m_governor->set_rungs(rungs);
+        }
+    }
+
     // Takes over the picture's size and the sample counts its frames can have.
     void FrameSender::follow(const Picture &picture)
     {
+        take_rungs(m_presenter.rungs(m_presenter.render_size(picture.area, picture.cell)));
         const PixelSize full = m_presenter.motion_size(best_rung(), picture.area, picture.cell);
         const double pixels = static_cast<double>(full.width) * full.height;
         if (m_governor && m_pixels > 0 && pixels > 0 && pixels != m_pixels)

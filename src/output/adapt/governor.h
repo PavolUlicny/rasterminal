@@ -37,6 +37,8 @@ namespace output
 
         // `first` is the rung until an answer tells the speed.
         Governor(std::span<const Rung> rungs, int first, Clock::time_point now);
+        // Another list, as for a window of another size. What is known about the link stays.
+        void set_rungs(std::span<const Rung> rungs);
 
         // The cap for the frame rate.
         void set_top(double fps) noexcept { m_top = fps; }

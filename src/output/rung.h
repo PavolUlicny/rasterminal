@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstddef>
+#include <span>
+
 namespace output
 {
     // One of a presenter's quality steps for moving frames, roughest first.
@@ -9,4 +12,16 @@ namespace output
         double look = 1.0;   // how good its motion looks, 0 to 1
         double pixels = 1.0; // against the best rung
     };
+
+    // The rung of `to` that looks most like `rung` of `from` without looking better, else the roughest.
+    [[nodiscard]] constexpr int same_look(std::span<const Rung> from, int rung, std::span<const Rung> to) noexcept
+    {
+        const double look = from[static_cast<size_t>(rung)].look;
+        int found = 0;
+        for (size_t index = 1; index < to.size() && to[index].look <= look; index++)
+        {
+            found = static_cast<int>(index);
+        }
+        return found;
+    }
 } // namespace output

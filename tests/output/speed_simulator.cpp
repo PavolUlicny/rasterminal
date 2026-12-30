@@ -64,7 +64,10 @@ namespace speed_simulator
             {
                 return { m_width, m_height };
             }
-            [[nodiscard]] std::span<const output::Rung> rungs() const override { return m_rungs; }
+            [[nodiscard]] std::span<const output::Rung> rungs(output::PixelSize /*whole*/) const override
+            {
+                return m_rungs;
+            }
             [[nodiscard]] output::PixelSize
             motion_size(int rung, terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/) const override
             {

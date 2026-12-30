@@ -90,7 +90,7 @@ namespace output
                 return kitty_sizes::full(area, cell);
             }
 
-            [[nodiscard]] std::span<const Rung> rungs() const override { return m_rungs; }
+            [[nodiscard]] std::span<const Rung> rungs(PixelSize /*whole*/) const override { return m_rungs; }
 
             [[nodiscard]] PixelSize
             motion_size(int rung, terminal::CellRect area, terminal::CellMetrics cell) const override

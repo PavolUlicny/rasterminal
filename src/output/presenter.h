@@ -82,8 +82,9 @@ namespace output
         // the area in pixels, sixel the largest 1:1 image that fits, letterboxed.
         [[nodiscard]] virtual PixelSize render_size(terminal::CellRect area, terminal::CellMetrics cell) const = 0;
 
-        // The qualities a moving frame can have, at least one. The best is the full size.
-        [[nodiscard]] virtual std::span<const Rung> rungs() const
+        // The qualities a moving frame can have in a picture of `whole` pixels at full size, at least
+        // one. The best is the full size. The same list always comes from the same place, where it stays.
+        [[nodiscard]] virtual std::span<const Rung> rungs(PixelSize /*whole*/) const
         {
             static constexpr Rung ONLY[] = { {} };
             return ONLY;

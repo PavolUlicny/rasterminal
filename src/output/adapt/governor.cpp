@@ -83,6 +83,15 @@ namespace output
         m_allowed.highest = static_cast<int>(m_rungs.size()) - 1;
     }
 
+    void Governor::set_rungs(std::span<const Rung> rungs)
+    {
+        m_first = same_look(m_rungs, m_first, rungs);
+        m_rung = same_look(m_rungs, m_rung, rungs);
+        m_rungs.assign(rungs.begin(), rungs.end());
+        m_allowed = { .lowest = 0, .highest = static_cast<int>(m_rungs.size()) - 1 };
+        m_good = 0;
+    }
+
     double Governor::since_start(Clock::time_point time) const
     {
         return Seconds(time - m_origin).count();

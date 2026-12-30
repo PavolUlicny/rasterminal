@@ -359,7 +359,7 @@ namespace
     // in between.
     std::string encode_resting(Presenter &p, const TestImage &img, size_t size, const std::string &between = "")
     {
-        p.set_rung(static_cast<int>(p.rungs().size()) - 1, true);
+        p.set_rung(static_cast<int>(p.rungs({}).size()) - 1, true);
         std::string picture = encode(p, img, { 5, 2, 10, 4 });
         std::string out;
         size_t at = 0;
@@ -391,7 +391,7 @@ TEST(kitty_presenter, a_moving_frame_is_smaller_on_the_same_cells)
     const auto p = direct();
     const terminal::CellMetrics cell{ 9, 18 };
     const CellRect area{ 0, 0, 80, 23 };
-    const auto rungs = p->rungs();
+    const auto rungs = p->rungs({});
     uint32_t before = 0;
     for (size_t rung = 0; rung < rungs.size(); rung++)
     {
@@ -585,7 +585,7 @@ TEST(kitty_presenter, kept_memory_is_tried_again_after_a_rest)
 TEST(kitty_presenter, moving_frames_in_shared_memory_have_fewer_pixels)
 {
     const auto p = output::make_kitty_presenter(nullptr);
-    const std::span<const output::Rung> rungs = p->rungs();
+    const std::span<const output::Rung> rungs = p->rungs({});
     const terminal::CellRect area{ 0, 0, 100, 50 };
     const terminal::CellMetrics cell{ 10, 20 };
     const output::PixelSize full = p->render_size(area, cell);
