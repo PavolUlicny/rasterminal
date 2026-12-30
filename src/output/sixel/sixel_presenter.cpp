@@ -73,16 +73,20 @@ namespace output
         // room beside the new ones.
         constexpr uint32_t MAX_PIECES = 12;
 
+        // A frame above the byte limit in all its pieces halves its colors down to this.
+        constexpr int MIN_COLORS = 8;
+
         class SixelPresenter final : public Presenter
         {
           public:
             SixelPresenter(const terminal::Capabilities &caps, platform::ThreadPool *pool, sixel::ColorRange colors)
                 : m_pool(pool), m_max_w(caps.sixel_max_width), m_max_h(caps.sixel_max_height),
                   m_max_bytes(caps.quirks.sixel_max_bytes), m_clear_every(caps.quirks.sixel_clear_every),
-                  m_palette(sixel::cap_to_registers(
+                  m_full_range(sixel::cap_to_registers(
                       colors, static_cast<int>(std::min<uint32_t>(caps.sixel_registers, sixel::MAX_REGISTERS))
                   ))
             {
+                set_range(m_full_range);
             }
 
             [[nodiscard]] PixelSize render_size(terminal::CellRect area, terminal::CellMetrics cell) const override
@@ -102,13 +106,22 @@ namespace output
                 const size_t before = out.size();
                 if (image.width != 0 && image.height != 0 && area.cols != 0 && area.rows != 0)
                 {
-                    m_palette.update(image);
-                    map(image);
                     append_clear(out);
-                    append_pieces(
-                        image, area.row + offset(image.height, area.rows, cell.height),
-                        area.col + offset(image.width, area.cols, cell.width), cell.height, out
-                    );
+                    const uint32_t row = area.row + offset(image.height, area.rows, cell.height);
+                    const uint32_t col = area.col + offset(image.width, area.cols, cell.width);
+                    const size_t start_of_image = out.size();
+                    while (true)
+                    {
+                        m_palette->update(image);
+                        map(image);
+                        if (append_pieces(image, row, col, cell.height, out) || m_range.max <= MIN_COLORS)
+                        {
+                            break;
+                        }
+                        // A piece above the limit would stay blank, so fewer colors are better.
+                        set_range({ std::max(1, m_range.min / 2), m_range.max / 2 });
+                        out.resize(start_of_image);
+                    }
                 }
                 m_stats.encode_ms = detail::elapsed_ms(start);
                 m_stats.bytes = out.size() - before;
@@ -119,6 +132,10 @@ namespace output
             {
                 m_pieces = 1;
                 m_since_clear = 0;
+                if (m_range.max != m_full_range.max)
+                {
+                    set_range(m_full_range);
+                }
             }
 
             bool set_pixel_limit(PixelSize limit) override
@@ -164,7 +181,7 @@ namespace output
             {
                 const size_t pixels = size_t{ image.width } * image.height;
                 unsigned char *idx = m_idx.reserve(pixels);
-                const sixel::FittedPalette &palette = m_palette;
+                const sixel::FittedPalette &palette = *m_palette;
                 const auto rows = [&image, &palette, idx](size_t y0, size_t y1, size_t /*slot*/)
                 { palette.map_rows(image, static_cast<uint32_t>(y0), static_cast<uint32_t>(y1), idx); };
                 if (m_pool == nullptr || pixels < MIN_PARALLEL_PIXELS)
@@ -174,6 +191,12 @@ namespace output
                 }
                 const size_t slots = detail::slot_count(m_pool);
                 detail::for_ranges(m_pool, image.height, std::max<size_t>(1, image.height / slots), rows);
+            }
+
+            void set_range(sixel::ColorRange range)
+            {
+                m_range = range;
+                m_palette = std::make_unique<sixel::FittedPalette>(range);
             }
 
             void append_clear(std::string &out)
@@ -191,16 +214,16 @@ namespace output
             }
 
             // The frame as one image, or as several below each other where the terminal limits the
-            // bytes of one. `row` and `col` count from 0.
-            void append_pieces(
+            // bytes of one. `row` and `col` count from 0. False when a piece is above the limit.
+            bool append_pieces(
                 const render::Image &image, uint32_t row, uint32_t col, uint32_t cell_height, std::string &out
             )
             {
                 const auto w = static_cast<int>(image.width);
                 // A piece starts on a cell row, where the cursor can go, and holds whole bands.
                 const uint32_t step = std::lcm(static_cast<uint32_t>(BAND_ROWS), std::max(cell_height, 1u));
-                const uint32_t most =
-                    m_max_bytes == 0 || cell_height == 0 ? 1 : std::clamp(image.height / step, 1u, MAX_PIECES);
+                const uint32_t steps = (image.height + step - 1) / step;
+                const uint32_t most = m_max_bytes == 0 || cell_height == 0 ? 1 : std::min(steps, MAX_PIECES);
                 m_pieces = std::min(m_pieces, most);
                 const size_t before = out.size();
                 while (true)
@@ -208,9 +231,10 @@ namespace output
                     size_t largest = 0;
                     for (uint32_t piece = 0; piece < m_pieces; piece++)
                     {
-                        const auto cut = [&](uint32_t n) { return image.height / step * n / m_pieces * step; };
+                        const auto cut = [&](uint32_t n)
+                        { return std::min(steps * n / m_pieces * step, image.height); };
                         const uint32_t y0 = cut(piece);
-                        const uint32_t y1 = piece + 1 == m_pieces ? image.height : cut(piece + 1);
+                        const uint32_t y1 = cut(piece + 1);
                         detail::append_cursor_position(
                             out, row + 1 + (cell_height == 0 ? 0 : y0 / cell_height), col + 1
                         );
@@ -218,9 +242,13 @@ namespace output
                         append_image(m_idx.data() + (size_t{ y0 } * image.width), w, static_cast<int>(y1 - y0), out);
                         largest = std::max(largest, out.size() - start);
                     }
-                    if (m_max_bytes == 0 || largest <= m_max_bytes || m_pieces == most)
+                    if (m_max_bytes == 0 || largest <= m_max_bytes)
                     {
-                        return;
+                        return true;
+                    }
+                    if (m_pieces == most)
+                    {
+                        return false;
                     }
                     // The count only grows, since xterm replaces an image only by one of the same
                     // place and size. The tenth on top is for frames that grow a little.
@@ -234,16 +262,17 @@ namespace output
             // serial image byte for byte.
             void append_image(const unsigned char *idx, int w, int h, std::string &out)
             {
-                const std::string &registers = m_palette.register_block();
+                const std::string &registers = m_palette->register_block();
                 const auto bands = static_cast<size_t>(sixel::band_count(h));
                 const size_t slots = detail::slot_count(m_pool);
                 const size_t ranges = slots * RANGES_PER_SLOT;
-                if (m_pool == nullptr || bands < ranges)
+                if (m_pool == nullptr || bands < slots)
                 {
                     sixel::append_frame(out, idx, w, h, registers, m_scratch);
                     return;
                 }
-                // NOLINTNEXTLINE(clang-analyzer-core.DivideZero): a pool has at least one slot.
+                // A pool has at least one slot.
+                // NOLINTNEXTLINE(clang-analyzer-core.DivideZero, clang-analyzer-core.UndefinedBinaryOperatorResult)
                 const size_t grain = (bands + ranges - 1) / ranges;
                 m_parts.resize((bands + grain - 1) / grain);
                 m_slot_scratch.resize(slots);
@@ -273,7 +302,9 @@ namespace output
             uint32_t m_clear_every;
             uint32_t m_since_clear = 0;
             uint32_t m_pieces = 1;
-            sixel::FittedPalette m_palette;
+            sixel::ColorRange m_full_range;
+            sixel::ColorRange m_range; // smaller than m_full_range after a frame that did not fit
+            std::unique_ptr<sixel::FittedPalette> m_palette;
             detail::ByteBuffer m_idx;
             sixel::Scratch m_scratch;
             std::vector<std::string> m_parts;

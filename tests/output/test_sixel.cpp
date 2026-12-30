@@ -365,7 +365,7 @@ namespace
 
 TEST(sixel_presenter, a_byte_limit_splits_the_frame_below_itself)
 {
-    const CellRect area{ 3, 2, 40, 20 };
+    const CellRect area{ 3, 2, 40, 40 };
     const CellMetrics cell{ 8, 16 };
     terminal::Capabilities caps;
     const auto whole = output::make_sixel_presenter(caps, nullptr);
@@ -377,8 +377,12 @@ TEST(sixel_presenter, a_byte_limit_splits_the_frame_below_itself)
     // Room for a third of the frame, with the palette each piece repeats.
     caps.quirks.sixel_max_bytes = static_cast<uint32_t>(one.size() / 3u) + 1000u;
     const auto split = output::make_sixel_presenter(caps, nullptr);
-    const std::vector<Piece> pieces = split_pieces(encode(*split, img, area, cell));
-    ASSERT_TRUE(pieces.size() >= 3 && pieces.size() <= 6);
+    // What the caller wrote before the image stays when the first try is dropped.
+    std::string out = "HEAD";
+    split->encode(img.view(), area, cell, out);
+    ASSERT_TRUE(out.starts_with("HEAD"));
+    const std::vector<Piece> pieces = split_pieces(out.substr(4));
+    ASSERT_TRUE(pieces.size() >= 3 && pieces.size() <= 5);
     int y = 0;
     for (const Piece &piece : pieces)
     {
@@ -415,14 +419,67 @@ TEST(sixel_presenter, the_piece_count_only_grows_until_the_screen_is_cleared)
     p->forget(false);
     ASSERT_EQ(count(*p, flat), 1u);
 
-    // A limit no split can meet stops at the most pieces that fit: 6 of 48 rows, and 12 at all.
+    // A limit no split can meet stops at the most pieces that fit: 7 of 48 rows, and 12 at all.
     caps.quirks.sixel_max_bytes = 100;
-    ASSERT_EQ(count(*output::make_sixel_presenter(caps, nullptr), busy), 6u);
+    ASSERT_EQ(count(*output::make_sixel_presenter(caps, nullptr), busy), 7u);
     const TestImage tall = gradient(40, 960);
     const auto q = output::make_sixel_presenter(caps, nullptr);
     ASSERT_EQ(split_pieces(encode(*q, tall, { 0, 0, 5, 60 }, cell)).size(), 12u);
     // Nothing says where a second piece would go without the cell size.
     ASSERT_EQ(split_pieces(encode(*q, tall, { 0, 0, 5, 60 }, {})).size(), 1u);
+}
+
+// 37-pixel cells share no smaller multiple with a band than 222 rows, so the picture ends in the
+// middle of a piece.
+TEST(sixel_presenter, no_piece_is_taller_than_one_step_at_the_most_pieces)
+{
+    const CellRect area{ 0, 0, 10, 17 };
+    const CellMetrics cell{ 18, 37 };
+    terminal::Capabilities caps;
+    caps.quirks.sixel_max_bytes = 100;
+    const auto p = output::make_sixel_presenter(caps, nullptr);
+    const output::PixelSize size = p->render_size(area, cell);
+    const std::vector<Piece> pieces = split_pieces(encode(*p, gradient(size.width, size.height), area, cell));
+    ASSERT_EQ(pieces.size(), 3u);
+    ASSERT_EQ(pieces[0].image.h, 222);
+    ASSERT_EQ(pieces[1].image.h, 222);
+    ASSERT_EQ(pieces[2].image.h, static_cast<int>(size.height) - 444);
+}
+
+TEST(sixel_presenter, a_frame_too_large_for_every_split_loses_colors)
+{
+    const CellRect area{ 0, 0, 40, 6 };
+    const CellMetrics cell{ 8, 16 };
+    terminal::Capabilities caps;
+    const auto whole = output::make_sixel_presenter(caps, nullptr);
+    const output::PixelSize size = whole->render_size(area, cell);
+    const TestImage img = gradient(size.width, size.height);
+    const std::vector<Piece> free = split_pieces(encode(*whole, img, area, cell));
+
+    // Two pieces fit into the height, and half the frame does not fit into this.
+    caps.quirks.sixel_max_bytes = static_cast<uint32_t>(free[0].bytes / 3u);
+    const auto p = output::make_sixel_presenter(caps, nullptr);
+    const std::vector<Piece> pieces = split_pieces(encode(*p, img, area, cell));
+    ASSERT_EQ(pieces.size(), 2u);
+    for (const Piece &piece : pieces)
+    {
+        ASSERT_TRUE(piece.bytes <= caps.quirks.sixel_max_bytes);
+        ASSERT_TRUE(defined_count(piece.image) < defined_count(free[0].image));
+    }
+    // A cleared screen starts over with all colors.
+    p->forget(false);
+    TestImage flat(size.width, size.height);
+    for (uint32_t x = 0; x < size.width; x++)
+    {
+        for (uint32_t y = 0; y < size.height; y++)
+        {
+            const auto level = static_cast<uint8_t>(x / 16u * 12u);
+            flat.set(x, y, level, level, level);
+        }
+    }
+    const SixelFrame again = decode(encode(*p, flat, area, cell));
+    ASSERT_EQ(defined_count(again), defined_count(decode(encode(*whole, flat, area, cell))));
+    ASSERT_TRUE(defined_count(again) > 16);
 }
 
 TEST(sixel_presenter, clears_the_screen_after_as_many_frames_as_the_terminal_can_keep)

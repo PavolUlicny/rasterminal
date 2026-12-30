@@ -335,6 +335,7 @@ TEST(kitty_presenter, shared_memory_holds_the_image_rows)
         const std::string keys = first_keys(out);
         ASSERT_TRUE(keys.find(",t=s,") != std::string::npos);
         ASSERT_TRUE(keys.find(",f=32,") != std::string::npos);
+        ASSERT_TRUE(keys.find(",s=64,v=30,c=8,r=2,") != std::string::npos);
         ASSERT_TRUE(got == image_bytes(img, 4));
     }
 }

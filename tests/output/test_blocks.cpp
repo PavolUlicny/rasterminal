@@ -111,6 +111,26 @@ TEST(blocks, palette_bytes_for_a_two_by_four_image)
     ASSERT_TRUE(encode(*p, two_by_four(), TWO_BY_TWO_AREA) == PALETTE_TWO_BY_FOUR);
 }
 
+// Half blocks in a row that share a color send only the other one.
+TEST(blocks, a_color_the_terminal_still_has_is_not_sent_again)
+{
+    TestImage img(4, 2);
+    const auto column = [&img](uint32_t x, uint8_t top, uint8_t bottom)
+    {
+        img.set(x, 0, top, 0, 0);
+        img.set(x, 1, bottom, 0, 0);
+    };
+    column(0, 1, 2);
+    column(1, 1, 3);
+    column(2, 4, 3);
+    column(3, 4, 3);
+    ASSERT_EQ(
+        encode(*blocks(), img, { 0, 0, 4, 1 }), "\033[1;1H\033[38;2;2;0;0;48;2;1;0;0m\xe2\x96\x84"
+                                                "\033[38;2;3;0;0m\xe2\x96\x84"
+                                                "\033[48;2;4;0;0m\xe2\x96\x84\xe2\x96\x84\033[0m"
+    );
+}
+
 TEST(blocks, encode_appends_after_existing_bytes)
 {
     const auto p = blocks();
