@@ -62,7 +62,7 @@ namespace
         }
         [[nodiscard]] size_t cut(std::string &picture, size_t from) const override
         {
-            return std::min(picture.size(), (from + 9) / 10 * 10);
+            return std::min(picture.size(), (from + cut_every - 1) / cut_every * cut_every);
         }
         void append_part(std::string &out, std::string_view part, bool last) override
         {
@@ -88,6 +88,7 @@ namespace
         {
             return { .first_rung = 1,
                      .few_colors = few_colors,
+                     .exact_cost = exact_cost,
                      .moving_is_exact = moving_is_exact,
                      .keeps_memory = keeps_memory };
         }
@@ -101,6 +102,8 @@ namespace
         size_t scale = 1;
         size_t extra_load = 0; // for each byte
         double few_colors = 0.0;
+        double exact_cost = 1.0;
+        size_t cut_every = 10;
         bool moving_is_exact = true;
         bool tall = false;
         bool palettes = false;   // moving frames below the best rung have few colors
@@ -716,9 +719,18 @@ TEST(frame_sender, a_limit_for_one_write_lowers_moving_frames)
 
 TEST(frame_sender, a_limit_for_one_write_cuts_the_resting_picture)
 {
-    for (const Question question : { Question::None, Question::Status })
+    struct Case
     {
-        Caller caller({ .question = question, .most_per_cell = 4 });
+        Question question;
+        size_t cut_every;
+        int parts;
+    };
+    // The place behind the limit is up to 150 bytes too far in the last one.
+    for (const Case &c : { Case{ Question::None, 10, 3 }, Case{ Question::Status, 10, 3 },
+                           Case{ Question::None, 150, 4 }, Case{ Question::Status, 150, 4 } })
+    {
+        Caller caller({ .question = c.question, .most_per_cell = 4 });
+        caller.letters.cut_every = c.cut_every;
         caller.picture.area = { .cols = 50, .rows = 2 };
         caller.move();
         caller.answer(milliseconds(1));
@@ -737,7 +749,7 @@ TEST(frame_sender, a_limit_for_one_write_cuts_the_resting_picture)
             all += part;
         }
         ASSERT_EQ(count(all, "x"), 1000u);
-        ASSERT_EQ(parts, 3);
+        ASSERT_EQ(parts, c.parts);
     }
 }
 

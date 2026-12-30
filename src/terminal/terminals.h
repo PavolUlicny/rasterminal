@@ -22,8 +22,8 @@ namespace terminal
         Full,    // U+2580 to U+259F without the shades
     };
 
-    // tmux before 3.6 drops its output at 8 (TTY_BLOCK_START in its tty.c). A part of a picture ends at
-    // a cell, so it can be a little longer than asked for.
+    // tmux before 3.6 drops its output at 8 (TTY_BLOCK_START in its tty.c), and the text around a part of
+    // a picture counts too.
     inline constexpr uint32_t OLD_TMUX_BYTES_PER_CELL = 7;
 
     struct Quirks

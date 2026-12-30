@@ -466,8 +466,8 @@ namespace output
             return exact;
         }
         const double full = m_governor->full_bytes();
-        const double all = link_time(full);
         const Traits traits = m_presenter.traits();
+        const double all = link_time(full * traits.exact_cost);
         if (all <= (m_governor->at_least() ? traits.rest_unsure : SHORT_WAIT))
         {
             return exact;
@@ -568,7 +568,14 @@ namespace output
         }
         if (end < m_picture.size())
         {
+            size_t room = end - m_sent;
             end = m_presenter.cut(m_picture, end);
+            // The next place can be too far behind the limit, so look for one before it.
+            while (m_part_limit > 0 && end - m_sent > m_part_limit && room > 1)
+            {
+                room -= std::min(room - 1, std::max(end - m_sent - m_part_limit, m_part_limit / 8));
+                end = m_presenter.cut(m_picture, m_sent + room);
+            }
         }
         const bool last = end == m_picture.size();
         const bool alone = m_sent == 0 && last;
