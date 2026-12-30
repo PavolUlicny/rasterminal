@@ -47,6 +47,8 @@ METAL_HEADERS = re.compile(
 METAL_DIR = "src/render/gpu/metal/"
 
 INCLUDE = re.compile(r'^\s*#\s*(?:include|import)\s*"(src/[^"]+)"')
+# Other ways to name a project file, which the checks below would miss.
+ODD_INCLUDE = re.compile(r'^\s*#\s*(?:include|import)\s*(?:"\.|<src/)')
 
 CPU_DIR = "src/render/cpu/"
 CPU_REGION = "region"
@@ -128,6 +130,8 @@ def check_text(rel, text, table):
             errors.append(f"{rel}:{n}: Vulkan headers belong to {VULKAN_DIR}")
         if METAL_HEADERS.match(line) and not rel.startswith(METAL_DIR):
             errors.append(f"{rel}:{n}: Apple framework headers belong to {METAL_DIR}")
+        if ODD_INCLUDE.match(line):
+            errors.append(f'{rel}:{n}: include project files as "src/..."')
         m = INCLUDE.match(line)
         if not m:
             continue
