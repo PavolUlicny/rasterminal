@@ -88,6 +88,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - On Linux and macOS the viewer opens the controlling terminal itself, so stdin and stdout can be redirected. `TERM=dumb` gets 256 colors instead of an error.
 - `--graphics auto` finds kitty graphics in WezTerm, Konsole, Rio and VS Code, and sixel in Contour. It checks that the terminal can draw a PNG before it trusts the answer.
 - Kitty graphics sends PNG images when it cannot use shared memory.
+- In zellij over SSH `--graphics auto` picks half-blocks, because zellij passes images on too slowly there.
 - Sixel images use a palette fitted to each frame, so colors are much closer. Detailed scenes can send larger frames.
 
 #### Loading

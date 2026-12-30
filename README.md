@@ -82,7 +82,7 @@ rasterminal asks the terminal what it can show and picks the best of these:
 | --- | --- | --- |
 | ![The helmet in kitty](assets/terminal-kitty.webp) | ![The helmet in xterm with sixel](assets/terminal-sixel.webp) | ![The helmet in half-blocks](assets/terminal-blocks.webp) |
 | Full resolution and color | Full resolution, reduced palette | Two pixels per character |
-| kitty, Ghostty | foot, mlterm, Windows Terminal 1.22, xterm with sixel on | Any terminal with UTF-8 and color |
+| kitty, Ghostty, WezTerm, Konsole | foot, mlterm, Windows Terminal 1.22, xterm with sixel on | Any terminal with UTF-8 and color |
 
 [Compatibility](docs/compatibility.md) has the details on terminals, tmux, SSH and GPUs.
 
