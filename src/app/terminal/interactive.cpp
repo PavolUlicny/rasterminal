@@ -87,8 +87,9 @@ namespace app
                       presenter.traits().needs_cell_size || (session.capabilities().pixel_mouse && settings.input)
                   ),
                   m_presenter(presenter), m_sender(presenter, sending, Clock::now()),
-                  m_cells(color_mode(settings, session.capabilities())), m_state(state), m_pacer(settings.max_fps),
-                  m_help(help_entries(bindings)), m_help_key(first_key(bindings, "help"))
+                  m_cells(color_mode(settings, session.capabilities())), m_state(state),
+                  m_limits(frame_limits(settings)), m_pacer(m_limits.animation), m_help(help_entries(bindings)),
+                  m_help_key(first_key(bindings, "help"))
             {
                 m_mapper.set_first_person(state.first_person());
                 m_state.set_hint_keys(m_help_key, first_key(bindings, "toggle-play"));
@@ -635,6 +636,7 @@ namespace app
                 {
                     m_pacer.started(now);
                 }
+                m_sender.set_top(m_view.animating() ? m_limits.animation : m_limits.drag);
                 const output::FrameSender::Picture full = picture();
                 const bool drawn = m_view.render(now, draft(m_sender.next_motion(now, full)), !again);
                 if (!drawn && !again)
@@ -694,7 +696,7 @@ namespace app
                 {
                     return;
                 }
-                m_cells.draw(ui::layout_hud(m_view.hud(), m_size.cols), 0, m_size.rows - 1, m_out);
+                m_cells.draw(ui::layout_hud(m_view.hud(m_sender.quality()), m_size.cols), 0, m_size.rows - 1, m_out);
             }
 
             bool write() { return written(m_session.write(m_out)); }
@@ -764,6 +766,7 @@ namespace app
             std::optional<Clock::time_point> m_shader_wait;     // since when the resting picture waits
             ui::TerminalCells m_cells;
             viewer::State &m_state;
+            FrameLimits m_limits;
             FramePacer m_pacer;
             std::vector<ui::HelpEntry> m_help;
             std::string m_help_key;    // empty when unbound
@@ -855,7 +858,7 @@ namespace app
             );
             SceneView view(settings, files, loaded, pool, sample_budgets(chosen), state, std::move(watch));
             const OutputLog log = open_output_log();
-            output::FrameSender::Options sending = sender_options(chosen, caps);
+            output::FrameSender::Options sending = sender_options(settings, chosen, caps);
             sending.log = log.get();
             Loop loop(settings, view, *session, *presenter, bindings, state, sending);
             std::string error;

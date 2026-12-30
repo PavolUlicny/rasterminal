@@ -221,9 +221,11 @@ TEST(viewer_state, toggle_fps_redraws_only_the_hud)
     ASSERT_TRUE(state.fps_shown());
     ASSERT_TRUE(changes.hud);
     ASSERT_FALSE(changes.render);
-    ASSERT_EQ(state.hud(12.0).fps.value_or(-1.0), 12.0);
+    ASSERT_EQ(state.hud(12.0, 40).fps.value_or(-1.0), 12.0);
+    ASSERT_EQ(state.hud(12.0, 40).motion_quality.value_or(-1), 40);
     state.apply(viewer::Action::ToggleFps, Clock::now());
-    ASSERT_FALSE(state.hud(12.0).fps.has_value());
+    ASSERT_FALSE(state.hud(12.0, 40).fps.has_value());
+    ASSERT_FALSE(state.hud(12.0, 40).motion_quality.has_value());
 }
 
 TEST(viewer_state, help_opens_and_closes)

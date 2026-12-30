@@ -175,6 +175,22 @@ TEST(frame_sender, without_answers_every_frame_is_the_best)
     ASSERT_FALSE(caller.sender.quality().has_value());
 }
 
+// A target holds without answers too. The grid keeps a late frame from delaying the ones after it.
+TEST(frame_sender, a_target_paces_frames_without_answers)
+{
+    Caller caller({ .target_fps = 20 });
+    ASSERT_TRUE(caller.sender.next_frame() <= caller.now);
+    const Clock::time_point begin = caller.now;
+    (void)caller.move();
+    ASSERT_TRUE(caller.sender.next_frame() == begin + milliseconds(50));
+    caller.now = begin + milliseconds(60);
+    (void)caller.move();
+    ASSERT_TRUE(caller.sender.next_frame() == begin + milliseconds(100));
+    caller.now = begin + milliseconds(500);
+    (void)caller.move();
+    ASSERT_TRUE(caller.sender.next_frame() == begin + milliseconds(550));
+}
+
 TEST(frame_sender, a_question_goes_before_and_behind_a_frame)
 {
     Caller caller(ASKS);

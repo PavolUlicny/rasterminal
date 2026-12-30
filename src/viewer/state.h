@@ -176,7 +176,7 @@ namespace viewer
         [[nodiscard]] const frame::FrameInput &frame_input() const noexcept { return m_input; }
 
         // The bar's content; `fps` is the counter's value, shown only while the fps field is on.
-        [[nodiscard]] HudState hud(std::optional<double> fps) const;
+        [[nodiscard]] HudState hud(std::optional<double> fps, std::optional<int> motion_quality = std::nullopt) const;
 
       private:
         // The camera actions' effect on m_camera, after leaving any scene camera.

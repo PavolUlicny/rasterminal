@@ -137,13 +137,23 @@ Sixel palette size: auto, N colors, or an adaptive range MIN-MAX, each from 2 to
 256. Default: auto.
 .TP
 \fB\-\-\%max\-fps\fR \fIN\fR
-Frame rate limit, from 1 to 1000, or none. Default: 30.
+Frame rate limit, from 1 to 1000, or none. Default: 60.
+.TP
+\fB\-\-\%target\-fps\fR \fIN\fR
+Frame rate to hold by lowering the quality of moving frames: auto, or from 1 to
+1000. A target above \-\-max\-fps raises that limit. Default: auto.
+.TP
+\fB\-\-\%motion\-quality\fR \fIN|MIN-MAX\fR
+Quality of moving frames in percent: auto, N, or a range MIN-MAX, each from 1 to
+100. auto is 3-100. At 100 they stay sharp and the frame rate falls instead.
+Default: auto.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%hud\fR
 Show the HUD, the status line at the bottom. Default: on.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%show\-fps\fR
-Show frames per second in the HUD. Default: off.
+Show frames per second in the HUD, and the quality of moving frames while it is
+lowered. Default: off.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%fxaa\fR
 Smooth edges with FXAA. Default: off.

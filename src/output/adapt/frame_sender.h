@@ -83,8 +83,8 @@ namespace output
 
         FrameSender(Presenter &presenter, const Options &options, Clock::time_point now);
 
-        // The cap for the frame rate.
-        void set_top(double fps);
+        // The limit for the frame rate; none: as fast as anything is worth sending.
+        void set_top(std::optional<double> fps);
 
         // ---- Something moved. When the next frame may start, next_motion says how to draw it. Then
         // `ask` goes out on its own, encode_moving gets the image, and its bytes with whatever goes
@@ -174,6 +174,7 @@ namespace output
         double m_drew = 0.0;
         Step m_motion;
         Clock::time_point m_moved;
+        Clock::time_point m_next; // of a moving frame, without a governor
         std::string m_question;
 
         Shown m_shown;

@@ -12,6 +12,7 @@
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -32,9 +33,18 @@ namespace app
 
     [[nodiscard]] output::PresenterOptions presenter_options(const viewer::Settings &settings, ColorMode color);
 
-    // How the terminal can be timed, and what its answers so far say about the link.
+    // --target-fps, --motion-quality, how the terminal can be timed, and what its answers so far say
+    // about the link.
     [[nodiscard]] output::FrameSender::Options
-    sender_options(output::Protocol protocol, const terminal::Capabilities &caps);
+    sender_options(const viewer::Settings &settings, output::Protocol protocol, const terminal::Capabilities &caps);
+
+    // Frame rate limits from --max-fps, which a higher --target-fps raises. None: no limit.
+    struct FrameLimits
+    {
+        std::optional<uint32_t> animation; // the scene moves by itself
+        std::optional<uint32_t> drag;      // only the user moves it
+    };
+    [[nodiscard]] FrameLimits frame_limits(const viewer::Settings &settings);
 
     struct CloseFile
     {

@@ -49,6 +49,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 #### Output
 
 - `--output` renders a PNG without a terminal, or an image sequence when the name has `{frame}`.
+- Over slow connections, kitty graphics stays smooth. rasterminal measures how fast the terminal answers, shrinks moving frames to match, and sends the sharp picture when nothing moves. `--target-fps` sets the frame rate to aim for and `--motion-quality` how far the quality may drop.
 - `--sixel-colors` sets the sixel palette size.
 - `--bench-graphics` measures terminal encoding, `--bench-json` prints JSON, and `--gpu-validation` turns on the graphics API's validation.
 
@@ -79,7 +80,8 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - Option values are case-sensitive, so `--graphics KITTY` is an error. Short options no longer combine.
 - Usage errors exit with status 2 instead of 1.
 - `R` resets the camera only, not every setting.
-- The status bar shows the frame rate only with `P` or `--show-fps`.
+- The status bar shows the frame rate only with `P` or `--show-fps`. While moving frames have a lower quality, it shows that too.
+- `--max-fps` is 60 by default instead of 30.
 - Most keys changed:
   - `M` changes the style. `1`, `3`, `7` and `9` are now views.
   - `Space` plays the animation. `O` spins the model.

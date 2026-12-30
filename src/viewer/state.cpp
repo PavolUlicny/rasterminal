@@ -1017,7 +1017,7 @@ namespace viewer
         m_input.output_height = height;
     }
 
-    HudState State::hud(std::optional<double> fps) const
+    HudState State::hud(std::optional<double> fps, std::optional<int> motion_quality) const
     {
         HudState state;
         if (!m_messages.empty())
@@ -1064,6 +1064,7 @@ namespace viewer
         if (m_fps)
         {
             state.fps = fps;
+            state.motion_quality = motion_quality;
         }
         if (m_input_enabled)
         {

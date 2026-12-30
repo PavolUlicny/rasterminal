@@ -61,6 +61,8 @@ namespace viewer
         Color,
         SixelColors,
         MaxFps,
+        TargetFps,
+        MotionQuality,
         Hud,
         ShowFps,
         Fxaa,

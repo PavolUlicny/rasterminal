@@ -20,7 +20,9 @@ rasterminal asks the terminal what it can draw, so others with these protocols w
 
 **Escape does nothing in GNU screen.** screen holds the key back until the next one while a program uses the mouse. Close the help with `?` instead.
 
-**It is slow over SSH.** Kitty graphics sends whole frames. A smaller window, a lower `--max-fps` or `--graphics blocks` sends less.
+**The picture gets blurry while it moves.** The connection or the computer is too slow for whole frames, so rasterminal shrinks them to keep the motion smooth, and sends the sharp picture when nothing moves. `--motion-quality 100` keeps every frame sharp and lets the frame rate fall. `--target-fps` sets the frame rate to aim for.
+
+**It is slow over SSH.** Sixel and half-blocks send whole frames, so kitty graphics is the smoothest. A smaller window also sends less.
 
 **Redirected input or output.** On Linux and macOS the viewer draws on the controlling terminal, so stdin and stdout can be redirected. On Windows both must be the console. `--output`, `--bench`, `--info` and `--formats` need no terminal.
 

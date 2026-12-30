@@ -34,6 +34,8 @@ namespace output
         constexpr std::chrono::seconds UNKNOWN_SPEED(4);
         // The questions around a frame and the marks of a synchronized update, in bytes.
         constexpr size_t AROUND = 40;
+        // --max-fps none, in frames a second.
+        constexpr double MOST_FPS = 240.0;
         // Rounding of a sample count, which must not cost a step.
         constexpr double SLACK = 1.001;
 
@@ -100,12 +102,12 @@ namespace output
         m_budget.set_floors(!options.target_fps);
     }
 
-    void FrameSender::set_top(double fps)
+    void FrameSender::set_top(std::optional<double> fps)
     {
-        m_top = fps;
+        m_top = fps.value_or(MOST_FPS);
         if (m_governor)
         {
-            m_governor->set_top(fps);
+            m_governor->set_top(m_top);
         }
     }
 
@@ -118,7 +120,7 @@ namespace output
 
     FrameSender::Clock::time_point FrameSender::next_frame() const
     {
-        return m_governor ? m_governor->next_frame() : Clock::time_point::min();
+        return m_governor ? m_governor->next_frame() : m_next;
     }
 
     // Takes over the picture's size and the sample counts its frames can have.
@@ -221,7 +223,7 @@ namespace output
     FrameSender::sent_moving(Clock::time_point start, Clock::time_point now, size_t bytes, std::optional<Seconds> work)
     {
         const size_t load = bytes + AROUND;
-        Seconds period(1.0 / std::min(m_top, 60.0));
+        Seconds period(1.0 / m_options.target_fps.value_or(std::min(m_top, 60.0)));
         if (m_governor)
         {
             period = m_governor->period();
@@ -241,6 +243,11 @@ namespace output
         if (m_governor)
         {
             m_governor->sent_frame(start, now, load, m_rung);
+        }
+        else if (m_options.target_fps)
+        {
+            // On a grid, so that a late start does not delay every later frame.
+            m_next = (start - m_next < ticks(period) ? m_next : start) + ticks(period);
         }
         m_rest_at = !m_any && m_options.starts_small ? now : now + REST;
         m_any = true;

@@ -206,6 +206,10 @@ TEST(viewer_hud_content, number_formatting)
     find(state, "10 fps");
     state.fps = 143.6;
     find(state, "144 fps");
+
+    // The narrow form leaves the quality out.
+    state.motion_quality = 35;
+    expect_field(find(state, "144 fps 35%"), "144", 110, 0, ui::Role::Dim, ui::Column::Right);
 }
 
 TEST(viewer_hud_content, names_and_messages_are_sanitized)

@@ -89,4 +89,5 @@ Pass the flags through `CFLAGS`, `CXXFLAGS` and `LDFLAGS` when configuring, and 
 | `RASTERMINAL_GPU_LOSE_AFTER_UPLOADS=N` | Pretends to lose it after N scene uploads. |
 | `RASTERMINAL_GPU_MEMORY_BUDGET=BYTES` | Lowers the GPU memory budget, so textures shrink to fit. |
 | `RASTERMINAL_GPU_POOL_LIMIT=BYTES` | Caps transparency memory, so frames render in strips. |
+| `RASTERMINAL_OUTPUT_LOG=FILE` | Logs what the viewer sends to the terminal, when it answers and what follows from that for the frame rate and quality. Attach it to a report about choppy or blurry motion. |
 | `RASTERMINAL_LOCAL_MODELS=DIR` | Has the `local` scenes of the manifest. |

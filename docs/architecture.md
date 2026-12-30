@@ -6,7 +6,7 @@
 2. `src/prep/` turns that into what the backends draw: meshes with normals and tangents, materials converted to one PBR model, mipmapped textures and the filtered environment.
 3. `src/frame/` poses each frame. It plays animations, skins and morphs meshes on the CPU, and picks the lights that cast shadows.
 4. A backend in `src/render/` draws the frame.
-5. `src/output/` turns the image into kitty graphics, sixel, half-blocks or a PNG.
+5. `src/output/` turns the image into kitty graphics, sixel, half-blocks or a PNG. `src/output/adapt/` picks the frame rate and the size of moving frames from how fast the terminal answers.
 
 Both backends use a visibility buffer. They first find which triangle covers each pixel, then shade each pixel once. Transparent surfaces are sorted exactly, per pixel.
 

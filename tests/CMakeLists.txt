@@ -154,6 +154,7 @@ add_executable(rasterminal_tests
   app/test_gpu_messages.cpp
   app/test_supersample.cpp
   app/test_launch.cpp
+  app/test_presentation.cpp
   app/test_output_sequence.cpp
   app/test_bench.cpp
   app/test_fps_counter.cpp

@@ -8,6 +8,8 @@
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -15,6 +17,14 @@
 
 namespace app
 {
+    namespace
+    {
+        // Follows the hand more closely than motion that runs by itself needs.
+        constexpr uint32_t DRAG_FPS = 120;
+        // In percent. A smaller picture no longer shows what the shape is.
+        constexpr viewer::IntegerRange AUTO_MOTION_QUALITY{ .min = 3, .max = 100 };
+    } // namespace
+
     ColorMode color_mode(const viewer::Settings &settings, const terminal::Capabilities &caps)
     {
         switch (settings.color)
@@ -67,14 +77,35 @@ namespace app
         options.color = color;
         if (settings.sixel_colors)
         {
-            options.sixel_colors = { .min = settings.sixel_colors->min, .max = settings.sixel_colors->max };
+            options.sixel_colors = { .min = static_cast<int>(settings.sixel_colors->min),
+                                     .max = static_cast<int>(settings.sixel_colors->max) };
         }
         return options;
     }
 
-    output::FrameSender::Options sender_options(output::Protocol protocol, const terminal::Capabilities &caps)
+    FrameLimits frame_limits(const viewer::Settings &settings)
+    {
+        FrameLimits limits{ .animation = settings.max_fps,
+                            .drag = settings.max_fps_given ? settings.max_fps : DRAG_FPS };
+        const uint32_t target = settings.target_fps.value_or(0);
+        for (std::optional<uint32_t> *limit : { &limits.animation, &limits.drag })
+        {
+            if (*limit)
+            {
+                *limit = std::max(**limit, target);
+            }
+        }
+        return limits;
+    }
+
+    output::FrameSender::Options
+    sender_options(const viewer::Settings &settings, output::Protocol protocol, const terminal::Capabilities &caps)
     {
         output::FrameSender::Options options;
+        options.target_fps = settings.target_fps;
+        const viewer::IntegerRange quality = settings.motion_quality.value_or(AUTO_MOTION_QUALITY);
+        options.worst = quality.min;
+        options.best = quality.max;
         // Frames in shared memory never cross a link.
         if (protocol == output::Protocol::Kitty && caps.kitty_shared_memory)
         {

@@ -511,14 +511,14 @@ namespace viewer
             return {};
         }
 
-        Error read_sixel_colors(const Assignment &assignment, std::optional<SixelColors> &out)
+        // auto, N or MIN-MAX.
+        Error read_auto_range(const Assignment &assignment, Range range, std::optional<IntegerRange> &out)
         {
             if (word_index(assignment))
             {
                 out.reset();
                 return {};
             }
-            constexpr Range COLORS{ .min = 2, .max = 256 };
             const std::string_view text = assignment.value;
             const size_t dash = text.find('-');
             const std::string_view low = text.substr(0, dash);
@@ -529,11 +529,11 @@ namespace viewer
             }
             uint32_t min = 0;
             uint32_t max = 0;
-            if (Error error = read_integer(assignment, low, COLORS, min))
+            if (Error error = read_integer(assignment, low, range, min))
             {
                 return error;
             }
-            if (Error error = read_integer(assignment, high, COLORS, max))
+            if (Error error = read_integer(assignment, high, range, max))
             {
                 return error;
             }
@@ -541,7 +541,7 @@ namespace viewer
             {
                 return fail(assignment, quoted(text) + " has MIN above MAX");
             }
-            out = SixelColors{ static_cast<uint16_t>(min), static_cast<uint16_t>(max) };
+            out = IntegerRange{ .min = min, .max = max };
             return {};
         }
 
@@ -807,9 +807,14 @@ namespace viewer
         case Option::Color:
             return read_word(a, s.color);
         case Option::SixelColors:
-            return read_sixel_colors(a, s.sixel_colors);
+            return read_auto_range(a, { .min = 2, .max = 256 }, s.sixel_colors);
         case Option::MaxFps:
+            s.max_fps_given = true;
             return read_optional_integer(a, { .min = 1, .max = 1000 }, s.max_fps);
+        case Option::TargetFps:
+            return read_optional_integer(a, { .min = 1, .max = 1000 }, s.target_fps);
+        case Option::MotionQuality:
+            return read_auto_range(a, { .min = 1, .max = 100 }, s.motion_quality);
         case Option::Hud:
             s.hud = on;
             return {};

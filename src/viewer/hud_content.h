@@ -52,7 +52,8 @@ namespace viewer
         bool headlight = false;
         bool headlight_automatic = false; // on because nothing else lights the scene
         bool orthographic = false;
-        std::optional<double> fps; // set while the fps field is shown
+        std::optional<double> fps;         // set while the fps field is shown
+        std::optional<int> motion_quality; // percent, set while moving frames are below the best
         // The keys the hints name, as bound; an empty one drops its hint, as with --no-input.
         std::string help_key = "?";
         std::string play_key = "Space";

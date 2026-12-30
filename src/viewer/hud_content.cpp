@@ -261,7 +261,12 @@ namespace viewer
         if (state.fps)
         {
             const std::string rate = frame_rate(*state.fps);
-            fields.push_back({ rate + " fps", rate, FPS_PRIORITY, 0, ui::Role::Dim, ui::Column::Right });
+            std::string text = rate + " fps";
+            if (state.motion_quality)
+            {
+                text += ' ' + std::to_string(*state.motion_quality) + '%';
+            }
+            fields.push_back({ std::move(text), rate, FPS_PRIORITY, 0, ui::Role::Dim, ui::Column::Right });
         }
         return fields;
     }

@@ -134,7 +134,8 @@ namespace app
         [[nodiscard]] Redraw &redraw() noexcept { return m_redraw; }
         [[nodiscard]] Events take_events() noexcept;
         [[nodiscard]] std::string title() const;
-        [[nodiscard]] std::vector<ui::Field> hud() const;
+        // `motion_quality`: of moving frames in percent, while they are below the best.
+        [[nodiscard]] std::vector<ui::Field> hud(std::optional<int> motion_quality) const;
 
         // When update has something to do without input, frames of an animation aside.
         [[nodiscard]] std::optional<Clock::time_point> deadline() const;

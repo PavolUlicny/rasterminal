@@ -139,6 +139,7 @@ TEST(viewer_command_line, defaults_match_the_help)
     ASSERT_FALSE(s.show_fps || s.edges || s.flat_shading || s.spin || s.first_person || s.bench_json || s.play);
     // Measured, auto and "the file's default" stay unset.
     ASSERT_FALSE(s.fxaa || s.ao || s.edge_color || s.background_color || s.supersample || s.sixel_colors);
+    ASSERT_FALSE(s.max_fps_given || s.target_fps || s.motion_quality);
     ASSERT_FALSE(s.threads || s.gpu || s.camera || s.variant || s.screenshot_size || s.bench);
     ASSERT_FALSE(s.animation_time || s.view || s.pitch);
     ASSERT_TRUE(s.environment.source == viewer::EnvironmentSource::Auto);
@@ -226,7 +227,14 @@ TEST(viewer_command_line, integers)
     ASSERT_FALSE(settings_of({ "--max-fps", "none" }).max_fps.has_value());
     ASSERT_TRUE(settings_of({ "--max-fps", "1" }).max_fps == 1u);
     expect_error({ "--max-fps", "0" }, "--max-fps: '0' is not from 1 to 1000");
+    ASSERT_TRUE(settings_of({ "--max-fps", "60" }).max_fps_given);
+    ASSERT_TRUE(settings_of({ "--max-fps", "none" }).max_fps_given);
     expect_error({ "--max-fps", "unlimited" }, "--max-fps: 'unlimited' is not a whole number or none");
+
+    ASSERT_TRUE(settings_of({ "--target-fps", "24" }).target_fps == 24u);
+    ASSERT_FALSE(settings_of({ "--target-fps", "24", "--target-fps", "auto" }).target_fps.has_value());
+    expect_error({ "--target-fps", "0" }, "--target-fps: '0' is not from 1 to 1000");
+    expect_error({ "--target-fps", "none" }, "--target-fps: 'none' is not a whole number or auto");
 
     ASSERT_FALSE(settings_of({ "--supersample", "4", "--supersample", "auto" }).supersample.has_value());
     ASSERT_TRUE(settings_of({ "--supersample", "1" }).supersample == 1u);
@@ -263,6 +271,19 @@ TEST(viewer_command_line, sixel_colors)
     {
         expect_error({ "--sixel-colors", bad }, "--sixel-colors: '" + std::string(bad) + "' is not auto, N or MIN-MAX");
     }
+}
+
+TEST(viewer_command_line, motion_quality)
+{
+    ASSERT_FALSE(settings_of({ "--motion-quality", "auto" }).motion_quality.has_value());
+    const auto single = settings_of({ "--motion-quality", "100" }).motion_quality;
+    ASSERT_TRUE(single && single->min == 100 && single->max == 100);
+    const auto range = settings_of({ "--motion-quality", "1-50" }).motion_quality;
+    ASSERT_TRUE(range && range->min == 1 && range->max == 50);
+    expect_error({ "--motion-quality", "0" }, "--motion-quality: '0' is not from 1 to 100");
+    expect_error({ "--motion-quality", "10-101" }, "--motion-quality: '101' is not from 1 to 100");
+    expect_error({ "--motion-quality", "50-10" }, "--motion-quality: '50-10' has MIN above MAX");
+    expect_error({ "--motion-quality", "50%" }, "--motion-quality: '50%' is not auto, N or MIN-MAX");
 }
 
 TEST(viewer_command_line, numbers)

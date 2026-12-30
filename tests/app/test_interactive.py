@@ -1963,7 +1963,8 @@ class InteractiveTest(support.BinaryTest):
         viewer.reading.set()
         self.assert_killed(viewer, signal.SIGTERM)
         self.assert_restored(viewer)
-        viewer.wait_for(lambda out: out.endswith(LEAVE), mark)
+        # The pty echoes an answer that comes after the viewer is gone.
+        viewer.wait_for(lambda out: out.removesuffix(b"^[[0n").endswith(LEAVE), mark)
 
 
 if __name__ == "__main__":

@@ -87,10 +87,10 @@ namespace viewer
     using ItemRef = std::variant<uint32_t, std::string>;
 
     // Both bounds inclusive; a single N gives MIN = MAX = N.
-    struct SixelColors
+    struct IntegerRange
     {
-        uint16_t min = 0;
-        uint16_t max = 0;
+        uint32_t min = 0;
+        uint32_t max = 0;
     };
 
     enum class EnvironmentSource : uint8_t
@@ -142,8 +142,11 @@ namespace viewer
         std::optional<ItemRef> gpu; // unset: auto
         Graphics graphics = Graphics::Auto;
         ColorDepth color = ColorDepth::Auto;
-        std::optional<SixelColors> sixel_colors; // unset: auto
-        std::optional<uint32_t> max_fps = 30;    // unset: none
+        std::optional<IntegerRange> sixel_colors;   // unset: auto
+        std::optional<uint32_t> max_fps = 60;       // unset: none
+        bool max_fps_given = false;                 // the user set it, so it caps drags too
+        std::optional<uint32_t> target_fps;         // unset: auto
+        std::optional<IntegerRange> motion_quality; // percent; unset: auto
         bool hud = true;
         bool show_fps = false;
         std::optional<bool> fxaa;            // unset: measured

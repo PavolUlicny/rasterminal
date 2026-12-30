@@ -229,7 +229,7 @@ namespace viewer
                 .section = OUTPUT,
             },
             // Integer, though MIN-MAX also parses: the kind only shapes help and config, and the
-            // parser reads this value itself.
+            // parser reads this value itself. The same goes for motion-quality.
             OptionInfo{
                 .option = Option::SixelColors,
                 .name = "sixel-colors",
@@ -245,9 +245,31 @@ namespace viewer
                 .name = "max-fps",
                 .kind = ValueKind::Integer,
                 .words = NONE_WORD,
-                .default_text = "30",
+                .default_text = "60",
                 .value_name = "N",
                 .help = "Frame rate limit, from 1 to 1000, or none.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::TargetFps,
+                .name = "target-fps",
+                .kind = ValueKind::Integer,
+                .words = AUTO_WORD,
+                .default_text = "auto",
+                .value_name = "N",
+                .help = "Frame rate to hold by lowering the quality of moving frames: auto, or from 1 to 1000. A "
+                        "target above --max-fps raises that limit.",
+                .section = OUTPUT,
+            },
+            OptionInfo{
+                .option = Option::MotionQuality,
+                .name = "motion-quality",
+                .kind = ValueKind::Integer,
+                .words = AUTO_WORD,
+                .default_text = "auto",
+                .value_name = "N|MIN-MAX",
+                .help = "Quality of moving frames in percent: auto, N, or a range MIN-MAX, each from 1 to 100. auto is "
+                        "3-100. At 100 they stay sharp and the frame rate falls instead.",
                 .section = OUTPUT,
             },
             OptionInfo{
@@ -261,7 +283,7 @@ namespace viewer
                 .option = Option::ShowFps,
                 .name = "show-fps",
                 .default_text = "off",
-                .help = "Show frames per second in the HUD.",
+                .help = "Show frames per second in the HUD, and the quality of moving frames while it is lowered.",
                 .section = OUTPUT,
             },
             OptionInfo{

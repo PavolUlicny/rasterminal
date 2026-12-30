@@ -289,9 +289,9 @@ namespace app
         return file_name(m_files[m_file]);
     }
 
-    std::vector<ui::Field> SceneView::hud() const
+    std::vector<ui::Field> SceneView::hud(std::optional<int> motion_quality) const
     {
-        return viewer::hud_fields(m_state.hud(m_fps.value()));
+        return viewer::hud_fields(m_state.hud(m_fps.value(), motion_quality));
     }
 
     std::optional<SceneView::Clock::time_point> SceneView::deadline() const
