@@ -11,6 +11,8 @@ namespace output
         double cost = 1.0;   // bytes against the best rung
         double look = 1.0;   // how good its motion looks, 0 to 1
         double pixels = 1.0; // against the best rung
+        // The cost with all colors where the rung has few of them, else 0.
+        double all_colors = 0.0;
     };
 
     // The rung of `to` that looks most like `rung` of `from` without looking better, else the roughest.

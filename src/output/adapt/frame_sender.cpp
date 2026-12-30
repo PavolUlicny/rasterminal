@@ -43,6 +43,9 @@ namespace output
         constexpr std::chrono::seconds MEMORY_REST(5);
         // Rounding of a sample count, which must not cost a step.
         constexpr double SLACK = 1.001;
+        // The room a link must have for all colors before a frame gets them, so that it does not go back
+        // and forth.
+        constexpr double MORE_ROOM = 1.3;
 
         // Seconds on the link. An exact picture that takes at most this goes out alone.
         constexpr double SHORT_WAIT = 1.2;
@@ -250,7 +253,7 @@ namespace output
     {
         if (m_frame_limit > 0)
         {
-            m_full_bytes = static_cast<double>(bytes) / rung(m_rung).cost;
+            m_full_bytes = static_cast<double>(bytes) / moving_cost();
             if (static_cast<double>(bytes) > m_frame_limit)
             {
                 m_climb_at = now + TOO_LARGE;
@@ -269,6 +272,20 @@ namespace output
         }
     }
 
+    double FrameSender::moving_cost() const
+    {
+        return m_all_colors ? rung(m_rung).all_colors : rung(m_rung).cost;
+    }
+
+    // Few colors make room for a larger picture. Where this computer or the user allows none and the link
+    // carries this one as it is, they would only take time.
+    void FrameSender::choose_colors(Clock::time_point now, bool largest)
+    {
+        const double cost = rung(m_rung).all_colors * (m_all_colors ? 1.0 : MORE_ROOM);
+        m_all_colors = largest && cost > 0 && m_governor && m_governor->carries(cost, now) &&
+                       (m_frame_limit <= 0 || m_full_bytes * cost <= m_frame_limit);
+    }
+
     FrameSender::Render FrameSender::next_motion(Clock::time_point now, const Picture &picture)
     {
         follow(picture);
@@ -285,6 +302,7 @@ namespace output
         if (!m_any && m_frame_limit <= 0 && !(m_options.starts_small && m_governor))
         {
             m_rung = best_rung();
+            m_all_colors = false;
         }
         else
         {
@@ -296,6 +314,7 @@ namespace output
             }
             most = fitting_rung(most, now);
             m_rung = m_governor ? m_governor->rung(now, { .lowest = m_allowed.lowest, .highest = most }) : most;
+            choose_colors(now, m_rung == most);
             const uint32_t limit = picture.fixed ? 1 : rung(m_rung).pixels < 1.0 ? MOST_FACTOR : m_most;
             const double room = std::sqrt(budget / (m_samples * rung(m_rung).pixels));
             factor = picture.fixed || picture.any_factor
@@ -327,6 +346,10 @@ namespace output
     void FrameSender::encode_moving(const render::Image &image, const Picture &picture, std::string &out)
     {
         m_presenter.set_rung(m_rung, false);
+        if (m_all_colors)
+        {
+            m_presenter.set_few_colors(false);
+        }
         m_presenter.encode(image, picture.area, picture.cell, out);
     }
 
@@ -364,14 +387,15 @@ namespace output
             {
                 m_budget.took(*work, m_drew, apart, now);
             }
-            if (m_motion.exact)
+            // The first one also waits for its shaders.
+            if (m_motion.exact && m_any)
             {
                 m_full_work = work;
             }
         }
         if (m_governor)
         {
-            m_governor->sent_frame(start, now, load, m_rung);
+            m_governor->sent_frame(start, now, load, m_rung, moving_cost());
         }
         if (m_flight)
         {
@@ -392,7 +416,7 @@ namespace output
         m_moved = now;
         m_waited = false;
         // m_motion.exact is about how the frame was drawn, which `m_full_work` above learns from.
-        m_shown = { .cost = rung(m_rung).cost,
+        m_shown = { .cost = moving_cost(),
                     .whole = m_rung == best_rung(),
                     .exact = m_motion.exact && m_presenter.traits().moving_is_exact };
 
@@ -437,7 +461,7 @@ namespace output
     FrameSender::Step FrameSender::rest_step(const Picture &picture) const
     {
         const Step exact{ .rung = best_rung(), .supersample = picture.supersample, .exact = true };
-        if (!m_governor)
+        if (!m_governor || m_shown.whole)
         {
             return exact;
         }
@@ -449,8 +473,20 @@ namespace output
             return exact;
         }
         const auto step = [&](int index) { return Step{ .rung = index, .supersample = step_factor(index, picture) }; };
+        const bool few = traits.few_colors >= WORTH * m_shown.cost;
+        const Step last =
+            few ? Step{ .rung = best_rung(), .supersample = picture.supersample, .few_colors = true } : exact;
+        if (few && link_time(full * traits.few_colors) <= STEP_WAIT)
+        {
+            return last;
+        }
         for (int index = best_rung() - 1; index >= 0 && rung(index).cost >= WORTH * m_shown.cost; index--)
         {
+            // It looks better than a smaller picture of as many bytes.
+            if (few && rung(index).cost >= traits.few_colors)
+            {
+                continue;
+            }
             if (link_time(full * rung(index).cost) <= STEP_WAIT)
             {
                 return step(index);
@@ -460,10 +496,10 @@ namespace output
         {
             if (rung(index).cost >= traits.rest_growth * m_shown.cost)
             {
-                return rung(index).cost <= SMALL_SHARE ? step(index) : exact;
+                return rung(index).cost <= SMALL_SHARE ? step(index) : last;
             }
         }
-        return exact;
+        return last;
     }
 
     std::optional<FrameSender::Render> FrameSender::next_rest(Clock::time_point now, const Picture &picture)
@@ -474,7 +510,7 @@ namespace output
         }
         follow(picture);
         m_step = rest_step(picture);
-        if (m_step.exact && !m_waited && m_full_work && *m_full_work > SLOW_DRAWING)
+        if ((m_step.exact || m_step.few_colors) && !m_waited && m_full_work && *m_full_work > SLOW_DRAWING)
         {
             m_waited = true;
             const Clock::duration wait = ticks(std::min(SLOW_REST * *m_full_work, SLOW_REST_MOST));
@@ -492,13 +528,14 @@ namespace output
 
     void FrameSender::encode_resting(const render::Image &image, const Picture &picture, std::optional<Seconds> drawing)
     {
-        if (m_step.exact && drawing)
+        if ((m_step.exact || m_step.few_colors) && drawing)
         {
             m_full_work = drawing;
         }
         m_picture.clear();
         m_sent = 0;
         m_presenter.set_rung(m_step.rung, true);
+        m_presenter.set_few_colors(m_step.few_colors);
         m_presenter.encode(image, picture.area, picture.cell, m_picture);
         const EncodeStats &stats = m_presenter.stats();
         m_load = 1.0 + (static_cast<double>(stats.extra_load) / static_cast<double>(std::max<size_t>(stats.bytes, 1)));
@@ -543,7 +580,8 @@ namespace output
         if (last)
         {
             m_open = false;
-            m_shown = { .cost = rung(m_step.rung).cost, .whole = m_step.rung == best_rung(), .exact = m_step.exact };
+            const double cost = m_step.few_colors ? m_presenter.traits().few_colors : rung(m_step.rung).cost;
+            m_shown = { .cost = cost, .whole = m_step.rung == best_rung(), .exact = m_step.exact };
             m_rest_at = now;
         }
         else if (!m_governor)
@@ -576,7 +614,11 @@ namespace output
         {
             keep_memory(now);
             m_rest_at = std::max(m_rest_at, m_rest_after);
-            log(now, m_step.exact ? "sharp" : "step", rung(m_step.rung).look, static_cast<double>(end) / 1e3);
+            log(now,
+                m_step.exact        ? "sharp"
+                : m_step.few_colors ? "few"
+                                    : "step",
+                rung(m_step.rung).look, static_cast<double>(end) / 1e3);
         }
         return alone ? Write{ .update = m_part, .after = m_after } : Write{ .update = {}, .after = m_part };
     }

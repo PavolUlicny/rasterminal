@@ -236,13 +236,64 @@ TEST(kitty_presenter, moving_frames_are_rounded_and_resting_ones_exact)
 {
     const TestImage img = frame(200, 100, 8);
     const auto p = direct();
-    p->set_rung(27, false);
+    const int best = static_cast<int>(p->rungs({}).size()) - 1;
+    p->set_rung(best, false);
     const PngFile moving = sent(encode(*p, img));
     ASSERT_FALSE(moving.pixels == image_bytes(img, 3));
     ASSERT_TRUE(nearly(moving.pixels, image_bytes(img, 3)));
-    p->set_rung(27, true);
+    p->set_rung(best, true);
     ASSERT_TRUE(sent(encode(*p, img)).pixels == image_bytes(img, 3));
     ASSERT_FALSE(p->traits().moving_is_exact);
+}
+
+TEST(kitty_presenter, all_but_the_best_moving_frames_have_few_colors)
+{
+    const TestImage img = frame(200, 100, 8);
+    platform::ThreadPool pool(3);
+    const auto p = direct(&pool);
+    const auto alone = direct();
+    const int best = static_cast<int>(p->rungs({}).size()) - 1;
+    for (int rung = 0; rung < best; rung += 9)
+    {
+        p->set_rung(rung, false);
+        alone->set_rung(rung, false);
+        const std::string out = encode(*p, img);
+        ASSERT_EQ(sent(out).channels, size_t{ 1 });
+        ASSERT_TRUE(encode(*alone, img) == out);
+    }
+    ASSERT_TRUE(p->traits().keeps_memory);
+    p->release_memory();
+    ASSERT_FALSE(p->traits().keeps_memory);
+    p->set_rung(0, false);
+    ASSERT_EQ(sent(encode(*p, img)).channels, size_t{ 1 });
+}
+
+TEST(kitty_presenter, a_resting_picture_has_few_colors_when_asked)
+{
+    const TestImage img = frame(200, 100, 8);
+    const auto p = direct();
+    const int best = static_cast<int>(p->rungs({}).size()) - 1;
+    p->set_rung(best, true);
+    p->set_few_colors(true);
+    const PngFile few = sent(encode(*p, img));
+    ASSERT_EQ(few.channels, size_t{ 1 });
+    ASSERT_EQ(few.width, 200u);
+    p->set_rung(best, true);
+    ASSERT_EQ(sent(encode(*p, img)).channels, size_t{ 3 });
+}
+
+// A palette has no alpha, so once a picture has some every one keeps its own colors.
+TEST(kitty_presenter, a_picture_with_alpha_never_has_few_colors)
+{
+    TestImage img = frame(200, 100, 8);
+    img.alpha = true;
+    const auto p = direct();
+    p->set_rung(0, false);
+    ASSERT_EQ(sent(encode(*p, img)).channels, size_t{ 4 });
+    ASSERT_TRUE(p->traits().few_colors == 0.0);
+    const auto rungs = p->rungs({});
+    ASSERT_TRUE(rungs.back().look == 1.0);
+    ASSERT_TRUE(std::ranges::adjacent_find(rungs, {}, &output::Rung::pixels) == rungs.end());
 }
 
 TEST(kitty_presenter, a_large_frame_is_one_file_from_many_bands)
@@ -396,10 +447,12 @@ TEST(kitty_presenter, a_moving_frame_is_smaller_on_the_same_cells)
     for (size_t rung = 0; rung < rungs.size(); rung++)
     {
         const output::PixelSize size = p->motion_size(static_cast<int>(rung), area, cell);
-        ASSERT_TRUE(size.width > before);
+        // The two best ones differ in their colors.
+        ASSERT_TRUE(rung + 1 == rungs.size() ? size.width == before : size.width > before);
         before = size.width;
-        ASSERT_TRUE(std::abs(size.width - (720.0 * rungs[rung].look)) <= 0.5);
-        ASSERT_TRUE(std::abs(size.height - (414.0 * rungs[rung].look)) <= 0.5);
+        const double side = std::sqrt(rungs[rung].pixels);
+        ASSERT_TRUE(std::abs(size.width - (720.0 * side)) <= 0.5);
+        ASSERT_TRUE(std::abs(size.height - (414.0 * side)) <= 0.5);
     }
     ASSERT_EQ(before, 720u);
     // Never empty, however small the area is.

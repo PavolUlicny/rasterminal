@@ -9,6 +9,7 @@
 #include "src/platform/thread_pool.h"
 #include "src/render/image.h"
 #include "src/simd/levels.h"
+#include "src/terminal/color.h"
 
 #include <algorithm>
 #include <array>
@@ -26,6 +27,8 @@ namespace
     // Large enough that a band's Huffman codes and its first row, which has less to be predicted from,
     // cost little, and small enough that the codes fit what is in it.
     constexpr size_t BAND_BYTES = size_t{ 128 } << 10u;
+    // Of palette indices, which take longer for each byte. The files stayed as large as with 128 KB.
+    constexpr size_t INDEX_BAND_BYTES = size_t{ 64 } << 10u;
     // The band count follows the frame size alone, so the bytes do not depend on the pool. 64 is
     // four bands per worker on a 16-thread machine, enough to balance bands that compress
     // unevenly.
@@ -53,6 +56,7 @@ namespace
     using SrgbData = std::array<uint8_t, 1>;
     using IendData = std::array<uint8_t, 0>;
     constexpr size_t CHUNK_FRAME = CHUNK_HEAD + CHUNK_TAIL;
+    constexpr size_t PALETTE_ENTRY = 3;
     constexpr size_t FILE_HEAD = SIGNATURE.size() + CHUNK_FRAME + IhdrData().size() + CHUNK_FRAME + SrgbData().size();
     constexpr size_t FILE_TAIL = CHUNK_FRAME + IendData().size();
 
@@ -65,13 +69,13 @@ namespace
     }
 
     // Returns the end.
-    template <size_t N> uint8_t *put_chunk(uint8_t *to, const char (&type)[5], const std::array<uint8_t, N> &data)
+    uint8_t *put_chunk(uint8_t *to, const char (&type)[5], std::span<const uint8_t> data)
     {
-        put_u32(to, static_cast<uint32_t>(N));
+        put_u32(to, static_cast<uint32_t>(data.size()));
         std::memcpy(to + CHUNK_LENGTH, type, 4);
         std::ranges::copy(data, to + CHUNK_HEAD);
-        put_u32(to + CHUNK_HEAD + N, kitty::crc32(0, to + CHUNK_LENGTH, 4 + N));
-        return to + CHUNK_FRAME + N;
+        put_u32(to + CHUNK_HEAD + data.size(), kitty::crc32(0, to + CHUNK_LENGTH, 4 + data.size()));
+        return to + CHUNK_FRAME + data.size();
     }
 
     PngFilter cheapest(const kitty::FilterCosts &costs) noexcept
@@ -112,6 +116,8 @@ namespace kitty
         uint8_t *compress(
             const render::Image &image, uint32_t begin, uint32_t end, PngPixels pixels, uint8_t *to, uint32_t &adler
         );
+        // The same for rows of numbers.
+        uint8_t *compress(const IndexedImage &image, uint32_t begin, uint32_t end, uint8_t *to, uint32_t &adler);
 
       private:
         // How a rounded band treats a row.
@@ -136,6 +142,7 @@ namespace kitty
         std::vector<RowPlan> m_plans;
         std::vector<uint64_t> m_zeros;
         PixelMatcher m_matcher;
+        IndexMatcher m_index_matcher;
         DeflateBlock m_filtered;
         DeflateBlock m_plain;
     };
@@ -309,21 +316,67 @@ namespace kitty
         return m_filtered.write({ m_rows.bytes, size }, to);
     }
 
+    uint8_t *
+    PngEncoder::Worker::compress(const IndexedImage &image, uint32_t begin, uint32_t end, uint8_t *to, uint32_t &adler)
+    {
+        const bool last = end == image.height;
+        m_rows = { .width = image.width, .rows = end - begin, .pixel_bytes = 1 };
+        const size_t size = m_rows.size();
+        uint8_t *const bytes = m_pixels.reserve(size);
+        for (uint32_t y = begin; y < end; y++)
+        {
+            uint8_t *const row = bytes + ((y - begin) * m_rows.row_bytes());
+            row[0] = static_cast<uint8_t>(PngFilter::None);
+            std::memcpy(row + 1, image.indices + (size_t{ y } * image.width), image.width);
+        }
+        m_rows.bytes = bytes;
+        adler = m_filters.adler32(bytes, size);
+        m_plain.clear();
+        m_index_matcher.match(m_rows, m_plain);
+        return m_plain.plan({ bytes, size }, last) < stored_size(size) ? m_plain.write({ bytes, size }, to)
+                                                                       : write_stored({ bytes, size }, last, to);
+    }
+
     PngEncoder::PngEncoder(platform::ThreadPool *pool) : m_pool(pool), m_workers(output::detail::slot_count(pool)) {}
     PngEncoder::~PngEncoder() = default;
 
     std::span<const uint8_t> PngEncoder::encode(const render::Image &image, PngPixels pixels)
     {
-        const size_t row_bytes = (size_t{ image.width } * (image.has_alpha ? 4u : 3u)) + 1u;
-        const size_t want = std::clamp(row_bytes * image.height / BAND_BYTES, size_t{ 1 }, MAX_BANDS);
-        const size_t band_rows = std::max(MIN_BAND_ROWS, (image.height + want - 1) / want);
-        const size_t bands = (image.height + band_rows - 1) / band_rows;
+        const Format format{ .width = image.width,
+                             .height = image.height,
+                             .pixel_bytes = image.has_alpha ? 4u : 3u,
+                             .color_type = static_cast<uint8_t>(image.has_alpha ? 6 : 2),
+                             .colors = {} };
+        return write(
+            format, [&](Worker &worker, uint32_t begin, uint32_t end, uint8_t *to, uint32_t &adler)
+            { return worker.compress(image, begin, end, pixels, to, adler); }
+        );
+    }
+
+    std::span<const uint8_t> PngEncoder::encode(const IndexedImage &image)
+    {
+        const Format format{
+            .width = image.width, .height = image.height, .pixel_bytes = 1, .color_type = 3, .colors = image.colors
+        };
+        return write(
+            format, [&](Worker &worker, uint32_t begin, uint32_t end, uint8_t *to, uint32_t &adler)
+            { return worker.compress(image, begin, end, to, adler); }
+        );
+    }
+
+    template <class Compress> std::span<const uint8_t> PngEncoder::write(const Format &format, const Compress &compress)
+    {
+        const size_t row_bytes = (size_t{ format.width } * format.pixel_bytes) + 1u;
+        const size_t band_bytes = format.pixel_bytes == 1 ? INDEX_BAND_BYTES : BAND_BYTES;
+        const size_t want = std::clamp(row_bytes * format.height / band_bytes, size_t{ 1 }, MAX_BANDS);
+        const size_t band_rows = std::max(MIN_BAND_ROWS, (format.height + want - 1) / want);
+        const size_t bands = (format.height + band_rows - 1) / band_rows;
         const size_t stride = CHUNK_HEAD + ZLIB_HEAD.size() + stored_size(row_bytes * band_rows) + DEFLATE_SLACK;
         uint8_t *const chunks = m_chunks.reserve(stride * bands);
         m_bands.resize(bands);
 
         const auto band_begin = [&](size_t band)
-        { return static_cast<uint32_t>(std::min<size_t>(image.height, band * band_rows)); };
+        { return static_cast<uint32_t>(std::min<size_t>(format.height, band * band_rows)); };
         output::detail::for_ranges(
             m_pool, bands, 1,
             [&](size_t band, size_t /*end*/, size_t slot)
@@ -341,7 +394,7 @@ namespace kitty
                     end = std::ranges::copy(ZLIB_HEAD, end).out;
                 }
                 Band &result = m_bands[band];
-                end = worker->compress(image, band_begin(band), band_begin(band + 1), pixels, end, result.adler);
+                end = compress(*worker, band_begin(band), band_begin(band + 1), end, result.adler);
                 result.chunk_size = static_cast<size_t>(end - chunk);
                 result.crc = crc32(0, chunk + CHUNK_LENGTH, result.chunk_size - CHUNK_LENGTH);
             }
@@ -362,7 +415,8 @@ namespace kitty
         last.chunk_size += ZLIB_TAIL;
 
         m_places.resize(bands + 1);
-        m_places[0] = FILE_HEAD;
+        const size_t palette_bytes = format.colors.size() * PALETTE_ENTRY;
+        m_places[0] = FILE_HEAD + (palette_bytes == 0 ? 0 : CHUNK_FRAME + palette_bytes);
         for (size_t band = 0; band < bands; band++)
         {
             m_places[band + 1] = m_places[band] + m_bands[band].chunk_size + CHUNK_TAIL;
@@ -371,13 +425,23 @@ namespace kitty
         uint8_t *const file = m_file.reserve(file_size);
 
         IhdrData header = {};
-        put_u32(header.data(), image.width);
-        put_u32(header.data() + 4, image.height);
-        header[8] = 8;                       // bits per channel
-        header[9] = image.has_alpha ? 6 : 2; // RGBA or RGB
+        put_u32(header.data(), format.width);
+        put_u32(header.data() + 4, format.height);
+        header[8] = 8; // bits per channel, or of a number
+        header[9] = format.color_type;
         uint8_t *to = std::ranges::copy(SIGNATURE, file).out;
         to = put_chunk(to, "IHDR", header);
-        put_chunk(to, "sRGB", SrgbData{ 0 }); // perceptual intent
+        to = put_chunk(to, "sRGB", SrgbData{ 0 }); // perceptual intent
+        if (palette_bytes != 0)
+        {
+            std::array<uint8_t, 256 * PALETTE_ENTRY> entries{};
+            for (size_t i = 0; i < format.colors.size(); i++)
+            {
+                const Color color = format.colors[i];
+                std::ranges::copy(std::array{ color.r, color.g, color.b }, entries.data() + (i * PALETTE_ENTRY));
+            }
+            put_chunk(to, "PLTE", std::span(entries).first(palette_bytes));
+        }
         output::detail::for_ranges(
             m_pool, bands, 1,
             [&](size_t band, size_t /*end*/, size_t /*slot*/)

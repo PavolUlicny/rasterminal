@@ -9,8 +9,8 @@
 #include <string>
 #include <vector>
 
-// An 8-bit RGB or RGBA PNG, read as strictly as a terminal may: every length, checksum and the chunk
-// order count, which the decoder of src/import does not check.
+// An 8-bit PNG in RGB, RGBA or numbers of a palette's colors, read as strictly as a terminal may: every length,
+// checksum and the chunk order count, which the decoder of src/import does not check.
 struct PngFile
 {
     bool valid = false;
@@ -21,6 +21,7 @@ struct PngFile
     std::vector<std::vector<unsigned char>> streams; // their data
     std::vector<unsigned char> filters;              // by row
     std::vector<unsigned char> pixels;
+    std::vector<unsigned char> palette; // three bytes for each color
 };
 
 inline uint32_t png_u32(const unsigned char *p)
@@ -92,18 +93,27 @@ inline PngFile read_png(const std::vector<unsigned char> &file)
         }
         if (name == "IHDR")
         {
-            if (length != 13 || body[8] != 8 || (body[9] != 2 && body[9] != 6) || body[10] != 0 || body[11] != 0 ||
-                body[12] != 0)
+            if (length != 13 || body[8] != 8 || (body[9] != 2 && body[9] != 3 && body[9] != 6) || body[10] != 0 ||
+                body[11] != 0 || body[12] != 0)
             {
                 return png;
             }
             png.width = png_u32(body);
             png.height = png_u32(body + 4);
-            png.channels = body[9] == 2 ? 3 : 4;
+            png.channels = body[9] == 2 ? 3 : body[9] == 3 ? 1 : 4;
+        }
+        else if (name == "PLTE")
+        {
+            if (png.data_chunks > 0 || !png.palette.empty() || png.channels != 1 || length == 0 || length % 3 != 0 ||
+                length > 768)
+            {
+                return png;
+            }
+            png.palette.assign(body, body + length);
         }
         else if (name == "IDAT")
         {
-            if (png.data_chunks > 0 && last != "IDAT")
+            if ((png.data_chunks > 0 && last != "IDAT") || (png.channels == 1 && png.palette.empty()))
             {
                 return png;
             }

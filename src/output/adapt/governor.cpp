@@ -129,6 +129,12 @@ namespace output
         return m_fixed + (m_full * cost(rung) / rate);
     }
 
+    bool Governor::carries(double cost, Clock::time_point time) const
+    {
+        const double rate = m_rate * room(since_start(time));
+        return !m_deaf && m_cold <= 0 && rate > 0 && m_fixed + (m_full * cost / rate) <= m_period;
+    }
+
     // The best rung that fits into the period.
     int Governor::best_rung(double period, double rate) const
     {
@@ -279,13 +285,13 @@ namespace output
         ask(since_start(now), 4, Kind::Probe);
     }
 
-    void Governor::sent_frame(Clock::time_point start_time, Clock::time_point time, size_t bytes, int rung)
+    void Governor::sent_frame(Clock::time_point start_time, Clock::time_point time, size_t bytes, int rung, double cost)
     {
         const double start = since_start(start_time);
         const double now = since_start(time);
         const auto load = static_cast<double>(bytes);
         m_rung = rung;
-        m_full = load / cost(rung);
+        m_full = load / cost;
         ask(now, load, Kind::Frame);
         m_sent = now;
         m_moved = now;

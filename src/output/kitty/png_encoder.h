@@ -3,6 +3,7 @@
 #include "src/output/buffer.h"
 #include "src/platform/thread_pool.h"
 #include "src/render/image.h"
+#include "src/terminal/color.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -20,7 +21,17 @@ namespace kitty
         Rounded,
     };
 
-    // Writes frames as PNG files for direct transmission: RGB, or RGBA when the image has alpha.
+    // Rows of numbers of colors, one byte each, at most 256 colors.
+    struct IndexedImage
+    {
+        uint32_t width = 0;
+        uint32_t height = 0;
+        const uint8_t *indices = nullptr;
+        std::span<const Color> colors;
+    };
+
+    // Writes frames as PNG files for direct transmission: RGB, RGBA when the image has alpha,
+    // or a palette.
     // The pool compresses bands of rows, each into its own IDAT chunk. The bytes depend on the
     // image alone. Buffers persist across frames.
     class PngEncoder
@@ -35,6 +46,7 @@ namespace kitty
 
         // The file, valid until the next call. The image must not be empty.
         [[nodiscard]] std::span<const uint8_t> encode(const render::Image &image, PngPixels pixels);
+        [[nodiscard]] std::span<const uint8_t> encode(const IndexedImage &image);
 
       private:
         class Worker;
@@ -44,6 +56,19 @@ namespace kitty
             uint32_t adler = 0;
             uint32_t crc = 0; // of the chunk so far
         };
+
+        struct Format
+        {
+            uint32_t width = 0;
+            uint32_t height = 0;
+            size_t pixel_bytes = 0;
+            uint8_t color_type = 0; // PNG's number
+            std::span<const Color> colors;
+        };
+        // compress(worker, begin, end, to, adler) writes the rows [begin, end) as deflate blocks to `to`
+        // and returns their end.
+        template <class Compress>
+        [[nodiscard]] std::span<const uint8_t> write(const Format &format, const Compress &compress);
 
         platform::ThreadPool *m_pool;
         std::vector<std::unique_ptr<Worker>> m_workers; // one per pool slot, made on first use

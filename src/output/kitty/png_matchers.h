@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace kitty
 {
@@ -44,6 +45,28 @@ namespace kitty
 
         Places m_pairs{};
         Places m_singles{};
+    };
+
+    // The longest of the last places with the same four bytes. For rows of palette indices, which repeat
+    // as texts do.
+    class IndexMatcher
+    {
+      public:
+        void match(const PngRows &rows, DeflateBlock &block);
+
+      private:
+        struct Found
+        {
+            size_t length = 0;
+            size_t distance = 0;
+        };
+
+        [[nodiscard]] Found longest(const PngRows &rows, size_t at) const noexcept;
+        void remember(const uint8_t *bytes, size_t at) noexcept;
+
+        // Places plus one; 0 for none. Each leads to the one before it with the same hash.
+        std::vector<uint32_t> m_last;
+        std::vector<uint32_t> m_before;
     };
 
     // Whether pixels unlike their left and upper neighbors mostly have a color seen shortly before, in

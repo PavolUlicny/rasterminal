@@ -77,7 +77,7 @@ namespace
 
     int best_rung(const Presenter &presenter)
     {
-        return static_cast<int>(presenter.rungs().size()) - 1;
+        return static_cast<int>(presenter.rungs({}).size()) - 1;
     }
 
     // Of the background and of the foreground.

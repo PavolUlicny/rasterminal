@@ -86,10 +86,10 @@ TEST(blocks, an_image_has_eight_pixels_a_cell_and_up_to_four_times_as_many)
     ASSERT_EQ(size.height, 92u);
     ASSERT_EQ(presenter->traits().averages_up_to, 2u);
     // Every rung has them all: only bytes are saved.
-    for (int rung = 0; rung < static_cast<int>(presenter->rungs().size()); rung++)
+    for (int rung = 0; rung < static_cast<int>(presenter->rungs({}).size()); rung++)
     {
         ASSERT_EQ(presenter->motion_size(rung, { 4, 1, 80, 23 }, {}).width, 160u);
-        ASSERT_EQ(presenter->rungs()[static_cast<size_t>(rung)].pixels, 1.0);
+        ASSERT_EQ(presenter->rungs({})[static_cast<size_t>(rung)].pixels, 1.0);
     }
 }
 
@@ -246,7 +246,7 @@ TEST(blocks, rungs_get_dearer_and_better)
         for (const ColorMode color : { ColorMode::TrueColor, ColorMode::Palette256 })
         {
             const auto presenter = output::make_blocks_presenter({ .color = color, .slow_new_cells = slow }, nullptr);
-            const std::span<const output::Rung> rungs = presenter->rungs();
+            const std::span<const output::Rung> rungs = presenter->rungs({});
             ASSERT_EQ(rungs.size(), color == ColorMode::TrueColor ? 12u : 10u);
             for (size_t i = 1; i < rungs.size(); i++)
             {

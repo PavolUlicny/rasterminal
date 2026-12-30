@@ -304,6 +304,7 @@ rasterminal_module(output
     output/blocks/cell_writer.cpp
     output/kitty/checksums.cpp
     output/kitty/deflate.cpp
+    output/kitty/few_colors.cpp
     output/kitty/kitty.cpp
     output/kitty/kitty_png_presenter.cpp
     output/kitty/kitty_presenter.cpp

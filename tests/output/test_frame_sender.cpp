@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -15,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace
 {
@@ -37,7 +39,9 @@ namespace
         // A tall picture has a shorter list, where the same place means another look.
         [[nodiscard]] std::span<const output::Rung> rungs(output::PixelSize whole) const override
         {
-            return whole.height > 1000 ? std::span<const output::Rung>(TALL_RUNGS) : RUNGS;
+            return whole.height > 1000 ? std::span<const output::Rung>(TALL_RUNGS)
+                   : palettes          ? std::span<const output::Rung>(PALETTE_RUNGS)
+                                       : RUNGS;
         }
         [[nodiscard]] output::PixelSize
         motion_size(int rung, terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/) const override
@@ -49,6 +53,12 @@ namespace
         void set_rung(int rung, bool resting) override
         {
             m_kind = (resting ? "rest" : "move") + std::to_string(rung) + ":";
+            all_colors = false;
+        }
+        void set_few_colors(bool few) override
+        {
+            m_kind += few ? "few:" : "";
+            all_colors = !few;
         }
         [[nodiscard]] size_t cut(std::string &picture, size_t from) const override
         {
@@ -65,7 +75,8 @@ namespace
             const render::Image &image, terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/, std::string &out
         ) override
         {
-            const std::string text(size_t{ image.width } * image.height / 1000 * scale, 'x');
+            const size_t share = palettes && !all_colors && image.width < 1000 ? 4 : 1;
+            const std::string text(size_t{ image.width } * image.height / 1000 * scale / share, 'x');
             out += m_kind + text;
             m_stats = { .bytes = text.size(), .extra_load = text.size() * extra_load };
         }
@@ -75,7 +86,10 @@ namespace
         bool set_pixel_limit(output::PixelSize /*limit*/) override { return false; }
         [[nodiscard]] output::Traits traits() const override
         {
-            return { .first_rung = 1, .moving_is_exact = moving_is_exact, .keeps_memory = keeps_memory };
+            return { .first_rung = 1,
+                     .few_colors = few_colors,
+                     .moving_is_exact = moving_is_exact,
+                     .keeps_memory = keeps_memory };
         }
         void release_memory() override { released++; }
         [[nodiscard]] output::PixelSize pixels_per_cell(terminal::CellMetrics /*cell*/) const override
@@ -86,8 +100,11 @@ namespace
 
         size_t scale = 1;
         size_t extra_load = 0; // for each byte
+        double few_colors = 0.0;
         bool moving_is_exact = true;
         bool tall = false;
+        bool palettes = false;   // moving frames below the best rung have few colors
+        bool all_colors = false; // in the last picture, against its rung
         bool keeps_memory = false;
         int released = 0;
 
@@ -96,6 +113,11 @@ namespace
                                                   { .cost = 0.04, .look = 0.2, .pixels = 0.04 },
                                                   { .cost = 0.25, .look = 0.5, .pixels = 0.25 },
                                                   { .cost = 1.0, .look = 1.0, .pixels = 1.0 } };
+        static constexpr output::Rung PALETTE_RUNGS[] = {
+            { .cost = 0.01, .look = 0.2, .pixels = 0.04, .all_colors = 0.04 },
+            { .cost = 0.0625, .look = 0.5, .pixels = 0.25, .all_colors = 0.25 },
+            { .cost = 1.0, .look = 1.0, .pixels = 1.0 },
+        };
         static constexpr output::Rung TALL_RUNGS[] = { { .cost = 0.04, .look = 0.2, .pixels = 0.04 },
                                                        { .cost = 0.25, .look = 0.5, .pixels = 0.25 },
                                                        { .cost = 1.0, .look = 1.0, .pixels = 1.0 } };
@@ -174,6 +196,35 @@ namespace
 
     constexpr FrameSender::Options ASKS{ .question = Question::Status };
     constexpr FrameSender::Options SMALL{ .question = Question::Status, .starts_small = true };
+
+    // Returns the kinds of the resting pictures in the order in which they went out.
+    std::string resting_kinds(Caller &caller, size_t bytes_per_ms)
+    {
+        std::string kinds;
+        Clock::time_point link_free = caller.now;
+        std::deque<Clock::time_point> answers;
+        for (int i = 0; i < 6000 && caller.sender.rest_deadline(); i++)
+        {
+            const std::string out = caller.rest();
+            if (out.size() > 1)
+            {
+                if (const size_t at = out.find("rest"); at != std::string::npos)
+                {
+                    kinds += out.substr(at + 4, out.find('x', at) - at - 4);
+                }
+                link_free = std::max(link_free, caller.now) + milliseconds(out.size() / bytes_per_ms);
+                answers.push_back(link_free);
+            }
+            caller.now += milliseconds(5);
+            while (!answers.empty() && answers.front() <= caller.now)
+            {
+                caller.sender.answered(Answer::Status, answers.front());
+                caller.sender.answered(Answer::DeviceAttributes, answers.front());
+                answers.pop_front();
+            }
+        }
+        return kinds;
+    }
 } // namespace
 
 TEST(frame_sender, without_answers_every_frame_is_the_best)
@@ -329,14 +380,18 @@ TEST(frame_sender, a_full_size_frame_that_was_not_exact_gets_one_exact_picture)
     ASSERT_FALSE(caller.sender.rest_deadline().has_value());
 }
 
-// The moving frame tells how long the exact picture takes to draw. Nothing rougher comes in between.
+// The moving frame tells how long the exact picture takes to draw, once one had no shaders to wait for.
+// Nothing rougher comes in between.
 TEST(frame_sender, a_full_size_frame_that_draws_slowly_gets_its_exact_picture_after_a_longer_rest)
 {
     Caller caller(ASKS);
     caller.letters.moving_is_exact = false;
     caller.per_sample = 5e-8; // 0.2 s in full
-    (void)caller.move();
-    caller.answer(milliseconds(1));
+    for (int i = 0; i < 2; i++)
+    {
+        (void)caller.move();
+        caller.answer(milliseconds(1));
+    }
     const Clock::time_point stopped = caller.now;
     std::string all;
     while (all.empty() && caller.now - stopped < std::chrono::seconds(3))
@@ -393,6 +448,51 @@ TEST(frame_sender, a_slow_link_gets_steps_in_parts)
     ASSERT_TRUE(count(all, ">") > 10);
     ASSERT_EQ(count(all, "x"), 1000u * 1250u);
     ASSERT_EQ(count(all, "!"), 0u);
+}
+
+// Few colors make room for a larger picture, which a slow computer cannot draw anyway.
+TEST(frame_sender, a_slow_computer_on_a_fast_link_sends_all_colors)
+{
+    for (const auto &[per_sample, bytes_per_ms, all_colors] :
+         { std::tuple{ 6e-8, 100000.0, true }, std::tuple{ 6e-8, 8000.0, false }, std::tuple{ 1e-10, 8000.0, false } })
+    {
+        Caller caller(SMALL);
+        caller.letters.scale = 1000;
+        caller.letters.palettes = true;
+        caller.per_sample = per_sample;
+        for (int i = 0; i < 100; i++)
+        {
+            const std::string out = caller.move();
+            const double took = 1.0 + (static_cast<double>(out.size()) / bytes_per_ms);
+            caller.answer(milliseconds(static_cast<int>(std::ceil(took))));
+            caller.now = std::max(caller.now, caller.sender.next_frame());
+        }
+        ASSERT_EQ(caller.letters.all_colors, all_colors);
+        ASSERT_EQ(caller.render.size.width, 500u);
+    }
+}
+
+// One in few colors comes only where it shows much more than what is there, and the exact one after it.
+TEST(frame_sender, few_colors_go_before_the_exact_picture)
+{
+    struct Case
+    {
+        int took; // milliseconds for the first picture's 40 KB
+        double few_colors;
+        std::string_view want;
+    };
+    for (const Case &c : { Case{ .took = 400, .few_colors = 0.5, .want = "2:3:few:3:" },
+                           Case{ .took = 400, .few_colors = 0.4, .want = "2:3:" },
+                           Case{ .took = 57, .few_colors = 0.3, .want = "3:few:3:" },
+                           Case{ .took = 10, .few_colors = 0.3, .want = "3:" } })
+    {
+        Caller caller(SMALL);
+        caller.letters.scale = 1000; // 1 MB in full
+        caller.letters.few_colors = c.few_colors;
+        (void)caller.move();
+        caller.answer(milliseconds(c.took));
+        ASSERT_EQ(resting_kinds(caller, 40000 / static_cast<size_t>(c.took)), std::string(c.want));
+    }
 }
 
 // Text that keeps the terminal busy for longer than its bytes take counts like more bytes.

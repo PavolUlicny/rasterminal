@@ -3,6 +3,7 @@
 #include "src/import/decode/image_decode.h"
 #include "src/platform/thread_pool.h"
 #include "src/scene/image.h"
+#include "src/terminal/color.h"
 #include "tests/inflate_test_util.h"
 #include "tests/output_test_util.h"
 #include "tests/png_test_util.h"
@@ -123,16 +124,16 @@ namespace
         return check(image, encode(image, pixels), pixels);
     }
 
-    using Color = std::array<uint8_t, 4>;
+    using Rgba = std::array<uint8_t, 4>;
 
-    TestImage draw(uint32_t width, uint32_t height, const std::function<Color(uint32_t, uint32_t)> &color)
+    TestImage draw(uint32_t width, uint32_t height, const std::function<Rgba(uint32_t, uint32_t)> &color)
     {
         TestImage image(width, height, 12);
         for (uint32_t y = 0; y < height; y++)
         {
             for (uint32_t x = 0; x < width; x++)
             {
-                const Color c = color(x, y);
+                const Rgba c = color(x, y);
                 image.set(x, y, c[0], c[1], c[2], c[3]);
             }
         }
@@ -148,8 +149,8 @@ namespace
             [&random](uint32_t, uint32_t)
             {
                 const auto bits = random();
-                return Color{ static_cast<uint8_t>(bits), static_cast<uint8_t>(bits >> 8u),
-                              static_cast<uint8_t>(bits >> 16u), 255 };
+                return Rgba{ static_cast<uint8_t>(bits), static_cast<uint8_t>(bits >> 8u),
+                             static_cast<uint8_t>(bits >> 16u), 255 };
             }
         );
     }
@@ -169,15 +170,14 @@ namespace
                 if (inside < 0)
                 {
                     const auto shade = static_cast<uint8_t>(40.0 + (30.0 * y / height));
-                    return Color{ shade, shade, static_cast<uint8_t>(shade + 6),
-                                  static_cast<uint8_t>(alpha ? 0 : 255) };
+                    return Rgba{ shade, shade, static_cast<uint8_t>(shade + 6), static_cast<uint8_t>(alpha ? 0 : 255) };
                 }
                 const double light =
                     60.0 + (150.0 * std::sqrt(inside)) + (12.0 * std::sin(across * 40.0) * std::cos(down * 25.0));
                 const auto grain = static_cast<double>(random() % 5);
-                return Color{ static_cast<uint8_t>(light + grain), static_cast<uint8_t>((light * 0.8) + grain),
-                              static_cast<uint8_t>((light * 0.5) + grain),
-                              static_cast<uint8_t>(alpha ? 100.0 + (light / 2.0) : 255.0) };
+                return Rgba{ static_cast<uint8_t>(light + grain), static_cast<uint8_t>((light * 0.8) + grain),
+                             static_cast<uint8_t>((light * 0.5) + grain),
+                             static_cast<uint8_t>(alpha ? 100.0 + (light / 2.0) : 255.0) };
             }
         );
         image.alpha = alpha;
@@ -189,8 +189,8 @@ namespace
     {
         // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): the same bytes every run
         std::mt19937 random(8);
-        std::array<Color, 4> colors{};
-        for (Color &color : colors)
+        std::array<Rgba, 4> colors{};
+        for (Rgba &color : colors)
         {
             color = { static_cast<uint8_t>(random()), static_cast<uint8_t>(random()), static_cast<uint8_t>(random()),
                       255 };
@@ -206,7 +206,7 @@ namespace
             [&tile](uint32_t x, uint32_t y)
             {
                 const uint8_t *from = tile.at(x % 16, y % 16);
-                return Color{ from[0], from[1], from[2], 255 };
+                return Rgba{ from[0], from[1], from[2], 255 };
             }
         );
     }
@@ -221,7 +221,7 @@ namespace
         {
             for (uint32_t x = 0; x < width; x++)
             {
-                Color color = { 0, 0, 0, 255 };
+                Rgba color = { 0, 0, 0, 255 };
                 for (size_t c = 0; c < 3; c++)
                 {
                     const int left = x > 0 ? image.at(x - 1, y)[c] : static_cast<int>(random() % 256);
@@ -235,14 +235,72 @@ namespace
         }
         return image;
     }
+
+    // Numbers of `colors` colors, one row after the other.
+    struct Indexed
+    {
+        uint32_t width = 0;
+        uint32_t height = 0;
+        std::vector<uint8_t> indices;
+        std::vector<Color> colors;
+
+        [[nodiscard]] kitty::IndexedImage view() const
+        {
+            return { .width = width, .height = height, .indices = indices.data(), .colors = colors };
+        }
+    };
+
+    Indexed indexed(uint32_t width, uint32_t height, size_t colors, const std::function<size_t(uint32_t, uint32_t)> &of)
+    {
+        Indexed image{ .width = width, .height = height, .indices = {}, .colors = {} };
+        for (uint32_t y = 0; y < height; y++)
+        {
+            for (uint32_t x = 0; x < width; x++)
+            {
+                image.indices.push_back(static_cast<uint8_t>(of(x, y) % colors));
+            }
+        }
+        for (size_t i = 0; i < colors; i++)
+        {
+            image.colors.emplace_back(
+                static_cast<uint8_t>(i), static_cast<uint8_t>(255 - i), static_cast<uint8_t>(i * 7)
+            );
+        }
+        return image;
+    }
+
+    size_t checked_size(kitty::PngEncoder &encoder, const Indexed &image)
+    {
+        const std::span<const uint8_t> written = encoder.encode(image.view());
+        const Bytes file(written.begin(), written.end());
+        const PngFile png = read_png(file);
+        ASSERT_TRUE(png.valid);
+        ASSERT_EQ(png.width, image.width);
+        ASSERT_EQ(png.height, image.height);
+        ASSERT_EQ(png.channels, size_t{ 1 });
+        ASSERT_TRUE(std::ranges::equal(png.pixels, image.indices));
+        ASSERT_EQ(png.palette.size(), image.colors.size() * 3);
+
+        scene::Image decoded;
+        std::string error;
+        ASSERT_TRUE(importer::decode_image(file.data(), file.size(), decoded, error));
+        const uint8_t *shown = decoded.levels.at(0).pixels.data();
+        for (const uint8_t index : image.indices)
+        {
+            const Color &want = image.colors[index];
+            ASSERT_TRUE(shown[0] == want.r && shown[1] == want.g && shown[2] == want.b && shown[3] == 255);
+            shown += 4;
+        }
+        return file.size();
+    }
 } // namespace
 
 TEST(png_encoder, pictures_of_every_kind)
 {
-    const TestImage flat = draw(300, 200, [](uint32_t, uint32_t) { return Color{ 30, 60, 90, 255 }; });
+    const TestImage flat = draw(300, 200, [](uint32_t, uint32_t) { return Rgba{ 30, 60, 90, 255 }; });
     const TestImage gradient = draw(
         300, 200,
-        [](uint32_t x, uint32_t y) { return Color{ static_cast<uint8_t>(x / 3), static_cast<uint8_t>(y), 9, 255 }; }
+        [](uint32_t x, uint32_t y) { return Rgba{ static_cast<uint8_t>(x / 3), static_cast<uint8_t>(y), 9, 255 }; }
     );
     for (const PngPixels pixels : BOTH)
     {
@@ -346,7 +404,7 @@ TEST(png_encoder, the_first_row_of_a_band_is_predicted_from_the_one_above)
         [&](uint32_t x, uint32_t)
         {
             const uint8_t *from = line.at(x, 0);
-            return Color{ from[0], from[1], from[2], 255 };
+            return Rgba{ from[0], from[1], from[2], 255 };
         }
     );
     const Checked result = check(image, PngPixels::Exact);
@@ -364,7 +422,7 @@ TEST(png_encoder, rows_longer_than_the_window)
         {
             const bool repeat = y % 2 == 1 && x / 40 % 2 == 0;
             const uint8_t *from = colors.at(x, repeat ? y - 1 : y);
-            return Color{ from[0], from[1], from[2], 255 };
+            return Rgba{ from[0], from[1], from[2], 255 };
         }
     );
     for (const PngPixels pixels : BOTH)
@@ -426,7 +484,7 @@ TEST(png_encoder, a_stored_band_between_others)
         [&](uint32_t x, uint32_t y)
         {
             const uint8_t *from = (y >= 80 && y < 220 ? rough : smooth).at(x, y);
-            return Color{ from[0], from[1], from[2], 255 };
+            return Rgba{ from[0], from[1], from[2], 255 };
         }
     );
     const Checked result = check(image, PngPixels::Exact);
@@ -474,4 +532,49 @@ TEST(png_encoder, one_encoder_for_images_of_any_size)
             }
         }
     }
+}
+
+TEST(png_encoder, numbers_of_colors_come_back)
+{
+    kitty::PngEncoder encoder(nullptr);
+    // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): the same bytes every run
+    std::mt19937 random(5);
+    for (const size_t colors : { size_t{ 1 }, size_t{ 2 }, size_t{ 17 }, size_t{ 255 }, size_t{ 256 } })
+    {
+        for (const auto &[width, height] : { std::array{ 1u, 1u }, std::array{ 3u, 5u }, std::array{ 257u, 3u },
+                                             std::array{ 1u, 700u }, std::array{ 700u, 420u } })
+        {
+            checked_size(encoder, indexed(width, height, colors, [&](uint32_t, uint32_t) { return random(); }));
+            checked_size(
+                encoder, indexed(width, height, colors, [](uint32_t x, uint32_t y) { return (x / 9) + (y / 5); })
+            );
+            checked_size(encoder, indexed(width, height, colors, [](uint32_t, uint32_t) { return 0; }));
+        }
+    }
+}
+
+// The rows of a pattern that comes back farther away than the last places with the same start.
+TEST(png_encoder, numbers_of_colors_that_repeat_take_few_bytes)
+{
+    kitty::PngEncoder encoder(nullptr);
+    // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): the same bytes every run
+    std::mt19937 random(6);
+    std::vector<size_t> pattern(1500);
+    std::ranges::generate(pattern, [&] { return random(); });
+    const auto repeated = [&](uint32_t x, uint32_t y) { return pattern[((y % 3) * 500) + x]; };
+    const size_t once = checked_size(encoder, indexed(500, 3, 200, repeated));
+    ASSERT_TRUE(checked_size(encoder, indexed(500, 200, 200, repeated)) < once * 2);
+}
+
+TEST(png_encoder, numbers_of_colors_do_not_depend_on_the_pool)
+{
+    platform::ThreadPool pool(3);
+    kitty::PngEncoder alone(nullptr);
+    kitty::PngEncoder shared(&pool);
+    const Indexed image = indexed(900, 800, 90, [](uint32_t x, uint32_t y) { return (x * y / 700) + ((x ^ y) & 3u); });
+    const std::span<const uint8_t> a = alone.encode(image.view());
+    ASSERT_TRUE(std::ranges::equal(a, shared.encode(image.view())));
+    // A second picture leaves nothing of the first behind.
+    checked_size(shared, indexed(40, 30, 5, [](uint32_t x, uint32_t y) { return x + y; }));
+    ASSERT_TRUE(std::ranges::equal(a, shared.encode(image.view())));
 }

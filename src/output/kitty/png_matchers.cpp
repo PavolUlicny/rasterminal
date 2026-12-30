@@ -196,6 +196,106 @@ namespace kitty
         }
     }
 
+    namespace
+    {
+        constexpr unsigned INDEX_HASH_BITS = 15;
+        constexpr size_t INDEX_BYTES = 4; // that places have in common
+        // Over rendered frames 8 took a tenth longer for 0.5% fewer bytes.
+        constexpr int MOST_TRIED = 4;
+        // The places inside a longer match are not remembered, since runs would fill the lists.
+        constexpr size_t LONGEST_REMEMBERED = 256;
+
+        uint32_t load_four(const uint8_t *from) noexcept
+        {
+            return static_cast<uint32_t>(load_little_endian(from));
+        }
+    } // namespace
+
+    void IndexMatcher::remember(const uint8_t *bytes, size_t at) noexcept
+    {
+        uint32_t &last = m_last[hash(load_four(bytes + at), INDEX_HASH_BITS)];
+        m_before[at % DEFLATE_WINDOW] = last;
+        last = static_cast<uint32_t>(at) + 1;
+    }
+
+    IndexMatcher::Found IndexMatcher::longest(const PngRows &rows, size_t at) const noexcept
+    {
+        const uint8_t *const here = rows.bytes + at;
+        const size_t most = rows.size() - at;
+        Found best{ .length = INDEX_BYTES - 1 };
+        const auto consider = [&](size_t distance)
+        {
+            const size_t length = equal_bytes(here, distance, most);
+            if (length > best.length)
+            {
+                best = { .length = length, .distance = distance };
+            }
+        };
+        const size_t row_bytes = rows.row_bytes();
+        if (at >= row_bytes && row_bytes <= DEFLATE_WINDOW)
+        {
+            consider(row_bytes);
+        }
+        uint32_t place = m_last[hash(load_four(here), INDEX_HASH_BITS)];
+        for (int tried = 0; place != 0 && tried < MOST_TRIED && best.length < LONG_ENOUGH; tried++)
+        {
+            const size_t distance = at + 1 - place;
+            if (distance > DEFLATE_WINDOW)
+            {
+                break;
+            }
+            consider(distance);
+            // A list goes on into places that later ones have taken over.
+            const uint32_t before = m_before[(place - 1) % DEFLATE_WINDOW];
+            place = before < place ? before : 0;
+        }
+        return best.distance == 0 ? Found{} : best;
+    }
+
+    void IndexMatcher::match(const PngRows &rows, DeflateBlock &block)
+    {
+        m_last.assign(size_t{ 1 } << INDEX_HASH_BITS, 0);
+        m_before.resize(DEFLATE_WINDOW);
+        // The last bytes of all stay as they are, since a load would pass them.
+        constexpr size_t LOAD = 8;
+        const size_t size = rows.size();
+        size_t literals = 0;
+        size_t at = 0;
+        while (at + LOAD <= size)
+        {
+            Found found = longest(rows, at);
+            remember(rows.bytes, at);
+            if (found.length == 0)
+            {
+                at++;
+                continue;
+            }
+            // A longer match one byte further on is worth a literal.
+            while (found.length < LONG_ENOUGH && at + 1 + LOAD <= size)
+            {
+                const Found next = longest(rows, at + 1);
+                if (next.length <= found.length)
+                {
+                    break;
+                }
+                found = next;
+                at++;
+                remember(rows.bytes, at);
+            }
+            block.add_match(at - literals, found.length, found.distance);
+            const size_t end = at + found.length;
+            if (found.length <= LONGEST_REMEMBERED)
+            {
+                for (at++; at < end && at + LOAD <= size; at++)
+                {
+                    remember(rows.bytes, at);
+                }
+            }
+            at = end;
+            literals = end;
+        }
+    }
+
     bool repeats_colors(const render::Image &image, uint32_t begin, uint32_t end)
     {
         constexpr uint32_t ROW_STEP = 6;

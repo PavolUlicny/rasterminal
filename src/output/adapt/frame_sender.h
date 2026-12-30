@@ -171,6 +171,7 @@ namespace output
             int rung = 0;
             uint32_t supersample = 1;
             bool exact = false;
+            bool few_colors = false; // the exact picture but for its colors
         };
 
         [[nodiscard]] const Rung &rung(int index) const { return m_rungs[static_cast<size_t>(index)]; }
@@ -182,6 +183,8 @@ namespace output
         void keep_memory(Clock::time_point now);
         // The highest rung up to `most` whose frames keep to the size limits.
         [[nodiscard]] int fitting_rung(int most, Clock::time_point now) const;
+        [[nodiscard]] double moving_cost() const;
+        void choose_colors(Clock::time_point now, bool largest);
         void judge_size(Clock::time_point now, size_t bytes);
         void follow(const Picture &picture);
         void take_rungs(std::span<const Rung> rungs);
@@ -216,6 +219,7 @@ namespace output
         int m_rung = 0;     // the last moving frame's
         double m_drew = 0.0;
         Step m_motion;
+        bool m_all_colors = false; // in a moving frame whose rung has few
         Clock::time_point m_moved;
         Clock::time_point m_begun; // when drawing the last moving frame did
         Clock::time_point m_next;  // of a moving frame, without a governor

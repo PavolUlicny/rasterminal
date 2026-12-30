@@ -486,7 +486,12 @@ namespace app
         try
         {
             frame::FrameInput &input = launched->input;
-            const int best_rung = encoder.presenter ? static_cast<int>(encoder.presenter->rungs().size()) - 1 : 0;
+            const auto best = [&encoder]
+            {
+                const output::PixelSize whole = encoder.presenter->render_size(encoder.area, BENCH_CELL);
+                return static_cast<int>(encoder.presenter->rungs(whole).size()) - 1;
+            };
+            const int best_rung = encoder.presenter ? best() : 0;
             keep_samples(input, sampled);
             std::string bytes;
             std::string exact;

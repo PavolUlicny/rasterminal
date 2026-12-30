@@ -150,7 +150,7 @@ namespace output
                 return { area.cols * per_cell.width, area.rows * per_cell.height };
             }
 
-            [[nodiscard]] std::span<const Rung> rungs() const override { return m_rungs.costs; }
+            [[nodiscard]] std::span<const Rung> rungs(PixelSize /*whole*/) const override { return m_rungs.costs; }
 
             void set_rung(int rung, bool resting) override
             {

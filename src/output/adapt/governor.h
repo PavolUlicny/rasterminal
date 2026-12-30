@@ -61,7 +61,10 @@ namespace output
         // both together.
         void sent_probe(Clock::time_point now);
         // A frame with the request behind it. Its work began at `start_time`, its bytes went out at `time`.
-        void sent_frame(Clock::time_point start_time, Clock::time_point time, size_t bytes, int rung);
+        // `cost` is that of its picture, the rung's or Rung::all_colors.
+        void sent_frame(Clock::time_point start_time, Clock::time_point time, size_t bytes, int rung, double cost);
+        // Whether a frame of this cost would arrive within the period.
+        [[nodiscard]] bool carries(double cost, Clock::time_point time) const;
 
         // How many bytes of a resting picture may go out now; 0 while enough is on its way.
         [[nodiscard]] size_t piece(Clock::time_point time);
