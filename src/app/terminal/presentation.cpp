@@ -30,6 +30,7 @@ namespace app
         constexpr viewer::IntegerRange AUTO_MOTION_QUALITY{ .min = 3, .max = 100 };
         // Where nothing tells how far behind the terminal is.
         constexpr uint32_t BLIND_FPS = 10;
+        constexpr uint32_t BLIND_BYTES = 5000; // of a moving frame, together 50 KB/s
     } // namespace
 
     ColorMode color_mode(const viewer::Settings &settings, const terminal::Capabilities &caps)
@@ -127,6 +128,10 @@ namespace app
         {
             options.target_fps =
                 settings.target_fps.value_or(std::min(BLIND_FPS, settings.max_fps.value_or(BLIND_FPS)));
+            if (!settings.target_fps && !settings.motion_quality)
+            {
+                options.most_per_frame = BLIND_BYTES;
+            }
         }
         else if (caps.answers_status)
         {
@@ -140,6 +145,7 @@ namespace app
         {
             options.carrier = terminal::QUERY_COLOR;
         }
+        options.most_per_cell = caps.quirks.most_bytes_per_cell;
         // The answer covers what the environment does not name, as after sudo or in a container.
         options.starts_small = !options.local && (caps.over_ssh || caps.slow_answer);
         return options;

@@ -846,7 +846,9 @@ class InteractiveTest(support.BinaryTest):
         for env, reply in cases:
             with self.subTest(env=env):
                 viewer = self.start(reply=reply, env=env)
-                viewer.wait_frame(image_frame)
+                # tmux draws a marked update anew as a whole, so none is marked.
+                viewer.wait_for(image_frame)
+                self.assertNotIn(SYNC_BEGIN, viewer.since(0))
                 self.assertNotIn(b"\x1b_G", viewer.since(0))
                 self.assertNotIn(b"\x1bP", viewer.since(0))
                 self.assertEqual(viewer.since(0).count(VERSION_QUERY), 1 if "TERM" in env else 2)
@@ -858,10 +860,10 @@ class InteractiveTest(support.BinaryTest):
         for start, asks in ((COLOR_REPLY, True), (b"", False)):
             with self.subTest(asks=asks):
                 viewer = self.start(reply=b"\x1bP>|tmux 3.6\x1b\\" + start + PLAIN_REPLY, env=env)
-                viewer.wait_frame(image_frame)
+                viewer.wait_for(image_frame)
                 mark = viewer.size()
                 for _ in range(3):
-                    viewer.wait_frame(image_frame, viewer.send(TURN))
+                    viewer.wait_for(image_frame, viewer.send(TURN))
                 out = viewer.since(mark)
                 self.assertEqual(DSR in out, asks)
                 self.assertEqual(out.count(COLOR_QUERY + DSR), out.count(DSR))

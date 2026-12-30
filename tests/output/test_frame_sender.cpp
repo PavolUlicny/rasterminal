@@ -583,6 +583,79 @@ TEST(frame_sender, an_exact_picture_that_draws_slowly_waits_for_a_longer_rest)
     ASSERT_TRUE(caller.now - stopped > milliseconds(600));
 }
 
+// 1000 letters at the best rung, 250 at the one below and 40 at the first.
+TEST(frame_sender, a_limit_for_one_write_lowers_moving_frames)
+{
+    Caller caller({ .most_per_cell = 7 });
+    caller.picture.area = { .cols = 50, .rows = 2 };
+    const auto next = [&caller](int after)
+    {
+        caller.now += milliseconds(after);
+        return caller.move();
+    };
+    ASSERT_EQ(count(next(0), "move1:"), 1u);
+    ASSERT_EQ(count(next(20), "move2:"), 1u);
+
+    // Above the limit once, the frames stay smaller for a while.
+    caller.letters.scale = 4;
+    ASSERT_EQ(count(next(20), "move2:"), 1u);
+    caller.letters.scale = 1;
+    ASSERT_EQ(count(next(20), "move1:"), 1u);
+    ASSERT_EQ(count(next(20), "move1:"), 1u);
+    ASSERT_EQ(count(next(1000), "move2:"), 1u);
+}
+
+TEST(frame_sender, a_limit_for_one_write_cuts_the_resting_picture)
+{
+    for (const Question question : { Question::None, Question::Status })
+    {
+        Caller caller({ .question = question, .most_per_cell = 4 });
+        caller.picture.area = { .cols = 50, .rows = 2 };
+        caller.move();
+        caller.answer(milliseconds(1));
+        std::string all;
+        int parts = 0;
+        for (int i = 0; i < 200 && count(all, "]") == 0; i++)
+        {
+            caller.now += milliseconds(5);
+            const std::string part = caller.rest();
+            ASSERT_TRUE(count(part, "x") <= 400);
+            if (!part.empty())
+            {
+                parts++;
+                caller.answer(milliseconds(1));
+            }
+            all += part;
+        }
+        ASSERT_EQ(count(all, "x"), 1000u);
+        ASSERT_EQ(parts, 3);
+    }
+}
+
+TEST(frame_sender, a_limit_for_moving_frames_leaves_the_resting_picture)
+{
+    Caller caller({ .target_fps = 10, .most_per_frame = 100 });
+    caller.picture.area = { .cols = 50, .rows = 2 };
+    for (int i = 0; i < 5; i++)
+    {
+        ASSERT_EQ(count(caller.move(), "move1:"), 1u);
+        caller.now += milliseconds(100);
+    }
+    caller.now += milliseconds(150);
+    ASSERT_EQ(count(caller.rest(), "x"), 1000u);
+}
+
+TEST(frame_sender, the_worst_quality_allowed_goes_before_a_limit)
+{
+    Caller caller({ .worst = 100.0, .most_per_cell = 1 });
+    caller.picture.area = { .cols = 50, .rows = 2 };
+    for (int i = 0; i < 3; i++)
+    {
+        ASSERT_EQ(count(caller.move(), "move3:"), 1u);
+        caller.now += milliseconds(20);
+    }
+}
+
 TEST(frame_sender, leaving_asks_what_is_not_on_its_way)
 {
     Caller caller(SMALL);

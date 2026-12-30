@@ -63,6 +63,9 @@ namespace terminal
             { .name = "Rio ", .quirks = { .glyphs = FULL, .erases_in_color = true } },
             { .name = "mintty ", .quirks = { .glyphs = FULL, .erases_in_color = true } },
             // What it has for glyphs is up to the terminals that watch it (capabilities_of).
+            { .name = "tmux ",
+              .last = { 3, 5 },
+              .quirks = { .erases_in_color = true, .most_bytes_per_cell = OLD_TMUX_BYTES_PER_CELL } },
             { .name = "tmux ", .quirks = { .erases_in_color = true } },
         };
 

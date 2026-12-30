@@ -65,6 +65,11 @@ namespace terminal
             );
             caps.quirks.glyphs = full ? BlockGlyphs::Full : BlockGlyphs::Reduced;
         }
+        if (caps.multiplexer == Multiplexer::TmuxOrScreen && replies.version.empty())
+        {
+            // GNU screen, which has no such limit, or tmux before 3.2.
+            caps.quirks.most_bytes_per_cell = OLD_TMUX_BYTES_PER_CELL;
+        }
         const bool png = replies.kitty_png && (replies.kitty_refused_broken_png || caps.quirks.png_unproven);
         caps.kitty_shared_memory = replies.kitty_shared_memory;
         caps.kitty_graphics = replies.kitty_shared_memory || png;
@@ -72,7 +77,9 @@ namespace terminal
         caps.sixel_registers = positive(replies.sixel_registers);
         caps.sixel_max_width = positive(replies.sixel_max_w);
         caps.sixel_max_height = positive(replies.sixel_max_h);
-        caps.synchronized_output = replies.synchronized_output;
+        // tmux 3.7 and later draw the whole pane anew at the end of an update, all at once, which is
+        // often more than tmux lets wait for a terminal. Then it drops that and shows nothing for 0.1 s.
+        caps.synchronized_output = replies.synchronized_output && caps.multiplexer != Multiplexer::TmuxOrScreen;
         caps.kitty_keyboard = replies.kitty_keyboard;
         caps.pixel_mouse = replies.pixel_mouse;
         caps.answers_status = replies.status;

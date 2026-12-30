@@ -64,6 +64,13 @@ namespace output
         constexpr double CHEAP = 0.1;
         constexpr Seconds SLOW_REST_MOST(1.0);
 
+        // A frame above the size limit keeps the rungs from rising for this long, or a picture that needs
+        // more bytes than its rung's cost says would make them swing.
+        constexpr std::chrono::seconds TOO_LARGE(1);
+        // Between the parts of a picture for a terminal that limits the size of a write and tells
+        // nothing about its speed.
+        constexpr std::chrono::milliseconds PART_GAP(30);
+
         FrameSender::Clock::duration ticks(Seconds time)
         {
             return std::chrono::duration_cast<FrameSender::Clock::duration>(time);
@@ -170,6 +177,17 @@ namespace output
         {
             m_flight->resized();
         }
+        if (m_pixels > 0)
+        {
+            m_full_bytes *= pixels / m_pixels;
+        }
+        m_part_limit = size_t{ m_options.most_per_cell } * picture.area.cols * picture.area.rows;
+        m_frame_limit = static_cast<double>(m_part_limit);
+        if (m_options.most_per_frame != 0)
+        {
+            const double most = m_options.most_per_frame;
+            m_frame_limit = m_frame_limit > 0 ? std::min(m_frame_limit, most) : most;
+        }
         m_pixels = pixels;
         const double per_pixel = picture.fixed ? static_cast<double>(picture.supersample) * picture.supersample : 1.0;
         m_samples = pixels * per_pixel;
@@ -187,6 +205,36 @@ namespace output
             }
         }
         m_budget.set_steps(m_steps, m_samples);
+    }
+
+    int FrameSender::fitting_rung(int most, Clock::time_point now) const
+    {
+        if (m_frame_limit <= 0)
+        {
+            return most;
+        }
+        int index = std::min(most, m_full_bytes > 0 ? most : m_presenter.traits().first_rung);
+        if (now < m_climb_at)
+        {
+            index = std::min(index, m_rung);
+        }
+        while (index > m_allowed.lowest && m_full_bytes * rung(index).cost > m_frame_limit)
+        {
+            index--;
+        }
+        return std::max(index, m_allowed.lowest);
+    }
+
+    void FrameSender::judge_size(Clock::time_point now, size_t bytes)
+    {
+        if (m_frame_limit > 0)
+        {
+            m_full_bytes = static_cast<double>(bytes) / rung(m_rung).cost;
+            if (static_cast<double>(bytes) > m_frame_limit)
+            {
+                m_climb_at = now + TOO_LARGE;
+            }
+        }
     }
 
     // A frame on this computer is only known to be too slow when the next one follows at once. Otherwise
@@ -213,7 +261,7 @@ namespace output
         }
         m_begun = now;
         uint32_t factor = m_most;
-        if (!m_any && !(m_options.starts_small && m_governor))
+        if (!m_any && m_frame_limit <= 0 && !(m_options.starts_small && m_governor))
         {
             m_rung = best_rung();
         }
@@ -225,6 +273,7 @@ namespace output
             {
                 most--;
             }
+            most = fitting_rung(most, now);
             m_rung = m_governor ? m_governor->rung(now, { .lowest = m_allowed.lowest, .highest = most }) : most;
             const uint32_t limit = picture.fixed ? 1 : rung(m_rung).pixels < 1.0 ? MOST_FACTOR : m_most;
             const double room = std::sqrt(budget / (m_samples * rung(m_rung).pixels));
@@ -283,6 +332,7 @@ namespace output
                 apart = std::max(apart, m_governor->frame_time(static_cast<double>(load)));
             }
         }
+        judge_size(now, bytes);
         if (work)
         {
             if (m_flight)
@@ -316,7 +366,7 @@ namespace output
             m_next = (on_grid ? m_next : start) + step;
         }
         keep_memory(now);
-        m_rest_at = !m_any && m_options.starts_small ? now : now + REST;
+        m_rest_at = !m_any && (m_options.starts_small || m_frame_limit > 0) ? now : now + REST;
         m_any = true;
         m_moved = now;
         m_waited = false;
@@ -452,7 +502,15 @@ namespace output
                 return {};
             }
             const auto room = static_cast<size_t>(std::ceil(static_cast<double>(most) / m_load));
-            end = m_presenter.cut(m_picture, std::min(end, m_sent + room));
+            end = std::min(end, m_sent + room);
+        }
+        if (m_part_limit > 0)
+        {
+            end = std::min(end, m_sent + m_part_limit);
+        }
+        if (end < m_picture.size())
+        {
+            end = m_presenter.cut(m_picture, end);
         }
         const bool last = end == m_picture.size();
         const bool alone = m_sent == 0 && last;
@@ -466,6 +524,10 @@ namespace output
             m_open = false;
             m_shown = { .cost = rung(m_step.rung).cost, .whole = m_step.rung == best_rung(), .exact = m_step.exact };
             m_rest_at = now;
+        }
+        else if (!m_governor)
+        {
+            m_rest_at = now + PART_GAP;
         }
 
         // A part of a picture is no update of its own.

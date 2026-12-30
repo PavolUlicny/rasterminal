@@ -44,7 +44,7 @@ namespace terminal
         uint32_t sixel_registers = 0;
         uint32_t sixel_max_width = 0; // XTSMGRAPHICS; xterm discards larger images
         uint32_t sixel_max_height = 0;
-        bool synchronized_output = false; // mode 2026
+        bool synchronized_output = false; // mode 2026, where it is of use
         bool kitty_keyboard = false;      // the flags reply arrived before DA1
         bool pixel_mouse = false;         // SGR pixel reports, mode 1016
         bool truecolor = false;

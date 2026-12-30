@@ -60,7 +60,12 @@ namespace output
             std::optional<double> best;
             std::optional<double> target_fps; // held instead of a rate that suits the link
             std::optional<double> max_fps;    // the user's limit, which holds without a link too
-            std::FILE *log = nullptr;         // every decision and answer, for bug reports
+            // No single write gets more bytes for each cell of the picture. 0 for no such limit.
+            uint32_t most_per_cell = 0;
+            // Moving frames get about this many bytes at most, for a link nothing is known about. 0 for
+            // no such limit.
+            uint32_t most_per_frame = 0;
+            std::FILE *log = nullptr; // every decision and answer, for bug reports
         };
 
         // Where the picture goes and what it is in full.
@@ -175,6 +180,9 @@ namespace output
         [[nodiscard]] Seconds period() const;
         void judge_local(Clock::time_point now);
         void keep_memory(Clock::time_point now);
+        // The highest rung up to `most` whose frames keep to the size limits.
+        [[nodiscard]] int fitting_rung(int most, Clock::time_point now) const;
+        void judge_size(Clock::time_point now, size_t bytes);
         void follow(const Picture &picture);
         [[nodiscard]] Step rest_step(const Picture &picture) const;
         [[nodiscard]] uint32_t step_factor(int index, const Picture &picture) const;
@@ -197,6 +205,11 @@ namespace output
         uint32_t m_most = 1;    // samples along a pixel's side the budget may add
         std::vector<double> m_steps;
         mutable Clock::time_point m_flushed; // the log
+
+        size_t m_part_limit = 0;      // bytes in one write; 0: any number
+        double m_frame_limit = 0;     // bytes in a moving frame; 0: any number
+        double m_full_bytes = 0;      // of a moving frame at the best rung, by the last one; 0: unknown
+        Clock::time_point m_climb_at; // no higher rung before, since the last frame was too large
 
         bool m_any = false; // a picture went out
         int m_rung = 0;     // the last moving frame's

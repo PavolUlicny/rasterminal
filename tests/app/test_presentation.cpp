@@ -106,12 +106,21 @@ TEST(presentation, a_hidden_link_gets_a_fixed_rate)
     const auto sender = [&] { return app::sender_options(settings, output::Protocol::Blocks, caps); };
     ASSERT_TRUE(sender().question == output::Question::None);
     ASSERT_EQ(sender().target_fps.value_or(0), 10.0);
+    ASSERT_TRUE(sender().most_per_frame > 0);
     settings.max_fps = std::nullopt;
     ASSERT_EQ(sender().target_fps.value_or(0), 10.0);
     settings.max_fps = 5;
     ASSERT_EQ(sender().target_fps.value_or(0), 5.0);
     settings.target_fps = 30;
     ASSERT_EQ(sender().target_fps.value_or(0), 30.0);
+    ASSERT_EQ(sender().most_per_frame, 0u);
+    settings.target_fps.reset();
+    settings.motion_quality = viewer::IntegerRange{ .min = 100, .max = 100 };
+    ASSERT_EQ(sender().target_fps.value_or(0), 5.0);
+    ASSERT_EQ(sender().most_per_frame, 0u);
+    caps.hides_link = false;
+    settings.motion_quality.reset();
+    ASSERT_EQ(sender().most_per_frame, 0u);
 }
 
 TEST(presentation, the_color_question_carries_the_others)

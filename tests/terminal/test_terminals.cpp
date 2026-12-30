@@ -303,7 +303,7 @@ namespace
               Protocol::Blocks,
               false,
               Protocol::Blocks,
-              true,
+              false,
               { .erases_in_color = true },
               platform::Multiplexer::Yes },
             // With a TERM that hides it, over ssh for one, tmux gets the kitty questions, and this
@@ -315,7 +315,7 @@ namespace
               Protocol::Blocks,
               false,
               Protocol::Blocks,
-              true,
+              false,
               { .erases_in_color = true } },
             { "GNU screen 5.0.4",
               { "\033[>83;50004;0c" },
@@ -536,6 +536,36 @@ TEST(terminals, a_quirk_covers_its_versions_only)
 
 // Neither the unknown terminal nor the one that hides behind a multiplexer may get characters its font
 // can lack.
+TEST(terminals, old_tmux_limits_what_waits_in_it)
+{
+    const auto limit = [](const char *version, platform::Multiplexer environment)
+    {
+        QueryReplies replies;
+        replies.version = version;
+        return terminal::capabilities_of(replies, environment).quirks.most_bytes_per_cell;
+    };
+    ASSERT_TRUE(limit("tmux 3.2a", platform::Multiplexer::Yes) > 0);
+    ASSERT_TRUE(limit("tmux 3.5a", platform::Multiplexer::Yes) > 0);
+    ASSERT_EQ(limit("tmux 3.6", platform::Multiplexer::Yes), 0u);
+    // tmux before 3.2 gives no name.
+    ASSERT_TRUE(limit("", platform::Multiplexer::Yes) > 0);
+    ASSERT_EQ(limit("", platform::Multiplexer::No), 0u);
+}
+
+TEST(terminals, updates_are_not_marked_inside_tmux)
+{
+    const auto marks = [](const char *version)
+    {
+        QueryReplies replies;
+        replies.version = version;
+        replies.synchronized_output = true;
+        return terminal::capabilities_of(replies, platform::Multiplexer::Maybe).synchronized_output;
+    };
+    ASSERT_FALSE(marks("tmux 3.8a"));
+    ASSERT_TRUE(marks("Zellij(4602)"));
+    ASSERT_TRUE(marks("kitty(0.40.1)"));
+}
+
 TEST(terminals, all_block_characters_need_a_known_terminal)
 {
     using terminal::BlockGlyphs;

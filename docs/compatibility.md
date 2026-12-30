@@ -24,7 +24,7 @@ rasterminal asks the terminal what it can draw, so others with these protocols w
 
 **It is slow over SSH.** Sixel and half-blocks send whole frames, so kitty graphics is the smoothest. A smaller window also sends less.
 
-**It runs at 10 frames a second over SSH.** tmux before 3.6, GNU screen, zellij and mosh answer for the terminal, so rasterminal cannot measure the connection and stays at a rate that slow ones can take. tmux 3.6 and later do not have this limit. On a fast connection, set the rate yourself with `--target-fps`.
+**It runs at 10 frames a second and looks coarse over SSH.** tmux before 3.6, GNU screen, zellij and mosh answer for the terminal, so rasterminal cannot measure the connection. While something moves it stays at a rate and a quality that slow ones can take, and it sharpens the picture when the movement stops. tmux 3.6 and later do not have this limit. On a fast connection, set `--target-fps` yourself, which lifts both.
 
 **Redirected input or output.** On Linux and macOS the viewer draws on the controlling terminal, so stdin and stdout can be redirected. On Windows both must be the console. `--output`, `--bench`, `--info` and `--formats` need no terminal.
 
