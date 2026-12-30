@@ -68,7 +68,7 @@ namespace
     {
         Checked result{ .png = read_png(file) };
         const PngFile &png = result.png;
-        ASSERT_TRUE(png.valid);
+        ASSERT_TRUE(png.valid && png.srgb);
         ASSERT_EQ(png.width, image.width);
         ASSERT_EQ(png.height, image.height);
         ASSERT_EQ(png.channels, image.alpha ? 4u : 3u);
@@ -564,6 +564,25 @@ TEST(png_encoder, numbers_of_colors_that_repeat_take_few_bytes)
     const auto repeated = [&](uint32_t x, uint32_t y) { return pattern[((y % 3) * 500) + x]; };
     const size_t once = checked_size(encoder, indexed(500, 3, 200, repeated));
     ASSERT_TRUE(checked_size(encoder, indexed(500, 200, 200, repeated)) < once * 2);
+}
+
+// A match may reach back 32768 bytes. Repeats a little closer and a little farther, in the same column and not.
+TEST(png_encoder, numbers_of_colors_at_the_edge_of_the_window)
+{
+    kitty::PngEncoder encoder(nullptr);
+    // NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): the same bytes every run
+    std::mt19937 random(7);
+    std::vector<size_t> pattern(45000);
+    std::ranges::generate(pattern, [&] { return random(); });
+    for (const uint32_t apart : { 32750u, 32766u, 32767u, 32768u, 32769u, 32770u, 32790u, 40000u })
+    {
+        for (const uint32_t width : { apart - 1, apart, 1000u })
+        {
+            const uint32_t height = width == 1000 ? 80 : 3;
+            const auto repeated = [&](uint32_t x, uint32_t y) { return pattern[((y * (width + 1)) + x) % apart]; };
+            checked_size(encoder, indexed(width, height, 200, repeated));
+        }
+    }
 }
 
 TEST(png_encoder, numbers_of_colors_do_not_depend_on_the_pool)

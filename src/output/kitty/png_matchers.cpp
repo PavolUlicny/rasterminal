@@ -40,7 +40,7 @@ namespace
                 return length + (static_cast<size_t>(std::countr_zero(differ)) / 8);
             }
         }
-        while (length < most && at[length] == at[length - distance])
+        while (length < most && at[length] == *(at + length - distance))
         {
             length++;
         }

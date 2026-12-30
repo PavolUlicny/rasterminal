@@ -10,10 +10,11 @@
 #include <vector>
 
 // An 8-bit PNG in RGB, RGBA or numbers of a palette's colors, read as strictly as a terminal may: every length,
-// checksum and the chunk order count, which the decoder of src/import does not check.
+// checksum, chunk name and the chunk order count, which the decoder of src/import does not check.
 struct PngFile
 {
     bool valid = false;
+    bool srgb = false;
     uint32_t width = 0;
     uint32_t height = 0;
     size_t channels = 0;
@@ -120,6 +121,14 @@ inline PngFile read_png(const std::vector<unsigned char> &file)
             png.data_chunks++;
             stream.insert(stream.end(), body, body + length);
             png.streams.emplace_back(body, body + length);
+        }
+        else if (name == "sRGB" && length == 1)
+        {
+            png.srgb = true;
+        }
+        else if (name != "IEND")
+        {
+            return png;
         }
         last = name;
         at += length + 12;

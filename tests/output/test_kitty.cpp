@@ -268,6 +268,23 @@ TEST(kitty_presenter, all_but_the_best_moving_frames_have_few_colors)
     ASSERT_EQ(sent(encode(*p, img)).channels, size_t{ 1 });
 }
 
+TEST(kitty_presenter, few_colors_come_from_the_frame_before)
+{
+    const auto palette_of = [](Presenter &p, uint32_t seed) { return sent(encode(p, frame(200, 100, seed))).palette; };
+    const auto shown = [](Presenter &p) { p.set_rung(0, false); };
+    const auto p = direct();
+    const auto q = direct();
+    shown(*p);
+    shown(*q);
+    const std::vector<unsigned char> first = palette_of(*p, 8);
+    ASSERT_TRUE(palette_of(*q, 8) == first);
+    ASSERT_TRUE(palette_of(*p, 14) == first);
+    ASSERT_TRUE(palette_of(*q, 14) == first);
+    const std::vector<unsigned char> third = palette_of(*p, 20);
+    ASSERT_FALSE(third == first);
+    ASSERT_TRUE(palette_of(*q, 26) == third);
+}
+
 TEST(kitty_presenter, a_resting_picture_has_few_colors_when_asked)
 {
     const TestImage img = frame(200, 100, 8);
@@ -278,6 +295,9 @@ TEST(kitty_presenter, a_resting_picture_has_few_colors_when_asked)
     const PngFile few = sent(encode(*p, img));
     ASSERT_EQ(few.channels, size_t{ 1 });
     ASSERT_EQ(few.width, 200u);
+    const auto moving = direct();
+    moving->set_rung(0, false);
+    ASSERT_FALSE(sent(encode(*moving, img)).palette == few.palette);
     p->set_rung(best, true);
     ASSERT_EQ(sent(encode(*p, img)).channels, size_t{ 3 });
 }
