@@ -275,16 +275,16 @@ class Terminal:
         raise AssertionError(f"timed out; output from mark: {self.since(mark)[-600:]!r}")
 
     def wait_quiet(self):
-        """Returns once nothing has arrived for a second, which a viewer that keeps writing never
-        reaches."""
+        """Returns once nothing has arrived for longer than a slow computer waits before it draws the
+        exact picture, which is a second at most. A viewer that keeps writing never gets there."""
         start = time.monotonic()
         while time.monotonic() < start + TIMEOUT:
             with self.lock:
                 last = max(start, self.arrivals[-1][1] if self.arrivals else start)
-            if time.monotonic() - last >= 1.0:
+            if time.monotonic() - last >= 1.3:
                 return
             time.sleep(0.02)
-        raise AssertionError("the output never paused for a second")
+        raise AssertionError("the output never paused")
 
     def frames(self, mark=0):
         """Each synchronized update from `mark`, complete ones only."""
