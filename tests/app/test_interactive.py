@@ -64,7 +64,7 @@ def leave_bytes(kitty_keys=False):
     """What the viewer sends to leave the terminal with the file name in the title: every mode it
     set undone in reverse. A frame cut short, or a signal, puts its resets first."""
     return (b"\x1b[23;0t\x1b[?1002l\x1b[?1006l\x1b[?1004l\x1b[?25h"
-            + (KITTY_KEYS_POP if kitty_keys else b"") + b"\x1b[H" + CLEAR + ALT_LEAVE)
+            + (KITTY_KEYS_POP if kitty_keys else b"") + ALT_LEAVE)
 
 
 def enter_bytes(kitty_keys=False):
@@ -567,7 +567,7 @@ class InteractiveTest(support.BinaryTest):
     def test_kitty_image_goes_with_every_exit(self):
         def removed(viewer, mark):
             out = viewer.wait_for(ALT_LEAVE, mark)
-            self.assertIn(b"a=d,d=I,i=1", out[:out.index(CLEAR + ALT_LEAVE)])
+            self.assertIn(b"a=d,d=I,i=1", out[:out.index(ALT_LEAVE)])
 
         viewer = self.start(reply=KITTY_REPLY)
         viewer.wait_frame(kitty_frame)

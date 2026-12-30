@@ -32,9 +32,10 @@ namespace terminal
             const char *undo;
         };
 
+        constexpr Change ALTERNATE_SCREEN = { "\033[?1049h", "\033[?1049l" };
         // GNU screen has no alternate screen by default, so what was drawn goes before the shell is
-        // back.
-        constexpr Change ALTERNATE_SCREEN = { "\033[?1049h", "\033[H\033[2J\033[?1049l" };
+        // back. Elsewhere the clear could only hit the shell's own text.
+        constexpr Change CLEARED_ALTERNATE_SCREEN = { "\033[?1049h", "\033[H\033[2J\033[?1049l" };
         // Flags 31: disambiguate, event types, alternate keys, all keys as escapes, associated text.
         constexpr Change KITTY_KEYBOARD = { "\033[>31u", "\033[<u" };
         constexpr Change HIDDEN_CURSOR = { "\033[?25l", "\033[?25h" };
@@ -389,7 +390,7 @@ namespace terminal
             // terminal keeps (kitty keyboard flags, titles) holds one entry of ours at most.
             std::string bytes = std::move(unsent);
             unsent.clear();
-            apply(bytes, ALTERNATE_SCREEN);
+            apply(bytes, caps.multiplexer == Multiplexer::TmuxOrScreen ? CLEARED_ALTERNATE_SCREEN : ALTERNATE_SCREEN);
             if (caps.kitty_keyboard)
             {
                 apply(bytes, KITTY_KEYBOARD);

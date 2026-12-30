@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -485,6 +486,11 @@ TEST(session, query_reports_every_capability_and_changes_nothing)
     const size_t da1 = query.find("\033[c");
     ASSERT_TRUE(flags != NOT_FOUND && da1 != NOT_FOUND && flags < da1);
     ASSERT_TRUE(termios_equal(before, mode_of(pty.master.fd)));
+    // This terminal never opened the object of the shared-memory question, so nobody else removes it.
+    ASSERT_TRUE(query.find("\033_Gi=32,") != NOT_FOUND);
+    const std::string probe = "/rasterminal-" + std::to_string(getpid()) + "-q";
+    ASSERT_EQ(shm_open(probe.c_str(), O_RDONLY, 0), -1);
+    ASSERT_EQ(errno, ENOENT);
 
     const terminal::Size size = session.size();
     ASSERT_EQ(size.cols, 80U);
@@ -578,6 +584,21 @@ TEST(session, a_cell_size_reply_in_points_gives_way_to_the_window_pixels)
     expect_cell(session, 19, 38);
 }
 
+// foot 1.16 answers without its scale factor, here 1.3, too close to the window's cell to stand out.
+TEST(session, a_terminal_known_to_answer_wrong_uses_the_window_pixels)
+{
+    for (const bool wrong : { true, false })
+    {
+        Pty pty;
+        set_window(pty.slave.fd, 80, 24, 13, 26);
+        Responder responder(
+            pty.master.fd, std::string(wrong ? "\033P>|foot(1.16.2)\033\\" : "\033P>|foot(1.17.0)\033\\") + full_reply()
+        );
+        const terminal::Session session(pty.slave.fd, pty.slave.fd);
+        expect_cell(session, wrong ? 13 : 10, wrong ? 26 : 20);
+    }
+}
+
 // Without window pixels nothing contradicts the last reply.
 TEST(session, without_window_pixels_the_last_reply_stays)
 {
@@ -666,15 +687,6 @@ TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)
     ASSERT_TRUE(index_of(undone, "\033[<u") < index_of(undone, "\033[?1049l"));
     ASSERT_TRUE(index_of(applied, "\033[?1016h") != NOT_FOUND);
 
-    // The picture goes too: GNU screen has no alternate screen by default.
-    const size_t cleared = index_of(undone, "\033[2J");
-    ASSERT_TRUE(cleared != NOT_FOUND);
-    ASSERT_EQ(undone[cleared - 1], "\033[H");
-    ASSERT_EQ(undone[cleared + 1], "\033[?1049l");
-    undone.erase(
-        undone.begin() + static_cast<std::ptrdiff_t>(cleared - 1),
-        undone.begin() + static_cast<std::ptrdiff_t>(cleared + 1)
-    );
     // No frame was cut short, so no reset comes before the undo escapes (kitty logs a lone ST as a
     // parse error).
     ASSERT_EQ(undone.size(), applied.size());
@@ -683,6 +695,26 @@ TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)
         const std::string undo = undo_of(applied[i]);
         ASSERT_FALSE(undo.empty());
         ASSERT_TRUE(undone[undone.size() - 1 - i] == undo);
+    }
+}
+
+// GNU screen has no alternate screen by default, so the picture would stay above the shell.
+TEST(session, leave_clears_the_picture_only_inside_a_multiplexer)
+{
+    for (const bool inside : { true, false })
+    {
+        Pty pty;
+        Responder responder(pty.master.fd, plain_reply(inside ? "\033P>|tmux 3.4\033\\" : ""));
+        terminal::Session session(pty.slave.fd, pty.slave.fd);
+        ASSERT_EQ(session.capabilities().multiplexer == terminal::Multiplexer::TmuxOrScreen, inside);
+        size_t from = after_query(responder);
+        session.enter(false);
+        until_marker(session, responder, from, "entered");
+        from = responder.output().size();
+        session.leave();
+        const std::string left = until_marker(session, responder, from, "left");
+        ASSERT_EQ(left.find("\033[H\033[2J\033[?1049l") != NOT_FOUND, inside);
+        ASSERT_EQ(left.find("\033[2J") != NOT_FOUND, inside);
     }
 }
 
@@ -759,6 +791,19 @@ TEST(session, write_wraps_frames_in_synchronized_output_only_when_supported)
         const std::string out = responder.wait_for_size(from + expected.size());
         ASSERT_TRUE(out.substr(from) == expected);
     }
+}
+
+// mintty has no synchronized output and takes older marks of its own.
+TEST(session, write_wraps_frames_in_the_marks_a_terminal_is_known_for)
+{
+    Pty pty;
+    Responder responder(pty.master.fd, plain_reply("\033[>77;30701;0c"));
+    terminal::Session session(pty.slave.fd, pty.slave.fd);
+    const size_t from = after_query(responder);
+    ASSERT_EQ(session.write("frame"), terminal::WriteResult::Written);
+    const std::string expected = "\033P=1;420s\033\\frame\033P=2s\033\\";
+    const std::string out = responder.wait_for_size(from + expected.size());
+    ASSERT_TRUE(out.substr(from) == expected);
 }
 
 TEST(session, write_delivers_every_byte_through_short_writes)
