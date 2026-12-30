@@ -120,7 +120,7 @@ namespace app
         [[nodiscard]] bool animating() const { return drawable() && m_state.continuous(); }
         [[nodiscard]] Samples samples();
         // Whether the image shows an older look while the backend compiles the one asked for.
-        [[nodiscard]] bool awaiting() const noexcept { return m_awaited.has_value(); }
+        [[nodiscard]] bool awaiting() const { return m_awaited.has_value() && m_backend->compiling(); }
         // Brings image() to the state's frame at `now`, in full or as `draft` says; false when the
         // image stays as it was. With `keep_better` that includes one with more than the draft asks for.
         bool render(Clock::time_point now, const std::optional<Draft> &draft = {}, bool keep_better = true);

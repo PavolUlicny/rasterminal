@@ -1010,7 +1010,8 @@ namespace platform
         }
 
         // Async-signal-safe: only atomics, pause, tcsetattr, write, poll, shm_unlink (see
-        // unlink_remembered_shm), sigaction and raise.
+        // unlink_remembered_shm), sigaction and raise. Answers still on their way from the terminal reach
+        // the shell, since a handler must not wait for a slow line.
         inline void restore_terminal_on_signal(int number) noexcept
         {
             // A second thread that crashes meanwhile would end the process before the first has

@@ -809,9 +809,8 @@ namespace app
         }
         input.supersample = supersample->factor;
         // The runtime tracks changes against the description it filled last, so the
-        // screenshot reuses the screen's, which the next frame fills again.
-        drop_image();
-        m_redraw.image = true;
+        // screenshot reuses the screen's.
+        const bool on_screen = std::exchange(m_image, nullptr) != nullptr && m_shown;
         fill(input);
         const render::Image &rendered = m_backend->render(m_desc);
         m_unrendered = false;
@@ -839,6 +838,13 @@ namespace app
         const bool saved = !special && output::write_png(rendered, target, error);
         // A screenshot usually renders far more pixels than the screen.
         m_backend->release_targets();
+        // The terminal still shows its picture, so only what lookups under the cursor read is drawn again.
+        if (on_screen)
+        {
+            fill(drawn(*m_shown));
+            m_image = &m_backend->render(m_desc);
+            m_unrendered = false;
+        }
         // The name leads, so a bar too narrow for the whole path cuts the directory.
         const std::string directory = platform::path_utf8(platform::utf8_path(target).parent_path());
         std::string text = saved ? "Saved " + file_name(target) : file_name(target) + ": " + error;
@@ -847,6 +853,7 @@ namespace app
             text += saved ? " in " + directory : " (in " + directory + ")";
         }
         m_state.show_message({ std::move(text), saved ? viewer::MessageKind::Info : viewer::MessageKind::Error }, now);
+        m_redraw.hud = true;
     }
 
     // At most one bar message per MESSAGE_TIME, so a message every frame cannot grow the

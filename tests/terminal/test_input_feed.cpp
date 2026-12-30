@@ -391,7 +391,8 @@ TEST(input_feed, bytes_are_stamped_while_the_loop_is_busy)
     Piped in;
     ASSERT_TRUE(in.read_fd >= 0);
     ASSERT_TRUE(in.push("\033[0n"));
-    std::this_thread::sleep_for(milliseconds(300));
+    in.reader.wait(Clock::now() + LONG_WAIT);
+    std::this_thread::sleep_for(milliseconds(1));
     const Clock::time_point busy_until = Clock::now();
     const terminal::InputEvent event = next_event(in.reader);
     ASSERT_EQ(event.type, Type::Status);

@@ -106,6 +106,10 @@ namespace app
     {
         output::FrameSender::Options options;
         options.target_fps = settings.target_fps;
+        if (settings.max_fps_given)
+        {
+            options.max_fps = settings.max_fps;
+        }
         const viewer::IntegerRange quality = settings.motion_quality.value_or(AUTO_MOTION_QUALITY);
         options.worst = quality.min;
         options.best = quality.max;

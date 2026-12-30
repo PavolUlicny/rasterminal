@@ -129,6 +129,13 @@ namespace platform
         return interrupt_requested() || suspend_requested();
     }
 
+    // What a read does once an interrupt was requested.
+    enum class OnInterrupt : uint8_t
+    {
+        Stop,
+        GoOn,
+    };
+
     namespace detail
     {
 #ifdef _WIN32
@@ -217,18 +224,19 @@ namespace platform
             console_input_wake_enabled.store(true);
         }
 
-        inline bool read_console_byte(char &out) noexcept
+        inline bool read_console_byte(char &out, OnInterrupt on_interrupt = OnInterrupt::Stop) noexcept
         {
+            const bool stops = on_interrupt == OnInterrupt::Stop;
             // Arm cancellation across the gap between _kbhit and _getch.
             console_input_read_active.store(true);
-            if (interrupt_flag.load())
+            if (stops && interrupt_flag.load())
             {
                 console_input_read_active.store(false);
                 return false;
             }
             const int value = _getch();
             console_input_read_active.store(false);
-            if (value == EOF || interrupt_flag.load())
+            if (value == EOF || (stops && interrupt_flag.load()))
             {
                 return false;
             }
@@ -810,13 +818,15 @@ namespace platform
 
         // What read_input_slice returns after reading `byte_count` bytes from the signaled
         // console: a record that is no byte is discarded, since it would keep the handle signaled.
-        inline int finish_input_slice(HANDLE input, int byte_count, ReadConsoleInputFn read_input) noexcept
+        inline int finish_input_slice(
+            HANDLE input, int byte_count, ReadConsoleInputFn read_input, OnInterrupt on_interrupt = OnInterrupt::Stop
+        ) noexcept
         {
             if (byte_count != 0)
             {
                 return byte_count;
             }
-            if (interrupt_requested())
+            if (on_interrupt == OnInterrupt::Stop && interrupt_requested())
             {
                 return -1;
             }
@@ -826,12 +836,12 @@ namespace platform
         }
 
         // The console API yields one byte at a time.
-        inline int read_console_bytes(char *out, int cap) noexcept
+        inline int read_console_bytes(char *out, int cap, OnInterrupt on_interrupt) noexcept
         {
             int n = 0;
             while (n < cap && _kbhit())
             {
-                if (!read_console_byte(out[n]))
+                if (!read_console_byte(out[n], on_interrupt))
                 {
                     break;
                 }
@@ -857,7 +867,7 @@ namespace platform
     inline int read_waiting_input([[maybe_unused]] int fd, char *out, int cap) noexcept
     {
 #ifdef _WIN32
-        return detail::read_console_bytes(out, cap);
+        return detail::read_console_bytes(out, cap, OnInterrupt::Stop);
 #else
         // poll() first, so a blocking descriptor cannot stall the caller. A read of 0 is an EOF
         // only when it repeats: Ctrl+Z or a mode change can flush the input between poll and
@@ -906,8 +916,14 @@ namespace platform
     // Waits at most 50 ms, and at most timeout_ms, for input on fd, then reads what is there:
     // the count, 0 to call again (nothing yet, or a signal ended the wait), -1 to stop. The short
     // slices let the caller notice a control request that does not end a Windows wait. Windows
-    // waits on the console instead of fd.
-    inline int read_input_slice([[maybe_unused]] int fd, char *out, int cap, int timeout_ms) noexcept
+    // waits on the console instead of fd. An interrupt stops only the Windows read.
+    inline int read_input_slice(
+        [[maybe_unused]] int fd,
+        char *out,
+        int cap,
+        int timeout_ms,
+        [[maybe_unused]] OnInterrupt on_interrupt = OnInterrupt::Stop
+    ) noexcept
     {
         constexpr int SLICE_MS = 50;
 #ifdef _WIN32
@@ -921,7 +937,9 @@ namespace platform
         {
             return -1;
         }
-        return detail::finish_input_slice(input, detail::read_console_bytes(out, cap), ReadConsoleInputW);
+        return detail::finish_input_slice(
+            input, detail::read_console_bytes(out, cap, on_interrupt), ReadConsoleInputW, on_interrupt
+        );
 #else
         pollfd pfd = { fd, POLLIN, 0 };
         const int ready = poll_descriptors(&pfd, 1, std::min(timeout_ms, SLICE_MS));

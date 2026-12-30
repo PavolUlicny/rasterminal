@@ -197,6 +197,21 @@ TEST(frame_sender, a_target_paces_frames_without_answers)
     ASSERT_TRUE(caller.sender.next_frame() == begin + milliseconds(550));
 }
 
+// Where no speed control sets the rate, the user's limit does.
+TEST(frame_sender, a_limit_holds_without_a_link)
+{
+    for (const FrameSender::Options &options :
+         { FrameSender::Options{ .max_fps = 5 },
+           FrameSender::Options{ .question = Question::Status, .local = true, .max_fps = 5 } })
+    {
+        Caller caller(options);
+        const Clock::time_point begin = caller.now;
+        (void)caller.move();
+        caller.answer(milliseconds(5));
+        ASSERT_TRUE(caller.sender.next_frame() == begin + milliseconds(200));
+    }
+}
+
 // A resize draws at once, however many come.
 TEST(frame_sender, frames_that_could_not_wait_do_not_hold_up_the_next)
 {
@@ -481,14 +496,31 @@ TEST(frame_sender, an_exact_picture_that_draws_slowly_waits_for_a_longer_rest)
 TEST(frame_sender, leaving_asks_what_is_not_on_its_way)
 {
     Caller caller(SMALL);
-    ASSERT_TRUE(caller.sender.unasked() == Answer::DeviceAttributes);
+    ASSERT_TRUE(caller.sender.final_question().answer == Answer::DeviceAttributes);
     (void)caller.move();
     caller.answer(milliseconds(5));
     ASSERT_TRUE(caller.rest().ends_with("\033[5n\033[c"));
-    ASSERT_TRUE(caller.sender.unasked() == Answer::SecondaryDeviceAttributes);
+    ASSERT_TRUE(caller.sender.final_question().answer == Answer::SecondaryDeviceAttributes);
+    ASSERT_EQ(caller.sender.final_question().count, 1);
     caller.sender.answered(Answer::DeviceAttributes, caller.now);
     ASSERT_FALSE(caller.sender.waiting());
-    ASSERT_TRUE(caller.sender.unasked() == Answer::DeviceAttributes);
+    ASSERT_TRUE(caller.sender.final_question().answer == Answer::DeviceAttributes);
+}
+
+// Its answers to a fence and to the last question look alike.
+TEST(frame_sender, a_terminal_with_two_answers_gets_its_last_question_twice)
+{
+    Caller caller({ .question = Question::DeviceAttributes, .starts_small = true });
+    ASSERT_EQ(caller.sender.final_question().count, 1);
+    (void)caller.move();
+    caller.sender.answered(Answer::DeviceAttributes, caller.now);
+    caller.now += milliseconds(5);
+    caller.sender.answered(Answer::DeviceAttributes, caller.now);
+    ASSERT_TRUE(caller.rest().ends_with("\033[c\033[>c"));
+    ASSERT_TRUE(caller.sender.final_question().answer == Answer::SecondaryDeviceAttributes);
+    ASSERT_EQ(caller.sender.final_question().count, 2);
+    caller.sender.answered(Answer::SecondaryDeviceAttributes, caller.now);
+    ASSERT_EQ(caller.sender.final_question().count, 1);
 }
 
 // No probe before a frame: nothing on this computer packs the two together.
@@ -497,10 +529,10 @@ TEST(frame_sender, only_a_fence_on_its_way_changes_the_kind_of_the_next)
 {
     Caller caller(ASKS);
     (void)caller.move();
-    const Answer before = caller.sender.unasked();
+    const Answer before = caller.sender.final_question().answer;
     caller.sender.forget_answers();
     ASSERT_FALSE(caller.sender.waiting());
-    ASSERT_TRUE(caller.sender.unasked() == before);
+    ASSERT_TRUE(caller.sender.final_question().answer == before);
     // The answer to what was forgotten counts for nothing.
     caller.sender.answered(Answer::Status, caller.now + milliseconds(300));
     ASSERT_FALSE(caller.sender.speed().rate > 0);

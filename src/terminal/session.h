@@ -38,11 +38,17 @@ namespace terminal
         Closed, // the terminal hung up; the program exits
     };
 
-    enum class LastQuestion : uint8_t
+    // Asked when the terminal is given away, so that the answers before its own reach nobody else.
+    struct LastQuestion
     {
-        None,
-        DeviceAttributes,          // DA1
-        SecondaryDeviceAttributes, // DA2
+        enum class Kind : uint8_t
+        {
+            None,
+            DeviceAttributes,          // DA1
+            SecondaryDeviceAttributes, // DA2
+        };
+        Kind kind = Kind::None;
+        int answers = 1; // of its kind that come, with those to earlier questions
     };
 
     class Session
@@ -96,7 +102,7 @@ namespace terminal
         // Without enter() it sends only what an earlier stalled leave still owes. `last_question` names
         // one whose answer is not on its way when others are, which would reach the shell as text: it
         // is asked, and everything up to its answer dropped.
-        void leave(std::string_view first = {}, LastQuestion last_question = LastQuestion::None);
+        void leave(std::string_view first = {}, LastQuestion last_question = {});
 
         // Writes one frame's bytes so that the terminal shows them at once, when it has a way to.
         // Retries short writes and waits out a stopped output (Ctrl+S) until it restarts or a
@@ -106,7 +112,7 @@ namespace terminal
 
         // Ctrl+Z: leave with these, raise SIGTSTP, and enter again on SIGCONT. The caller then
         // calls forget(false) on its presenter, since the terminal lost the image.
-        void suspend(std::string_view first, LastQuestion last_question = LastQuestion::None);
+        void suspend(std::string_view first, LastQuestion last_question = {});
 
         // The file name in the window title; the previous title comes back on leave(). Control
         // characters are dropped. Before enter() it waits for enter().

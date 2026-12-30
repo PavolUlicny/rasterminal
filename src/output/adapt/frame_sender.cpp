@@ -306,12 +306,14 @@ namespace output
         {
             m_flight->sent(now);
         }
-        if (!m_governor && m_options.target_fps)
+        const std::optional<double> held = m_options.target_fps ? m_options.target_fps : m_options.max_fps;
+        if (!m_governor && held)
         {
             // On a grid, so that a late start does not delay every later frame.
             // One that did not wait for its turn, as after a resize, starts the grid anew.
-            const bool on_grid = start >= m_next && start - m_next < ticks(apart);
-            m_next = (on_grid ? m_next : start) + ticks(apart);
+            const Clock::duration step = ticks(Seconds(1.0 / *held));
+            const bool on_grid = start >= m_next && start - m_next < step;
+            m_next = (on_grid ? m_next : start) + step;
         }
         keep_memory(now);
         m_rest_at = !m_any && m_options.starts_small ? now : now + REST;
@@ -593,14 +595,15 @@ namespace output
         return m_governor ? m_governor->waiting() : m_flight && m_flight->waiting();
     }
 
-    Answer FrameSender::unasked() const
+    FrameSender::Final FrameSender::final_question() const
     {
+        const bool fenced = m_governor && m_governor->fence_open();
         if (!m_governor || m_options.question == Question::DeviceAttributes)
         {
-            return Answer::SecondaryDeviceAttributes;
+            return { .answer = Answer::SecondaryDeviceAttributes, .count = fenced ? 2 : 1 };
         }
         const bool primary = m_governor->fence() == Fence::DeviceAttributes;
-        return primary == m_governor->fence_open() ? Answer::SecondaryDeviceAttributes : Answer::DeviceAttributes;
+        return { .answer = primary == fenced ? Answer::SecondaryDeviceAttributes : Answer::DeviceAttributes };
     }
 
     Governor::State FrameSender::speed() const

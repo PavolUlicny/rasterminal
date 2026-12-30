@@ -52,6 +52,8 @@ KITTY_KEYS_POP = b"\x1b[<u"
 PLAIN_REPLY = b"\x1b[?2026;2$y\x1b[?62;22c\x1b[0n"
 # Kitty graphics with PNG, proven by the refused broken one, and a 10x20-pixel cell, then the same.
 KITTY_REPLY = b"\x1b_Gi=33;OK\x1b\\\x1b_Gi=34;EBADPNG:x\x1b\\\x1b[6;20;10t" + PLAIN_REPLY
+# Kitty graphics that read the pictures from this computer's memory.
+KITTY_MEMORY_REPLY = b"\x1b_Gi=%d;OK\x1b\\" % 32 + KITTY_REPLY
 # Kitty graphics with SGR pixel mouse reports (mode 1016).
 KITTY_PIXEL_MOUSE_REPLY = b"\x1b[?1016;2$y" + KITTY_REPLY
 # Sixel in DA1 with xterm's geometry and register replies, and a 10x20-pixel cell.
@@ -534,9 +536,10 @@ def kitty_frame(frame):
     return b"\x1b_G" in frame and b"a=T" in frame
 
 
-def kitty_pictures(out):
-    """The id and width of each PNG picture in `out` that arrived whole, in order. Fails when anything
-    but its next chunk follows a chunk that announced more, which a terminal would add to the picture."""
+def kitty_uploads(out):
+    """The id, width and file of each PNG picture in `out` that arrived whole, in order. Fails when
+    anything but its next chunk follows a chunk that announced more, which a terminal would add to the
+    picture."""
     pictures = []
     upload = None
     data = b""
@@ -551,10 +554,15 @@ def kitty_pictures(out):
             continue
         data += chunk
         if fields.get(b"m", b"0") == b"0":
-            if base64.b64decode(data[:len(data) // 4 * 4]).endswith(b"IEND\xaeB`\x82"):
-                pictures.append((int(upload[b"i"]), int(upload[b"s"])))
+            png = base64.b64decode(data[:len(data) // 4 * 4])
+            if png.endswith(b"IEND\xaeB`\x82"):
+                pictures.append((int(upload[b"i"]), int(upload[b"s"]), png))
             upload = None
     return pictures
+
+
+def kitty_pictures(out):
+    return [(number, width) for number, width, _ in kitty_uploads(out)]
 
 
 def triangle_soup(count, bin_name):
@@ -671,6 +679,66 @@ class InteractiveTest(support.BinaryTest):
             viewer.wait_frame(kitty_frame, start)
         pictures = self.wait_exact(viewer, mark)
         self.assertGreater(len(pictures), 5)
+        self.quit(viewer)
+
+    # Over a link a drag is spread over the frames after it. None of it may get lost, and what follows
+    # the drag acts on the view it led to.
+    def test_a_smoothed_drag_ends_at_the_same_view(self):
+        def view_after(viewer, *keys):
+            mark = viewer.size()
+            for key in keys:
+                viewer.send(key)
+                time.sleep(0.007)
+            self.wait_exact(viewer, mark)
+            viewer.wait_quiet()
+            return kitty_uploads(viewer.since(mark))[-1]
+
+        drag = [b"\x1b[<0;40;12M", *(b"\x1b[<32;%d;12M" % column for column in range(41, 56)), b"\x1b[<0;55;12m"]
+        smoothed = self.start_over_link(1e6, 0.02)
+        viewer = self.start(reply=KITTY_REPLY, link=(1e6, 0.02))
+        self.wait_exact(viewer)
+        viewer.wait_quiet()
+        start = kitty_uploads(viewer.since(0))[-1]
+        dragged = view_after(viewer, *drag)
+        self.assertNotEqual(dragged[2], start[2])
+        self.assertEqual(view_after(smoothed, *drag)[1:], dragged[1:])
+        self.assertEqual(view_after(smoothed, *drag[:-1], drag[-1] + b"r")[1:], start[1:])
+        self.quit(viewer)
+        self.quit(smoothed)
+
+    # A frame in shared memory waits until the terminal is through with the one before. A change of the
+    # status line that came meanwhile goes right behind it, before the next answer.
+    def test_the_status_line_behind_a_waiting_frame(self):
+        viewer = self.start(reply=KITTY_MEMORY_REPLY, link=(1e9, 0.02))
+        for _ in range(3):
+            mark = viewer.send(TURN)
+            viewer.wait_frame(kitty_frame, mark)
+        viewer.wait_quiet()
+        # The next frame is drawn for an answer as early as those before.
+        viewer.link = (1e9, 0.6)
+        mark = viewer.send(TURN)
+        viewer.wait_frame(kitty_frame, mark)
+        mark = viewer.send(TURN)
+        time.sleep(0.2)
+        viewer.send(b"v")
+        viewer.wait_frame(kitty_frame, mark)
+        sent = viewer.arrived(mark)
+        viewer.wait_for(b"This file has no material variants", mark)
+        said = next(time for end, time in viewer.arrivals if b"no material variants" in viewer.output[mark:end])
+        self.assertGreaterEqual(said, sent)
+        self.assertLess(said - sent, 0.2)
+        self.quit(viewer)
+
+    def test_a_screenshot_sends_no_picture(self):
+        directory = self.temporary_directory()
+        viewer = self.start("--screenshot-size", "64x48", "--screenshot-file", directory / "shot.png",
+                            reply=KITTY_REPLY, env=OVER_SSH, link=(60e3, 0.05), cols=160)
+        viewer.wait_for(b"s=1600,")
+        viewer.wait_quiet()
+        mark = viewer.send(b"\x10")
+        viewer.wait_for(b"Saved shot.png", mark)
+        viewer.wait_quiet()
+        self.assertEqual(kitty_pictures(viewer.since(mark)), [])
         self.quit(viewer)
 
     # The terminal is told that the upload is over before anything else.
@@ -809,7 +877,7 @@ class InteractiveTest(support.BinaryTest):
         self.assertNotIn(b"--graphics", viewer.since(0))
         self.quit(viewer)
 
-    def wait_gpu_frame(self, viewer):
+    def wait_gpu_frame(self, viewer, drawn=image_frame):
         """Waits for the viewer's first image; skips the test if it ended for want of a device."""
         start = time.monotonic()
         while not viewer.frames() and not viewer.reported() and time.monotonic() - start < TIMEOUT:
@@ -820,7 +888,7 @@ class InteractiveTest(support.BinaryTest):
             if result == "exit 1":
                 self.skip_without_gpu(1, reason)
             self.fail(f"{result}: {reason}")
-        viewer.wait_frame(image_frame)
+        viewer.wait_frame(drawn)
 
     # The GPU backend in the loop, on the device the environment selects (VK_DRIVER_FILES).
     def test_gpu(self):
@@ -958,6 +1026,22 @@ class InteractiveTest(support.BinaryTest):
         viewer.send(b"s")
         time.sleep(1.5)
         self.assertEqual(viewer.images(mark), [])
+        self.quit(viewer)
+
+    # The exact picture waits for the look, and no longer once that is not wanted.
+    def test_a_look_taken_back_at_rest_sharpens_the_picture(self):
+        viewer = self.start("--no-watch", backend=("gpu", "--gpu", GPU_DEVICE), reply=KITTY_REPLY,
+                            env=dict(OVER_SSH, RASTERMINAL_GPU_COMPILE_DELAY="1000"), link=(60e3, 0.05))
+        self.wait_gpu_frame(viewer, kitty_frame)
+        self.wait_exact(viewer)
+        viewer.wait_quiet()
+        mark = viewer.send(TURN)
+        viewer.wait_frame(kitty_frame, mark)
+        viewer.send(b"s")
+        time.sleep(0.35)
+        self.assertTrue(all(width < 800 for _, width in kitty_pictures(viewer.since(mark))))
+        mark = viewer.send(b"s")
+        self.wait_exact(viewer, mark)
         self.quit(viewer)
 
     # The bar hidden and shown again clears the screen, so the kept image goes out again.
@@ -1410,6 +1494,27 @@ class InteractiveTest(support.BinaryTest):
         time.sleep(0.05)
         self.assertTrue(viewer.raw())
         viewer.send(ANSWERS[question])
+        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+        self.assertEqual(viewer.typed_ahead(), 0)
+        self.assert_restored(viewer)
+
+    # One that does not know CSI 5 n has no third kind of answer, so the last one comes twice.
+    def test_late_answers_of_a_terminal_with_two_kinds(self):
+        viewer = self.start(reply=KITTY_REPLY.replace(ANSWERS[DSR], b""), env=OVER_SSH, link=(1e6, 0.02))
+        self.wait_exact(viewer)
+        viewer.wait_quiet()
+        viewer.answers = False
+        fence = b"\x1b[>c"
+        turned = viewer.send(TURN)
+        viewer.wait_for(fence, turned)
+        asked = viewer.since(turned)
+        self.assertNotIn(DSR, asked)
+        mark = viewer.send(b"q")
+        self.assertEqual(self.last_question(viewer, mark), fence)
+        viewer.send(ANSWERS[b"\x1b[c"] * asked.count(b"\x1b[c") + ANSWERS[fence])
+        time.sleep(0.05)
+        self.assertTrue(viewer.raw())
+        viewer.send(ANSWERS[fence])
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
         self.assertEqual(viewer.typed_ahead(), 0)
         self.assert_restored(viewer)

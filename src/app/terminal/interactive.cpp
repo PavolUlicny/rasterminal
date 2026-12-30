@@ -259,13 +259,15 @@ namespace app
             // still on their way.
             [[nodiscard]] terminal::LastQuestion last_question() const
             {
+                using Kind = terminal::LastQuestion::Kind;
                 if (!m_sender.waiting())
                 {
-                    return terminal::LastQuestion::None;
+                    return {};
                 }
-                return m_sender.unasked() == output::Answer::DeviceAttributes
-                           ? terminal::LastQuestion::DeviceAttributes
-                           : terminal::LastQuestion::SecondaryDeviceAttributes;
+                const output::FrameSender::Final last = m_sender.final_question();
+                return { .kind = last.answer == output::Answer::DeviceAttributes ? Kind::DeviceAttributes
+                                                                                 : Kind::SecondaryDeviceAttributes,
+                         .answers = last.count };
             }
 
             bool handle(const terminal::InputEvent &event, Clock::time_point now)
@@ -793,6 +795,11 @@ namespace app
                     earlier(m_sender.send_at());
                     return next;
                 }
+                // What changed while a frame waited to go out.
+                if (m_view.redraw().hud)
+                {
+                    earlier(Clock::now());
+                }
                 if (m_view.redraw().image)
                 {
                     earlier(m_sender.next_frame());
@@ -801,7 +808,7 @@ namespace app
                 {
                     earlier(std::max(m_pacer.next_start(), m_sender.next_frame()));
                 }
-                else if (!m_shader_wait && m_view.drawable())
+                else if (!(m_shader_wait && m_view.awaiting()) && m_view.drawable())
                 {
                     if (const std::optional<Clock::time_point> rest = m_sender.rest_deadline())
                     {

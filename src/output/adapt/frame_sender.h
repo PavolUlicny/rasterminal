@@ -59,6 +59,7 @@ namespace output
             std::optional<double> worst;
             std::optional<double> best;
             std::optional<double> target_fps; // held instead of a rate that suits the link
+            std::optional<double> max_fps;    // the user's limit, which holds without a link too
             std::FILE *log = nullptr;         // every decision and answer, for bug reports
         };
 
@@ -137,8 +138,14 @@ namespace output
         void answered(Answer answer, Clock::time_point at);
         // Whether answers are still to come, which would end up in the shell.
         [[nodiscard]] bool waiting() const;
-        // The kind of answer that none of them is.
-        [[nodiscard]] Answer unasked() const;
+        // What to ask last so that its answer comes after all of them. `count`: how many of that kind
+        // come until then.
+        struct Final
+        {
+            Answer answer = Answer::SecondaryDeviceAttributes;
+            int count = 1;
+        };
+        [[nodiscard]] Final final_question() const;
 
         // What is known about the link.
         [[nodiscard]] Governor::State speed() const;

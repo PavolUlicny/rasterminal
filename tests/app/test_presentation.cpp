@@ -130,6 +130,7 @@ TEST(presentation, the_sender_follows_the_quality_and_target_options)
     ASSERT_EQ(options.worst.value_or(0), 3.0);
     ASSERT_EQ(options.best.value_or(0), 100.0);
     ASSERT_FALSE(options.target_fps.has_value());
+    ASSERT_FALSE(options.max_fps.has_value()); // the default does not slow down a drag
 
     settings.motion_quality = viewer::IntegerRange{ .min = 20, .max = 60 };
     settings.target_fps = 24;
@@ -137,4 +138,8 @@ TEST(presentation, the_sender_follows_the_quality_and_target_options)
     ASSERT_EQ(options.worst.value_or(0), 20.0);
     ASSERT_EQ(options.best.value_or(0), 60.0);
     ASSERT_EQ(options.target_fps.value_or(0), 24.0);
+
+    settings.max_fps_given = true;
+    settings.max_fps = 15;
+    ASSERT_EQ(app::sender_options(settings, output::Protocol::Kitty, {}).max_fps.value_or(0), 15.0);
 }

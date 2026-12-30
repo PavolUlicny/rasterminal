@@ -921,14 +921,19 @@ TEST(platform, input_slice_interrupt_skips_record_fallback)
     query_record_read_call_count() = 0;
     platform::detail::interrupt_flag.store(true, std::memory_order_release);
     const int interrupted = platform::detail::finish_input_slice(INVALID_HANDLE_VALUE, 0, count_query_record_read);
+    // The wait for late answers after Ctrl+C.
+    const int went_on = platform::detail::finish_input_slice(
+        INVALID_HANDLE_VALUE, 0, count_query_record_read, platform::OnInterrupt::GoOn
+    );
     platform::detail::interrupt_flag.store(false, std::memory_order_relaxed);
     const int discarded = platform::detail::finish_input_slice(INVALID_HANDLE_VALUE, 0, count_query_record_read);
     const int bytes = platform::detail::finish_input_slice(INVALID_HANDLE_VALUE, 2, count_query_record_read);
 
     ASSERT_EQ(interrupted, -1);
+    ASSERT_EQ(went_on, 0);
     ASSERT_EQ(discarded, 0);
     ASSERT_EQ(bytes, 2);
-    ASSERT_EQ(query_record_read_call_count(), 1U);
+    ASSERT_EQ(query_record_read_call_count(), 2U);
 }
 
 // An interrupt overrides an error status too, as the POSIX re-raise does.

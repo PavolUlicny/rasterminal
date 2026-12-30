@@ -48,7 +48,11 @@ namespace
     struct Faults
     {
         bool lose_render = false; // the next render finds the device gone
+        bool compiling = false;   // no look but the one on screen is ready
         uint32_t renders = 0;
+        frame::View view; // of the last render
+        float line_width = 0.0f;
+        float point_size = 0.0f;
     };
 
     // The CPU backend, reported as a GPU whose device `faults` can take away.
@@ -72,8 +76,16 @@ namespace
                 throw render::DeviceLost("lost by the test");
             }
             ++m_faults.renders;
+            m_faults.view = frame.view;
+            m_faults.line_width = frame.look.line_width;
+            m_faults.point_size = frame.look.point_size;
             return m_inner->render(frame);
         }
+        [[nodiscard]] bool ready(const frame::FrameDesc & /*frame*/, std::chrono::milliseconds /*wait*/) override
+        {
+            return !m_faults.compiling;
+        }
+        [[nodiscard]] bool compiling() override { return m_faults.compiling; }
         void release_targets() override { m_inner->release_targets(); }
         [[nodiscard]] std::optional<render::Hit> id_at(uint32_t x, uint32_t y) const override
         {
@@ -349,8 +361,8 @@ TEST(scene_view, recovers_from_a_lost_device)
     ASSERT_TRUE(v.view->image() != nullptr);
 }
 
-// The picture on screen makes way for the saved one, so the next frame renders again at its size.
-TEST(scene_view, screenshot_asks_for_the_screen_again)
+// The terminal still shows its picture, and a double click looks up the surface in it.
+TEST(scene_view, a_screenshot_leaves_the_picture_on_screen)
 {
     const std::string path = tmp_path("rasterminal_scene_view.png");
     std::filesystem::remove(path);
@@ -362,10 +374,60 @@ TEST(scene_view, screenshot_asks_for_the_screen_again)
     v.view->act(Action::Screenshot, v.now);
     ASSERT_TRUE(v.message().starts_with("Saved rasterminal_scene_view.png in "));
     ASSERT_TRUE(std::filesystem::file_size(path) > 0);
-    ASSERT_TRUE(v.view->image() == nullptr);
-    ASSERT_TRUE(v.draw());
+    ASSERT_TRUE(v.view->redraw().hud);
+    ASSERT_FALSE(v.view->redraw().image);
+    ASSERT_TRUE(v.view->image() != nullptr);
     ASSERT_EQ(v.view->image()->width, SIZE.width);
+    ASSERT_FALSE(v.view->render(v.now));
+    v.view->act(Action::SetPivot, v.now, {});
+    ASSERT_FALSE(v.message() == "No surface under the cursor");
     std::filesystem::remove(path);
+}
+
+// Its lines and points keep their share of the picture, and the view keeps the shape of the full size,
+// which the draft's whole pixels miss.
+TEST(scene_view, a_draft_shows_the_same_view)
+{
+    viewer::Settings settings = cpu_settings();
+    settings.line_width = 4.0;
+    settings.point_size = 8.0;
+    Viewer v({ HOUSE }, settings);
+    ASSERT_TRUE(v.draw());
+    const frame::View full = v.faults.view;
+    ASSERT_EQ(v.faults.line_width, 4.0f);
+    const app::SceneView::Draft draft{ .size = { .width = 17, .height = 12 }, .supersample = 1 };
+    ASSERT_TRUE(v.view->render(v.now, draft, false));
+    ASSERT_EQ(v.view->image()->width, 17u);
+    ASSERT_EQ(v.faults.view.projection.m[0][0], full.projection.m[0][0]);
+    ASSERT_EQ(v.faults.view.projection.m[1][1], full.projection.m[1][1]);
+    ASSERT_EQ(v.faults.line_width, 1.0f);
+    ASSERT_EQ(v.faults.point_size, 2.0f);
+}
+
+TEST(scene_view, a_draft_finds_the_surface_under_the_cursor)
+{
+    Viewer v({ HOUSE });
+    ASSERT_TRUE(v.view->render(v.now, app::SceneView::Draft{ .size = { .width = 16, .height = 12 } }, false));
+    v.view->act(Action::SetPivot, v.now, {});
+    ASSERT_FALSE(v.message() == "No surface under the cursor");
+    v.view->act(Action::SetPivot, v.now, { .x = -0.66, .y = -0.49 });
+    ASSERT_TRUE(v.message() == "No surface under the cursor");
+}
+
+// A look is no longer awaited once the backend has it, before any frame shows it.
+TEST(scene_view, a_ready_look_is_not_awaited)
+{
+    Viewer v({ HOUSE });
+    ASSERT_TRUE(v.draw());
+    v.faults.compiling = true;
+    v.view->act(Action::NextStyle, v.now);
+    ASSERT_FALSE(v.draw());
+    ASSERT_TRUE(v.view->awaiting());
+    v.faults.compiling = false;
+    ASSERT_FALSE(v.view->awaiting());
+    v.view->update(v.now);
+    ASSERT_TRUE(v.view->redraw().refresh);
+    ASSERT_TRUE(v.view->render(v.now));
 }
 
 TEST(scene_view, waits_only_for_what_has_a_time)
