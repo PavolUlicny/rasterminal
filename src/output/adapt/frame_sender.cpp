@@ -320,7 +320,10 @@ namespace output
         m_any = true;
         m_moved = now;
         m_waited = false;
-        m_shown = { .cost = rung(m_rung).cost, .whole = m_rung == best_rung(), .exact = m_motion.exact };
+        // m_motion.exact is about how the frame was drawn, which `m_full_work` above learns from.
+        m_shown = { .cost = rung(m_rung).cost,
+                    .whole = m_rung == best_rung(),
+                    .exact = m_motion.exact && m_presenter.traits().moving_is_exact };
 
         log(now, "work", work.value_or(Seconds(0)).count() * 1e3, m_drew / 1e6, 1.0 / apart.count());
         const Governor::State state = speed();

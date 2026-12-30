@@ -142,7 +142,8 @@ namespace output
                          .needs_cell_size = true,
                          .first_rung = FIRST_RUNG,
                          .rest_growth = 3.5,
-                         .rest_unsure = 2.4 };
+                         .rest_unsure = 2.4,
+                         .moving_is_exact = false };
             }
 
             [[nodiscard]] PixelSize pixels_per_cell(terminal::CellMetrics cell) const override

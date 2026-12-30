@@ -68,7 +68,7 @@ namespace
         bool set_pixel_limit(output::PixelSize /*limit*/) override { return false; }
         [[nodiscard]] output::Traits traits() const override
         {
-            return { .first_rung = 1, .keeps_memory = keeps_memory };
+            return { .first_rung = 1, .moving_is_exact = moving_is_exact, .keeps_memory = keeps_memory };
         }
         void release_memory() override { released++; }
         [[nodiscard]] output::PixelSize pixels_per_cell(terminal::CellMetrics /*cell*/) const override
@@ -78,6 +78,7 @@ namespace
         [[nodiscard]] const output::EncodeStats &stats() const override { return m_stats; }
 
         size_t scale = 1;
+        bool moving_is_exact = true;
         bool keeps_memory = false;
         int released = 0;
 
@@ -297,6 +298,44 @@ TEST(frame_sender, a_picture_that_was_exact_while_moving_needs_no_other)
     Caller caller(ASKS);
     (void)caller.move();
     caller.answer(milliseconds(5));
+    ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+}
+
+TEST(frame_sender, a_full_size_frame_that_was_not_exact_gets_one_exact_picture)
+{
+    Caller caller(ASKS);
+    caller.letters.moving_is_exact = false;
+    (void)caller.move();
+    ASSERT_EQ(caller.render.size.width, 1000u);
+    ASSERT_FALSE(caller.sender.quality().has_value());
+    caller.answer(milliseconds(5));
+    caller.now += milliseconds(140);
+    ASSERT_TRUE(caller.rest().empty());
+    caller.now += milliseconds(10);
+    ASSERT_TRUE(caller.rest().starts_with("<rest3:x"));
+    ASSERT_EQ(caller.render.supersample, 2u);
+    ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+}
+
+// The moving frame tells how long the exact picture takes to draw. Nothing rougher comes in between.
+TEST(frame_sender, a_full_size_frame_that_draws_slowly_gets_its_exact_picture_after_a_longer_rest)
+{
+    Caller caller(ASKS);
+    caller.letters.moving_is_exact = false;
+    caller.per_sample = 5e-8; // 0.2 s in full
+    (void)caller.move();
+    caller.answer(milliseconds(1));
+    const Clock::time_point stopped = caller.now;
+    std::string all;
+    while (all.empty() && caller.now - stopped < std::chrono::seconds(3))
+    {
+        caller.now += milliseconds(5);
+        all = caller.rest();
+        all = all == "|" ? "" : all;
+    }
+    ASSERT_TRUE(caller.now - stopped > milliseconds(590));
+    ASSERT_TRUE(all.starts_with("<rest3:x"));
+    ASSERT_EQ(caller.render.supersample, 2u);
     ASSERT_FALSE(caller.sender.rest_deadline().has_value());
 }
 

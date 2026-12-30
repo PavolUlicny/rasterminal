@@ -52,6 +52,8 @@ namespace output
         // The longest an exact picture may take to be sent without a rougher one before it, in
         // seconds, while the link's speed is only known to be at least something.
         double rest_unsure = 1.2;
+        // A moving frame at the best rung is the resting picture, so nothing has to follow it.
+        bool moving_is_exact = true;
         // Holds on to memory between frames, which release_memory gives back.
         bool keeps_memory = false;
     };
