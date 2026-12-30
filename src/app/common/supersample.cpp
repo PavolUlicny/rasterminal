@@ -1,5 +1,6 @@
 #include "src/app/common/supersample.h"
 
+#include "src/frame/frame_input.h"
 #include "src/platform/expected.h"
 #include "src/render/backend.h"
 
@@ -76,6 +77,20 @@ namespace app
         return fit;
     }
 
+    void keep_samples(frame::FrameInput &input, const Sampling &sampling)
+    {
+        if (sampling.most_kept == 0)
+        {
+            return;
+        }
+        const uint32_t factor = input.supersample;
+        input.output_width *= factor;
+        input.output_height *= factor;
+        input.look.line_width *= static_cast<float>(factor);
+        input.look.point_size *= static_cast<float>(factor) * sampling.point_scale;
+        input.supersample = 1;
+    }
+
     uint64_t sample_budget(const SampleBudgets &budgets, const render::Info &backend)
     {
         return backend.kind == render::BackendKind::Gpu && !backend.software ? budgets.gpu : budgets.cpu;
@@ -96,40 +111,47 @@ namespace app
         uint64_t auto_budget,
         uint32_t width,
         uint32_t height,
-        const render::Limits &limits
+        const render::Limits &limits,
+        uint32_t most_kept
     )
     {
-        const uint32_t wanted =
-            requested ? *requested : budget_factor(auto_budget, width, height, limits.max_supersample);
+        const uint32_t largest = most_kept == 0 ? limits.max_supersample : most_kept;
+        const uint32_t asked = most_kept == 0 ? requested.value_or(0) : std::min(requested.value_or(0), most_kept);
+        const uint32_t wanted = requested ? asked : budget_factor(auto_budget, width, height, largest);
         const auto fit = fit_supersample(wanted, width, height, limits);
         if (!fit)
         {
             return platform::Unexpected{ fit.error() };
         }
         SupersampleChoice choice;
-        choice.factor = std::min(fit->factor, limits.max_supersample);
+        choice.factor = std::min(fit->factor, largest);
         if (choice.factor < wanted)
         {
             const std::string why = choice.factor == fit->factor
                                         ? fit->reduced_by
-                                        : "the backend's largest factor is " + std::to_string(limits.max_supersample);
-            const std::string asked = requested ? std::to_string(wanted) : "auto (" + std::to_string(wanted) + ")";
-            choice.note = "--supersample " + asked + " reduced to " + std::to_string(choice.factor) + ": " + why;
+                                        : "the backend's largest factor is " + std::to_string(largest);
+            const std::string which = requested ? std::to_string(wanted) : "auto (" + std::to_string(wanted) + ")";
+            choice.note = "--supersample " + which + " reduced to " + std::to_string(choice.factor) + ": " + why;
         }
         return choice;
     }
 
     platform::Expected<SupersampleChoice, std::string> rechoose_supersample(
-        std::optional<uint32_t> requested, uint64_t auto_budget, uint32_t width, uint32_t height, render::Limits limits
+        std::optional<uint32_t> requested,
+        uint64_t auto_budget,
+        uint32_t width,
+        uint32_t height,
+        render::Limits limits,
+        uint32_t most_kept
     )
     {
-        auto choice = choose_supersample(requested, auto_budget, width, height, limits);
+        auto choice = choose_supersample(requested, auto_budget, width, height, limits, most_kept);
         if (choice)
         {
             return choice;
         }
         limits.target_budget = std::numeric_limits<uint64_t>::max();
-        auto drawn = choose_supersample(1, auto_budget, width, height, limits);
+        auto drawn = choose_supersample(1, auto_budget, width, height, limits, most_kept);
         if (drawn)
         {
             drawn->note = choice.error();

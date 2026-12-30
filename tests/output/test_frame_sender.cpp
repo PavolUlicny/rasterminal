@@ -60,7 +60,9 @@ namespace
             const render::Image &image, terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/, std::string &out
         ) override
         {
-            out += m_kind + std::string(size_t{ image.width } * image.height / 1000 * scale, 'x');
+            const std::string text(size_t{ image.width } * image.height / 1000 * scale, 'x');
+            out += m_kind + text;
+            m_stats = { .bytes = text.size(), .extra_load = text.size() * extra_load };
         }
         void forget(bool /*cut*/) override {}
         void withdraw(std::string & /*out*/) override {}
@@ -78,6 +80,7 @@ namespace
         [[nodiscard]] const output::EncodeStats &stats() const override { return m_stats; }
 
         size_t scale = 1;
+        size_t extra_load = 0; // for each byte
         bool moving_is_exact = true;
         bool keeps_memory = false;
         int released = 0;
@@ -381,6 +384,54 @@ TEST(frame_sender, a_slow_link_gets_steps_in_parts)
     ASSERT_TRUE(count(all, ">") > 10);
     ASSERT_EQ(count(all, "x"), 1000u * 1250u);
     ASSERT_EQ(count(all, "!"), 0u);
+}
+
+// Text that keeps the terminal busy for longer than its bytes take counts like more bytes.
+TEST(frame_sender, slow_text_counts_as_more_bytes)
+{
+    const auto last_size = [](size_t scale, size_t extra_load)
+    {
+        Caller caller(SMALL);
+        caller.letters.scale = scale;
+        caller.letters.extra_load = extra_load;
+        for (int i = 0; i < 40; i++)
+        {
+            const size_t bytes = caller.move().size();
+            caller.answer(milliseconds(1 + (bytes * (1 + extra_load) / 1000))); // 1 MB/s
+            caller.now += milliseconds(10);
+        }
+        return caller.render.size.width;
+    };
+    ASSERT_EQ(last_size(10, 0), 1000u);
+    ASSERT_TRUE(last_size(10, 99) < 1000);
+    ASSERT_EQ(last_size(10, 99), last_size(1000, 0));
+}
+
+TEST(frame_sender, slow_text_goes_out_in_smaller_parts)
+{
+    const auto longest_part = [](size_t extra_load)
+    {
+        Caller caller(SMALL);
+        caller.letters.scale = 10; // 10 KB in full
+        caller.letters.extra_load = extra_load;
+        (void)caller.move();
+        caller.answer(milliseconds(400 * (1 + extra_load) / 100)); // 100 KB/s for 100 of each byte
+        size_t longest = 0;
+        for (int i = 0; i < 2000 && caller.sender.rest_deadline(); i++)
+        {
+            const std::string out = caller.rest();
+            longest = std::max(longest, count(out, "x"));
+            caller.now += milliseconds(50);
+            if (out.size() > 1)
+            {
+                caller.sender.answered(Answer::Status, caller.now);
+                caller.sender.answered(Answer::DeviceAttributes, caller.now);
+            }
+        }
+        return longest;
+    };
+    ASSERT_TRUE(longest_part(99) < 9000);
+    ASSERT_TRUE(longest_part(99) * 2 < longest_part(0));
 }
 
 // At rest no new question goes out while the old ones are open, so the wait itself has to end.

@@ -97,7 +97,7 @@ namespace app
             return fail(started.error());
         }
         std::unique_ptr<Loaded> loaded = std::move(*started);
-        auto launched = launch(settings, *loaded, first_look, PNG_SAMPLE_BUDGET, size.width, size.height, stderr);
+        auto launched = launch(settings, *loaded, first_look, PNG_SAMPLING, size.width, size.height, stderr);
         if (!launched)
         {
             return fail(launched.error());
@@ -172,7 +172,7 @@ namespace app
                     reloaded = true;
                     print_backend_notes(*loaded, stderr);
                     const auto supersample = fit_supersample(
-                        settings, PNG_SAMPLE_BUDGET, size.width, size.height, *loaded->backend, input.look, stderr
+                        settings, PNG_SAMPLING, size.width, size.height, *loaded->backend, input.look, stderr
                     );
                     if (!supersample)
                     {

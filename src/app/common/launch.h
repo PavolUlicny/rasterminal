@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/app/common/startup.h"
+#include "src/app/common/supersample.h"
 #include "src/frame/frame_input.h"
 #include "src/frame/look.h"
 #include "src/platform/expected.h"
@@ -29,7 +30,7 @@ namespace app
         const viewer::Settings &settings,
         const Loaded &loaded,
         const frame::Look &first_look,
-        uint64_t auto_budget,
+        const Sampling &sampling,
         uint32_t width,
         uint32_t height,
         std::FILE *err
@@ -50,11 +51,11 @@ namespace app
     // runs, unless it runs because two devices were lost, and the upload's own notes.
     void print_backend_notes(const Loaded &loaded, std::FILE *err);
 
-    // The supersample factor for a width x height output with `look` on `backend` (`auto_budget` for
-    // --supersample auto), printing its note to `err` when the factor is reduced.
+    // The supersample factor for a width x height output with `look` on `backend`, printing its note to
+    // `err` when the factor is reduced.
     [[nodiscard]] platform::Expected<uint32_t, std::string> fit_supersample(
         const viewer::Settings &settings,
-        uint64_t auto_budget,
+        const Sampling &sampling,
         uint32_t width,
         uint32_t height,
         const render::Backend &backend,

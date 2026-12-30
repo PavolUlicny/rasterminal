@@ -64,7 +64,7 @@ namespace app
 
     platform::Expected<uint32_t, std::string> fit_supersample(
         const viewer::Settings &settings,
-        uint64_t auto_budget,
+        const Sampling &sampling,
         uint32_t width,
         uint32_t height,
         const render::Backend &backend,
@@ -72,8 +72,10 @@ namespace app
         std::FILE *err
     )
     {
-        const auto supersample =
-            choose_supersample(settings.supersample, auto_budget, width, height, backend.limits(look));
+        const auto supersample = choose_supersample(
+            settings.supersample, sample_budget(sampling.budgets, backend.info()), width, height, backend.limits(look),
+            sampling.most_kept
+        );
         if (!supersample)
         {
             return platform::Unexpected{ supersample.error() };
@@ -89,7 +91,7 @@ namespace app
         const viewer::Settings &settings,
         const Loaded &loaded,
         const frame::Look &first_look,
-        uint64_t auto_budget,
+        const Sampling &sampling,
         uint32_t width,
         uint32_t height,
         std::FILE *err
@@ -112,8 +114,7 @@ namespace app
         {
             return platform::Unexpected{ std::move(input.error()) };
         }
-        const auto supersample =
-            fit_supersample(settings, auto_budget, width, height, *loaded.backend, input->look, err);
+        const auto supersample = fit_supersample(settings, sampling, width, height, *loaded.backend, input->look, err);
         if (!supersample)
         {
             return platform::Unexpected{ supersample.error() };

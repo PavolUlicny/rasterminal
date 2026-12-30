@@ -226,7 +226,7 @@ namespace output
                 most--;
             }
             m_rung = m_governor ? m_governor->rung(now, { .lowest = m_allowed.lowest, .highest = most }) : most;
-            const uint32_t limit = picture.fixed ? 1 : m_rung < best_rung() ? MOST_FACTOR : m_most;
+            const uint32_t limit = picture.fixed ? 1 : rung(m_rung).pixels < 1.0 ? MOST_FACTOR : m_most;
             const double room = std::sqrt(budget / (m_samples * rung(m_rung).pixels));
             factor = picture.fixed || picture.any_factor
                          ? static_cast<uint32_t>(std::clamp(room, 1.0, static_cast<double>(limit)))
@@ -273,7 +273,7 @@ namespace output
     void
     FrameSender::sent_moving(Clock::time_point start, Clock::time_point now, size_t bytes, std::optional<Seconds> work)
     {
-        const size_t load = bytes + AROUND + (2 * m_options.carrier.size());
+        const size_t load = bytes + m_presenter.stats().extra_load + AROUND + (2 * m_options.carrier.size());
         Seconds apart = period();
         if (m_governor)
         {
@@ -429,6 +429,8 @@ namespace output
         m_sent = 0;
         m_presenter.set_rung(m_step.rung, true);
         m_presenter.encode(image, picture.area, picture.cell, m_picture);
+        const EncodeStats &stats = m_presenter.stats();
+        m_load = 1.0 + (static_cast<double>(stats.extra_load) / static_cast<double>(std::max<size_t>(stats.bytes, 1)));
         m_open = true;
     }
 
@@ -441,7 +443,7 @@ namespace output
         size_t end = m_picture.size();
         const bool at_once =
             !m_governor || end == 0 ||
-            (m_sent == 0 && m_governor->knows_speed() && link_time(static_cast<double>(end)) < ONE_PART);
+            (m_sent == 0 && m_governor->knows_speed() && link_time(m_load * static_cast<double>(end)) < ONE_PART);
         if (!at_once)
         {
             const size_t most = m_governor->piece(now);
@@ -449,7 +451,8 @@ namespace output
             {
                 return {};
             }
-            end = m_presenter.cut(m_picture, std::min(end, m_sent + most));
+            const auto room = static_cast<size_t>(std::ceil(static_cast<double>(most) / m_load));
+            end = m_presenter.cut(m_picture, std::min(end, m_sent + room));
         }
         const bool last = end == m_picture.size();
         const bool alone = m_sent == 0 && last;
@@ -472,7 +475,7 @@ namespace output
             std::string &questions = alone ? m_after : m_part;
             Governor &governor = *m_governor;
             questions += behind();
-            governor.sent_piece(now, bytes, last);
+            governor.sent_piece(now, static_cast<size_t>(m_load * static_cast<double>(bytes)), last);
             append_fence(governor, now, last, questions);
             if (last)
             {

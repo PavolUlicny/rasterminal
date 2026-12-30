@@ -1,5 +1,6 @@
 #pragma once
 
+#include "src/frame/frame_input.h"
 #include "src/platform/expected.h"
 #include "src/render/backend.h"
 
@@ -51,6 +52,22 @@ namespace app
     // --output writes one image, so no frame time bounds it: every factor fits.
     inline constexpr uint64_t PNG_SAMPLE_BUDGET = UINT64_MAX;
 
+    // How the images for one kind of output are sampled.
+    struct Sampling
+    {
+        SampleBudgets budgets; // --supersample auto's
+        // The largest factor, for output that averages the samples itself: they stay pixels of the
+        // image. 0: the backend averages, up to the largest factor it has.
+        uint32_t most_kept = 0;
+        // --point-size counts in pixels of the image at factor 1 times this.
+        float point_scale = 1.0F;
+    };
+    inline constexpr Sampling PNG_SAMPLING = { .budgets = { .cpu = PNG_SAMPLE_BUDGET, .gpu = PNG_SAMPLE_BUDGET } };
+
+    // Makes the input's samples pixels, with lines and points as wide in the picture as before, where
+    // `sampling` keeps them.
+    void keep_samples(frame::FrameInput &input, const Sampling &sampling);
+
     // The one of `budgets` that `backend` has. A GPU backend on a CPU-type Vulkan device takes the CPU
     // budget: lavapipe renders 2 to 8 times slower than the CPU backend.
     [[nodiscard]] uint64_t sample_budget(const SampleBudgets &budgets, const render::Info &backend);
@@ -60,9 +77,9 @@ namespace app
     [[nodiscard]] uint32_t budget_factor(uint64_t budget, uint32_t width, uint32_t height, uint32_t max_factor);
 
     // The factor a run renders at for --supersample (unset: the factor `auto_budget` gives at
-    // this size) and the output size,
-    // capped to the backend's largest factor, with the note to show when it is below the asked
-    // one.
+    // this size) and the output size, capped to the backend's largest factor, with the note to show
+    // when it is below the asked one. `most_kept` is Sampling's: asking for more than that is not
+    // worth a note.
     struct SupersampleChoice
     {
         uint32_t factor = 1;
@@ -74,13 +91,19 @@ namespace app
         uint64_t auto_budget,
         uint32_t width,
         uint32_t height,
-        const render::Limits &limits
+        const render::Limits &limits,
+        uint32_t most_kept = 0
     );
 
     // The same for a session that is already drawing. A larger window or another look must not end
     // it over the memory budget, which is an estimate, so factor 1 goes past the budget with a note.
     // Only the limits a frame cannot be drawn beyond are an error.
     [[nodiscard]] platform::Expected<SupersampleChoice, std::string> rechoose_supersample(
-        std::optional<uint32_t> requested, uint64_t auto_budget, uint32_t width, uint32_t height, render::Limits limits
+        std::optional<uint32_t> requested,
+        uint64_t auto_budget,
+        uint32_t width,
+        uint32_t height,
+        render::Limits limits,
+        uint32_t most_kept = 0
     );
 } // namespace app

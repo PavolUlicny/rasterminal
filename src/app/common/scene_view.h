@@ -77,14 +77,14 @@ namespace app
         };
 
         // `files` is the file list, the first of which `loaded` holds. The view takes the backend over,
-        // since the scenes it loads later must outlive it. `budgets` are --supersample auto's where the
+        // since the scenes it loads later must outlive it. `sampling` is that of where the
         // images go. `state` starts from the launch input for `loaded`.
         SceneView(
             const viewer::Settings &settings,
             std::vector<std::string> files,
             Loaded &loaded,
             platform::ThreadPool &pool,
-            const SampleBudgets &budgets,
+            const Sampling &sampling,
             viewer::State &state,
             viewer::FileWatch watch
         );
@@ -239,7 +239,7 @@ namespace app
         bool m_unrendered = false;    // no backend rendered m_desc since its last fill
         Redraw m_redraw;
         Events m_events;
-        SampleBudgets m_budgets;
+        Sampling m_sampling;
         struct
         {
             std::optional<uint32_t> asked;   // --supersample, unset for auto

@@ -1,6 +1,8 @@
 #include "src/app/terminal/presentation.h"
 
+#include "src/app/common/supersample.h"
 #include "src/output/adapt/frame_sender.h"
+#include "src/output/presenter.h"
 #include "src/output/protocol.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
@@ -135,6 +137,13 @@ namespace app
         // The answer covers what the environment does not name, as after sudo or in a container.
         options.starts_small = !options.local && (caps.over_ssh || caps.slow_answer);
         return options;
+    }
+
+    Sampling sampling(output::Protocol protocol, const output::Traits &traits) noexcept
+    {
+        return { .budgets = sample_budgets(protocol),
+                 .most_kept = traits.averages_up_to,
+                 .point_scale = traits.point_scale };
     }
 
     OutputLog open_output_log()

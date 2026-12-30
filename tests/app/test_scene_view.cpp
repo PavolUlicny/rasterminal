@@ -123,7 +123,12 @@ namespace
     // A front end with no screen: it holds what one owns and passes the time in.
     struct Viewer
     {
-        explicit Viewer(std::vector<std::string> files, viewer::Settings options = cpu_settings(), uint32_t losses = 0)
+        explicit Viewer(
+            std::vector<std::string> files,
+            viewer::Settings options = cpu_settings(),
+            uint32_t losses = 0,
+            const app::Sampling &sampling = SAMPLING
+        )
             : settings(std::move(options)), pool(2)
         {
             platform::Progress progress;
@@ -138,8 +143,8 @@ namespace
             std::FILE *notes = std::tmpfile();
             ASSERT_TRUE(notes != nullptr);
             const auto launched = app::launch(
-                settings, loaded, viewer::launch_look(settings, viewer::PNG_DEFAULTS), BUDGET, SIZE.width, SIZE.height,
-                notes
+                settings, loaded, viewer::launch_look(settings, viewer::PNG_DEFAULTS), sampling, SIZE.width,
+                SIZE.height, notes
             );
             std::fclose(notes);
             ASSERT_TRUE(launched.has_value());
@@ -147,8 +152,7 @@ namespace
                 settings, launched->input, launched->camera, loaded.scene.metadata, viewer::PNG_DEFAULTS.backgrounds
             );
             view = std::make_unique<app::SceneView>(
-                settings, std::move(files), loaded, pool, app::SampleBudgets{ .cpu = BUDGET, .gpu = BUDGET }, *state,
-                viewer::FileWatch{}
+                settings, std::move(files), loaded, pool, sampling, *state, viewer::FileWatch{}
             );
             view->resize(SIZE);
             static_cast<void>(view->prepare());
@@ -197,6 +201,7 @@ namespace
         }
 
         static constexpr uint64_t BUDGET = uint64_t{ 1 } << 30U;
+        static constexpr app::Sampling SAMPLING = { .budgets = { .cpu = BUDGET, .gpu = BUDGET } };
 
         viewer::Settings settings;
         platform::ThreadPool pool;
@@ -406,6 +411,40 @@ TEST(scene_view, a_draft_shows_the_same_view)
     ASSERT_EQ(v.faults.view.projection.m[1][1], full.projection.m[1][1]);
     ASSERT_EQ(v.faults.line_width, 1.0f);
     ASSERT_EQ(v.faults.point_size, 2.0f);
+}
+
+// Samples that stay pixels: the image is larger, and the picture in it is the same.
+TEST(scene_view, kept_samples_make_a_larger_image)
+{
+    viewer::Settings settings = cpu_settings();
+    settings.line_width = 1.0;
+    settings.point_size = 3.0;
+    settings.supersample = 2;
+    app::Sampling sampling = Viewer::SAMPLING;
+    sampling.most_kept = 2;
+    sampling.point_scale = 2.0F;
+    Viewer v({ HOUSE }, settings, 0, sampling);
+    ASSERT_TRUE(v.draw());
+    ASSERT_EQ(v.view->image()->width, 2 * SIZE.width);
+    ASSERT_EQ(v.view->image()->height, 2 * SIZE.height);
+    ASSERT_EQ(v.faults.view.supersample, 1u);
+    ASSERT_EQ(v.faults.line_width, 2.0F);
+    ASSERT_EQ(v.faults.point_size, 12.0F);
+    ASSERT_EQ(v.view->samples().factor, 2u);
+    v.view->act(Action::SetPivot, v.now, {});
+    ASSERT_FALSE(v.message() == "No surface under the cursor");
+    v.view->act(Action::SetPivot, v.now, { .x = -0.66, .y = -0.49 });
+    ASSERT_TRUE(v.message() == "No surface under the cursor");
+
+    // Another number of samples is another size of image, which no pipeline has to be compiled for.
+    const app::SceneView::Draft draft{ .size = SIZE, .supersample = 1 };
+    v.view->act(Action::NextStyle, v.now);
+    v.faults.compiling = true;
+    ASSERT_TRUE(v.view->samples().any_factor);
+    ASSERT_TRUE(v.view->render(v.now, draft, false));
+    ASSERT_EQ(v.view->image()->width, SIZE.width);
+    ASSERT_EQ(v.faults.line_width, 1.0F);
+    ASSERT_EQ(v.faults.point_size, 6.0F);
 }
 
 TEST(scene_view, a_draft_finds_the_surface_under_the_cursor)

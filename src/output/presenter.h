@@ -26,6 +26,9 @@ namespace output
     {
         double encode_ms = 0.0;
         size_t bytes = 0;
+        // What showing them costs the terminal beyond taking the bytes, as a number of bytes that would
+        // take it as long.
+        size_t extra_load = 0;
     };
 
     // What the app adapts to the presenter it runs.
@@ -54,6 +57,11 @@ namespace output
         double rest_unsure = 1.2;
         // A moving frame at the best rung is the resting picture, so nothing has to follow it.
         bool moving_is_exact = true;
+        // Averages the pixels itself and can use an image this many times as large along each side as
+        // render_size and motion_size say, whose samples are then pixels; 0: it takes no such images.
+        uint32_t averages_up_to = 0;
+        // Of points against --point-size, for pixels that are parts of a cell.
+        float point_scale = 1.0F;
         // Holds on to memory between frames, which release_memory gives back.
         bool keeps_memory = false;
     };

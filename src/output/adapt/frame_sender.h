@@ -213,6 +213,7 @@ namespace output
         Clock::time_point m_rest_after; // no exact picture before, since it is slow to draw
         std::string m_picture;          // the bytes of the resting picture on its way
         size_t m_sent = 0;              // of them
+        double m_load = 1.0;            // what each counts as, with EncodeStats::extra_load
         bool m_open = false;
         Step m_step;
         std::string m_closing; // ends a picture that will not be finished

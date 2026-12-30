@@ -5,6 +5,7 @@
 
 #include "src/app/common/supersample.h"
 #include "src/output/adapt/frame_sender.h"
+#include "src/output/presenter.h"
 #include "src/output/protocol.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
@@ -79,4 +80,5 @@ namespace app
         }
         return KITTY_SAMPLE_BUDGETS;
     }
+    [[nodiscard]] Sampling sampling(output::Protocol protocol, const output::Traits &traits) noexcept;
 } // namespace app

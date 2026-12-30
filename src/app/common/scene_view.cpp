@@ -153,15 +153,15 @@ namespace app
         std::vector<std::string> files,
         Loaded &loaded,
         platform::ThreadPool &pool,
-        const SampleBudgets &budgets,
+        const Sampling &sampling,
         viewer::State &state,
         viewer::FileWatch watch
     )
         : m_pool(pool), m_files(std::move(files)), m_loaded(loaded), m_scene(&loaded.scene),
           m_backend(std::move(loaded.backend)), m_losses(loaded.losses), m_watch(std::move(watch)), m_state(state),
-          m_settings(settings), m_runtime(std::make_unique<frame::Runtime>(loaded.scene, &pool)), m_budgets(budgets),
+          m_settings(settings), m_runtime(std::make_unique<frame::Runtime>(loaded.scene, &pool)), m_sampling(sampling),
           m_supersample{ .asked = settings.supersample,
-                         .auto_budget = sample_budget(budgets, m_backend->info()),
+                         .auto_budget = sample_budget(sampling.budgets, m_backend->info()),
                          .note = {} }
     {
     }
@@ -379,7 +379,7 @@ namespace app
             }
             m_backend = std::move(*cpu);
         }
-        m_supersample.auto_budget = sample_budget(m_budgets, m_backend->info());
+        m_supersample.auto_budget = sample_budget(m_sampling.budgets, m_backend->info());
     }
 
     // Uploads `scene`, making a backend first when there is none.
@@ -426,8 +426,8 @@ namespace app
         {
             return std::nullopt;
         }
-        const auto width = static_cast<double>(m_shown->output_width);
-        const auto height = static_cast<double>(m_shown->output_height);
+        const auto width = static_cast<double>(m_image->width);
+        const auto height = static_cast<double>(m_image->height);
         const double x = std::floor((pointer.x * height) + (width / 2.0));
         const double y = std::floor((pointer.y * height) + (height / 2.0));
         if (x < 0.0 || y < 0.0 || x >= width || y >= height)
@@ -878,7 +878,8 @@ namespace app
     SupersampleChoice SceneView::supersample_for(const frame::Look &look) const
     {
         auto choice = rechoose_supersample(
-            m_supersample.asked, m_supersample.auto_budget, m_size.width, m_size.height, m_backend->limits(look)
+            m_supersample.asked, m_supersample.auto_budget, m_size.width, m_size.height, m_backend->limits(look),
+            m_sampling.most_kept
         );
         if (!choice)
         {
@@ -908,9 +909,11 @@ namespace app
     SceneView::Samples SceneView::samples()
     {
         m_factors_ready = m_factors_ready || !m_backend->compiling();
+        // Samples that stay pixels need no pipelines of their own.
+        const bool kept = m_sampling.most_kept != 0;
         return { .factor = supersample_for(m_state.frame_input().look).factor,
                  .fixed = m_supersample.asked.has_value(),
-                 .any_factor = m_factors_ready };
+                 .any_factor = kept || m_factors_ready };
     }
 
     bool SceneView::render(Clock::time_point now, const std::optional<Draft> &draft, bool keep_better)
@@ -928,7 +931,8 @@ namespace app
             input.output_width = draft->size.width;
             input.output_height = draft->size.height;
             // A look that just became ready has only the full picture's factor compiled.
-            input.supersample = m_factors_ready && !other_look ? draft->supersample : input.supersample;
+            const bool ready = m_sampling.most_kept != 0 || (m_factors_ready && !other_look);
+            input.supersample = ready ? draft->supersample : input.supersample;
         }
         bool same = false; // the picture on screen, in whatever size
         bool shown = false;
@@ -968,7 +972,8 @@ namespace app
         return true;
     }
 
-    // The input a frame is drawn with: line widths and point sizes are in pixels of the full picture.
+    // The input a frame is drawn with: line widths and point sizes are in pixels of the full picture, and
+    // samples that stay pixels make a larger one.
     frame::FrameInput SceneView::drawn(frame::FrameInput input) const
     {
         if (input.output_height != m_size.height)
@@ -977,6 +982,7 @@ namespace app
             input.look.line_width *= scale;
             input.look.point_size *= scale;
         }
+        keep_samples(input, m_sampling);
         return input;
     }
 
@@ -985,7 +991,8 @@ namespace app
     void SceneView::compile_factors()
     {
         const frame::View view = m_desc.view;
-        for (uint32_t factor = 1; factor <= m_backend->limits(m_desc.look).max_supersample; factor++)
+        const uint32_t factors = m_sampling.most_kept == 0 ? m_backend->limits(m_desc.look).max_supersample : 1;
+        for (uint32_t factor = 1; factor <= factors; factor++)
         {
             m_desc.view.supersample = factor;
             static_cast<void>(m_backend->ready(m_desc, std::chrono::milliseconds{ 0 }));

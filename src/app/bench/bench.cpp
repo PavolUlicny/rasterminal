@@ -58,9 +58,9 @@ namespace app
         // per cell, and its render size the bench size.
         constexpr terminal::CellMetrics BENCH_CELL = { 1, 1 };
         // Without --bench-graphics the bench measures the renderer's base cost: factor 1, no FXAA.
-        // A budget of no samples leaves auto at its least factor, 1.
+        // Budgets of no samples leave auto at its least factor, 1.
         constexpr viewer::PresenterDefaults BENCH_DEFAULTS = { .backgrounds = viewer::KITTY_BACKGROUND, .fxaa = false };
-        constexpr uint64_t BENCH_SAMPLE_BUDGET = 0;
+        constexpr Sampling BENCH_SAMPLING;
 
         double ms_since(Clock::time_point since)
         {
@@ -438,11 +438,10 @@ namespace app
             // As for a loss while rendering: the upload and device times span two backends.
             return fail("--bench: " + (*loaded)->lost.front());
         }
-        const uint64_t auto_budget =
-            settings.bench_graphics
-                ? sample_budget(sample_budgets(protocol(*settings.bench_graphics)), (*loaded)->backend->info())
-                : BENCH_SAMPLE_BUDGET;
-        auto launched = launch(settings, **loaded, first_look, auto_budget, size.width, size.height, stderr);
+        const Sampling sampled = settings.bench_graphics && encoder.presenter
+                                     ? sampling(protocol(*settings.bench_graphics), encoder.presenter->traits())
+                                     : BENCH_SAMPLING;
+        auto launched = launch(settings, **loaded, first_look, sampled, size.width, size.height, stderr);
         if (!launched)
         {
             return fail(launched.error());
@@ -488,6 +487,7 @@ namespace app
         {
             frame::FrameInput &input = launched->input;
             const int best_rung = encoder.presenter ? static_cast<int>(encoder.presenter->rungs().size()) - 1 : 0;
+            keep_samples(input, sampled);
             std::string bytes;
             std::string exact;
             const uint64_t total = uint64_t{ report.warmup } + report.frames;

@@ -907,13 +907,12 @@ namespace app
                 );
             }
 
-            const uint64_t auto_budget = sample_budget(sample_budgets(chosen), loaded.backend->info());
+            const Sampling sampled = sampling(chosen, traits);
             // The launch camera needs an aspect before the loop knows its first size.
             const output::PixelSize pixels =
                 presenter->render_size(image_viewport(size, settings.hud, *presenter), size.cell);
             auto launched = launch(
-                settings, loaded, first_look, auto_budget, std::max(pixels.width, 1U), std::max(pixels.height, 1U),
-                stderr
+                settings, loaded, first_look, sampled, std::max(pixels.width, 1U), std::max(pixels.height, 1U), stderr
             );
             if (!launched)
             {
@@ -930,7 +929,7 @@ namespace app
             viewer::State state(
                 settings, launched->input, launched->camera, loaded.scene.metadata, defaults.backgrounds
             );
-            SceneView view(settings, files, loaded, pool, sample_budgets(chosen), state, std::move(watch));
+            SceneView view(settings, files, loaded, pool, sampled, state, std::move(watch));
             const OutputLog log = open_output_log();
             output::FrameSender::Options sending = sender_options(settings, chosen, caps);
             sending.log = log.get();

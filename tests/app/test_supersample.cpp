@@ -1,12 +1,14 @@
 #include "tests/test.h"
 #include "src/app/common/supersample.h"
 #include "src/app/terminal/presentation.h"
+#include "src/frame/frame_input.h"
 #include "src/output/protocol.h"
 #include "src/render/backend.h"
 
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace
 {
@@ -142,19 +144,21 @@ namespace
 
     uint32_t auto_factor(output::Protocol protocol, const render::Info &backend, uint32_t width, uint32_t height)
     {
-        return app::budget_factor(app::sample_budget(app::sample_budgets(protocol), backend), width, height, 4);
+        // Blocks take up to 4x8 samples of a cell and render 2x4 pixels of it.
+        const uint32_t most = protocol == output::Protocol::Blocks ? 2 : 4;
+        return app::budget_factor(app::sample_budget(app::sample_budgets(protocol), backend), width, height, most);
     }
 } // namespace
 
-// Each budget gives back the factor measured at its output's reference size: blocks 200x224,
-// sixel and kitty 1280x720.
+// Each budget gives back the samples measured at its output's reference size: blocks 200x112 cells,
+// sixel and kitty 1280x720 pixels.
 TEST(supersample, budgets_reproduce_the_measured_factors)
 {
     using output::Protocol;
-    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 200, 224), 4u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 400, 448), 2u);
     ASSERT_EQ(auto_factor(Protocol::Sixel, CPU_BACKEND, 1280, 720), 1u);
     ASSERT_EQ(auto_factor(Protocol::Kitty, CPU_BACKEND, 1280, 720), 1u);
-    ASSERT_EQ(auto_factor(Protocol::Blocks, GPU_BACKEND, 200, 224), 4u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, GPU_BACKEND, 400, 448), 2u);
     ASSERT_EQ(auto_factor(Protocol::Sixel, GPU_BACKEND, 1280, 720), 4u);
     ASSERT_EQ(auto_factor(Protocol::Kitty, GPU_BACKEND, 1280, 720), 4u);
 }
@@ -168,11 +172,11 @@ TEST(supersample, auto_follows_the_window_size)
     ASSERT_EQ(auto_factor(Protocol::Sixel, GPU_BACKEND, 1920, 1080), 3u);
     ASSERT_EQ(auto_factor(Protocol::Kitty, GPU_BACKEND, 2560, 1440), 2u);
     ASSERT_EQ(auto_factor(Protocol::Sixel, GPU_BACKEND, 640, 360), 4u);
-    // Blocks render one pixel per column and two per row: 80x24, 300x80 and 500x300 cells.
-    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 80, 48), 4u);
-    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 300, 160), 4u);
-    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 500, 600), 2u);
-    ASSERT_EQ(auto_factor(Protocol::Blocks, GPU_BACKEND, 500, 600), 4u);
+    // 80x24, 300x80 and 500x300 cells.
+    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 160, 96), 2u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 600, 320), 2u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, CPU_BACKEND, 1000, 1200), 1u);
+    ASSERT_EQ(auto_factor(Protocol::Blocks, GPU_BACKEND, 1000, 1200), 2u);
 }
 
 // lavapipe renders slower than the CPU backend, so a CPU-type Vulkan device takes the CPU budget.
@@ -200,6 +204,45 @@ TEST(supersample, choice_is_capped_to_the_backends_largest_factor)
 
     choice = app::choose_supersample(1, 0, 20000, 10, limits(16384, PLENTY, 4));
     ASSERT_FALSE(choice.has_value());
+}
+
+// Output that averages the samples itself has its own largest factor, whatever the backend's is.
+TEST(supersample, kept_samples_have_their_own_largest_factor)
+{
+    const render::Limits one = limits(16384, PLENTY, 4); // the backend averages none
+    for (const auto &[asked, factor] : { std::pair(1U, 1U), std::pair(2U, 2U), std::pair(3U, 2U), std::pair(4U, 2U) })
+    {
+        const auto choice = app::choose_supersample(asked, 0, 160, 96, one, 2);
+        ASSERT_TRUE(choice.has_value());
+        ASSERT_EQ(choice->factor, factor);
+        ASSERT_FALSE(choice->note.has_value());
+    }
+    ASSERT_EQ(app::choose_supersample(std::nullopt, app::samples(160, 96, 4), 160, 96, one, 2)->factor, 2u);
+    ASSERT_EQ(app::choose_supersample(std::nullopt, app::samples(160, 96, 2) - 1, 160, 96, one, 2)->factor, 1u);
+    // The backend's size limits still hold, and say so.
+    const auto choice = app::choose_supersample(4, 0, 160, 96, limits(200, PLENTY, 4), 2);
+    ASSERT_EQ(choice->factor, 1u);
+    ASSERT_TRUE(choice->note.has_value());
+    expect_contains(*choice->note, "--supersample 2 reduced to 1");
+}
+
+TEST(supersample, kept_samples_become_pixels)
+{
+    frame::FrameInput input;
+    input.output_width = 160;
+    input.output_height = 96;
+    input.supersample = 2;
+    input.look.line_width = 1.5F;
+    input.look.point_size = 3.0F;
+    frame::FrameInput kept = input;
+    app::keep_samples(kept, app::PNG_SAMPLING);
+    ASSERT_TRUE(kept == input);
+    app::keep_samples(kept, { .most_kept = 2, .point_scale = 2.0F });
+    ASSERT_EQ(kept.output_width, 320u);
+    ASSERT_EQ(kept.output_height, 192u);
+    ASSERT_EQ(kept.supersample, 1u);
+    ASSERT_EQ(kept.look.line_width, 3.0F);
+    ASSERT_EQ(kept.look.point_size, 12.0F);
 }
 
 // A session that draws already goes past the memory budget at factor 1 and says so, and ends only
