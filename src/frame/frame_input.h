@@ -47,6 +47,9 @@ namespace frame
 
         uint32_t output_width = 0;
         uint32_t output_height = 0;
+        // Width against height of the picture, or 0 for the output's own. A smaller output of the same
+        // picture rounds to another one, which would move everything in it.
+        double aspect = 0.0;
         uint32_t supersample = 1; // the effective factor, after the app fitted it to the backend's limits
 
         bool operator==(const FrameInput &) const = default;

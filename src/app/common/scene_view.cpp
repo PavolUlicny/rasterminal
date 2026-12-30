@@ -101,6 +101,11 @@ namespace app
         // How often a background load's progress is read, which is also how soon its end is
         // noticed.
         constexpr std::chrono::milliseconds LOAD_POLL{ 100 };
+        uint64_t rendered_pixels(const frame::FrameInput &input)
+        {
+            return samples(input.output_width, input.output_height, input.supersample);
+        }
+
         // A look whose pipelines the driver has cached compiles within the grace, so it shows at once.
         constexpr std::chrono::milliseconds COMPILE_GRACE{ 8 };
         constexpr std::chrono::milliseconds COMPILE_POLL{ 10 };
@@ -246,7 +251,7 @@ namespace app
         }
         if (m_awaited && !m_backend->compiling())
         {
-            m_redraw.image = true;
+            m_redraw.refresh = true;
         }
         if (m_state.animation_held() && !m_backend->compiling())
         {
@@ -421,10 +426,11 @@ namespace app
         {
             return std::nullopt;
         }
-        const auto height = static_cast<double>(m_size.height);
-        const double x = std::floor((pointer.x * height) + (static_cast<double>(m_size.width) / 2.0));
+        const auto width = static_cast<double>(m_shown->output_width);
+        const auto height = static_cast<double>(m_shown->output_height);
+        const double x = std::floor((pointer.x * height) + (width / 2.0));
         const double y = std::floor((pointer.y * height) + (height / 2.0));
-        if (x < 0.0 || y < 0.0 || x >= static_cast<double>(m_size.width) || y >= height)
+        if (x < 0.0 || y < 0.0 || x >= width || y >= height)
         {
             return std::nullopt;
         }
@@ -893,8 +899,15 @@ namespace app
         }
     }
 
-    // Brings m_image to the state's frame; false when the image stays as it was.
-    bool SceneView::render(Clock::time_point now)
+    SceneView::Samples SceneView::samples()
+    {
+        m_factors_ready = m_factors_ready || !m_backend->compiling();
+        return { .factor = supersample_for(m_state.frame_input().look).factor,
+                 .fixed = m_supersample.asked.has_value(),
+                 .any_factor = m_factors_ready };
+    }
+
+    bool SceneView::render(Clock::time_point now, const std::optional<Draft> &draft, bool keep_better)
     {
         m_state.start_frame(now);
         if (!drawable())
@@ -902,28 +915,76 @@ namespace app
             drop_image();
             return true;
         }
-        const frame::FrameInput input = next_input();
-        const bool shown = m_shown == input;
+        frame::FrameInput input = next_input();
+        if (draft)
+        {
+            input.output_width = draft->size.width;
+            input.output_height = draft->size.height;
+            // A look that just became ready has only the full picture's factor compiled.
+            input.supersample = m_factors_ready ? draft->supersample : input.supersample;
+        }
+        bool same = false; // the picture on screen, in whatever size
+        bool shown = false;
+        if (m_shown)
+        {
+            frame::FrameInput resized = *m_shown;
+            resized.output_width = input.output_width;
+            resized.output_height = input.output_height;
+            resized.supersample = input.supersample;
+            same = resized == input;
+            shown = m_shown == input || (same && keep_better && m_shown->output_width >= input.output_width &&
+                                         rendered_pixels(*m_shown) >= rendered_pixels(input));
+        }
         if (!shown || m_unrendered)
         {
-            fill(input); // depth and position lookups read m_desc beside the image
+            fill(drawn(shown ? *m_shown : input)); // depth and position lookups read m_desc beside the image
         }
         note_scene_pose();
         if (shown)
         {
             return false;
         }
+        const bool other_look = !m_shown || appearance(*m_shown) != appearance(input);
         m_image = &m_backend->render(m_desc);
         m_unrendered = false;
-        // The animation starts, or goes on, once no frame of it has to wait for the compiler.
-        if (!m_shown || appearance(*m_shown) != appearance(input) || m_shown->supersample != input.supersample)
+        if (other_look)
         {
+            // The animation starts, or goes on, once no frame of it has to wait for the compiler.
             m_state.hold_animation(!compile_ahead());
+            compile_factors();
         }
         m_shown = input;
-        m_fps.frame(now);
+        if (!same)
+        {
+            m_fps.frame(now);
+        }
         note_truncation(now);
         return true;
+    }
+
+    // The input a frame is drawn with: line widths and point sizes are in pixels of the full picture.
+    frame::FrameInput SceneView::drawn(frame::FrameInput input) const
+    {
+        if (input.output_height != m_size.height)
+        {
+            const float scale = static_cast<float>(input.output_height) / static_cast<float>(m_size.height);
+            input.look.line_width *= scale;
+            input.look.point_size *= scale;
+        }
+        return input;
+    }
+
+    // Asks for the pipelines of every supersample factor a draft with the look of m_desc can have.
+    void SceneView::compile_factors()
+    {
+        const frame::View view = m_desc.view;
+        m_factors_ready = true;
+        for (uint32_t factor = 1; factor <= m_backend->limits(m_desc.look).max_supersample; factor++)
+        {
+            m_desc.view.supersample = factor;
+            m_factors_ready = m_backend->ready(m_desc, std::chrono::milliseconds{ 0 }) && m_factors_ready;
+        }
+        m_desc.view = view;
     }
 
     // Asks for the pipelines the scene's animations can need under the look of m_desc. True when the
@@ -945,6 +1006,7 @@ namespace app
     frame::FrameInput SceneView::next_input()
     {
         frame::FrameInput input = m_state.frame_input();
+        input.aspect = aspect();
         SupersampleChoice supersample = supersample_for(input.look);
         input.supersample = supersample.factor;
         note_supersample(std::move(supersample.note));

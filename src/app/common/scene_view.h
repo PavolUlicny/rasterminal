@@ -50,6 +50,23 @@ namespace app
             bool image = false; // call render
             bool hud = false;   // the bar's text changed
             bool blank = false; // what is on screen belongs to no scene any more
+            // A look asked for earlier can be drawn now. Nothing moved, so it needs no moving frame.
+            bool refresh = false;
+        };
+
+        // The size and samples of a frame that is not the full picture.
+        struct Draft
+        {
+            viewer::PixelSize size;
+            uint32_t supersample = 1;
+        };
+
+        // How the full picture is drawn, and what drafts of it can be.
+        struct Samples
+        {
+            uint32_t factor = 1;    // along a pixel's side
+            bool fixed = false;     // the user asked for it
+            bool any_factor = true; // a draft can have another one without waiting for the compiler
         };
 
         // What the front end follows after act, update or recover.
@@ -101,8 +118,12 @@ namespace app
         // Whether frames follow each other without input. Never at an empty size, where nothing
         // renders and a paced loop would spin.
         [[nodiscard]] bool animating() const { return drawable() && m_state.continuous(); }
-        // Brings image() to the state's frame at `now`; false when the image stays as it was.
-        bool render(Clock::time_point now);
+        [[nodiscard]] Samples samples();
+        // Whether the image shows an older look while the backend compiles the one asked for.
+        [[nodiscard]] bool awaiting() const noexcept { return m_awaited.has_value(); }
+        // Brings image() to the state's frame at `now`, in full or as `draft` says; false when the
+        // image stays as it was. With `keep_better` that includes one with more than the draft asks for.
+        bool render(Clock::time_point now, const std::optional<Draft> &draft = {}, bool keep_better = true);
         // The last rendered image, valid until the next render, update, act or recover. Null when
         // there is none to show.
         [[nodiscard]] const render::Image *image() const noexcept { return m_image; }
@@ -168,6 +189,8 @@ namespace app
         [[nodiscard]] SupersampleChoice supersample_for(const frame::Look &look) const;
         void note_supersample(std::optional<std::string> note);
         [[nodiscard]] bool compile_ahead();
+        void compile_factors();
+        [[nodiscard]] frame::FrameInput drawn(frame::FrameInput input) const;
         [[nodiscard]] frame::FrameInput next_input();
         void drop_image();
         void note_truncation(Clock::time_point now);
@@ -207,10 +230,12 @@ namespace app
         FpsCounter m_fps;
         viewer::PixelSize m_size;
         const render::Image *m_image = nullptr;
-        std::optional<frame::FrameInput> m_shown; // m_image's; set exactly while it is
+        // m_image's, set exactly while it is, with the widths of the full picture.
+        std::optional<frame::FrameInput> m_shown;
         // What the state asks for and the backend is still compiling, while m_shown's is drawn.
         std::optional<Appearance> m_awaited;
-        bool m_unrendered = false; // no backend rendered m_desc since its last fill
+        bool m_factors_ready = false; // nothing is left to compile for another supersample factor
+        bool m_unrendered = false;    // no backend rendered m_desc since its last fill
         Redraw m_redraw;
         Events m_events;
         SampleBudgets m_budgets;

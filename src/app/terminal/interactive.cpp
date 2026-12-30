@@ -13,6 +13,7 @@
 #include "src/frame/runtime.h"
 #include "src/input/bindings.h"
 #include "src/input/mapper.h"
+#include "src/output/adapt/frame_sender.h"
 #include "src/output/presenter.h"
 #include "src/output/protocol.h"
 #include "src/platform/console.h"
@@ -39,7 +40,9 @@
 #include "src/viewer/state.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -58,6 +61,10 @@ namespace app
 
         constexpr int64_t HELP_WHEEL_LINES = 3;
 
+        // A resting picture waits this long for the shaders of the look asked for, since one without them
+        // would be replaced at once.
+        constexpr std::chrono::milliseconds SHADER_WAIT{ 500 };
+
         // Input to viewer state, then a frame, the help screen or the HUD row alone, then a wait
         // until input or the next deadline.
         class Loop
@@ -69,7 +76,8 @@ namespace app
                 terminal::Session &session,
                 output::Presenter &presenter,
                 const input::Bindings &bindings,
-                viewer::State &state
+                viewer::State &state,
+                const output::FrameSender::Options &sending
             )
                 : m_view(view), m_session(session), m_reader(session.input_reader()),
                   // Releases wait for the flags reply to the session's push.
@@ -78,8 +86,9 @@ namespace app
                   m_cell_size_used(
                       presenter.traits().needs_cell_size || (session.capabilities().pixel_mouse && settings.input)
                   ),
-                  m_presenter(presenter), m_cells(color_mode(settings, session.capabilities())), m_state(state),
-                  m_pacer(settings.max_fps), m_help(help_entries(bindings)), m_help_key(first_key(bindings, "help"))
+                  m_presenter(presenter), m_sender(presenter, sending, Clock::now()),
+                  m_cells(color_mode(settings, session.capabilities())), m_state(state), m_pacer(settings.max_fps),
+                  m_help(help_entries(bindings)), m_help_key(first_key(bindings, "help"))
             {
                 m_mapper.set_first_person(state.first_person());
                 m_state.set_hint_keys(m_help_key, first_key(bindings, "toggle-play"));
@@ -122,7 +131,7 @@ namespace app
             void finish()
             {
                 withdraw_image();
-                m_session.leave(m_out);
+                m_session.leave(m_out, last_question());
             }
 
           private:
@@ -173,7 +182,16 @@ namespace app
             {
                 for (;;)
                 {
-                    const terminal::InputEvent event = m_reader.poll();
+                    terminal::InputEvent event;
+                    if (m_events.empty())
+                    {
+                        event = m_reader.poll();
+                    }
+                    else
+                    {
+                        event = m_events.front();
+                        m_events.pop_front();
+                    }
                     if (event.type == terminal::InputEvent::Type::None)
                     {
                         return true;
@@ -185,11 +203,69 @@ namespace app
                 }
             }
 
+            // Passes the answers that came meanwhile on to the sender, which would take them for late ones
+            // otherwise. Other input waits for the next pass.
+            void take_answers()
+            {
+                for (;;)
+                {
+                    const terminal::InputEvent event = m_reader.poll();
+                    if (event.type == terminal::InputEvent::Type::None)
+                    {
+                        return;
+                    }
+                    if (!answer(event))
+                    {
+                        m_events.push_back(event);
+                    }
+                    if (event.type == terminal::InputEvent::Type::Closed)
+                    {
+                        return;
+                    }
+                }
+            }
+
+            // Whether the event is an answer to a question of the sender, which gets it.
+            bool answer(const terminal::InputEvent &event)
+            {
+                switch (event.type)
+                {
+                case terminal::InputEvent::Type::Status:
+                    m_sender.answered(output::Answer::Status, event.at);
+                    return true;
+                case terminal::InputEvent::Type::DeviceAttributes:
+                    m_sender.answered(output::Answer::DeviceAttributes, event.at);
+                    return true;
+                case terminal::InputEvent::Type::SecondaryDeviceAttributes:
+                    m_sender.answered(output::Answer::SecondaryDeviceAttributes, event.at);
+                    return true;
+                default:
+                    return false;
+                }
+            }
+
+            // The question to ask before the terminal goes to another program, while answers to others are
+            // still on their way.
+            [[nodiscard]] terminal::LastQuestion last_question() const
+            {
+                if (!m_sender.waiting())
+                {
+                    return terminal::LastQuestion::None;
+                }
+                return m_sender.unasked() == output::Answer::DeviceAttributes
+                           ? terminal::LastQuestion::DeviceAttributes
+                           : terminal::LastQuestion::SecondaryDeviceAttributes;
+            }
+
             bool handle(const terminal::InputEvent &event, Clock::time_point now)
             {
                 if (event.type == terminal::InputEvent::Type::Closed)
                 {
                     return false;
+                }
+                if (answer(event))
+                {
+                    return true;
                 }
                 if (event.type == terminal::InputEvent::Type::CellSize)
                 {
@@ -388,6 +464,7 @@ namespace app
                     m_presenter.forget(true);
                     m_need.cut = false;
                 }
+                m_sender.close(m_out);
                 m_presenter.withdraw(m_out);
             }
 
@@ -398,7 +475,9 @@ namespace app
                 m_state.release_all();
                 m_mapper.release_all();
                 withdraw_image();
-                m_session.suspend(m_out);
+                m_session.suspend(m_out, last_question());
+                m_sender.forget_answers();
+                m_events.clear();
                 // The terminal dropped its queued input with the mode changes, so a sequence the
                 // reader holds the start of has lost its end; the next byte must not extend it.
                 m_reader = m_session.input_reader();
@@ -461,6 +540,7 @@ namespace app
                 {
                     m_presenter.forget(m_need.cut);
                     m_need.cut = false;
+                    m_sender.close(m_out);
                     // VS Code hatches the cells of a deleted image until something clears them.
                     m_presenter.withdraw(m_out);
                     m_out += terminal::CLEAR_SCREEN;
@@ -479,35 +559,133 @@ namespace app
                     redraw = { .image = redraw.image };
                     return write();
                 }
-                bool drawn = false;
-                if (redraw.image || (m_view.animating() && now >= m_pacer.next_start()))
+                const bool moves = redraw.image || (m_view.animating() && now >= m_pacer.next_start());
+                const bool again = m_need.repaint || m_need.clear;
+                if (moves && !again && now < m_sender.next_frame())
                 {
-                    if (m_view.drawable())
+                    if (redraw.hud)
                     {
-                        m_pacer.started(now);
+                        draw_hud();
                     }
-                    drawn = m_view.render(now);
+                    redraw = { .image = redraw.image };
+                    return write();
                 }
-                if (drawn || m_need.repaint || m_need.clear)
+                if (redraw.refresh && !moves && !m_view.animating())
                 {
-                    if (const render::Image *image = m_view.image())
+                    m_sender.restart_rest(now);
+                }
+                output::FrameSender::Write part;
+                bool framed = false;
+                if (moves || again)
+                {
+                    framed = draw_frame(now, moves, again);
+                    if (m_need.cut)
                     {
-                        m_presenter.encode(*image, m_viewport, m_size.cell, m_out);
+                        return true; // the question did not go out, so the frame waits for the next pass
                     }
-                    else
-                    {
-                        // The viewport is empty: the terminal has no rows left for the image.
-                        m_presenter.withdraw(m_out);
-                    }
+                }
+                else if (!m_view.animating())
+                {
+                    part = draw_rest(now);
+                    m_out += part.update;
                 }
                 // A frame that keeps its image can still follow a key the HUD shows.
-                if (redraw.hud || redraw.image || drawn || m_need.repaint || m_need.clear)
+                if (redraw.hud || redraw.image || framed || again)
                 {
                     draw_hud();
                 }
                 m_need = {};
                 redraw = {};
-                return write();
+                if (!framed)
+                {
+                    return written(m_session.write(m_out, part.after));
+                }
+                m_sender.sent_moving(now, Clock::now(), m_out.size(), m_work);
+                return written(m_session.write(m_out, m_sender.behind()));
+            }
+
+            [[nodiscard]] output::FrameSender::Picture picture()
+            {
+                const SceneView::Samples samples = m_view.samples();
+                return { .area = m_viewport,
+                         .cell = m_size.cell,
+                         .supersample = samples.factor,
+                         .fixed = samples.fixed,
+                         .any_factor = samples.any_factor };
+            }
+
+            static SceneView::Draft draft(const output::FrameSender::Render &render)
+            {
+                return { .size = { .width = render.size.width, .height = render.size.height },
+                         .supersample = render.supersample };
+            }
+
+            // Leaves the bytes of a moving frame in m_out, or none when the image on screen still holds.
+            // `again`: the terminal lost that image.
+            bool draw_frame(Clock::time_point now, bool moves, bool again)
+            {
+                if (!m_view.drawable())
+                {
+                    // The viewport is empty: the terminal has no rows left for the image.
+                    m_view.render(now);
+                    m_presenter.withdraw(m_out);
+                    return false;
+                }
+                if (moves)
+                {
+                    m_pacer.started(now);
+                }
+                const output::FrameSender::Picture full = picture();
+                const bool drawn = m_view.render(now, draft(m_sender.next_motion(now, full)), !again);
+                if (!drawn && !again)
+                {
+                    return false;
+                }
+                take_answers();
+                if (!written(m_session.write({}, m_sender.ask(Clock::now()))) || m_need.cut)
+                {
+                    return false;
+                }
+                m_sender.encode_moving(*m_view.image(), full, m_out);
+                m_work.reset();
+                if (drawn)
+                {
+                    m_work = Clock::now() - now;
+                }
+                return true;
+            }
+
+            // The next part of the resting picture, when one is due.
+            output::FrameSender::Write draw_rest(Clock::time_point now)
+            {
+                const std::optional<Clock::time_point> due = m_sender.rest_deadline();
+                if (!due || now < *due || !m_view.drawable())
+                {
+                    return {};
+                }
+                if (m_sender.sending() || !m_view.awaiting())
+                {
+                    m_shader_wait.reset();
+                }
+                else
+                {
+                    m_shader_wait = m_shader_wait.value_or(now);
+                    if (now - *m_shader_wait < SHADER_WAIT)
+                    {
+                        return {};
+                    }
+                }
+                const output::FrameSender::Picture full = picture();
+                if (const std::optional<output::FrameSender::Render> step = m_sender.next_rest(now, full))
+                {
+                    const Clock::time_point start = Clock::now();
+                    const bool drawn = m_view.render(now, draft(*step), false);
+                    const auto drawing =
+                        drawn ? std::optional<output::FrameSender::Seconds>(Clock::now() - start) : std::nullopt;
+                    m_sender.encode_resting(*m_view.image(), full, drawing);
+                    take_answers();
+                }
+                return m_sender.next_part(Clock::now());
             }
 
             void draw_hud()
@@ -519,7 +697,7 @@ namespace app
                 m_cells.draw(ui::layout_hud(m_view.hud(), m_size.cols), 0, m_size.rows - 1, m_out);
             }
 
-            bool write() { return m_out.empty() || written(m_session.write(m_out)); }
+            bool write() { return written(m_session.write(m_out)); }
 
             // False when the terminal hung up.
             bool written(terminal::WriteResult result)
@@ -540,15 +718,35 @@ namespace app
                 return false;
             }
 
-            // The view's next work or the next continuous frame, which the help screen covers.
+            // The view's next work or the next frame or part of a picture, which the help screen covers.
             [[nodiscard]] std::optional<Clock::time_point> deadline() const
             {
-                const std::optional<Clock::time_point> next = m_view.deadline();
-                if (!m_view.animating() || m_state.help_open())
+                std::optional<Clock::time_point> next = m_view.deadline();
+                const auto earlier = [&next](Clock::time_point at) { next = next ? std::min(*next, at) : at; };
+                if (!m_events.empty())
+                {
+                    earlier(Clock::now());
+                }
+                if (m_state.help_open())
                 {
                     return next;
                 }
-                return next ? std::min(*next, m_pacer.next_start()) : m_pacer.next_start();
+                if (m_view.redraw().image)
+                {
+                    earlier(m_sender.next_frame());
+                }
+                if (m_view.animating())
+                {
+                    earlier(std::max(m_pacer.next_start(), m_sender.next_frame()));
+                }
+                else if (!m_shader_wait && m_view.drawable())
+                {
+                    if (const std::optional<Clock::time_point> rest = m_sender.rest_deadline())
+                    {
+                        earlier(*rest);
+                    }
+                }
+                return next;
             }
 
             // Input, a resize and control requests end the wait; the next pass reads what changed.
@@ -560,6 +758,10 @@ namespace app
             input::Mapper m_mapper;
             bool m_cell_size_used; // the presenter or the pointer conversion reads the cell size
             output::Presenter &m_presenter;
+            output::FrameSender m_sender;
+            std::deque<terminal::InputEvent> m_events;          // came while a frame was drawn
+            std::optional<output::FrameSender::Seconds> m_work; // what drawing and encoding the frame took
+            std::optional<Clock::time_point> m_shader_wait;     // since when the resting picture waits
             ui::TerminalCells m_cells;
             viewer::State &m_state;
             FramePacer m_pacer;
@@ -652,7 +854,10 @@ namespace app
                 settings, launched->input, launched->camera, loaded.scene.metadata, defaults.backgrounds
             );
             SceneView view(settings, files, loaded, pool, sample_budgets(chosen), state, std::move(watch));
-            Loop loop(settings, view, *session, *presenter, bindings, state);
+            const OutputLog log = open_output_log();
+            output::FrameSender::Options sending = sender_options(chosen, caps);
+            sending.log = log.get();
+            Loop loop(settings, view, *session, *presenter, bindings, state, sending);
             std::string error;
             try
             {

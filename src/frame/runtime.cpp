@@ -307,6 +307,10 @@ namespace frame
 
         double viewport_aspect(const FrameInput &input) noexcept
         {
+            if (input.aspect > 0.0)
+            {
+                return input.aspect;
+            }
             if (input.output_width == 0 || input.output_height == 0)
             {
                 return 1.0;

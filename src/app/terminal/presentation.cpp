@@ -1,5 +1,6 @@
 #include "src/app/terminal/presentation.h"
 
+#include "src/output/adapt/frame_sender.h"
 #include "src/output/protocol.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
@@ -7,6 +8,8 @@
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <optional>
 #include <string>
 
@@ -67,6 +70,33 @@ namespace app
             options.sixel_colors = { .min = settings.sixel_colors->min, .max = settings.sixel_colors->max };
         }
         return options;
+    }
+
+    output::FrameSender::Options sender_options(output::Protocol protocol, const terminal::Capabilities &caps)
+    {
+        output::FrameSender::Options options;
+        // Frames in shared memory never cross a link.
+        if (protocol == output::Protocol::Kitty && caps.kitty_shared_memory)
+        {
+            return options;
+        }
+        if (caps.answers_status)
+        {
+            options.question = output::Question::Status;
+        }
+        else if (caps.answers_attributes)
+        {
+            options.question = output::Question::DeviceAttributes;
+        }
+        // The answer covers what the environment does not name, as after sudo or in a container.
+        options.starts_small = caps.over_ssh || caps.slow_answer;
+        return options;
+    }
+
+    OutputLog open_output_log()
+    {
+        const char *name = std::getenv("RASTERMINAL_OUTPUT_LOG"); // NOLINT(concurrency-mt-unsafe)
+        return OutputLog(name == nullptr ? nullptr : std::fopen(name, "w"));
     }
 
     viewer::PresenterDefaults presenter_defaults(output::Protocol protocol, ColorMode color)

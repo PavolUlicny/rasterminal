@@ -39,6 +39,9 @@ ALT_LEAVE = b"\x1b[?1049l"
 CLEAR = b"\x1b[2J"
 LOWER_HALF = "▄".encode()
 DSR = b"\x1b[5n"
+# What the viewer asks to time its frames, and before it leaves.
+ANSWERS = {DSR: b"\x1b[0n", b"\x1b[c": b"\x1b[?62;22c", b"\x1b[>c": b"\x1b[>1;10;0c"}
+QUESTIONS = re.compile(b"|".join(re.escape(question) for question in ANSWERS))
 CELL_SIZE_QUERY = b"\x1b[16t"
 KITTY_KEYS_PUSH = b"\x1b[>31u\x1b[?u"
 KITTY_KEYS_POP = b"\x1b[<u"
@@ -156,11 +159,13 @@ def cpu_seconds(pid):
 
 class Terminal:
     """A pty whose output a thread collects, answering the viewer's startup query once with
-    `reply`, or each query in turn with a list of replies (None leaves it to the test).
+    `reply`, or each query in turn with a list of replies (None leaves it to the test), then each
+    question about its state as it comes, unless `answers` is off.
     `local_flags` are added to the pty's c_lflag and `input_flags` to its c_iflag. The reader stops
     reading once `pause_at` has arrived, as a terminal that stopped reading would."""
 
-    def __init__(self, reply, cols, rows, cell, local_flags=0, input_flags=0, pause_at=None):
+    def __init__(self, reply, cols, rows, cell, local_flags=0, input_flags=0, pause_at=None,
+                 answers=True):
         self.master, self.slave = os.openpty()
         set_size(self.slave, cols, rows, *cell)
         modes = termios.tcgetattr(self.slave)
@@ -173,6 +178,8 @@ class Terminal:
         self.initial_flags = fcntl.fcntl(self.slave, fcntl.F_GETFL)
         self.replies = [] if reply is None else list(reply) if isinstance(reply, list) else [reply]
         self.queries = 0
+        self.answers = answers and bool(self.replies)
+        self.answered = 0  # how far the output was searched for questions
         self.output = bytearray()
         # (output length after a read, monotonic time of that read)
         self.arrivals = []
@@ -203,6 +210,11 @@ class Terminal:
                 while self.replies and self.output.count(DSR) > self.queries:
                     self.queries += 1
                     answers.append(self.replies.pop(0))
+                    self.answered = len(self.output)
+                if self.answers and not self.replies:
+                    for question in QUESTIONS.finditer(self.output, self.answered):
+                        answers.append(ANSWERS[question[0]])
+                        self.answered = question.end()
                 if self.pause_at is not None and self.pause_at in self.output:
                     self.pause_at = None
                     self.reading.clear()
@@ -280,6 +292,17 @@ class Terminal:
         modes = termios.tcgetattr(self.master)
         modes[3] &= ~termios.PENDIN
         return modes
+
+    def typed_ahead(self):
+        """How many bytes of input the next program would read."""
+        # In canonical mode Linux counts complete lines only.
+        mode = termios.tcgetattr(self.slave)
+        raw = list(mode)
+        raw[3] &= ~termios.ICANON
+        termios.tcsetattr(self.slave, termios.TCSANOW, raw)
+        waiting = struct.unpack("i", fcntl.ioctl(self.slave, termios.FIONREAD, struct.pack("i", 0)))[0]
+        termios.tcsetattr(self.slave, termios.TCSANOW, mode)
+        return waiting
 
     def raw(self):
         """Whether the viewer has the pty in its raw mode."""
@@ -1217,33 +1240,53 @@ class InteractiveTest(support.BinaryTest):
         self.assertIn(b"\x1b[23;1H", frame)
         self.quit(viewer)
 
+    def last_question(self, viewer, mark):
+        """The one the viewer asks behind the bytes that leave the terminal."""
+        out = viewer.wait_for(lambda out: QUESTIONS.search(out.partition(ALT_LEAVE)[2]), mark)
+        return QUESTIONS.search(out.partition(ALT_LEAVE)[2])[0]
+
     # The terminal reports the release of the key that quits before it has read that the viewer is
     # gone. The viewer waits for the terminal's answer and drops everything before it.
     def test_late_key_release_does_not_reach_the_shell(self):
         viewer = self.start_blocks(reply=KITTY_KEYS_REPLY)
+        viewer.answers = False
         mark = viewer.send(b"\x1b[113;1:1u")
-        viewer.wait_for(lambda out: DSR in out.partition(ALT_LEAVE)[2], mark)
+        question = self.last_question(viewer, mark)
         self.assertTrue(viewer.raw())
         viewer.send(b"\x1b[113;1:3u")
         time.sleep(0.05)
-        viewer.send(b"\x1b[0n")
+        viewer.send(ANSWERS[question])
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
-        # In canonical mode Linux counts complete lines only.
-        mode = termios.tcgetattr(viewer.slave)
-        raw = list(mode)
-        raw[3] &= ~termios.ICANON
-        termios.tcsetattr(viewer.slave, termios.TCSANOW, raw)
-        waiting = struct.unpack("i", fcntl.ioctl(viewer.slave, termios.FIONREAD, struct.pack("i", 0)))[0]
-        termios.tcsetattr(viewer.slave, termios.TCSANOW, mode)
-        self.assertEqual(waiting, 0)
+        self.assertEqual(viewer.typed_ahead(), 0)
+        self.assert_restored(viewer)
+
+    # The answers to the questions around a frame come after the viewer has quit. It waits for the one
+    # to a question of another kind, which comes after all of them.
+    def test_late_answers_do_not_reach_the_shell(self):
+        viewer = self.start_blocks()
+        viewer.answers = False
+        turned = viewer.send(TURN)
+        viewer.wait_for(DSR, turned)
+        viewer.wait_frame(image_frame, turned)
+        mark = viewer.send(b"q")
+        question = self.last_question(viewer, mark)
+        self.assertNotEqual(question, DSR)
+        self.assertTrue(viewer.raw())
+        viewer.send(ANSWERS[DSR] * viewer.since(turned).count(DSR))
+        time.sleep(0.05)
+        self.assertTrue(viewer.raw())
+        viewer.send(ANSWERS[question])
+        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+        self.assertEqual(viewer.typed_ahead(), 0)
         self.assert_restored(viewer)
 
     # The undo bytes pop one entry of the terminal's keyboard and title stacks; popping again would take
     # what another program pushed.
     def test_signal_while_waiting_for_late_releases_restores_once(self):
         viewer = self.start_blocks(reply=KITTY_KEYS_REPLY)
+        viewer.answers = False
         mark = viewer.send(b"q")
-        viewer.wait_for(lambda out: DSR in out.partition(ALT_LEAVE)[2], mark)
+        self.last_question(viewer, mark)
         os.killpg(viewer.pid, signal.SIGTERM)
         viewer.finish()
         self.assertEqual(viewer.since(mark).count(ALT_LEAVE), 1)

@@ -4,6 +4,7 @@
 // the presenter it gets.
 
 #include "src/app/common/supersample.h"
+#include "src/output/adapt/frame_sender.h"
 #include "src/output/protocol.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
@@ -11,6 +12,8 @@
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
+#include <cstdio>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -28,6 +31,20 @@ namespace app
     undetected_protocol(viewer::Graphics option, const terminal::Capabilities &caps);
 
     [[nodiscard]] output::PresenterOptions presenter_options(const viewer::Settings &settings, ColorMode color);
+
+    // How the terminal can be timed, and what its answers so far say about the link.
+    [[nodiscard]] output::FrameSender::Options
+    sender_options(output::Protocol protocol, const terminal::Capabilities &caps);
+
+    struct CloseFile
+    {
+        void operator()(std::FILE *file) const { std::fclose(file); }
+    };
+    using OutputLog = std::unique_ptr<std::FILE, CloseFile>;
+
+    // The file named by RASTERMINAL_OUTPUT_LOG, for every decision the sender takes. None when it is
+    // unset or cannot be opened.
+    [[nodiscard]] OutputLog open_output_log();
 
     // The look defaults `protocol` shows with; `color` is the blocks presenter's mode.
     [[nodiscard]] viewer::PresenterDefaults presenter_defaults(output::Protocol protocol, ColorMode color);
