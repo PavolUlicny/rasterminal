@@ -265,6 +265,44 @@ TEST(sixel_presenter, every_rung_shows_the_picture_at_its_place)
     }
 }
 
+// The bytes and errors to compare with are those of a palette of 24 to 64 colors fitted to each frame,
+// without dithering, on the same pictures.
+TEST(sixel_presenter, finer_colors_or_fewer_bytes_than_a_plain_palette)
+{
+    struct Case
+    {
+        SixelBall ball;
+        double bytes = 0;
+        double error = 0;
+    };
+    SixelBall light;
+    light.color = { 60, 130, 220 };
+    light.background = { 240, 240, 236 };
+    SixelBall close;
+    close.color = { 150, 170, 90 };
+    close.radius = 1.6f;
+    const std::array<Case, 3> cases{ {
+        { .ball = {}, .bytes = 13285, .error = 0.750 },
+        { .ball = light, .bytes = 14406, .error = 0.783 },
+        { .ball = close, .bytes = 23170, .error = 1.311 },
+    } };
+    for (const Case &c : cases)
+    {
+        const auto check = [&](int rung, bool resting, double most_bytes, double most_error)
+        {
+            SixelStage stage({});
+            const std::string out = stage.encode(stage.draw(c.ball, rung), rung, resting);
+            stage.screen().take(out);
+            const double error = stage.error(stage.draw(c.ball, stage.best()), stage.best());
+            ASSERT_TRUE(static_cast<double>(out.size()) < most_bytes * c.bytes);
+            ASSERT_TRUE(error < most_error * c.error);
+        };
+        check(5, false, 0.85, 1.6);
+        check(8, false, 2.0, 0.85);
+        check(11, true, 3.7, 0.8);
+    }
+}
+
 // The windows on both sides of the size where the list changes.
 TEST(sixel_presenter, a_resize_across_the_lists_keeps_place_and_size)
 {
