@@ -119,7 +119,7 @@ namespace
         outcome.size /= frames;
         outcome.complete /= frames;
         outcome.delay /= frames;
-        if (std::getenv("SPEED_TABLE") != nullptr) // NOLINT(concurrency-mt-unsafe)
+        if (std::getenv("RASTERMINAL_SPEED_TABLE") != nullptr) // NOLINT(concurrency-mt-unsafe)
         {
             std::printf(
                 "%-28s %5.1f fps  size %3.0f%%  complete %3.0f%%  delay %3.0f ms\n", setup.name, outcome.fps,
@@ -254,20 +254,24 @@ TEST(in_flight, a_fast_computer_keeps_every_sample)
 // The time between frames is the hand's then, not the computer's.
 TEST(in_flight, a_slow_hand_is_no_slow_computer)
 {
-    for (const double reports : { 10.0, 20.0, 40.0 })
+    // In less than a period and in more, but before the next report.
+    for (const double terminal_each : { 1.4, 2.0 })
     {
-        const Setup setup{ .name = "slow hand",
-                           .draw = 0.002,
-                           .draw_each = 0.4,
-                           .terminal = 0.003,
-                           .terminal_each = 1.4,
-                           .reports = reports,
-                           .cols = 480,
-                           .rows = 134,
-                           .factor = 2 };
-        const Outcome outcome = drag(setup);
-        ASSERT_TRUE(outcome.complete == 1.0);
-        ASSERT_NEAR(outcome.fps, reports, 0.5);
+        for (const double reports : { 10.0, 20.0 })
+        {
+            const Setup setup{ .name = "slow hand",
+                               .draw = 0.002,
+                               .draw_each = 0.4,
+                               .terminal = 0.003,
+                               .terminal_each = terminal_each,
+                               .reports = reports,
+                               .cols = 480,
+                               .rows = 134,
+                               .factor = 2 };
+            const Outcome outcome = drag(setup);
+            ASSERT_TRUE(outcome.complete == 1.0);
+            ASSERT_NEAR(outcome.fps, reports, 0.5);
+        }
     }
 }
 

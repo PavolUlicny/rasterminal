@@ -44,6 +44,7 @@ namespace output
 
         [[nodiscard]] double verdict();
         void step_down(double took, double period, Clock::time_point now);
+        [[nodiscard]] double larger_step() const;
         void step_up(double took, double period, Clock::time_point now);
 
         Counts m_counts;

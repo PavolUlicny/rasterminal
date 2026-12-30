@@ -131,12 +131,31 @@ TEST(sample_budget, everything_is_back_soon_after_a_load_ends)
 // A step up that turns out too slow goes back, and the next try waits.
 TEST(sample_budget, a_step_that_is_just_too_large_is_not_tried_all_the_time)
 {
-    // Four samples per pixel fit into 60% of the period, nine do not into the whole.
-    Computer computer;
-    const auto cost = per_sample(1.1e-9);
-    ASSERT_TRUE(cost(PIXELS * 4) < 0.6 * PERIOD && cost(PIXELS * 9) > PERIOD);
-    const int changes = computer.run(60, cost);
-    ASSERT_TRUE(changes >= 3 && changes <= 14);
+    // Four samples per pixel fit and nine do not, then one does and four do not. A frame takes from 23% to
+    // 53% of the period.
+    for (const double cost : { 0.95e-9, 1.1e-9, 1.9e-9, 3e-9, 4e-9 })
+    {
+        for (const auto counts : { SampleBudget::Counts::OwnWork, SampleBudget::Counts::WholeFrame })
+        {
+            Computer computer(counts);
+            ASSERT_TRUE(computer.run(300, per_sample(cost)) <= 20);
+        }
+    }
+}
+
+// However long it lasted.
+TEST(sample_budget, everything_is_back_soon_after_a_long_load)
+{
+    for (const auto counts : { SampleBudget::Counts::OwnWork, SampleBudget::Counts::WholeFrame })
+    {
+        for (int seconds = 30; seconds < 100; seconds += 2)
+        {
+            Computer computer(counts);
+            computer.run(seconds, per_sample(4.5e-9));
+            computer.run(2, per_sample(0.5e-9));
+            ASSERT_EQ(computer.budget.samples(), PIXELS * 9);
+        }
+    }
 }
 
 // Below 35% of the side a picture is only worth shrinking for more than it buys at 60 a second.

@@ -44,9 +44,16 @@ namespace platform
         // kept memory have no such letter, and nothing marks those as in use.
         bool ours(std::string_view name)
         {
-            const size_t dash = name.rfind('-');
-            return name.starts_with(PREFIX) && dash >= PREFIX.size() && dash + 1 < name.size() &&
-                   (name[dash + 1] == KEPT || name[dash + 1] == SENT);
+            if (!name.starts_with(PREFIX))
+            {
+                return false;
+            }
+            name.remove_prefix(PREFIX.size());
+            const auto is_number = [](std::string_view text)
+            { return !text.empty() && std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; }); };
+            const size_t dash = name.find('-');
+            return dash != std::string_view::npos && dash + 1 < name.size() && is_number(name.substr(0, dash)) &&
+                   (name[dash + 1] == KEPT || name[dash + 1] == SENT) && is_number(name.substr(dash + 2));
         }
 
         // A viewer that runs holds a lock on each of its objects, also as seen from another container that
@@ -158,6 +165,8 @@ namespace platform
         return object.sent.c_str();
     }
 
+    // The lock on a frame the terminal has not read yet goes too. A viewer that starts in that moment
+    // removes it, and one picture is missing.
     void KeptFrames::release()
     {
         for (Object &object : m_objects)
@@ -185,8 +194,6 @@ namespace platform
 
     bool KeptFrames::make(Object &object, std::string name, size_t size)
     {
-        // Before the object exists, for a signal that ends the process.
-        detail::remember_shm_name(name.c_str());
         // The second time when another viewer's sweep took the object before it was locked.
         for (int tries = 0; tries < 3 && object.fd < 0; tries++)
         {
@@ -196,6 +203,7 @@ namespace platform
             {
                 return false;
             }
+            detail::remember_shm_name(name.c_str()); // only now, since a signal removes what is remembered
             while (flock(object.fd, LOCK_EX) != 0 && errno == EINTR)
             {
             }

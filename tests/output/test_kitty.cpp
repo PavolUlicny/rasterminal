@@ -535,6 +535,29 @@ TEST(kitty_presenter, memory_given_back_is_made_again)
     ASSERT_TRUE(read_shm(shm_name(encode(*p, img)), size_t{ 40 } * 20u * 4u) == image_bytes(img, 4));
 }
 
+#ifdef __linux__
+// A frame on its own has a digit where one in kept memory has a letter.
+TEST(kitty_presenter, kept_memory_is_tried_again_after_a_rest)
+{
+    require_shared_memory();
+    const TestImage img = frame(40, 20, 3);
+    const auto p = output::make_kitty_presenter(nullptr);
+    const auto kept = [&] { return shm_name(encode(*p, img)).find("-f") != std::string::npos; };
+    // As by a viewer in another container with the same process id, whose object stays.
+    const std::string taken = "/rasterminal-" + std::to_string(getpid()) + "-k0";
+    const int fd = shm_open(taken.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    ASSERT_TRUE(fd >= 0);
+    close(fd);
+    const bool while_taken = kept();
+    const bool stayed = shm_unlink(taken.c_str()) == 0;
+    ASSERT_FALSE(while_taken);
+    ASSERT_TRUE(stayed);
+    ASSERT_FALSE(kept());
+    p->release_memory();
+    ASSERT_TRUE(kept());
+}
+#endif
+
 TEST(kitty_presenter, moving_frames_in_shared_memory_have_fewer_pixels)
 {
     const auto p = output::make_kitty_presenter(nullptr);

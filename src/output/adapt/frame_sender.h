@@ -210,7 +210,7 @@ namespace output
         std::string m_closing; // ends a picture that will not be finished
         std::string m_part;
         std::string m_after;
-        std::optional<Seconds> m_full_work; // what drawing the exact picture took last
+        std::optional<Seconds> m_full_work; // what the exact picture took last
         bool m_waited = false;              // the slow exact picture had its longer wait
         std::optional<Clock::time_point> m_free_at;
     };

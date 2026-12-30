@@ -152,11 +152,12 @@ namespace output
             }
             return;
         }
-        if (time < 0.5 * period)
+        if (time * larger_step() / m_now < 0.75 * period)
         {
-            // The load is gone, and so are its lessons.
+            // The next step would fit easily: a load is gone, and so are its lessons.
             m_hold = FIRST_HOLD;
             m_wait = FIRST_HOLD;
+            m_ceiling_until = {};
         }
         const bool adds_extra = m_now * 1.25 > m_pixels;
         if (time > (adds_extra ? rule.fast_extra : rule.fast) * period)
@@ -215,6 +216,13 @@ namespace output
         m_now = end == m_steps.begin() ? m_steps.front() : *std::prev(end);
     }
 
+    double SampleBudget::larger_step() const
+    {
+        const Rule &rule = m_counts == Counts::OwnWork ? OWN_WORK : WHOLE_FRAME;
+        const auto larger = std::ranges::find_if(m_steps, [&](double step) { return step >= m_now * rule.step; });
+        return larger != m_steps.end() ? *larger : m_steps.back();
+    }
+
     void SampleBudget::step_up(double took, double period, Clock::time_point now)
     {
         m_raised = false;
@@ -222,9 +230,7 @@ namespace output
         {
             return;
         }
-        const Rule &rule = m_counts == Counts::OwnWork ? OWN_WORK : WHOLE_FRAME;
-        const auto larger = std::ranges::find_if(m_steps, [&](double step) { return step >= m_now * rule.step; });
-        const double next = larger != m_steps.end() ? *larger : m_steps.back();
+        const double next = larger_step();
         m_good++;
         if (m_good < (took < 0.7 * period ? 1 : 3) || (next >= m_ceiling && now < m_ceiling_until))
         {

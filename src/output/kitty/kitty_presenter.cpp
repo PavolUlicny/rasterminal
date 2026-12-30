@@ -108,7 +108,11 @@ namespace output
                 m_cut = m_cut || cut;
             }
 
-            void release_memory() override { m_kept.release(); }
+            void release_memory() override
+            {
+                m_kept.release();
+                m_too_large = 0; // there may be room again
+            }
 
             bool set_pixel_limit(PixelSize /*limit*/) override { return false; }
 
@@ -117,11 +121,7 @@ namespace output
 
             [[nodiscard]] Traits traits() const override
             {
-                return { .keeps_alpha = true,
-                         .needs_cell_size = true,
-                         .dithers = true,
-                         .first_rung = SIZES - 1,
-                         .keeps_memory = true };
+                return { .keeps_alpha = true, .needs_cell_size = true, .dithers = true, .keeps_memory = true };
             }
 
             [[nodiscard]] PixelSize pixels_per_cell(terminal::CellMetrics cell) const override

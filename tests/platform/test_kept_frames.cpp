@@ -1,4 +1,5 @@
 #include "src/platform/kept_frames.h"
+#include "src/platform/shared_memory.h"
 
 #include "tests/test.h"
 
@@ -173,6 +174,26 @@ TEST(kept_frames, a_lost_name_is_an_error_once)
     ASSERT_TRUE(take(send(frames, 'x')) == std::string(SIZE, 'x'));
 }
 
+TEST(kept_frames, an_exit_leaves_the_object_of_another_container)
+{
+    require_kept_memory();
+    // A new process, since the names of this one were all used before.
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const std::string taken = "/rasterminal-" + std::to_string(getpid()) + "-k0";
+        // The lock keeps it from the sweep, as it does while its viewer runs.
+        const bool locked = flock(shm_open(taken.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600), LOCK_EX) == 0;
+        const bool failed = platform::KeptFrames().acquire(SIZE).empty();
+        platform::unlink_remembered_shm();
+        const bool stayed = shm_unlink(taken.c_str()) == 0;
+        _exit(locked && failed && stayed ? 0 : 1);
+    }
+    int status = -1;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_EQ(status, 0);
+}
+
 TEST(kept_frames, a_new_viewer_removes_what_a_killed_one_left)
 {
     require_kept_memory();
@@ -187,22 +208,25 @@ TEST(kept_frames, a_new_viewer_removes_what_a_killed_one_left)
     ASSERT_EQ(waitpid(killed, &status, 0), killed);
     ASSERT_EQ(status, 0);
     const std::string prefix = "/dev/shm/rasterminal-" + std::to_string(killed) + "-";
-    ASSERT_TRUE(std::filesystem::exists(prefix + "k0"));
     // Frames without kept memory hold no lock, so their names say nothing about who uses them.
     const std::string other = "/rasterminal-" + std::to_string(killed) + "-0";
-    const int fd = shm_open(other.c_str(), O_CREAT | O_RDWR, 0600);
-    ASSERT_TRUE(fd >= 0);
-    close(fd);
+    const std::string named = "/rasterminal-my-k" + std::to_string(killed);
+    for (const std::string &name : { other, named })
+    {
+        const int fd = shm_open(name.c_str(), O_CREAT | O_RDWR, 0600);
+        ASSERT_TRUE(fd >= 0);
+        close(fd);
+    }
 
     // One that still runs keeps its own.
     platform::KeptFrames running;
     const std::string sent = send(running, 'x');
+    const platform::KeptFrames another;
+    const bool others_stay = shm_unlink(other.c_str()) == 0 && shm_unlink(named.c_str()) == 0;
+    ASSERT_TRUE(others_stay);
     ASSERT_FALSE(std::filesystem::exists(prefix + "k0"));
     ASSERT_FALSE(std::filesystem::exists(prefix + "f1"));
-    const platform::KeptFrames another;
     ASSERT_TRUE(take(sent) == std::string(SIZE, 'x'));
-    ASSERT_TRUE(std::filesystem::exists("/dev/shm" + other));
-    shm_unlink(other.c_str());
 }
 
 #else

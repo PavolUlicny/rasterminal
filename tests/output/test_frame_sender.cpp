@@ -197,6 +197,24 @@ TEST(frame_sender, a_target_paces_frames_without_answers)
     ASSERT_TRUE(caller.sender.next_frame() == begin + milliseconds(550));
 }
 
+// A resize draws at once, however many come.
+TEST(frame_sender, frames_that_could_not_wait_do_not_hold_up_the_next)
+{
+    for (const Question question : { Question::None, Question::Status })
+    {
+        Caller caller({ .question = question, .target_fps = 10.0 });
+        for (int i = 0; i < 90; i++)
+        {
+            (void)caller.move();
+            caller.answer(milliseconds(5));
+            caller.sender.answered(Answer::DeviceAttributes, caller.now);
+            caller.sender.answered(Answer::SecondaryDeviceAttributes, caller.now);
+            caller.now += milliseconds(28);
+        }
+        ASSERT_TRUE(caller.sender.next_frame() < caller.now + milliseconds(250));
+    }
+}
+
 TEST(frame_sender, a_question_goes_before_and_behind_a_frame)
 {
     Caller caller(ASKS);
@@ -474,6 +492,20 @@ TEST(frame_sender, leaving_asks_what_is_not_on_its_way)
 }
 
 // No probe before a frame: nothing on this computer packs the two together.
+// The next question of that kind would be the one a late answer fits.
+TEST(frame_sender, only_a_fence_on_its_way_changes_the_kind_of_the_next)
+{
+    Caller caller(ASKS);
+    (void)caller.move();
+    const Answer before = caller.sender.unasked();
+    caller.sender.forget_answers();
+    ASSERT_FALSE(caller.sender.waiting());
+    ASSERT_TRUE(caller.sender.unasked() == before);
+    // The answer to what was forgotten counts for nothing.
+    caller.sender.answered(Answer::Status, caller.now + milliseconds(300));
+    ASSERT_FALSE(caller.sender.speed().rate > 0);
+}
+
 TEST(frame_sender, a_local_frame_asks_once_and_the_next_waits)
 {
     Caller caller({ .question = Question::Status, .local = true });

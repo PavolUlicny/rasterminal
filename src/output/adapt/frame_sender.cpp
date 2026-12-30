@@ -309,7 +309,9 @@ namespace output
         if (!m_governor && m_options.target_fps)
         {
             // On a grid, so that a late start does not delay every later frame.
-            m_next = (start - m_next < ticks(apart) ? m_next : start) + ticks(apart);
+            // One that did not wait for its turn, as after a resize, starts the grid anew.
+            const bool on_grid = start >= m_next && start - m_next < ticks(apart);
+            m_next = (on_grid ? m_next : start) + ticks(apart);
         }
         keep_memory(now);
         m_rest_at = !m_any && m_options.starts_small ? now : now + REST;

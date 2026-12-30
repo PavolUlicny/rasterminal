@@ -12,6 +12,7 @@
 #include <numeric>
 #include <optional>
 #include <span>
+#include <utility>
 
 namespace output
 {
@@ -296,7 +297,8 @@ namespace output
         {
             m_next = start;
         }
-        m_next += wait;
+        // Frames that did not wait for their turn, as during a resize, must not add up.
+        m_next = std::min(m_next, start + m_period) + wait;
         const double late = std::max({ overdue(now), m_queue, waited(now) });
         if (!m_deaf && late > (m_known ? 0.35 : 0.08))
         {
@@ -412,8 +414,8 @@ namespace output
     void Governor::drop_open()
     {
         m_open.clear();
-        m_fence_open = false;
-        if (!m_only_fence)
+        const bool was_open = std::exchange(m_fence_open, false);
+        if (was_open && !m_only_fence)
         {
             m_fence = m_fence == Fence::DeviceAttributes ? Fence::SecondaryDeviceAttributes : Fence::DeviceAttributes;
         }
