@@ -36,6 +36,11 @@ namespace output
         constexpr size_t AROUND = 40;
         // --max-fps none, in frames a second.
         constexpr double MOST_FPS = 240.0;
+        // Frames follow each other at once when they start this many times their cost apart, and this.
+        constexpr double BACK_TO_BACK = 1.2;
+        constexpr Seconds LOOP_TIME(0.002);
+        // The time without movement after which kept memory goes back.
+        constexpr std::chrono::seconds MEMORY_REST(5);
         // Rounding of a sample count, which must not cost a step.
         constexpr double SLACK = 1.001;
 
@@ -88,9 +93,19 @@ namespace output
 
     FrameSender::FrameSender(Presenter &presenter, const Options &options, Clock::time_point now)
         : m_presenter(presenter), m_rungs(presenter.rungs()), m_options(options),
-          m_allowed(allowed_rungs(m_rungs, options)), m_origin(now), m_moved(now), m_rest_at(now)
+          m_allowed(allowed_rungs(m_rungs, options)),
+          m_budget(
+              options.local && options.question != Question::None ? SampleBudget::Counts::WholeFrame
+                                                                  : SampleBudget::Counts::OwnWork
+          ),
+          m_origin(now), m_moved(now), m_rest_at(now)
     {
-        if (options.question != Question::None)
+        if (options.question != Question::None && options.local)
+        {
+            m_flight.emplace();
+            m_flight->set_period(period());
+        }
+        else if (options.question != Question::None)
         {
             m_governor.emplace(m_rungs, presenter.traits().first_rung, now);
             m_governor->set_target(options.target_fps);
@@ -109,6 +124,16 @@ namespace output
         {
             m_governor->set_top(m_top);
         }
+        if (m_flight)
+        {
+            m_flight->set_period(period());
+        }
+    }
+
+    // Terminals do not tell the rate of their screen, so a higher limit alone asks for no more than 60.
+    Seconds FrameSender::period() const
+    {
+        return Seconds(1.0 / m_options.target_fps.value_or(std::min(m_top, 60.0)));
     }
 
     double FrameSender::link_time(double bytes) const
@@ -120,7 +145,11 @@ namespace output
 
     FrameSender::Clock::time_point FrameSender::next_frame() const
     {
-        return m_governor ? m_governor->next_frame() : m_next;
+        if (m_governor)
+        {
+            return m_governor->next_frame();
+        }
+        return m_flight ? std::max(m_next, m_flight->draw_at()) : m_next;
     }
 
     // Takes over the picture's size and the sample counts its frames can have.
@@ -131,6 +160,10 @@ namespace output
         if (m_governor && m_pixels > 0 && pixels > 0 && pixels != m_pixels)
         {
             m_governor->rescale(pixels / m_pixels);
+        }
+        if (m_flight && pixels != m_pixels)
+        {
+            m_flight->resized();
         }
         m_pixels = pixels;
         const double per_pixel = picture.fixed ? static_cast<double>(picture.supersample) * picture.supersample : 1.0;
@@ -151,6 +184,17 @@ namespace output
         m_budget.set_steps(m_steps, m_samples);
     }
 
+    // A frame on this computer is only known to be too slow when the next one follows at once. Otherwise
+    // the hand was slow.
+    void FrameSender::judge_local(Clock::time_point now)
+    {
+        const std::optional<Seconds> cost = m_flight ? m_flight->cost() : std::nullopt;
+        if (cost && (*cost <= period() || Seconds(now - m_begun) <= BACK_TO_BACK * *cost + LOOP_TIME))
+        {
+            m_budget.took(*cost, m_drew, period(), now);
+        }
+    }
+
     FrameSender::Render FrameSender::next_motion(Clock::time_point now, const Picture &picture)
     {
         follow(picture);
@@ -158,6 +202,11 @@ namespace output
         {
             m_budget.moving_again();
         }
+        else
+        {
+            judge_local(now);
+        }
+        m_begun = now;
         uint32_t factor = m_most;
         if (!m_any && !(m_options.starts_small && m_governor))
         {
@@ -219,11 +268,16 @@ namespace output
         return {};
     }
 
+    FrameSender::Clock::time_point FrameSender::send_at() const
+    {
+        return m_flight ? m_flight->send_at() : Clock::time_point::min();
+    }
+
     void
     FrameSender::sent_moving(Clock::time_point start, Clock::time_point now, size_t bytes, std::optional<Seconds> work)
     {
         const size_t load = bytes + AROUND;
-        Seconds period(1.0 / m_options.target_fps.value_or(std::min(m_top, 60.0)));
+        Seconds period = this->period();
         if (m_governor)
         {
             period = m_governor->period();
@@ -234,7 +288,14 @@ namespace output
         }
         if (work)
         {
-            m_budget.took(*work, m_drew, period, now);
+            if (m_flight)
+            {
+                m_flight->drew(*work);
+            }
+            else
+            {
+                m_budget.took(*work, m_drew, period, now);
+            }
             if (m_motion.exact)
             {
                 m_full_work = work;
@@ -244,11 +305,16 @@ namespace output
         {
             m_governor->sent_frame(start, now, load, m_rung);
         }
-        else if (m_options.target_fps)
+        if (m_flight)
+        {
+            m_flight->sent(now);
+        }
+        if (!m_governor && m_options.target_fps)
         {
             // On a grid, so that a late start does not delay every later frame.
             m_next = (start - m_next < ticks(period) ? m_next : start) + ticks(period);
         }
+        keep_memory(now);
         m_rest_at = !m_any && m_options.starts_small ? now : now + REST;
         m_any = true;
         m_moved = now;
@@ -271,7 +337,7 @@ namespace output
         }
         if (!m_any || m_shown.exact)
         {
-            return std::nullopt;
+            return m_free_at;
         }
         if (m_governor && !m_governor->knows_speed() && !m_governor->deaf())
         {
@@ -327,7 +393,7 @@ namespace output
 
     std::optional<FrameSender::Render> FrameSender::next_rest(Clock::time_point now, const Picture &picture)
     {
-        if (m_open)
+        if (m_open || m_shown.exact)
         {
             return std::nullopt;
         }
@@ -410,12 +476,35 @@ namespace output
             const Governor::State state = speed();
             log(now, "piece", static_cast<double>(bytes) / 1e3, state.queue * 1e3, state.rate / 1e6);
         }
+        if (m_flight)
+        {
+            m_after += behind();
+            m_flight->sent(now);
+        }
         if (last)
         {
+            keep_memory(now);
             m_rest_at = std::max(m_rest_at, m_rest_after);
             log(now, m_step.exact ? "sharp" : "step", rung(m_step.rung).look, static_cast<double>(end) / 1e3);
         }
         return alone ? Write{ .update = m_part, .after = m_after } : Write{ .update = {}, .after = m_part };
+    }
+
+    void FrameSender::keep_memory(Clock::time_point now)
+    {
+        if (m_presenter.traits().keeps_memory)
+        {
+            m_free_at = now + MEMORY_REST;
+        }
+    }
+
+    void FrameSender::free_memory(Clock::time_point now)
+    {
+        if (m_free_at && now >= *m_free_at)
+        {
+            m_presenter.release_memory();
+            m_free_at.reset();
+        }
     }
 
     void FrameSender::restart_rest(Clock::time_point now)
@@ -460,12 +549,17 @@ namespace output
 
     void FrameSender::answered(Answer answer, Clock::time_point at)
     {
+        const Answer asked =
+            m_options.question == Question::DeviceAttributes ? Answer::DeviceAttributes : Answer::Status;
+        if (m_flight && answer == asked)
+        {
+            m_flight->answered(at);
+            log(at, "ack", m_flight->cost().value_or(Seconds(0)).count() * 1e3);
+        }
         if (!m_governor)
         {
             return;
         }
-        const Answer asked =
-            m_options.question == Question::DeviceAttributes ? Answer::DeviceAttributes : Answer::Status;
         if (answer == asked)
         {
             m_governor->answered(at);
@@ -486,11 +580,15 @@ namespace output
         {
             m_governor->forget_answers();
         }
+        if (m_flight)
+        {
+            m_flight->forget();
+        }
     }
 
     bool FrameSender::waiting() const
     {
-        return m_governor && m_governor->waiting();
+        return m_governor ? m_governor->waiting() : m_flight && m_flight->waiting();
     }
 
     Answer FrameSender::unasked() const

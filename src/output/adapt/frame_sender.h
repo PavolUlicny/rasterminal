@@ -5,6 +5,7 @@
 // of its own. The caller renders, writes and passes the answers on.
 
 #include "src/output/adapt/governor.h"
+#include "src/output/adapt/in_flight.h"
 #include "src/output/adapt/sample_budget.h"
 #include "src/output/presenter.h"
 #include "src/render/image.h"
@@ -47,6 +48,9 @@ namespace output
         struct Options
         {
             Question question = Question::None;
+            // The terminal reads the frames from this computer's memory. No link limits them, so only one
+            // is on its way at a time, and the terminal's work counts as this computer's.
+            bool local = false;
             // The link may be slow, so the first picture is a small one too.
             bool starts_small = false;
             // The worst and the best moving frames, in percent of a rung's look. Unset: every rung.
@@ -95,6 +99,8 @@ namespace output
         [[nodiscard]] std::string_view ask(Clock::time_point now);
         void encode_moving(const render::Image &image, const Picture &picture, std::string &out);
         [[nodiscard]] std::string_view behind() const;
+        // When a finished frame may go out, unless the terminal answers earlier.
+        [[nodiscard]] Clock::time_point send_at() const;
         // Right before the write. `work`: what drawing and encoding took, if it was drawn.
         void sent_moving(Clock::time_point start, Clock::time_point now, size_t bytes, std::optional<Seconds> work);
 
@@ -111,6 +117,8 @@ namespace output
         [[nodiscard]] Write next_part(Clock::time_point now);
         // Whether a picture is on its way in parts.
         [[nodiscard]] bool sending() const noexcept { return m_open; }
+        // Gives back the presenter's memory once nothing has moved for a while.
+        void free_memory(Clock::time_point now);
         // The resting picture changed without a movement.
         void restart_rest(Clock::time_point now);
 
@@ -149,6 +157,10 @@ namespace output
         [[nodiscard]] const Rung &rung(int index) const { return m_rungs[static_cast<size_t>(index)]; }
         [[nodiscard]] int best_rung() const noexcept { return static_cast<int>(m_rungs.size()) - 1; }
         [[nodiscard]] double link_time(double bytes) const;
+        // What a frame may take by the settings alone.
+        [[nodiscard]] Seconds period() const;
+        void judge_local(Clock::time_point now);
+        void keep_memory(Clock::time_point now);
         void follow(const Picture &picture);
         [[nodiscard]] Step rest_step(const Picture &picture) const;
         [[nodiscard]] uint32_t step_factor(int rung, const Picture &picture) const;
@@ -159,8 +171,10 @@ namespace output
         std::span<const Rung> m_rungs;
         Options m_options;
         RungRange m_allowed;
-        std::optional<Governor> m_governor; // none when nothing answers
-        SampleBudget m_budget{ SampleBudget::Counts::OwnWork };
+        // One of them when the terminal answers.
+        std::optional<Governor> m_governor;
+        std::optional<InFlight> m_flight;
+        SampleBudget m_budget;
         double m_top = 60.0;
         Clock::time_point m_origin;
 
@@ -174,7 +188,8 @@ namespace output
         double m_drew = 0.0;
         Step m_motion;
         Clock::time_point m_moved;
-        Clock::time_point m_next; // of a moving frame, without a governor
+        Clock::time_point m_begun; // when drawing the last moving frame did
+        Clock::time_point m_next;  // of a moving frame, without a governor
         std::string m_question;
 
         Shown m_shown;
@@ -189,5 +204,6 @@ namespace output
         std::string m_after;
         std::optional<Seconds> m_full_work; // what drawing the exact picture took last
         bool m_waited = false;              // the slow exact picture had its longer wait
+        std::optional<Clock::time_point> m_free_at;
     };
 } // namespace output

@@ -27,8 +27,9 @@ namespace platform
     {
         // The names of the objects this process created, for a termination signal to unlink: the
         // terminal unlinks a frame only once it reads it. Slots fill once and never change, so a
-        // handler reads every slot below the count. The kitty ring and the startup probe use five.
-        inline constexpr size_t SHM_NAME_SLOTS = 8;
+        // handler reads every slot below the count. The startup probe uses one, KeptFrames twelve and the
+        // kitty presenter four.
+        inline constexpr size_t SHM_NAME_SLOTS = 24;
         inline constexpr size_t SHM_NAME_SIZE = 64;
         // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables): read by signal handlers
         inline char shm_names[SHM_NAME_SLOTS][SHM_NAME_SIZE] = {};

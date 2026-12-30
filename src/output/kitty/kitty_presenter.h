@@ -2,17 +2,13 @@
 
 #include "src/output/presenter.h"
 #include "src/platform/thread_pool.h"
-#include "src/terminal/capabilities.h"
 
 #include <memory>
 
 namespace output
 {
-    // The kitty graphics protocol. With `caps.kitty_shared_memory` each frame goes through a
-    // rotating set of shared-memory objects, written straight from the image rows as RGBA, and
-    // falls back to direct transmission for any frame whose object cannot be written. Direct
-    // transmission sends PNG files. One kitty presenter per process: the object names carry only
-    // the process id.
-    [[nodiscard]] std::unique_ptr<Presenter>
-    make_kitty_presenter(const terminal::Capabilities &caps, platform::ThreadPool *pool);
+    // The kitty graphics protocol through shared memory, for a terminal on this computer: the rows go
+    // in as RGBA. A frame that finds no room there is sent as a PNG file. One per process, since the
+    // names of the objects carry only the process id.
+    [[nodiscard]] std::unique_ptr<Presenter> make_kitty_presenter(platform::ThreadPool *pool);
 } // namespace output

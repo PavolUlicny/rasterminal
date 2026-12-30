@@ -143,6 +143,13 @@ namespace app
                 bool cut = false;     // the last write stopped partway, perhaps inside an image
             };
 
+            // A frame that waits for the terminal to be through with the one before.
+            struct Finished
+            {
+                Clock::time_point start;
+                std::optional<output::FrameSender::Seconds> work;
+            };
+
             // Input, the view's own work, then drawing; false on quit.
             bool pass(Clock::time_point now)
             {
@@ -460,6 +467,7 @@ namespace app
             void withdraw_image()
             {
                 m_out.clear();
+                m_held.reset();
                 if (m_need.cut)
                 {
                     m_presenter.forget(true);
@@ -476,6 +484,7 @@ namespace app
                 m_state.release_all();
                 m_mapper.release_all();
                 withdraw_image();
+                m_presenter.release_memory();
                 m_session.suspend(m_out, last_question());
                 m_sender.forget_answers();
                 m_events.clear();
@@ -560,8 +569,13 @@ namespace app
                     redraw = { .image = redraw.image };
                     return write();
                 }
-                const bool moves = redraw.image || (m_view.animating() && now >= m_pacer.next_start());
                 const bool again = m_need.repaint || m_need.clear;
+                if (m_held && !again)
+                {
+                    return now < m_sender.send_at() || send_held();
+                }
+                m_held.reset();
+                const bool moves = redraw.image || (m_view.animating() && now >= m_pacer.next_start());
                 if (moves && !again && now < m_sender.next_frame())
                 {
                     if (redraw.hud)
@@ -587,6 +601,7 @@ namespace app
                 }
                 else if (!m_view.animating())
                 {
+                    m_sender.free_memory(now);
                     part = draw_rest(now);
                     m_out += part.update;
                 }
@@ -601,8 +616,18 @@ namespace app
                 {
                     return written(m_session.write(m_out, part.after));
                 }
-                m_sender.sent_moving(now, Clock::now(), m_out.size(), m_work);
-                return written(m_session.write(m_out, m_sender.behind()));
+                m_held = Finished{ .start = now, .work = m_work };
+                m_frame.swap(m_out);
+                return (!again && Clock::now() < m_sender.send_at()) || send_held();
+            }
+
+            // False when the terminal hung up.
+            bool send_held()
+            {
+                const Finished frame = *m_held;
+                m_held.reset();
+                m_sender.sent_moving(frame.start, Clock::now(), m_frame.size(), frame.work);
+                return written(m_session.write(m_frame, m_sender.behind()));
             }
 
             [[nodiscard]] output::FrameSender::Picture picture()
@@ -733,6 +758,11 @@ namespace app
                 {
                     return next;
                 }
+                if (m_held)
+                {
+                    earlier(m_sender.send_at());
+                    return next;
+                }
                 if (m_view.redraw().image)
                 {
                     earlier(m_sender.next_frame());
@@ -764,6 +794,7 @@ namespace app
             std::deque<terminal::InputEvent> m_events;          // came while a frame was drawn
             std::optional<output::FrameSender::Seconds> m_work; // what drawing and encoding the frame took
             std::optional<Clock::time_point> m_shader_wait;     // since when the resting picture waits
+            std::optional<Finished> m_held;
             ui::TerminalCells m_cells;
             viewer::State &m_state;
             FrameLimits m_limits;
@@ -774,6 +805,7 @@ namespace app
             terminal::Size m_size;
             terminal::CellRect m_viewport;
             std::string m_out;
+            std::string m_frame; // the bytes of m_held
             Need m_need;
         };
 

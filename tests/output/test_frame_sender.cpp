@@ -66,7 +66,11 @@ namespace
         void withdraw(std::string & /*out*/) override {}
         [[nodiscard]] std::string_view emergency_removal() const override { return {}; }
         bool set_pixel_limit(output::PixelSize /*limit*/) override { return false; }
-        [[nodiscard]] output::Traits traits() const override { return { .first_rung = 1 }; }
+        [[nodiscard]] output::Traits traits() const override
+        {
+            return { .first_rung = 1, .keeps_memory = keeps_memory };
+        }
+        void release_memory() override { released++; }
         [[nodiscard]] output::PixelSize pixels_per_cell(terminal::CellMetrics /*cell*/) const override
         {
             return { 1, 1 };
@@ -74,6 +78,8 @@ namespace
         [[nodiscard]] const output::EncodeStats &stats() const override { return m_stats; }
 
         size_t scale = 1;
+        bool keeps_memory = false;
+        int released = 0;
 
       private:
         static constexpr output::Rung RUNGS[] = { { .cost = 0.01, .look = 0.1, .pixels = 0.01 },
@@ -421,4 +427,73 @@ TEST(frame_sender, leaving_asks_what_is_not_on_its_way)
     caller.sender.answered(Answer::DeviceAttributes, caller.now);
     ASSERT_FALSE(caller.sender.waiting());
     ASSERT_TRUE(caller.sender.unasked() == Answer::DeviceAttributes);
+}
+
+// No probe before a frame: nothing on this computer packs the two together.
+TEST(frame_sender, a_local_frame_asks_once_and_the_next_waits)
+{
+    Caller caller({ .question = Question::Status, .local = true });
+    ASSERT_TRUE(caller.sender.send_at() <= caller.now);
+    const std::string out = caller.move();
+    ASSERT_EQ(count(out, "\033"), 1u);
+    ASSERT_TRUE(out.ends_with("\033[5n"));
+    ASSERT_TRUE(caller.sender.waiting());
+    ASSERT_TRUE(caller.sender.send_at() > caller.now);
+    caller.now += milliseconds(3);
+    // An answer to another question lets nothing go.
+    caller.sender.answered(Answer::DeviceAttributes, caller.now);
+    ASSERT_TRUE(caller.sender.send_at() > caller.now);
+    caller.sender.answered(Answer::Status, caller.now);
+    ASSERT_TRUE(caller.sender.send_at() <= caller.now);
+    ASSERT_FALSE(caller.sender.waiting());
+}
+
+TEST(frame_sender, a_small_local_frame_sharpens_at_rest)
+{
+    Caller caller({ .question = Question::Status, .local = true });
+    caller.per_sample = 3e-8; // 0.12 s in full
+    for (int i = 0; i < 60; i++)
+    {
+        (void)caller.move();
+        caller.now += std::chrono::duration_cast<Clock::duration>(caller.work());
+        caller.sender.answered(Answer::Status, caller.now);
+    }
+    ASSERT_TRUE(caller.render.size.width < 1000);
+    ASSERT_TRUE(caller.sender.quality().has_value());
+    caller.now += std::chrono::seconds(2);
+    const std::string out = caller.rest();
+    ASSERT_EQ(caller.render.size.width, 1000u);
+    ASSERT_EQ(caller.render.supersample, 1u);
+    ASSERT_EQ(count(out, "\033[5n"), 1u);
+    // The next movement waits for that picture too.
+    ASSERT_TRUE(caller.sender.send_at() > caller.now);
+    // Drawing it with every sample takes long, so that comes after a pause.
+    ASSERT_TRUE(caller.sender.rest_deadline() > caller.now);
+    caller.now += milliseconds(400);
+    ASSERT_TRUE(caller.rest().ends_with("|\033[5n"));
+    ASSERT_EQ(caller.render.supersample, 2u);
+    ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+}
+
+TEST(frame_sender, memory_goes_back_after_a_rest)
+{
+    Caller caller({ .question = Question::Status, .local = true });
+    caller.letters.keeps_memory = true;
+    (void)caller.move();
+    ASSERT_TRUE(caller.sender.rest_deadline() == caller.now + std::chrono::seconds(5));
+    caller.now += std::chrono::seconds(4);
+    caller.sender.free_memory(caller.now);
+    ASSERT_EQ(caller.letters.released, 0);
+    // Another movement in between keeps it.
+    (void)caller.move();
+    caller.now += std::chrono::seconds(4);
+    caller.sender.free_memory(caller.now);
+    ASSERT_EQ(caller.letters.released, 0);
+    caller.now += std::chrono::seconds(1);
+    ASSERT_TRUE(caller.sender.rest_deadline() <= caller.now);
+    ASSERT_FALSE(caller.sender.next_rest(caller.now, caller.picture).has_value());
+    caller.sender.free_memory(caller.now);
+    ASSERT_EQ(caller.letters.released, 1);
+    // Nothing is left to wake up for.
+    ASSERT_FALSE(caller.sender.rest_deadline().has_value());
 }

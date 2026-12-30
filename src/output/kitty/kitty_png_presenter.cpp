@@ -3,6 +3,7 @@
 #include "src/output/escape.h"
 #include "src/output/kitty/kitty.h"
 #include "src/output/kitty/png_encoder.h"
+#include "src/output/kitty/sizes.h"
 #include "src/output/presenter.h"
 #include "src/output/rung.h"
 #include "src/platform/thread_pool.h"
@@ -53,11 +54,7 @@ namespace output
 
             [[nodiscard]] PixelSize render_size(terminal::CellRect area, terminal::CellMetrics cell) const override
             {
-                if (cell.width == 0 || cell.height == 0)
-                {
-                    return {};
-                }
-                return { area.cols * cell.width, area.rows * cell.height };
+                return kitty_sizes::full(area, cell);
             }
 
             [[nodiscard]] std::span<const Rung> rungs() const override { return m_rungs; }
@@ -65,11 +62,7 @@ namespace output
             [[nodiscard]] PixelSize
             motion_size(int rung, terminal::CellRect area, terminal::CellMetrics cell) const override
             {
-                const PixelSize full = render_size(area, cell);
-                const double scale = SCALES[static_cast<size_t>(rung)];
-                const auto scaled = [scale](uint32_t side)
-                { return side == 0 ? 0 : std::max(1U, static_cast<uint32_t>(std::lround(side * scale))); };
-                return { scaled(full.width), scaled(full.height) };
+                return kitty_sizes::scaled(render_size(area, cell), SCALES[static_cast<size_t>(rung)]);
             }
 
             void set_rung(int /*rung*/, bool resting) override { m_resting = resting; }

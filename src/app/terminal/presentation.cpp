@@ -106,11 +106,7 @@ namespace app
         const viewer::IntegerRange quality = settings.motion_quality.value_or(AUTO_MOTION_QUALITY);
         options.worst = quality.min;
         options.best = quality.max;
-        // Frames in shared memory never cross a link.
-        if (protocol == output::Protocol::Kitty && caps.kitty_shared_memory)
-        {
-            return options;
-        }
+        options.local = protocol == output::Protocol::Kitty && caps.kitty_shared_memory;
         if (caps.answers_status)
         {
             options.question = output::Question::Status;
@@ -120,7 +116,7 @@ namespace app
             options.question = output::Question::DeviceAttributes;
         }
         // The answer covers what the environment does not name, as after sudo or in a container.
-        options.starts_small = caps.over_ssh || caps.slow_answer;
+        options.starts_small = !options.local && (caps.over_ssh || caps.slow_answer);
         return options;
     }
 

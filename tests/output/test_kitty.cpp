@@ -3,10 +3,10 @@
 #include "src/output/kitty/kitty.h"
 #include "src/output/kitty/kitty_png_presenter.h"
 #include "src/output/presenter.h"
+#include "src/output/rung.h"
 #include "src/platform/shared_memory.h"
 #include "src/platform/thread_pool.h"
 #include "src/terminal/cells.h"
-#include "src/terminal/capabilities.h"
 #include "tests/b64_test_util.h"
 #include "tests/output_test_util.h"
 #include "tests/png_test_util.h"
@@ -17,12 +17,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #ifndef _WIN32
-#include <cstdio>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -147,11 +147,9 @@ namespace
     // The shared-memory object a frame was written to, read back while the presenter that owns
     // it is alive. Empty when the object does not exist. Through a mapping, since macOS gives
     // these objects no read(), and up to `expect` bytes, since it rounds their size up to a page.
-    std::vector<unsigned char> read_shm_slot(unsigned slot, size_t expect)
+    std::vector<unsigned char> read_shm(const std::string &name, size_t expect)
     {
-        char name[64];
-        std::snprintf(name, sizeof name, "/rasterminal-%lu-%u", static_cast<unsigned long>(getpid()), slot);
-        const int fd = shm_open(name, O_RDONLY, 0600);
+        const int fd = shm_open(name.c_str(), O_RDONLY, 0600);
         if (fd < 0)
         {
             return {};
@@ -170,12 +168,11 @@ namespace
         return got;
     }
 
-    terminal::Capabilities shm_caps()
+    // The object's name in a frame.
+    std::string shm_name(const std::string &frame)
     {
-        terminal::Capabilities caps;
-        caps.kitty_graphics = true;
-        caps.kitty_shared_memory = true;
-        return caps;
+        const std::vector<unsigned char> name = payload(frame);
+        return { name.begin(), name.end() };
     }
 #endif
 } // namespace
@@ -468,9 +465,9 @@ TEST(kitty_presenter, shared_memory_holds_the_image_rows)
     {
         TestImage img = frame(64, 30, 9, padding);
         img.set(63, 29, 250, 251, 252, 253);
-        const auto p = output::make_kitty_presenter(shm_caps(), nullptr);
+        const auto p = output::make_kitty_presenter(nullptr);
         const std::string out = encode(*p, img, { 1, 1, 8, 2 });
-        const std::vector<unsigned char> got = read_shm_slot(0, size_t{ 64 } * 30u * 4u);
+        const std::vector<unsigned char> got = read_shm(shm_name(out), size_t{ 64 } * 30u * 4u);
         ASSERT_TRUE(out.rfind("\033[2;2H\033_G", 0) == 0);
         const std::string keys = first_keys(out);
         ASSERT_TRUE(keys.find(",t=s,") != std::string::npos);
@@ -480,22 +477,29 @@ TEST(kitty_presenter, shared_memory_holds_the_image_rows)
     }
 }
 
-TEST(kitty_presenter, shared_memory_names_rotate)
+// A frame that is not read yet keeps its object, whatever its size, and each later frame is read whole.
+TEST(kitty_presenter, frames_in_shared_memory_do_not_overwrite_each_other)
 {
     require_shared_memory();
-    const TestImage img = frame(8, 4, 10);
-    const auto p = output::make_kitty_presenter(shm_caps(), nullptr);
-    std::vector<std::string> names;
-    for (int i = 0; i < 5; i++)
+    platform::ThreadPool pool(2);
+    const auto p = output::make_kitty_presenter(&pool);
+    std::string waiting;
+    TestImage waits = frame(8, 4, 1);
+    for (int i = 0; i < 12; i++)
     {
-        const std::vector<unsigned char> name = payload(encode(*p, img));
-        names.emplace_back(name.begin(), name.end());
-    }
-    ASSERT_FALSE(read_shm_slot(0, 4).empty());
-    const std::string prefix = "/rasterminal-" + std::to_string(static_cast<unsigned long>(getpid())) + "-";
-    for (size_t i = 0; i < names.size(); i++)
-    {
-        ASSERT_TRUE(names[i] == prefix + std::to_string(i % 4));
+        // Large enough for two threads.
+        const uint32_t side = i % 3 == 0 ? 800 : 600;
+        const TestImage img = frame(side, side, static_cast<uint8_t>(i));
+        const std::string name = shm_name(encode(*p, img));
+        ASSERT_TRUE(name.starts_with("/rasterminal-" + std::to_string(getpid()) + "-"));
+        ASSERT_TRUE(read_shm(name, size_t{ side } * side * 4u) == image_bytes(img, 4));
+        if (!waiting.empty())
+        {
+            ASSERT_TRUE(read_shm(waiting, image_bytes(waits, 4).size()) == image_bytes(waits, 4));
+            shm_unlink(waiting.c_str());
+        }
+        waiting = name;
+        waits = img;
     }
 }
 
@@ -505,19 +509,50 @@ TEST(kitty_presenter, a_termination_handler_can_unlink_every_frame)
 {
     require_shared_memory();
     const TestImage img = frame(8, 4, 10);
-    const auto p = output::make_kitty_presenter(shm_caps(), nullptr);
+    const auto p = output::make_kitty_presenter(nullptr);
+    std::vector<std::string> names;
     for (int i = 0; i < 4; i++)
     {
-        (void)encode(*p, img);
-    }
-    for (unsigned slot = 0; slot < 4; slot++)
-    {
-        ASSERT_FALSE(read_shm_slot(slot, 4).empty());
+        names.push_back(shm_name(encode(*p, img)));
+        ASSERT_FALSE(read_shm(names.back(), 4).empty());
     }
     platform::unlink_remembered_shm();
-    for (unsigned slot = 0; slot < 4; slot++)
+    for (const std::string &name : names)
     {
-        ASSERT_TRUE(read_shm_slot(slot, 4).empty());
+        ASSERT_TRUE(read_shm(name, 4).empty());
     }
+}
+
+// The frame after memory was given back is sent as before.
+TEST(kitty_presenter, memory_given_back_is_made_again)
+{
+    require_shared_memory();
+    const TestImage img = frame(40, 20, 3);
+    const auto p = output::make_kitty_presenter(nullptr);
+    const std::string before = shm_name(encode(*p, img));
+    p->release_memory();
+    ASSERT_TRUE(read_shm(before, size_t{ 40 } * 20u * 4u) == image_bytes(img, 4));
+    ASSERT_TRUE(read_shm(shm_name(encode(*p, img)), size_t{ 40 } * 20u * 4u) == image_bytes(img, 4));
+}
+
+TEST(kitty_presenter, moving_frames_in_shared_memory_have_fewer_pixels)
+{
+    const auto p = output::make_kitty_presenter(nullptr);
+    const std::span<const output::Rung> rungs = p->rungs();
+    const terminal::CellRect area{ 0, 0, 100, 50 };
+    const terminal::CellMetrics cell{ 10, 20 };
+    const output::PixelSize full = p->render_size(area, cell);
+    const auto best = static_cast<int>(rungs.size()) - 1;
+    ASSERT_EQ(p->motion_size(best, area, cell).width, full.width);
+    ASSERT_EQ(p->motion_size(best, area, cell).height, full.height);
+    for (int i = 0; i < best; i++)
+    {
+        const output::PixelSize size = p->motion_size(i, area, cell);
+        ASSERT_TRUE(size.width < p->motion_size(i + 1, area, cell).width);
+        const double pixels =
+            static_cast<double>(size.width) * size.height / (static_cast<double>(full.width) * full.height);
+        ASSERT_NEAR(pixels, rungs[static_cast<size_t>(i)].pixels, 0.01);
+    }
+    ASSERT_TRUE(rungs[0].look < 0.035);
 }
 #endif

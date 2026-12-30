@@ -25,6 +25,7 @@ endfunction()
 rasterminal_module(math)
 rasterminal_module(platform
   SOURCES platform/thread_pool.cpp platform/config_path.cpp platform/memory.cpp
+    platform/kept_frames.cpp
     platform/limits.cpp
     platform/stack_thread.cpp platform/wait_event.cpp
   LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB} ${RASTERMINAL_FOLDER_LIBS})
@@ -293,6 +294,7 @@ rasterminal_module(output
   SOURCES
     output/adapt/frame_sender.cpp
     output/adapt/governor.cpp
+    output/adapt/in_flight.cpp
     output/adapt/sample_budget.cpp
     output/blocks/blocks.cpp
     output/kitty/kitty.cpp

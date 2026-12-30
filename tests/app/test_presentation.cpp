@@ -62,11 +62,6 @@ TEST(presentation, the_sender_asks_what_the_terminal_answers)
     );
     caps.answers_status = true;
     ASSERT_TRUE(app::sender_options(settings, output::Protocol::Kitty, caps).question == output::Question::Status);
-
-    // Frames in shared memory cross no link, but the other protocols do not use it.
-    caps.kitty_shared_memory = true;
-    ASSERT_TRUE(app::sender_options(settings, output::Protocol::Kitty, caps).question == output::Question::None);
-    ASSERT_TRUE(app::sender_options(settings, output::Protocol::Blocks, caps).question == output::Question::Status);
 }
 
 TEST(presentation, the_first_picture_is_small_where_the_link_may_be_slow)
@@ -79,6 +74,23 @@ TEST(presentation, the_first_picture_is_small_where_the_link_may_be_slow)
     caps.slow_answer = false;
     caps.over_ssh = true;
     ASSERT_TRUE(app::sender_options(settings, output::Protocol::Kitty, caps).starts_small);
+}
+
+// ssh to this computer and su keep the variables, and the frames still cross no link.
+TEST(presentation, shared_memory_is_local)
+{
+    const viewer::Settings settings;
+    terminal::Capabilities caps;
+    caps.answers_status = true;
+    caps.over_ssh = true;
+    ASSERT_FALSE(app::sender_options(settings, output::Protocol::Kitty, caps).local);
+    caps.kitty_shared_memory = true;
+    const output::FrameSender::Options options = app::sender_options(settings, output::Protocol::Kitty, caps);
+    ASSERT_TRUE(options.local);
+    ASSERT_FALSE(options.starts_small);
+    // The other protocols do not use it.
+    ASSERT_FALSE(app::sender_options(settings, output::Protocol::Blocks, caps).local);
+    ASSERT_TRUE(app::sender_options(settings, output::Protocol::Blocks, caps).starts_small);
 }
 
 TEST(presentation, the_sender_follows_the_quality_and_target_options)

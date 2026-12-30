@@ -52,6 +52,8 @@ namespace output
         // The longest an exact picture may take to be sent without a rougher one before it, in
         // seconds, while the link's speed is only known to be at least something.
         double rest_unsure = 1.2;
+        // Holds on to memory between frames, which release_memory gives back.
+        bool keeps_memory = false;
     };
 
     // Nothing here assumes Image is the only input: a GUI window would present a GPU image
@@ -112,6 +114,9 @@ namespace output
         // The bytes that do the same at any moment, even inside an image's transmission, for a
         // signal handler that ends the program; empty when leaving the screen removes the image.
         [[nodiscard]] virtual std::string_view emergency_removal() const = 0;
+
+        // Nothing has moved for a while.
+        virtual void release_memory() {}
 
         // The largest image the terminal takes (XTSMGRAPHICS), as asked again after a resize:
         // WezTerm and iTerm2 answer with the window's size. Only sixel has such a limit. True

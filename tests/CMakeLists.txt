@@ -27,6 +27,7 @@ add_executable(rasterminal_tests
   platform/test_file.cpp
   terminal/test_input_feed.cpp
   terminal/test_input_reader.cpp
+  platform/test_kept_frames.cpp
   platform/test_limits.cpp
   platform/test_thread_pool.cpp
   platform/test_stack_thread.cpp
@@ -50,6 +51,7 @@ add_executable(rasterminal_tests
   output/speed_simulator.cpp
   output/test_blocks.cpp
   output/test_frame_sender.cpp
+  output/test_in_flight.cpp
   output/test_kitty.cpp
   output/test_kitty_encoder.cpp
   output/test_png.cpp
