@@ -962,7 +962,7 @@ jobs:
           # Keep the sanitized frame count low at 1080p.
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 bench/Duck.glb
           # Encode each frame too, on the render pool: parallel kitty deflate and sixel bands.
-          # Blocks at 1920x1080 would be a 1920-column terminal; 240x124 is a real one.
+          # Blocks at 1920x1080 would be a 960-column terminal; 480x248 is a real one, of 240.
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics kitty bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics sixel bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 480x248 --bench-graphics blocks bench/Duck.glb
