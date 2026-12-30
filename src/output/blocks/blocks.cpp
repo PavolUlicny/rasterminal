@@ -20,9 +20,9 @@ namespace output
 {
     namespace
     {
-        // UTF-8 for U+2580 UPPER HALF BLOCK: the top pixel is the foreground, the bottom one the
-        // background.
-        constexpr char UPPER_HALF[] = "\xe2\x96\x80";
+        // UTF-8 for U+2584 LOWER HALF BLOCK: the bottom pixel is the foreground, the top one the
+        // background. The fonts of the Chinese and Japanese Windows consoles have no upper half.
+        constexpr char LOWER_HALF[] = "\xe2\x96\x84";
 
         struct ByteLut
         {
@@ -230,8 +230,8 @@ namespace output
                     out += ' ';
                     return;
                 }
-                const bool fg_change = !fg_known || top != prev_fg;
-                const bool bg_change = !bg_known || bot != prev_bg;
+                const bool fg_change = !fg_known || bot != prev_fg;
+                const bool bg_change = !bg_known || top != prev_bg;
                 if (fg_change || bg_change)
                 {
                     tmp[0] = '\033';
@@ -239,8 +239,8 @@ namespace output
                     n = 2;
                     if (fg_change)
                     {
-                        write_color('3', top);
-                        prev_fg = top;
+                        write_color('3', bot);
+                        prev_fg = bot;
                         fg_known = true;
                         if (bg_change)
                         {
@@ -249,14 +249,14 @@ namespace output
                     }
                     if (bg_change)
                     {
-                        write_color('4', bot);
-                        prev_bg = bot;
+                        write_color('4', top);
+                        prev_bg = top;
                         bg_known = true;
                     }
                     tmp[n++] = 'm';
                     out.append(tmp, n);
                 }
-                out.append(UPPER_HALF, 3);
+                out.append(LOWER_HALF, 3);
             };
 
             const auto load = [qlut](const uint8_t *row, uint32_t x) -> uint32_t

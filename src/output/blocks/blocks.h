@@ -8,7 +8,7 @@
 
 namespace output
 {
-    // Upper half blocks, two pixels per cell vertically, in truecolor or the xterm 256 colors.
+    // Lower half blocks, two pixels per cell vertically, in truecolor or the xterm 256 colors.
     // Repaints only cells that changed since the last encode in the same area. Encodes on the
     // calling thread whatever the pool: the SGR state runs across rows, so splitting the rows
     // would change the bytes. Alpha is ignored; the image composites over nothing.

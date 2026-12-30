@@ -77,12 +77,12 @@ namespace
 
     constexpr CellRect TWO_BY_TWO_AREA = { 3, 2, 2, 2 };
 
-    const std::string TRUECOLOR_TWO_BY_FOUR = "\033[3;4H\033[48;2;255;0;0m \033[38;2;0;255;0;48;2;0;0;255m\xe2\x96\x80"
+    const std::string TRUECOLOR_TWO_BY_FOUR = "\033[3;4H\033[48;2;255;0;0m \033[38;2;0;0;255;48;2;0;255;0m\xe2\x96\x84"
                                               "\033[4;4H\033[48;2;255;255;255m "
-                                              "\033[38;2;255;255;255;48;2;95;135;175m\xe2\x96\x80\033[0m";
+                                              "\033[38;2;95;135;175m\xe2\x96\x84\033[0m";
 
-    const std::string PALETTE_TWO_BY_FOUR = "\033[3;4H\033[48;5;196m \033[38;5;46;48;5;21m\xe2\x96\x80"
-                                            "\033[4;4H\033[48;5;231m \033[38;5;231;48;5;67m\xe2\x96\x80\033[0m";
+    const std::string PALETTE_TWO_BY_FOUR = "\033[3;4H\033[48;5;196m \033[38;5;21;48;5;46m\xe2\x96\x84"
+                                            "\033[4;4H\033[48;5;231m \033[38;5;67m\xe2\x96\x84\033[0m";
 } // namespace
 
 TEST(blocks, render_size_is_two_pixels_per_cell_vertically)
@@ -139,7 +139,7 @@ TEST(blocks, one_changed_pixel_repaints_one_cell)
     (void)encode(*p, img, TWO_BY_TWO_AREA);
     img.set(1, 3, 0, 0, 0);
     // The colors are unknown after the last encode's SGR reset, so both are set again.
-    ASSERT_TRUE(encode(*p, img, TWO_BY_TWO_AREA) == "\033[4;5H\033[38;2;255;255;255;48;2;0;0;0m\xe2\x96\x80\033[0m");
+    ASSERT_TRUE(encode(*p, img, TWO_BY_TWO_AREA) == "\033[4;5H\033[38;2;0;0;0;48;2;255;255;255m\xe2\x96\x84\033[0m");
 }
 
 TEST(blocks, forget_repaints_every_cell)
@@ -263,7 +263,7 @@ TEST(blocks, equal_halves_share_one_background_sgr)
         const size_t first = out.find(sgr);
         ASSERT_TRUE(first != std::string::npos);
         ASSERT_TRUE(out.find(sgr, first + 1) == std::string::npos);
-        ASSERT_TRUE(out.find("\xe2\x96\x80") == std::string::npos);
+        ASSERT_TRUE(out.find("\xe2\x96\x84") == std::string::npos);
         ASSERT_TRUE(out.find(mode == ColorMode::TrueColor ? "38;2;" : "38;5;") == std::string::npos);
     }
 }
@@ -275,7 +275,7 @@ TEST(blocks, byte_values_at_digit_boundaries)
     {
         const auto p = blocks();
         TestImage img(1, 2);
-        img.set(0, 0, static_cast<uint8_t>(v), 1, 2);
+        img.set(0, 1, static_cast<uint8_t>(v), 1, 2);
         char expected[32];
         std::snprintf(expected, sizeof expected, "\033[38;2;%d;1;2;", v);
         ASSERT_TRUE(encode(*p, img, home(img)).find(expected) != std::string::npos);
