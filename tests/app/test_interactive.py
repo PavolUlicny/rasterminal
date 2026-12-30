@@ -65,8 +65,6 @@ KITTY_KEYS_REPLY = b"\x1b[?0u" + PLAIN_REPLY
 VERSION_QUERY = b"\x1b[>q"
 TMUX_VERSION_REPLY = b"\x1bP>|tmux 3.4\x1b\\\x1b[0n\x1b[?1;2;4c"
 OVER_SSH = {"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"}
-# The start of a picture as wide as the 80 columns of the fake terminal.
-FULL_PICTURE = b"s=800,v=460"
 # The left arrow, which turns the view and renders a frame.
 TURN = b"\x1b[D"
 
@@ -658,9 +656,9 @@ class InteractiveTest(support.BinaryTest):
         self.assert_killed(viewer, signal.SIGTERM)
         removed(viewer, mark)
 
-    def wait_exact(self, viewer, mark=0):
+    def wait_exact(self, viewer, mark=0, exact=800):
         """The pictures that arrived whole after `mark`, once the exact one has."""
-        viewer.wait_for(lambda out: any(width == 800 for _, width in kitty_pictures(out)), mark)
+        viewer.wait_for(lambda out: any(width == exact for _, width in kitty_pictures(out)), mark)
         return kitty_pictures(viewer.since(mark))
 
     def start_over_link(self, rate, round_trip, *args, **kwargs):
@@ -746,28 +744,34 @@ class InteractiveTest(support.BinaryTest):
         self.assertEqual(kitty_pictures(viewer.since(mark)), [])
         self.quit(viewer)
 
+    def start_large_picture(self):
+        """The viewer while its exact picture, 1600 pixels wide, goes over a slow line. About 29 KB may leave
+        at once, before the speed is certain, and this is several times that."""
+        viewer = self.start("--supersample", "1", reply=KITTY_REPLY, env=OVER_SSH, link=(30e3, 0.05), cols=160,
+                            rows=60)
+        viewer.wait_for(b"s=1600,")
+        return viewer
+
     # The terminal is told that the upload is over before anything else.
     def test_a_key_ends_the_picture_on_its_way(self):
-        viewer = self.start(reply=KITTY_REPLY, env=OVER_SSH, link=(10e3, 0.05))
-        viewer.wait_for(FULL_PICTURE)
+        viewer = self.start_large_picture()
         mark = viewer.send(TURN)
         viewer.wait_frame(kitty_frame, mark)
         pictures = kitty_pictures(viewer.since(0))
-        self.assertTrue(all(width < 800 for _, width in pictures))
-        self.wait_exact(viewer, mark)
+        self.assertTrue(all(width < 1600 for _, width in pictures))
+        self.wait_exact(viewer, mark, 1600)
         self.quit(viewer)
 
     def test_leaving_ends_the_picture_on_its_way(self):
         for key, report in ((b"q", "exit 0"), (b"\x1a", "stopped")):
             with self.subTest(key=key):
-                viewer = self.start(reply=KITTY_REPLY, env=OVER_SSH, link=(10e3, 0.05))
-                viewer.wait_for(FULL_PICTURE)
+                viewer = self.start_large_picture()
                 mark = viewer.send(key)
                 self.assertEqual(viewer.next_report(), report)
                 viewer.ended = key == b"q"
                 out = viewer.wait_for(ALT_LEAVE, mark)
                 left = out.index(ALT_LEAVE)
-                self.assertTrue(all(width < 800 for _, width in kitty_pictures(viewer.since(0))))
+                self.assertTrue(all(width < 1600 for _, width in kitty_pictures(viewer.since(0))))
                 self.assertNotIn(b"\x1b_G", out[left:])
                 # The last word on every image is its removal.
                 last = dict(re.findall(b"q=2,(?:a=d,d=I,)?i=(\\d)(,p=1,a=T)?", viewer.since(0)))
