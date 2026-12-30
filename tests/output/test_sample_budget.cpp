@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <vector>
 
 namespace
@@ -46,9 +47,10 @@ namespace
             while (m_now < end)
             {
                 const double samples = budget.samples();
-                const double took = cost(samples);
+                const double drew = std::min(samples, link);
+                const double took = cost(drew);
                 m_now += duration(std::max(took, PERIOD));
-                budget.took(Seconds(took), samples, Seconds(PERIOD), m_now);
+                budget.took(Seconds(took), drew, Seconds(PERIOD), m_now);
                 changes += budget.samples() != samples ? 1 : 0;
             }
             return changes;
@@ -58,6 +60,7 @@ namespace
         [[nodiscard]] double side() const { return std::sqrt(budget.samples() / PIXELS); }
 
         SampleBudget budget;
+        double link = std::numeric_limits<double>::infinity(); // the samples that the link has room for
 
       private:
         static Clock::duration duration(double seconds)
@@ -115,6 +118,32 @@ TEST(sample_budget, fewer_samples_that_buy_no_speed_are_taken_back)
     ASSERT_EQ(computer.budget.samples(), PIXELS * 9);
     // Down and back each time, with waits of 2, 4, 8, 16 and 32 s.
     ASSERT_TRUE(changes >= 4 && changes <= 12);
+}
+
+// Judged together with the small pictures before them, large ones look faster than they are, and the
+// smaller size after them as if it had not helped.
+TEST(sample_budget, pictures_that_grow_with_the_link_are_judged_by_their_size)
+{
+    const auto cost = per_sample(2.3 * PERIOD / PIXELS);
+    for (int quick = 10; quick < 22; quick++)
+    {
+        Computer computer;
+        computer.link = 0.1 * PIXELS;
+        computer.run(1, cost);
+        for (const double link : { 0.3, 0.47 })
+        {
+            computer.link = link * PIXELS;
+            computer.run((link < 0.4 ? quick : 5) * PERIOD, cost);
+        }
+        computer.link = 0.75 * PIXELS;
+        computer.run(0.6, cost);
+        computer.link = PIXELS;
+        for (int i = 0; i < 15; i++)
+        {
+            computer.run(0.1, cost);
+            ASSERT_TRUE(cost(computer.budget.samples()) < 1.02 * PERIOD);
+        }
+    }
 }
 
 TEST(sample_budget, everything_is_back_soon_after_a_load_ends)

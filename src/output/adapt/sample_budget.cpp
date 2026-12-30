@@ -120,6 +120,12 @@ namespace output
         {
             return;
         }
+        if (drew != m_drew)
+        {
+            // Times of different sizes say nothing together.
+            m_count = 0;
+            m_sum = 0;
+        }
         m_took.at(m_count++) = cost.count();
         m_sum += cost.count();
         m_drew = drew;
