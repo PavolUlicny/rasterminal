@@ -2,13 +2,18 @@
 
 // What the terminal can do, decided from its replies and the environment.
 
-#include "src/platform/terminal_io.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/replies.h"
 #include "src/terminal/terminals.h"
 
 #include <cstdint>
 #include <string_view>
+
+namespace platform
+{
+    // Its header brings windows.h, whose macros would reach every includer of this one.
+    enum class Multiplexer : uint8_t;
+} // namespace platform
 
 namespace terminal
 {

@@ -188,9 +188,9 @@ TEST(blocks, a_resized_area_repaints_every_cell)
 {
     // One cell row, then two: the second encode is a full repaint of both rows.
     const auto p = blocks();
-    TestImage small(4, 2);
-    (void)encode(*p, small, home(small));
-    ASSERT_TRUE(encode(*p, small, home(small)).empty());
+    TestImage tiny(4, 2);
+    (void)encode(*p, tiny, home(tiny));
+    ASSERT_TRUE(encode(*p, tiny, home(tiny)).empty());
     TestImage tall(4, 4);
     const std::string out = encode(*p, tall, home(tall));
     ASSERT_TRUE(out.find("\033[1;1H") != std::string::npos);

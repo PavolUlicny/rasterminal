@@ -240,8 +240,8 @@ TEST(sixel_presenter, palette_stays_within_24_to_64_colours)
         ASSERT_TRUE(n == 24 || n == 32 || n == 48 || n == 64);
     }
     // A terminal reporting 16 registers caps the range.
-    const auto small = sixel_presenter(nullptr, 16);
-    ASSERT_EQ(defined_count(decode(encode(*small, gradient(160, 120)))), 16);
+    const auto capped = sixel_presenter(nullptr, 16);
+    ASSERT_EQ(defined_count(decode(encode(*capped, gradient(160, 120)))), 16);
 }
 
 TEST(sixel_presenter, bytes_do_not_depend_on_the_pool)

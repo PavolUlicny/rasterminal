@@ -620,7 +620,9 @@ class InteractiveTest(support.BinaryTest):
 
     # A terminal window started from inside tmux inherits TMUX, but answers XTVERSION itself.
     def test_inherited_multiplexer_variable(self):
-        viewer = self.start(reply=[b"\x1bP>|kitty(0.40.1)\x1b\\\x1b[0n\x1b[?62c", KITTY_REPLY], env={"TMUX": "/tmp/t,1,0"})
+        viewer = self.start(
+            reply=[b"\x1bP>|kitty(0.40.1)\x1b\\\x1b[0n\x1b[?62c", KITTY_REPLY], env={"TMUX": "/tmp/t,1,0"}
+        )
         viewer.wait_frame(kitty_frame)
         self.quit(viewer)
 
