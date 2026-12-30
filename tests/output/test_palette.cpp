@@ -38,9 +38,9 @@ namespace
         return srgb8_from_cielab(lab);
     }
 
-    std::mt19937 repeatable()
+    std::mt19937_64 repeatable()
     {
-        return std::mt19937(11); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        return std::mt19937_64(11); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     }
 
     void set(TestImage &image, uint32_t x, uint32_t y, uint32_t pixel)
@@ -55,7 +55,7 @@ namespace
     TestImage mixed_picture(uint32_t width, uint32_t height)
     {
         TestImage image(width, height, 5);
-        std::mt19937 random = repeatable();
+        std::mt19937_64 random = repeatable();
         uint32_t run = 0;
         for (uint32_t y = 0; y < height; y++)
         {
@@ -202,7 +202,7 @@ namespace
 
 TEST(palette_pixel, finds_the_ends_of_what_is_not_background)
 {
-    std::mt19937 random = repeatable();
+    std::mt19937_64 random = repeatable();
     const palette::OtherPixels others(BACKGROUND);
     for (uint32_t width = 1; width < 70; width++)
     {
@@ -233,7 +233,7 @@ TEST(palette_map, every_level_gives_what_the_plain_code_gives)
 {
     const TestImage image = mixed_picture(331, 40);
     std::vector<uint8_t> noise(size_t{ 64 } * 64);
-    std::mt19937 random = repeatable();
+    std::mt19937_64 random = repeatable();
     for (uint8_t &value : noise)
     {
         value = static_cast<uint8_t>(random());
@@ -434,7 +434,7 @@ namespace
     palette::Cells clouds(size_t count, float moved)
     {
         palette::Cells cells;
-        std::mt19937 random = repeatable();
+        std::mt19937_64 random = repeatable();
         const auto part = [&random](float range)
         { return (static_cast<float>(random() % 10001) / 10000.0f * 2.0f * range) - range; };
         for (size_t cloud = 0; cloud < count; cloud++)
@@ -606,6 +606,56 @@ TEST(palette_tracker, a_cut_or_another_background_does_not_wait)
         ASSERT_FALSE(tracker.fits_next());
         ASSERT_TRUE(colors.background == background);
         ASSERT_TRUE(error_of(colors, next) < 1.1f * error_of(palette_for(next, background, 32), next));
+    }
+}
+
+TEST(palette_tracker, what_appears_before_an_empty_background_does_not_wait)
+{
+    TestImage empty(300, 200);
+    empty.fill(16, 24, 32);
+    const TestImage next = shades(255, 20);
+    palette::Tracker tracker(as_code);
+    for (int i = 0; i < 3; i++)
+    {
+        (void)tracker.follow(empty.view(), BACKGROUND, 32, nullptr);
+        if (tracker.fits_next())
+        {
+            tracker.fit_next(empty.view());
+        }
+    }
+    const Palette &colors = tracker.follow(next.view(), BACKGROUND, 32, nullptr);
+    ASSERT_FALSE(tracker.fits_next());
+    ASSERT_TRUE(error_of(colors, next) < 1.1f * error_of(palette_for(next, BACKGROUND, 32), next));
+}
+
+TEST(palette_tracker, never_more_colors_than_asked_for)
+{
+    // Without a background and with one.
+    TestImage noise(300, 200);
+    TestImage behind(300, 200);
+    std::mt19937_64 random = repeatable();
+    for (uint32_t y = 0; y < noise.height; y++)
+    {
+        for (uint32_t x = 0; x < noise.width; x++)
+        {
+            const auto pixel = static_cast<uint32_t>(random()) & 0xFFFFFFu;
+            set(noise, x, y, pixel);
+            set(behind, x, y, y == 0 ? BACKGROUND : pixel);
+        }
+    }
+    TestImage empty(300, 200);
+    empty.fill(16, 24, 32);
+    for (const size_t count : { size_t{ 32 }, palette::MAX_COLORS })
+    {
+        palette::Tracker tracker(as_code);
+        ASSERT_EQ(tracker.follow(noise.view(), std::nullopt, count, nullptr).colors.size(), count);
+        ASSERT_EQ(tracker.still(noise.view(), std::nullopt, count, nullptr).colors.size(), count);
+        // A picture without anything to fit keeps the colors it has, but the background needs one of them.
+        const Palette &colors = tracker.follow(empty.view(), BACKGROUND, count, nullptr);
+        ASSERT_EQ(colors.colors.size(), count);
+        ASSERT_TRUE(colors.background == BACKGROUND);
+        ASSERT_EQ(tracker.still(behind.view(), BACKGROUND, count, nullptr).colors.size(), count);
+        ASSERT_EQ(tracker.follow(behind.view(), BACKGROUND, count, nullptr).colors.size(), count);
     }
 }
 

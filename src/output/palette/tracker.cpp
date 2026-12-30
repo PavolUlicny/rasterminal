@@ -106,7 +106,8 @@ namespace palette
         fit_moving(picture, nullptr);
     }
 
-    // Compares with the last picture, since a scene can be hard to show for as long as it lasts.
+    // Compares with the last picture, since a scene can be hard to show for as long as it lasts. A
+    // palette made from no points has only been for a background.
     bool Tracker::is_cut(const render::Image &picture, platform::ThreadPool *pool)
     {
         const std::optional<float> error = m_sample.error(picture, m_palette, pool);
@@ -114,7 +115,7 @@ namespace palette
         {
             return false;
         }
-        const bool cut = m_error && *error > (CUT_FACTOR * *m_error) + CUT_MORE;
+        const bool cut = m_points.empty() || (m_error && *error > (CUT_FACTOR * *m_error) + CUT_MORE);
         m_error = cut ? std::nullopt : error;
         return cut;
     }

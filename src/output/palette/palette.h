@@ -18,6 +18,10 @@ namespace palette
     // One less than a byte has values, since the mapping needs one for no color.
     inline constexpr size_t MAX_COLORS = 255;
 
+    // The green codes of a pixel and those two to each side differ by at most this in a smooth area.
+    // Sampling and mapping have to agree on it.
+    inline constexpr uint32_t SMOOTH_RANGE = 2;
+
     // Colors as arrays per coordinate, which the compiler's vectors want.
     struct LabColors
     {

@@ -2,7 +2,6 @@
 #include "src/output/palette/map.h"
 #include "src/output/palette/palette.h"
 #include "src/output/palette/pixel.h"
-#include "src/output/palette/sample.h"
 #include "src/render/image.h"
 
 #include <algorithm>

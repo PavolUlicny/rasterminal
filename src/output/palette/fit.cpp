@@ -409,6 +409,7 @@ namespace palette
     {
         if (cells.size() == 0)
         {
+            m_points.resize(std::min(m_points.size(), count));
             return;
         }
         if (m_points.empty())

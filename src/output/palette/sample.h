@@ -71,8 +71,4 @@ namespace palette
         std::vector<uint32_t> m_fine;
         Cells m_cells;
     };
-
-    // The green codes of a pixel and those two to each side differ by at most this in a smooth area.
-    // Sampling and mapping have to agree on it.
-    inline constexpr uint32_t SMOOTH_RANGE = 2;
 } // namespace palette
