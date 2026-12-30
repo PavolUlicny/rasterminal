@@ -1,0 +1,521 @@
+#include "src/output/adapt/frame_sender.h"
+
+#include "src/output/adapt/governor.h"
+#include "src/output/presenter.h"
+#include "src/output/rung.h"
+#include "src/render/image.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace output
+{
+    namespace
+    {
+        using Seconds = FrameSender::Seconds;
+
+        constexpr std::string_view STATUS = "\033[5n";
+        constexpr std::string_view DEVICE_ATTRIBUTES = "\033[c";
+        constexpr std::string_view SECONDARY_DEVICE_ATTRIBUTES = "\033[>c";
+
+        // Without a frame for this long the view rests.
+        constexpr std::chrono::milliseconds REST(150);
+        // Without a moving frame for this long the next one starts a new movement.
+        constexpr Seconds PAUSE(0.4);
+        // The longest a resting picture waits for the first answer.
+        constexpr std::chrono::seconds UNKNOWN_SPEED(4);
+        // The questions around a frame and the marks of a synchronized update, in bytes.
+        constexpr size_t AROUND = 40;
+        // Rounding of a sample count, which must not cost a step.
+        constexpr double SLACK = 1.001;
+
+        // Seconds on the link. An exact picture that takes at most this goes out alone.
+        constexpr double SHORT_WAIT = 1.2;
+        // A step before it takes at most this.
+        constexpr double STEP_WAIT = 0.6;
+        // A step worth sending has this many times the bytes of what is shown.
+        constexpr double WORTH = 2.0;
+        // When none fits, the step after the shown one takes at most this share of the exact
+        // picture's time, so all steps together delay it by about a third.
+        constexpr double SMALL_SHARE = 0.25;
+        // A picture that takes less goes out at once. A new movement waits for what is on its way.
+        constexpr double ONE_PART = 0.06;
+
+        // An exact picture that takes longer to draw waits for a longer rest, since a drag with short
+        // pauses would pay for one at each pause.
+        constexpr Seconds SLOW_DRAWING(0.05);
+        constexpr double SLOW_REST = 3.0; // times what it takes
+        // One with a single sample per pixel comes first where the link needs at most this for it.
+        constexpr double CHEAP = 0.1;
+        constexpr Seconds SLOW_REST_MOST(1.0);
+
+        FrameSender::Clock::duration ticks(Seconds time)
+        {
+            return std::chrono::duration_cast<FrameSender::Clock::duration>(time);
+        }
+
+        RungRange allowed_rungs(std::span<const Rung> rungs, const FrameSender::Options &options)
+        {
+            const auto reaches = [](double percent)
+            { return [percent](const Rung &rung) { return rung.look * 100.0 >= percent - 1e-6; }; };
+            const auto above = [](double percent)
+            { return [percent](const Rung &rung) { return rung.look * 100.0 > percent + 1e-6; }; };
+            const int last = static_cast<int>(rungs.size()) - 1;
+            RungRange range{ .lowest = 0, .highest = last };
+            if (options.best)
+            {
+                const auto end = std::ranges::find_if(rungs, above(*options.best));
+                range.highest = std::max(0, static_cast<int>(end - rungs.begin()) - 1);
+            }
+            if (options.worst)
+            {
+                const auto first = std::ranges::find_if(rungs, reaches(*options.worst));
+                range.lowest = std::min(static_cast<int>(first - rungs.begin()), range.highest);
+            }
+            return range;
+        }
+    } // namespace
+
+    FrameSender::FrameSender(Presenter &presenter, const Options &options, Clock::time_point now)
+        : m_presenter(presenter), m_rungs(presenter.rungs()), m_options(options),
+          m_allowed(allowed_rungs(m_rungs, options)), m_origin(now), m_moved(now), m_rest_at(now)
+    {
+        if (options.question != Question::None)
+        {
+            m_governor.emplace(m_rungs, presenter.traits().first_rung, now);
+            m_governor->set_target(options.target_fps);
+            if (options.question == Question::DeviceAttributes)
+            {
+                m_governor->set_only_fence(Fence::SecondaryDeviceAttributes);
+            }
+        }
+        m_budget.set_floors(!options.target_fps);
+    }
+
+    void FrameSender::set_top(double fps)
+    {
+        m_top = fps;
+        if (m_governor)
+        {
+            m_governor->set_top(fps);
+        }
+    }
+
+    double FrameSender::link_time(double bytes) const
+    {
+        return m_governor && m_governor->knows_speed() ? m_governor->link_time(bytes).count() : 0.0;
+    }
+
+    // ---- Moving frames
+
+    FrameSender::Clock::time_point FrameSender::next_frame() const
+    {
+        return m_governor ? m_governor->next_frame() : Clock::time_point::min();
+    }
+
+    // Takes over the picture's size and the sample counts its frames can have.
+    void FrameSender::follow(const Picture &picture)
+    {
+        const PixelSize full = m_presenter.motion_size(best_rung(), picture.area, picture.cell);
+        const double pixels = static_cast<double>(full.width) * full.height;
+        if (m_governor && m_pixels > 0 && pixels > 0 && pixels != m_pixels)
+        {
+            m_governor->rescale(pixels / m_pixels);
+        }
+        m_pixels = pixels;
+        const double per_pixel = picture.fixed ? static_cast<double>(picture.supersample) * picture.supersample : 1.0;
+        m_samples = pixels * per_pixel;
+        m_most = picture.fixed ? 1 : picture.supersample;
+        m_steps.clear();
+        for (uint32_t factor = 1; factor <= m_most; factor++)
+        {
+            m_steps.push_back(m_samples * factor * factor);
+        }
+        for (int index = m_allowed.lowest; index <= m_allowed.highest; index++)
+        {
+            if (rung(index).pixels < 1.0)
+            {
+                m_steps.push_back(m_samples * rung(index).pixels);
+            }
+        }
+        m_budget.set_steps(m_steps, m_samples);
+    }
+
+    FrameSender::Render FrameSender::next_motion(Clock::time_point now, const Picture &picture)
+    {
+        follow(picture);
+        if (now - m_moved > PAUSE)
+        {
+            m_budget.moving_again();
+        }
+        uint32_t factor = m_most;
+        if (!m_any && !(m_options.starts_small && m_governor))
+        {
+            m_rung = best_rung();
+        }
+        else
+        {
+            const double budget = m_budget.samples() * SLACK;
+            int most = m_allowed.highest;
+            while (most > m_allowed.lowest && m_samples * rung(most).pixels > budget)
+            {
+                most--;
+            }
+            m_rung = m_governor ? m_governor->rung(now, { .lowest = m_allowed.lowest, .highest = most }) : most;
+            const uint32_t limit = picture.fixed ? 1 : m_rung < best_rung() ? MOST_FACTOR : m_most;
+            const double room = std::sqrt(budget / (m_samples * rung(m_rung).pixels));
+            factor = picture.fixed || picture.any_factor
+                         ? static_cast<uint32_t>(std::clamp(room, 1.0, static_cast<double>(limit)))
+                         : m_most;
+        }
+        m_drew = m_samples * rung(m_rung).pixels * factor * factor;
+        m_motion = { .rung = m_rung,
+                     .supersample = picture.fixed ? picture.supersample : factor,
+                     .exact = m_rung == best_rung() && factor == m_most };
+        log(now, "budget", m_samples > 0 ? m_budget.samples() / m_samples : 0.0, rung(m_rung).look, factor);
+        return { m_presenter.motion_size(m_rung, picture.area, picture.cell), m_motion.supersample };
+    }
+
+    std::string_view FrameSender::ask(Clock::time_point now)
+    {
+        m_question.clear();
+        close(m_question);
+        if (m_governor)
+        {
+            append_fence(now, false, m_question);
+            m_question += behind();
+            m_governor->sent_probe(now);
+        }
+        return m_question;
+    }
+
+    void FrameSender::encode_moving(const render::Image &image, const Picture &picture, std::string &out)
+    {
+        m_presenter.set_rung(m_rung, false);
+        m_presenter.encode(image, picture.area, picture.cell, out);
+    }
+
+    std::string_view FrameSender::behind() const
+    {
+        switch (m_options.question)
+        {
+        case Question::Status:
+            return STATUS;
+        case Question::DeviceAttributes:
+            return DEVICE_ATTRIBUTES;
+        case Question::None:
+            break;
+        }
+        return {};
+    }
+
+    void
+    FrameSender::sent_moving(Clock::time_point start, Clock::time_point now, size_t bytes, std::optional<Seconds> work)
+    {
+        const size_t load = bytes + AROUND;
+        Seconds period(1.0 / std::min(m_top, 60.0));
+        if (m_governor)
+        {
+            period = m_governor->period();
+            if (m_governor->knows_speed())
+            {
+                period = std::max(period, m_governor->frame_time(static_cast<double>(load)));
+            }
+        }
+        if (work)
+        {
+            m_budget.took(*work, m_drew, period, now);
+            if (m_motion.exact)
+            {
+                m_full_work = work;
+            }
+        }
+        if (m_governor)
+        {
+            m_governor->sent_frame(start, now, load, m_rung);
+        }
+        m_rest_at = !m_any && m_options.starts_small ? now : now + REST;
+        m_any = true;
+        m_moved = now;
+        m_waited = false;
+        m_shown = { .cost = rung(m_rung).cost, .whole = m_rung == best_rung(), .exact = m_motion.exact };
+
+        log(now, "work", work.value_or(Seconds(0)).count() * 1e3, m_drew / 1e6, 1.0 / period.count());
+        const Governor::State state = speed();
+        log(now, "frame", rung(m_rung).look, static_cast<double>(bytes) / 1e3, state.queue * 1e3);
+        log(now, "model", state.rate / 1e6, state.fixed * 1e3, state.round_trip * 1e3);
+    }
+
+    // ---- The resting picture
+
+    std::optional<FrameSender::Clock::time_point> FrameSender::rest_deadline() const
+    {
+        if (m_open)
+        {
+            return m_governor ? m_governor->next_piece() : m_rest_at;
+        }
+        if (!m_any || m_shown.exact)
+        {
+            return std::nullopt;
+        }
+        if (m_governor && !m_governor->knows_speed() && !m_governor->deaf())
+        {
+            return std::max(m_rest_at, m_moved + UNKNOWN_SPEED);
+        }
+        return m_rest_at;
+    }
+
+    // Samples along a pixel's side for a picture at a rung: no more in all than the exact one has.
+    uint32_t FrameSender::step_factor(int index, const Picture &picture) const
+    {
+        if (picture.fixed || !picture.any_factor)
+        {
+            return picture.supersample;
+        }
+        const double most = picture.supersample / std::sqrt(rung(index).pixels);
+        return static_cast<uint32_t>(
+            std::clamp(most * SLACK, 1.0, static_cast<double>(std::max(MOST_FACTOR, picture.supersample)))
+        );
+    }
+
+    FrameSender::Step FrameSender::rest_step(const Picture &picture) const
+    {
+        const Step exact{ .rung = best_rung(), .supersample = picture.supersample, .exact = true };
+        if (!m_governor)
+        {
+            return exact;
+        }
+        const double full = m_governor->full_bytes();
+        const double all = link_time(full);
+        const Traits traits = m_presenter.traits();
+        if (all <= (m_governor->at_least() ? traits.rest_unsure : SHORT_WAIT))
+        {
+            return exact;
+        }
+        const auto step = [&](int index) { return Step{ .rung = index, .supersample = step_factor(index, picture) }; };
+        for (int index = best_rung() - 1; index >= 0 && rung(index).cost >= WORTH * m_shown.cost; index--)
+        {
+            if (link_time(full * rung(index).cost) <= STEP_WAIT)
+            {
+                return step(index);
+            }
+        }
+        for (int index = 0; index < best_rung(); index++)
+        {
+            if (rung(index).cost >= traits.rest_growth * m_shown.cost)
+            {
+                return rung(index).cost <= SMALL_SHARE ? step(index) : exact;
+            }
+        }
+        return exact;
+    }
+
+    std::optional<FrameSender::Render> FrameSender::next_rest(Clock::time_point now, const Picture &picture)
+    {
+        if (m_open)
+        {
+            return std::nullopt;
+        }
+        follow(picture);
+        m_step = rest_step(picture);
+        if (m_step.exact && !m_waited && m_full_work && *m_full_work > SLOW_DRAWING)
+        {
+            m_waited = true;
+            const Clock::duration wait = ticks(std::min(SLOW_REST * *m_full_work, SLOW_REST_MOST));
+            m_rest_after = now + wait;
+            const double sending = link_time(m_governor ? m_governor->full_bytes() : 0.0);
+            if (m_shown.whole || m_most == 1 || !picture.any_factor || sending > CHEAP)
+            {
+                m_rest_at = m_moved + wait;
+                return std::nullopt;
+            }
+            m_step = { .rung = best_rung(), .supersample = 1, .exact = false };
+        }
+        return Render{ m_presenter.motion_size(m_step.rung, picture.area, picture.cell), m_step.supersample };
+    }
+
+    void FrameSender::encode_resting(const render::Image &image, const Picture &picture, std::optional<Seconds> drawing)
+    {
+        if (m_step.exact && drawing)
+        {
+            m_full_work = drawing;
+        }
+        m_picture.clear();
+        m_sent = 0;
+        m_presenter.set_rung(m_step.rung, true);
+        m_presenter.encode(image, picture.area, picture.cell, m_picture);
+        m_open = true;
+    }
+
+    FrameSender::Write FrameSender::next_part(Clock::time_point now)
+    {
+        if (!m_open)
+        {
+            return {};
+        }
+        size_t end = m_picture.size();
+        const bool at_once =
+            !m_governor || end == 0 ||
+            (m_sent == 0 && m_governor->knows_speed() && link_time(static_cast<double>(end)) < ONE_PART);
+        if (!at_once)
+        {
+            const size_t most = m_governor->piece(now);
+            if (most == 0)
+            {
+                return {};
+            }
+            end = m_presenter.cut(m_picture, std::min(end, m_sent + most));
+        }
+        const bool last = end == m_picture.size();
+        const bool alone = m_sent == 0 && last;
+        const size_t bytes = end - m_sent;
+        m_part.clear();
+        m_part.swap(m_closing);
+        m_presenter.append_part(m_part, std::string_view(m_picture).substr(m_sent, bytes), last);
+        m_sent = end;
+        if (last)
+        {
+            m_open = false;
+            m_shown = { .cost = rung(m_step.rung).cost, .whole = m_step.rung == best_rung(), .exact = m_step.exact };
+            m_rest_at = now;
+        }
+
+        // A part of a picture is no update of its own.
+        m_after.clear();
+        std::string &questions = alone ? m_after : m_part;
+        if (m_governor && bytes > 0)
+        {
+            questions += behind();
+            m_governor->sent_piece(now, bytes, last);
+            append_fence(now, last, questions);
+            if (last)
+            {
+                m_rest_at = m_governor->next_piece();
+            }
+            const Governor::State state = speed();
+            log(now, "piece", static_cast<double>(bytes) / 1e3, state.queue * 1e3, state.rate / 1e6);
+        }
+        if (last)
+        {
+            m_rest_at = std::max(m_rest_at, m_rest_after);
+            log(now, m_step.exact ? "sharp" : "step", rung(m_step.rung).look, static_cast<double>(end) / 1e3);
+        }
+        return alone ? Write{ .update = m_part, .after = m_after } : Write{ .update = {}, .after = m_part };
+    }
+
+    void FrameSender::restart_rest(Clock::time_point now)
+    {
+        if (!m_any)
+        {
+            return;
+        }
+        if (m_open)
+        {
+            m_presenter.abandon(m_closing);
+            m_open = false;
+        }
+        // Over a slow link the new picture starts with a rougher one again.
+        m_shown.cost = std::min(m_shown.cost, SMALL_SHARE);
+        m_shown.exact = false;
+        m_rest_at = now;
+    }
+
+    void FrameSender::close(std::string &out)
+    {
+        if (m_open)
+        {
+            m_presenter.abandon(m_closing);
+            m_open = false;
+        }
+        out += m_closing;
+        m_closing.clear();
+    }
+
+    // ---- Answers
+
+    void FrameSender::append_fence(Clock::time_point now, bool behind_last_piece, std::string &out)
+    {
+        if (const std::optional<Fence> fence = m_governor->wants_fence(now, behind_last_piece))
+        {
+            out += *fence == Fence::DeviceAttributes ? DEVICE_ATTRIBUTES : SECONDARY_DEVICE_ATTRIBUTES;
+            m_governor->sent_fence(now);
+            log(now, "fence", m_governor->deaf() ? 1.0 : 0.0);
+        }
+    }
+
+    void FrameSender::answered(Answer answer, Clock::time_point at)
+    {
+        if (!m_governor)
+        {
+            return;
+        }
+        const Answer asked =
+            m_options.question == Question::DeviceAttributes ? Answer::DeviceAttributes : Answer::Status;
+        if (answer == asked)
+        {
+            m_governor->answered(at);
+        }
+        else if (answer != Answer::Status)
+        {
+            m_governor->fence_answered(
+                at, answer == Answer::DeviceAttributes ? Fence::DeviceAttributes : Fence::SecondaryDeviceAttributes
+            );
+        }
+        const Governor::State state = speed();
+        log(at, "ack", state.queue * 1e3, state.rate / 1e6, state.fixed * 1e3);
+    }
+
+    void FrameSender::forget_answers()
+    {
+        if (m_governor)
+        {
+            m_governor->forget_answers();
+        }
+    }
+
+    bool FrameSender::waiting() const
+    {
+        return m_governor && m_governor->waiting();
+    }
+
+    Answer FrameSender::unasked() const
+    {
+        if (!m_governor || m_options.question == Question::DeviceAttributes)
+        {
+            return Answer::SecondaryDeviceAttributes;
+        }
+        const bool primary = m_governor->fence() == Fence::DeviceAttributes;
+        return primary == m_governor->fence_open() ? Answer::SecondaryDeviceAttributes : Answer::DeviceAttributes;
+    }
+
+    Governor::State FrameSender::speed() const
+    {
+        return m_governor ? m_governor->state() : Governor::State{};
+    }
+
+    std::optional<int> FrameSender::quality() const
+    {
+        if (!m_any || m_rung == best_rung())
+        {
+            return std::nullopt;
+        }
+        return static_cast<int>(std::lround(rung(m_rung).look * 100.0));
+    }
+
+    void FrameSender::log(Clock::time_point now, const char *what, double a, double b, double c) const
+    {
+        if (m_options.log != nullptr)
+        {
+            std::fprintf(m_options.log, "%.4f %s %.4f %.4f %.4f\n", Seconds(now - m_origin).count(), what, a, b, c);
+            std::fflush(m_options.log);
+        }
+    }
+} // namespace output

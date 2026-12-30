@@ -411,7 +411,10 @@ namespace output
     {
         m_open.clear();
         m_fence_open = false;
-        m_fence = m_fence == Fence::DeviceAttributes ? Fence::SecondaryDeviceAttributes : Fence::DeviceAttributes;
+        if (!m_only_fence)
+        {
+            m_fence = m_fence == Fence::DeviceAttributes ? Fence::SecondaryDeviceAttributes : Fence::DeviceAttributes;
+        }
         m_delays.clear();
         m_queue = 0;
         m_link_free = 0;

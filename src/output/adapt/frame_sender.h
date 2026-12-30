@@ -1,0 +1,192 @@
+#pragma once
+
+// Decides what each picture looks like and when its bytes go out: moving frames as good as the link
+// and this computer allow, then a resting picture in steps up to the exact one. No I/O and no clock
+// of its own. The caller renders, writes and passes the answers on.
+
+#include "src/output/adapt/governor.h"
+#include "src/output/adapt/sample_budget.h"
+#include "src/output/presenter.h"
+#include "src/render/image.h"
+#include "src/terminal/cells.h"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace output
+{
+    // The question whose answer tells when the terminal has taken what was sent before it.
+    enum class Question : uint8_t
+    {
+        None,             // it answers nothing
+        Status,           // CSI 5 n
+        DeviceAttributes, // DA1, for a terminal that does not know the other
+    };
+
+    // The kinds of answers that belong to the sender.
+    enum class Answer : uint8_t
+    {
+        Status,
+        DeviceAttributes,
+        SecondaryDeviceAttributes,
+    };
+
+    class FrameSender
+    {
+      public:
+        using Clock = std::chrono::steady_clock;
+        using Seconds = std::chrono::duration<double>;
+
+        struct Options
+        {
+            Question question = Question::None;
+            // The link may be slow, so the first picture is a small one too.
+            bool starts_small = false;
+            // The worst and the best moving frames, in percent of a rung's look. Unset: every rung.
+            std::optional<double> worst;
+            std::optional<double> best;
+            std::optional<double> target_fps; // held instead of a rate that suits the link
+            std::FILE *log = nullptr;         // every decision and answer, for bug reports
+        };
+
+        // Where the picture goes and what it is in full.
+        struct Picture
+        {
+            terminal::CellRect area;
+            terminal::CellMetrics cell;
+            uint32_t supersample = 1; // of the full picture
+            bool fixed = false;       // the user asked for that factor
+            bool any_factor = true;   // the backend can draw with 1 to MOST_FACTOR at once
+        };
+
+        struct Render
+        {
+            PixelSize size;
+            uint32_t supersample = 1;
+        };
+
+        // The bytes of one write: `update` inside a synchronized update, `after` behind its end.
+        struct Write
+        {
+            std::string_view update;
+            std::string_view after;
+        };
+
+        static constexpr uint32_t MOST_FACTOR = 4;
+
+        FrameSender(Presenter &presenter, const Options &options, Clock::time_point now);
+
+        // The cap for the frame rate.
+        void set_top(double fps);
+
+        // ---- Something moved. When the next frame may start, next_motion says how to draw it. Then
+        // `ask` goes out on its own, encode_moving gets the image, and its bytes with whatever goes
+        // into the same write are followed by `behind`.
+
+        [[nodiscard]] Clock::time_point next_frame() const;
+        [[nodiscard]] Render next_motion(Clock::time_point now, const Picture &picture);
+        [[nodiscard]] std::string_view ask(Clock::time_point now);
+        void encode_moving(const render::Image &image, const Picture &picture, std::string &out);
+        [[nodiscard]] std::string_view behind() const;
+        // Right before the write. `work`: what drawing and encoding took, if it was drawn.
+        void sent_moving(Clock::time_point start, Clock::time_point now, size_t bytes, std::optional<Seconds> work);
+
+        // ---- Nothing moves. From rest_deadline on: while next_rest names a picture to draw,
+        // encode_resting gets it, then next_part gives what may go out now.
+
+        // Nothing to do when empty.
+        [[nodiscard]] std::optional<Clock::time_point> rest_deadline() const;
+        // Empty while a picture is on its way.
+        [[nodiscard]] std::optional<Render> next_rest(Clock::time_point now, const Picture &picture);
+        // `drawing`: what drawing it took, if it was drawn.
+        void encode_resting(const render::Image &image, const Picture &picture, std::optional<Seconds> drawing);
+        // Empty while enough is on its way.
+        [[nodiscard]] Write next_part(Clock::time_point now);
+        // Whether a picture is on its way in parts.
+        [[nodiscard]] bool sending() const noexcept { return m_open; }
+        // The resting picture changed without a movement.
+        void restart_rest(Clock::time_point now);
+
+        // Appends the bytes that end a picture on its way. Before the screen is cleared or given away.
+        void close(std::string &out);
+        // The terminal was away.
+        void forget_answers();
+
+        void answered(Answer answer, Clock::time_point at);
+        // Whether answers are still to come, which would end up in the shell.
+        [[nodiscard]] bool waiting() const;
+        // The kind of answer that none of them is.
+        [[nodiscard]] Answer unasked() const;
+
+        // What is known about the link.
+        [[nodiscard]] Governor::State speed() const;
+        // How good moving frames look, in percent, while they are below the best.
+        [[nodiscard]] std::optional<int> quality() const;
+
+      private:
+        // What is on screen, or would be once everything sent has arrived.
+        struct Shown
+        {
+            double cost = 0.0;  // of its rung
+            bool whole = false; // the full size
+            bool exact = false; // nothing better can follow
+        };
+
+        struct Step
+        {
+            int rung = 0;
+            uint32_t supersample = 1;
+            bool exact = false;
+        };
+
+        [[nodiscard]] const Rung &rung(int index) const { return m_rungs[static_cast<size_t>(index)]; }
+        [[nodiscard]] int best_rung() const noexcept { return static_cast<int>(m_rungs.size()) - 1; }
+        [[nodiscard]] double link_time(double bytes) const;
+        void follow(const Picture &picture);
+        [[nodiscard]] Step rest_step(const Picture &picture) const;
+        [[nodiscard]] uint32_t step_factor(int rung, const Picture &picture) const;
+        void append_fence(Clock::time_point now, bool behind_last_piece, std::string &out);
+        void log(Clock::time_point now, const char *what, double a = 0.0, double b = 0.0, double c = 0.0) const;
+
+        Presenter &m_presenter;
+        std::span<const Rung> m_rungs;
+        Options m_options;
+        RungRange m_allowed;
+        std::optional<Governor> m_governor; // none when nothing answers
+        SampleBudget m_budget{ SampleBudget::Counts::OwnWork };
+        double m_top = 60.0;
+        Clock::time_point m_origin;
+
+        double m_pixels = 0.0;  // the full picture's
+        double m_samples = 0.0; // the same with the samples of a fixed factor
+        uint32_t m_most = 1;    // samples along a pixel's side the budget may add
+        std::vector<double> m_steps;
+
+        bool m_any = false; // a picture went out
+        int m_rung = 0;     // the last moving frame's
+        double m_drew = 0.0;
+        Step m_motion;
+        Clock::time_point m_moved;
+        std::string m_question;
+
+        Shown m_shown;
+        Clock::time_point m_rest_at;
+        Clock::time_point m_rest_after; // no exact picture before, since it is slow to draw
+        std::string m_picture;          // the bytes of the resting picture on its way
+        size_t m_sent = 0;              // of them
+        bool m_open = false;
+        Step m_step;
+        std::string m_closing; // ends a picture that will not be finished
+        std::string m_part;
+        std::string m_after;
+        std::optional<Seconds> m_full_work; // what drawing the exact picture took last
+        bool m_waited = false;              // the slow exact picture had its longer wait
+    };
+} // namespace output

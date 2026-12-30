@@ -1,6 +1,7 @@
 #include "src/output/kitty/kitty_presenter.h"
 
 #include "src/output/kitty/kitty.h"
+#include "src/output/kitty/kitty_png_presenter.h"
 #include "src/output/presenter.h"
 #include "src/platform/shared_memory.h"
 #include "src/platform/thread_pool.h"
@@ -11,10 +12,13 @@
 #include "tests/png_test_util.h"
 #include "tests/test.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifndef _WIN32
@@ -32,8 +36,18 @@ namespace
 
     std::unique_ptr<Presenter> direct(platform::ThreadPool *pool = nullptr)
     {
-        return output::make_kitty_presenter(terminal::Capabilities{}, pool);
+        return output::make_kitty_png_presenter(pool);
     }
+
+    std::string deletion(int id)
+    {
+        std::string out;
+        kitty::append_delete(out, id);
+        return out;
+    }
+
+    const std::string DELETED = deletion(kitty::IMAGE_ID);
+    const std::string ALL_DELETED = DELETED + deletion(kitty::RESTING_IDS[0]) + deletion(kitty::RESTING_IDS[1]);
 
     std::string encode(Presenter &p, const TestImage &img, CellRect area = { 0, 0, 10, 4 })
     {
@@ -278,14 +292,14 @@ TEST(kitty_presenter, forget_ends_a_cut_transmission_and_deletes_the_image)
     // Before anything was shown there is nothing to end or delete.
     p->forget(false);
     const std::string first = encode(*p, img);
-    ASSERT_TRUE(first.find(kitty::DELETE_IMAGE) == std::string::npos);
+    ASSERT_TRUE(first.find(DELETED) == std::string::npos);
     p->forget(true);
-    const std::string cleanup = std::string(kitty::FINISH_TRANSMISSION) + kitty::DELETE_IMAGE;
+    const std::string cleanup = std::string(kitty::FINISH_TRANSMISSION) + ALL_DELETED;
     ASSERT_TRUE(encode(*p, img) == cleanup + first);
     // Only the first encode after forget() cleans up.
     ASSERT_TRUE(encode(*p, img) == first);
     p->forget(false);
-    ASSERT_TRUE(encode(*p, img) == kitty::DELETE_IMAGE + first);
+    ASSERT_TRUE(encode(*p, img) == DELETED + first);
 }
 
 TEST(kitty_presenter, withdraw_ends_a_transmission_only_after_a_cut)
@@ -297,15 +311,15 @@ TEST(kitty_presenter, withdraw_ends_a_transmission_only_after_a_cut)
     ASSERT_TRUE(out.empty());
     (void)encode(*p, img);
     p->withdraw(out);
-    ASSERT_TRUE(out == kitty::DELETE_IMAGE);
+    ASSERT_TRUE(out == DELETED);
     out.clear();
     p->withdraw(out);
     ASSERT_TRUE(out.empty());
     p->forget(true);
     p->withdraw(out);
-    ASSERT_TRUE(out == std::string(kitty::FINISH_TRANSMISSION) + kitty::DELETE_IMAGE);
+    ASSERT_TRUE(out == std::string(kitty::FINISH_TRANSMISSION) + ALL_DELETED);
     // The withdraw did the cleanup, but the next frame is still a full image.
-    ASSERT_TRUE(encode(*p, img).find(kitty::DELETE_IMAGE) == std::string::npos);
+    ASSERT_TRUE(encode(*p, img).find(DELETED) == std::string::npos);
 }
 
 TEST(kitty_presenter, an_empty_area_deletes_the_shown_image_once)
@@ -314,10 +328,136 @@ TEST(kitty_presenter, an_empty_area_deletes_the_shown_image_once)
     const auto p = direct();
     ASSERT_TRUE(encode(*p, img).find("a=T") != std::string::npos);
     const std::string emptied = encode(*p, img, { 0, 0, 10, 0 });
-    ASSERT_TRUE(emptied == kitty::DELETE_IMAGE);
+    ASSERT_TRUE(emptied == DELETED);
     ASSERT_TRUE(encode(*p, img, { 0, 0, 10, 0 }).empty());
     // Nothing was shown yet, so there is nothing to delete.
     ASSERT_TRUE(encode(*direct(), img, { 0, 0, 0, 4 }).empty());
+}
+
+namespace
+{
+    // The parts of a resting picture, each at least `size` bytes but the last, with `between` written
+    // in between.
+    std::string encode_resting(Presenter &p, const TestImage &img, size_t size, const std::string &between = "")
+    {
+        p.set_rung(static_cast<int>(p.rungs().size()) - 1, true);
+        std::string picture = encode(p, img, { 5, 2, 10, 4 });
+        std::string out;
+        size_t at = 0;
+        while (at < picture.size())
+        {
+            const size_t end = p.cut(picture, std::min(picture.size(), at + size));
+            ASSERT_TRUE(end > at);
+            const bool last = end == picture.size();
+            p.append_part(out, std::string_view(picture).substr(at, end - at), last);
+            out += last ? "" : between;
+            at = end;
+        }
+        return out;
+    }
+
+    size_t count(const std::string &text, std::string_view what)
+    {
+        size_t found = 0;
+        for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1))
+        {
+            found++;
+        }
+        return found;
+    }
+} // namespace
+
+TEST(kitty_presenter, a_moving_frame_is_smaller_on_the_same_cells)
+{
+    const auto p = direct();
+    const terminal::CellMetrics cell{ 9, 18 };
+    const CellRect area{ 0, 0, 80, 23 };
+    const auto rungs = p->rungs();
+    uint32_t before = 0;
+    for (size_t rung = 0; rung < rungs.size(); rung++)
+    {
+        const output::PixelSize size = p->motion_size(static_cast<int>(rung), area, cell);
+        ASSERT_TRUE(size.width > before);
+        before = size.width;
+        ASSERT_TRUE(std::abs(size.width - (720.0 * rungs[rung].look)) <= 0.5);
+        ASSERT_TRUE(std::abs(size.height - (414.0 * rungs[rung].look)) <= 0.5);
+    }
+    ASSERT_EQ(before, 720u);
+    // Never empty, however small the area is.
+    ASSERT_EQ(p->motion_size(0, { 0, 0, 1, 1 }, cell).width, 1u);
+    ASSERT_EQ(p->motion_size(0, { 0, 0, 0, 1 }, cell).width, 0u);
+
+    p->set_rung(0, false);
+    const std::string keys = first_keys(encode(*p, frame(22, 12, 1), { 0, 0, 80, 23 }));
+    ASSERT_TRUE(keys.find(",s=22,v=12,c=80,r=23,") != std::string::npos);
+}
+
+TEST(kitty_presenter, a_resting_picture_survives_text_between_its_parts)
+{
+    TestImage img = frame(120, 90, 3);
+    for (const size_t size : { size_t{ 1 }, size_t{ 700 }, size_t{ 1500 }, size_t{ 5000 }, size_t{ 1 } << 30u })
+    {
+        const auto p = direct();
+        const std::string text = "\033[24;1Hbar";
+        const std::string out = encode_resting(*p, img, size, text);
+        ASSERT_TRUE(sent(out).pixels == image_bytes(img, 3));
+        // The picture lands at the cursor, which the text moved.
+        ASSERT_EQ(count(out, "\033[3;6H\033_G"), count(out, "bar") + 1);
+        for (size_t at = out.find("\033_G"); at != std::string::npos; at = out.find("\033_G", at + 1))
+        {
+            const size_t end = out.find("\033\\", at);
+            const size_t data = out.find(';', at);
+            const std::string keys = "," + out.substr(at + 3, data - at - 3) + ",";
+            const size_t length = end - data - 1;
+            ASSERT_TRUE(length <= 4096);
+            ASSERT_TRUE(length % 4 == 0 || keys.find(",m=1,") == std::string::npos);
+        }
+    }
+}
+
+TEST(kitty_presenter, a_resting_picture_replaces_the_moving_one_once_it_is_whole)
+{
+    const auto p = direct();
+    const TestImage img = frame(60, 40, 4);
+    (void)encode(*p, img);
+    const std::string first = encode_resting(*p, img, 1000);
+    ASSERT_TRUE(first_keys(first).find(",i=2,") != std::string::npos);
+    ASSERT_TRUE(first.ends_with(deletion(1)));
+    // The next one gets the other id, and the shown one stays until then.
+    const std::string second = encode_resting(*p, img, 1000);
+    ASSERT_TRUE(first_keys(second).find(",i=3,") != std::string::npos);
+    ASSERT_TRUE(second.ends_with(deletion(2)));
+    ASSERT_EQ(count(second, "a=d"), 1u);
+    // The moving one lies below, so its write takes the resting one away.
+    p->set_rung(0, false);
+    const std::string moving = encode(*p, img);
+    ASSERT_TRUE(first_keys(moving).find(",i=1,") != std::string::npos);
+    ASSERT_TRUE(moving.ends_with(deletion(3)));
+    ASSERT_EQ(count(moving, "a=d"), 1u);
+}
+
+TEST(kitty_presenter, an_abandoned_resting_picture_leaves_the_shown_one)
+{
+    const auto p = direct();
+    const TestImage img = frame(60, 40, 4);
+    std::string out;
+    p->abandon(out);
+    ASSERT_TRUE(out.empty());
+    (void)encode_resting(*p, img, 1000); // 2 is on screen
+    p->set_rung(0, true);
+    (void)encode(*p, img);
+    p->abandon(out);
+    ASSERT_TRUE(out == kitty::FINISH_TRANSMISSION + deletion(3));
+    out.clear();
+    p->abandon(out);
+    ASSERT_TRUE(out.empty());
+    ASSERT_TRUE(encode_resting(*p, img, 1000).ends_with(deletion(2)));
+
+    // Leaving in the middle of one ends it and takes the shown one away too.
+    p->set_rung(0, true);
+    (void)encode(*p, img);
+    p->withdraw(out);
+    ASSERT_TRUE(out == kitty::FINISH_TRANSMISSION + deletion(2) + deletion(3));
 }
 
 #ifndef _WIN32

@@ -49,6 +49,7 @@ add_executable(rasterminal_tests
   ui/test_terminal_cells.cpp
   output/speed_simulator.cpp
   output/test_blocks.cpp
+  output/test_frame_sender.cpp
   output/test_kitty.cpp
   output/test_kitty_encoder.cpp
   output/test_png.cpp

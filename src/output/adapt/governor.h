@@ -3,6 +3,8 @@
 // Picks when moving frames go out and how good they are, from the times at which the terminal
 // answers questions sent with them. It never waits for an answer. No I/O and no clock of its own.
 
+#include "src/output/rung.h"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -13,14 +15,6 @@
 
 namespace output
 {
-    // One of a presenter's quality steps for moving frames, roughest first.
-    struct Rung
-    {
-        double cost = 1.0;   // bytes against the best rung
-        double look = 1.0;   // how good its motion looks, 0 to 1
-        double pixels = 1.0; // against the best rung
-    };
-
     struct RungRange
     {
         int lowest = 0;
@@ -46,6 +40,12 @@ namespace output
 
         // The cap for the frame rate.
         void set_top(double fps) noexcept { m_top = fps; }
+        // The other kind of fence is the question itself, so a late answer goes unrecognized.
+        void set_only_fence(Fence fence) noexcept
+        {
+            m_fence = fence;
+            m_only_fence = true;
+        }
         // Holds this rate instead of choosing one; nothing chooses again.
         void set_target(std::optional<double> fps) noexcept { m_target = fps.value_or(0.0); }
 
@@ -77,6 +77,11 @@ namespace output
         void fence_answered(Clock::time_point at, Fence which);
         // The answers still open will never come, as after a suspend.
         void forget_answers();
+
+        [[nodiscard]] bool waiting() const noexcept { return !m_open.empty(); }
+        [[nodiscard]] bool fence_open() const noexcept { return m_fence_open; }
+        // The kind of the open or the next one.
+        [[nodiscard]] Fence fence() const noexcept { return m_fence; }
 
         // How long the link and the terminal take for a frame of this size.
         [[nodiscard]] Seconds frame_time(double bytes) const noexcept;
@@ -237,6 +242,7 @@ namespace output
 
         double m_fence_sent = 0.0;
         bool m_fence_open = false;
+        bool m_only_fence = false;
         Fence m_fence = Fence::DeviceAttributes;
         bool m_gave_up = false;
         bool m_deaf = false;

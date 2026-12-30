@@ -144,7 +144,7 @@ TEST(kitty, single_chunk_roundtrip)
     const int h = 2;
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_png(out, rgb, w, h, 80, 23);
+    kitty::append_transmit_png(out, rgb, kitty::IMAGE_ID, w, h, 80, 23);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 1u);
     ASSERT_TRUE(has_key(apcs[0], "c=80"));
@@ -161,7 +161,7 @@ TEST(kitty, exact_chunk_boundary_is_one_chunk)
     const int h = 32;
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_png(out, rgb, w, h, 10, 10);
+    kitty::append_transmit_png(out, rgb, kitty::IMAGE_ID, w, h, 10, 10);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 1u);
     ASSERT_EQ(apcs[0].payload.size(), 4096u);
@@ -176,7 +176,7 @@ TEST(kitty, just_past_boundary_is_two_chunks)
     const int h = 32;
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_png(out, rgb, w, h, 10, 10);
+    kitty::append_transmit_png(out, rgb, kitty::IMAGE_ID, w, h, 10, 10);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 2u);
     ASSERT_EQ(apcs[0].payload.size(), 4096u);
@@ -190,7 +190,7 @@ TEST(kitty, many_chunk_roundtrip)
     const int h = 60; // 18000 bytes -> 24000 chars -> 6 chunks
     const auto rgb = test_rgb(w, h);
     std::string out;
-    kitty::append_transmit_png(out, rgb, w, h, 120, 40);
+    kitty::append_transmit_png(out, rgb, kitty::IMAGE_ID, w, h, 120, 40);
     const auto apcs = split_apcs(out);
     ASSERT_EQ(apcs.size(), 6u);
     const auto decoded = decode_direct(apcs, w, h);
@@ -221,7 +221,7 @@ TEST(kitty, shm_transmit_names_the_object)
 TEST(kitty, delete_frees_terminal_side_data)
 {
     std::string out;
-    kitty::append_delete(out);
+    kitty::append_delete(out, kitty::IMAGE_ID);
     ASSERT_TRUE(out == "\033_Gq=2,a=d,d=I,i=1\033\\");
 }
 

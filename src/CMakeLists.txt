@@ -291,10 +291,12 @@ rasterminal_module(terminal
   USES platform)
 rasterminal_module(output
   SOURCES
+    output/adapt/frame_sender.cpp
     output/adapt/governor.cpp
     output/adapt/sample_budget.cpp
     output/blocks/blocks.cpp
     output/kitty/kitty.cpp
+    output/kitty/kitty_png_presenter.cpp
     output/kitty/kitty_presenter.cpp
     output/kitty/png_encoder.cpp
     output/png/png.cpp

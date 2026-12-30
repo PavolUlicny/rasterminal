@@ -76,7 +76,7 @@ namespace output
             bool set_pixel_limit(PixelSize /*limit*/) override { return false; }
 
             void withdraw(std::string &out) override { remove_image(out); }
-            [[nodiscard]] std::string_view emergency_removal() const override { return kitty::CUT_AND_DELETE_IMAGE; }
+            [[nodiscard]] std::string_view emergency_removal() const override { return kitty::CUT_AND_DELETE_IMAGES; }
 
             // Shared memory sends RGBA as the image holds it, so dithering costs nothing there.
             // PNG deflates it, and blue-noise dithering about doubled those bytes per frame on glTF
@@ -104,7 +104,7 @@ namespace output
                 }
                 if (m_cut || m_shown)
                 {
-                    out += kitty::DELETE_IMAGE;
+                    kitty::append_delete(out, kitty::IMAGE_ID);
                 }
                 m_shown = false;
                 m_cut = false;
@@ -138,7 +138,7 @@ namespace output
                 // Nothing to place; a zero-sized frame would not replace what is shown.
                 if (m_shown)
                 {
-                    kitty::append_delete(out);
+                    kitty::append_delete(out, kitty::IMAGE_ID);
                     m_shown = false;
                 }
             }
@@ -202,8 +202,8 @@ namespace output
         void KittyPresenter::transmit_direct(const render::Image &image, terminal::CellRect area, std::string &out)
         {
             kitty::append_transmit_png(
-                out, m_png.encode(image), static_cast<int>(image.width), static_cast<int>(image.height),
-                static_cast<int>(area.cols), static_cast<int>(area.rows)
+                out, m_png.encode(image), kitty::IMAGE_ID, static_cast<int>(image.width),
+                static_cast<int>(image.height), static_cast<int>(area.cols), static_cast<int>(area.rows)
             );
         }
     } // namespace

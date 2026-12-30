@@ -4,11 +4,13 @@
 // src/output/blocks, kitty and sixel. A presenter only appends bytes; the terminal session
 // writes them, so presenters never touch the terminal.
 
+#include "src/output/rung.h"
 #include "src/render/image.h"
 #include "src/terminal/cells.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -42,6 +44,14 @@ namespace output
         // Rows at the bottom of the terminal the image must stay off; the HUD's rows count
         // toward them.
         uint32_t reserved_rows = 0;
+        // The rung for moving frames until the link's speed is known.
+        int first_rung = 0;
+        // How many times as many bytes as the last one the next step of a resting picture has at
+        // least, when the exact picture takes long.
+        double rest_growth = 2.0;
+        // The longest an exact picture may take to be sent without a rougher one before it, in
+        // seconds, while the link's speed is only known to be at least something.
+        double rest_unsure = 1.2;
     };
 
     // Nothing here assumes Image is the only input: a GUI window would present a GPU image
@@ -60,7 +70,32 @@ namespace output
         // the area in pixels, sixel the largest 1:1 image that fits, letterboxed.
         [[nodiscard]] virtual PixelSize render_size(terminal::CellRect area, terminal::CellMetrics cell) const = 0;
 
-        // Appends the bytes that show `image` in `area`, rendered at render_size(area, cell). Kitty
+        // The qualities a moving frame can have, at least one. The best is the full size.
+        [[nodiscard]] virtual std::span<const Rung> rungs() const
+        {
+            static constexpr Rung ONLY[] = { {} };
+            return ONLY;
+        }
+        // The image size to render for `area` at a rung.
+        [[nodiscard]] virtual PixelSize
+        motion_size(int /*rung*/, terminal::CellRect area, terminal::CellMetrics cell) const
+        {
+            return render_size(area, cell);
+        }
+
+        // What the next encode is for: a moving frame at a rung, or a step of a resting picture, whose
+        // bytes go out in parts.
+        virtual void set_rung(int /*rung*/, bool /*resting*/) {}
+        // The first place at or after `from` where the bytes of the last resting picture may be
+        // interrupted by other output. May change the bytes behind `from` to make one.
+        [[nodiscard]] virtual size_t cut(std::string &picture, size_t /*from*/) const { return picture.size(); }
+        // Appends a part of it up to such a place, with what the terminal needs around it.
+        virtual void append_part(std::string &out, std::string_view part, bool /*last*/) { out += part; }
+        // The rest of it will not be sent: appends the bytes that end it and take back what came. Call
+        // it before the next encode unless the last part went out.
+        virtual void abandon(std::string & /*out*/) { forget(false); }
+
+        // Appends the bytes that show `image` in `area`, rendered at render_size or motion_size. Kitty
         // over shared memory writes the shared-memory object here, reading the image in place.
         virtual void
         encode(const render::Image &image, terminal::CellRect area, terminal::CellMetrics cell, std::string &out) = 0;

@@ -1,0 +1,408 @@
+#include "src/output/adapt/frame_sender.h"
+
+#include "src/output/presenter.h"
+#include "src/output/rung.h"
+#include "src/render/image.h"
+#include "src/terminal/cells.h"
+#include "tests/test.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace
+{
+    using output::Answer;
+    using output::FrameSender;
+    using output::Question;
+    using Clock = FrameSender::Clock;
+    using std::chrono::milliseconds;
+
+    // Encodes a picture as its kind and one letter per 1000 pixels, in parts of ten letters. Every call
+    // leaves its mark in the bytes.
+    class Letters final : public output::Presenter
+    {
+      public:
+        [[nodiscard]] output::PixelSize
+        render_size(terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/) const override
+        {
+            return { 1000, 1000 };
+        }
+        [[nodiscard]] std::span<const output::Rung> rungs() const override { return RUNGS; }
+        [[nodiscard]] output::PixelSize
+        motion_size(int rung, terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/) const override
+        {
+            const auto side = static_cast<uint32_t>(RUNGS[static_cast<size_t>(rung)].look * 1000);
+            return { side, side };
+        }
+        void set_rung(int rung, bool resting) override
+        {
+            m_kind = (resting ? "rest" : "move") + std::to_string(rung) + ":";
+        }
+        [[nodiscard]] size_t cut(std::string &picture, size_t from) const override
+        {
+            return std::min(picture.size(), (from + 9) / 10 * 10);
+        }
+        void append_part(std::string &out, std::string_view part, bool last) override
+        {
+            out += "<";
+            out += part;
+            out += last ? "]" : ">";
+        }
+        void abandon(std::string &out) override { out += "!"; }
+        void encode(
+            const render::Image &image, terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/, std::string &out
+        ) override
+        {
+            out += m_kind + std::string(size_t{ image.width } * image.height / 1000 * scale, 'x');
+        }
+        void forget(bool /*cut*/) override {}
+        void withdraw(std::string & /*out*/) override {}
+        [[nodiscard]] std::string_view emergency_removal() const override { return {}; }
+        bool set_pixel_limit(output::PixelSize /*limit*/) override { return false; }
+        [[nodiscard]] output::Traits traits() const override { return { .first_rung = 1 }; }
+        [[nodiscard]] output::PixelSize pixels_per_cell(terminal::CellMetrics /*cell*/) const override
+        {
+            return { 1, 1 };
+        }
+        [[nodiscard]] const output::EncodeStats &stats() const override { return m_stats; }
+
+        size_t scale = 1;
+
+      private:
+        static constexpr output::Rung RUNGS[] = { { .cost = 0.01, .look = 0.1, .pixels = 0.01 },
+                                                  { .cost = 0.04, .look = 0.2, .pixels = 0.04 },
+                                                  { .cost = 0.25, .look = 0.5, .pixels = 0.25 },
+                                                  { .cost = 1.0, .look = 1.0, .pixels = 1.0 } };
+        std::string m_kind;
+        output::EncodeStats m_stats;
+    };
+
+    // The caller's side: draws nothing, writes into a string and lets the clock stand still.
+    struct Caller
+    {
+        explicit Caller(const FrameSender::Options &options) : sender(letters, options, now) {}
+
+        [[nodiscard]] render::Image image() const
+        {
+            return { .width = render.size.width, .height = render.size.height };
+        }
+
+        [[nodiscard]] FrameSender::Seconds work() const
+        {
+            const double pixels = static_cast<double>(render.size.width) * render.size.height;
+            return FrameSender::Seconds(pixels * render.supersample * render.supersample * per_sample);
+        }
+
+        std::string move()
+        {
+            render = sender.next_motion(now, picture);
+            std::string out(sender.ask(now));
+            sender.encode_moving(image(), picture, out);
+            sender.sent_moving(now, now, out.size(), work());
+            out += sender.behind();
+            return out;
+        }
+
+        // What goes out while nothing moves; empty when nothing is due.
+        std::string rest()
+        {
+            const std::optional<Clock::time_point> due = sender.rest_deadline();
+            if (!due || now < *due)
+            {
+                return {};
+            }
+            if (const auto step = sender.next_rest(now, picture))
+            {
+                render = *step;
+                sender.encode_resting(image(), picture, work());
+            }
+            const FrameSender::Write part = sender.next_part(now);
+            return std::string(part.update) + "|" + std::string(part.after);
+        }
+
+        // The answers to the question before a frame, at once, and to the one behind it.
+        void answer(milliseconds took)
+        {
+            sender.answered(Answer::Status, now + milliseconds(1));
+            now += took;
+            sender.answered(Answer::Status, now);
+        }
+
+        Letters letters;
+        double per_sample = 1e-10;
+        Clock::time_point now{ std::chrono::hours(1) };
+        FrameSender sender;
+        FrameSender::Picture picture{ .area = {}, .cell = {}, .supersample = 2 };
+        FrameSender::Render render;
+    };
+
+    size_t count(const std::string &text, std::string_view what)
+    {
+        size_t found = 0;
+        for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1))
+        {
+            found++;
+        }
+        return found;
+    }
+
+    constexpr FrameSender::Options ASKS{ .question = Question::Status };
+    constexpr FrameSender::Options SMALL{ .question = Question::Status, .starts_small = true };
+} // namespace
+
+TEST(frame_sender, without_answers_every_frame_is_the_best)
+{
+    Caller caller({});
+    for (int i = 0; i < 5; i++)
+    {
+        ASSERT_TRUE(caller.sender.next_frame() <= caller.now);
+        const std::string out = caller.move();
+        ASSERT_TRUE(out.starts_with("move3:x"));
+        ASSERT_EQ(caller.render.size.width, 1000u);
+        ASSERT_EQ(caller.render.supersample, 2u);
+        ASSERT_EQ(count(out, "\033"), 0u);
+        ASSERT_FALSE(caller.sender.waiting());
+        ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+        caller.now += milliseconds(10);
+    }
+    ASSERT_FALSE(caller.sender.quality().has_value());
+}
+
+TEST(frame_sender, a_question_goes_before_and_behind_a_frame)
+{
+    Caller caller(ASKS);
+    const std::string out = caller.move();
+    ASSERT_TRUE(out.starts_with("\033[5nmove3:"));
+    ASSERT_TRUE(out.ends_with("x\033[5n"));
+    ASSERT_TRUE(caller.sender.waiting());
+    ASSERT_TRUE(caller.sender.next_frame() > caller.now);
+    caller.answer(milliseconds(5));
+    ASSERT_FALSE(caller.sender.waiting());
+
+    Caller other({ .question = Question::DeviceAttributes });
+    const std::string asked = other.move();
+    ASSERT_TRUE(asked.starts_with("\033[cmove3:"));
+    ASSERT_TRUE(asked.ends_with("x\033[c"));
+    other.sender.answered(Answer::Status, other.now);
+    ASSERT_TRUE(other.sender.waiting());
+    other.sender.answered(Answer::DeviceAttributes, other.now);
+    other.sender.answered(Answer::DeviceAttributes, other.now);
+    ASSERT_FALSE(other.sender.waiting());
+}
+
+TEST(frame_sender, a_small_first_picture_sharpens_at_once)
+{
+    Caller caller(SMALL);
+    ASSERT_TRUE(caller.move().starts_with("\033[5nmove1:"));
+    ASSERT_EQ(caller.sender.quality().value_or(0), 20);
+    // Not before the speed is known, and without the wait for the end of a movement.
+    ASSERT_TRUE(caller.rest().empty());
+    caller.answer(milliseconds(5));
+    const std::string out = caller.rest();
+    ASSERT_TRUE(out.starts_with("<rest3:x"));
+    ASSERT_TRUE(out.find("]|\033[5n\033[c") != std::string::npos);
+    ASSERT_EQ(caller.render.size.width, 1000u);
+    ASSERT_EQ(caller.render.supersample, 2u);
+    ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+}
+
+TEST(frame_sender, a_picture_that_was_exact_while_moving_needs_no_other)
+{
+    Caller caller(ASKS);
+    (void)caller.move();
+    caller.answer(milliseconds(5));
+    ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+}
+
+TEST(frame_sender, a_slow_link_gets_steps_in_parts)
+{
+    Caller caller(SMALL);
+    caller.letters.scale = 1000; // 1 MB in full, 40 KB for the first one
+    (void)caller.move();
+    caller.answer(milliseconds(400)); // 100 KB/s
+    std::string all;
+    std::string steps;
+    Clock::time_point link_free = caller.now;
+    std::deque<Clock::time_point> answers;
+    for (int i = 0; i < 6000 && caller.sender.rest_deadline(); i++)
+    {
+        const std::string out = caller.rest();
+        all += out;
+        if (out.size() > 1)
+        {
+            // No part is an update of its own, and none goes without a question.
+            ASSERT_TRUE(out.starts_with("|<"));
+            ASSERT_TRUE(count(out, "\033[5n") == 1);
+            if (const size_t at = out.find("rest"); at != std::string::npos)
+            {
+                steps += out.substr(at + 4, 1);
+            }
+        }
+        if (out.size() > 1)
+        {
+            link_free = std::max(link_free, caller.now) + milliseconds(out.size() / 100);
+            answers.push_back(link_free);
+        }
+        caller.now += milliseconds(5);
+        while (!answers.empty() && answers.front() <= caller.now)
+        {
+            caller.sender.answered(Answer::Status, answers.front());
+            caller.sender.answered(Answer::DeviceAttributes, answers.front());
+            answers.pop_front();
+        }
+    }
+    ASSERT_TRUE(steps == "23");
+    ASSERT_EQ(count(all, "]"), 2u);
+    ASSERT_TRUE(count(all, ">") > 10);
+    ASSERT_EQ(count(all, "x"), 1000u * 1250u);
+    ASSERT_EQ(count(all, "!"), 0u);
+}
+
+TEST(frame_sender, moving_again_ends_a_picture_on_its_way)
+{
+    Caller caller(SMALL);
+    caller.letters.scale = 1000;
+    (void)caller.move();
+    caller.answer(milliseconds(400));
+    const std::string part = caller.rest();
+    ASSERT_TRUE(part.starts_with("|<rest2:"));
+    ASSERT_EQ(count(part, "]"), 0u);
+    caller.now += milliseconds(100);
+    caller.sender.answered(Answer::Status, caller.now);
+    const std::string moving = caller.move();
+    ASSERT_TRUE(moving.starts_with("!"));
+    ASSERT_EQ(count(moving, "!"), 1u);
+    // The next rest starts over.
+    caller.answer(milliseconds(400));
+    ASSERT_TRUE(caller.rest().find("<rest") != std::string::npos);
+
+    std::string out;
+    caller.sender.close(out);
+    ASSERT_TRUE(out == "!");
+    out.clear();
+    caller.sender.close(out);
+    ASSERT_TRUE(out.empty());
+}
+
+TEST(frame_sender, a_rest_that_changes_starts_over_without_a_movement)
+{
+    Caller caller(SMALL);
+    caller.sender.restart_rest(caller.now); // nothing was shown yet
+    ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+    (void)caller.move();
+    caller.answer(milliseconds(1));
+    ASSERT_TRUE(caller.rest().find("rest3") != std::string::npos);
+    ASSERT_FALSE(caller.sender.rest_deadline().has_value());
+    caller.sender.restart_rest(caller.now);
+    ASSERT_TRUE(caller.rest().starts_with("<rest3"));
+
+    // In the middle of one, that one ends first.
+    Caller slow(SMALL);
+    slow.letters.scale = 1000;
+    (void)slow.move();
+    slow.answer(milliseconds(400));
+    ASSERT_TRUE(slow.rest().starts_with("|<rest2"));
+    slow.now += milliseconds(400);
+    slow.sender.answered(Answer::Status, slow.now);
+    slow.sender.restart_rest(slow.now);
+    ASSERT_TRUE(slow.rest().starts_with("|!<rest"));
+}
+
+TEST(frame_sender, the_range_bounds_moving_frames_and_not_the_resting_one)
+{
+    const auto widths = [](std::optional<double> worst, std::optional<double> best)
+    {
+        Caller caller({ .question = Question::Status, .starts_small = true, .worst = worst, .best = best });
+        (void)caller.move();
+        const uint32_t first = caller.render.size.width;
+        // A quick terminal, long enough for the best rung.
+        for (int i = 0; i < 60; i++)
+        {
+            caller.answer(milliseconds(1));
+            caller.now += milliseconds(20);
+            (void)caller.move();
+        }
+        const uint32_t moving = caller.render.size.width;
+        caller.answer(milliseconds(1));
+        caller.now += milliseconds(200);
+        (void)caller.rest();
+        return std::to_string(first) + " " + std::to_string(moving) + " " + std::to_string(caller.render.size.width);
+    };
+    ASSERT_TRUE(widths({}, {}) == "200 1000 1000");
+    ASSERT_TRUE(widths({}, 60) == "200 500 1000");
+    ASSERT_TRUE(widths(50, 50) == "500 500 1000");
+    ASSERT_TRUE(widths(30, 100) == "500 1000 1000");
+    // Between two rungs the one below, and never none.
+    ASSERT_TRUE(widths(30, 40) == "200 200 1000");
+    ASSERT_TRUE(widths(1, 5) == "100 100 1000");
+}
+
+TEST(frame_sender, a_fixed_factor_stays_at_every_size)
+{
+    Caller caller(SMALL);
+    caller.picture.supersample = 3;
+    caller.picture.fixed = true;
+    (void)caller.move();
+    ASSERT_EQ(caller.render.size.width, 200u);
+    ASSERT_EQ(caller.render.supersample, 3u);
+    // Otherwise small pictures get as many samples as the computer can draw.
+    Caller free(SMALL);
+    (void)free.move();
+    ASSERT_EQ(free.render.supersample, 4u);
+    // Unless drawing with another factor would have to wait for its pipelines.
+    Caller waits(SMALL);
+    waits.picture.any_factor = false;
+    (void)waits.move();
+    ASSERT_EQ(waits.render.supersample, 2u);
+}
+
+TEST(frame_sender, an_exact_picture_that_draws_slowly_waits_for_a_longer_rest)
+{
+    Caller caller(ASKS);
+    caller.per_sample = 5e-8; // 0.2 s in full, which the whole first one tells
+    (void)caller.move();
+    caller.answer(milliseconds(1));
+    // Small frames from here on.
+    for (int i = 0; i < 40; i++)
+    {
+        caller.now += milliseconds(100);
+        (void)caller.move();
+        caller.answer(milliseconds(1));
+    }
+    ASSERT_TRUE(caller.render.supersample == 1 || caller.render.size.width < 1000);
+    const Clock::time_point stopped = caller.now;
+    std::string kinds;
+    while (caller.sender.rest_deadline())
+    {
+        const std::string out = caller.rest();
+        if (out.size() > 1)
+        {
+            kinds += std::to_string(caller.render.size.width) + "x" + std::to_string(caller.render.supersample) + " ";
+        }
+        caller.now += milliseconds(5);
+        caller.sender.answered(Answer::Status, caller.now);
+        ASSERT_TRUE(caller.now - stopped < std::chrono::seconds(3));
+    }
+    ASSERT_TRUE(kinds == "1000x1 1000x2 ");
+    ASSERT_TRUE(caller.now - stopped > milliseconds(600));
+}
+
+TEST(frame_sender, leaving_asks_what_is_not_on_its_way)
+{
+    Caller caller(SMALL);
+    ASSERT_TRUE(caller.sender.unasked() == Answer::DeviceAttributes);
+    (void)caller.move();
+    caller.answer(milliseconds(5));
+    ASSERT_TRUE(caller.rest().ends_with("\033[5n\033[c"));
+    ASSERT_TRUE(caller.sender.unasked() == Answer::SecondaryDeviceAttributes);
+    caller.sender.answered(Answer::DeviceAttributes, caller.now);
+    ASSERT_FALSE(caller.sender.waiting());
+    ASSERT_TRUE(caller.sender.unasked() == Answer::DeviceAttributes);
+}

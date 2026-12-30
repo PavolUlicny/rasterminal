@@ -1,9 +1,13 @@
 #include "tests/output/speed_simulator.h"
 
-#include "src/output/adapt/governor.h"
-#include "src/output/adapt/sample_budget.h"
+#include "src/output/adapt/frame_sender.h"
+#include "src/output/presenter.h"
+#include "src/output/rung.h"
+#include "src/render/image.h"
+#include "src/terminal/cells.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -11,18 +15,21 @@
 #include <optional>
 #include <queue>
 #include <random>
+#include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace speed_simulator
 {
     namespace
     {
-        using output::Fence;
-        using output::Governor;
-        using Clock = Governor::Clock;
+        using output::Answer;
+        using output::FrameSender;
+        using Clock = FrameSender::Clock;
+        using Seconds = FrameSender::Seconds;
 
         constexpr double TICK = 0.0005;
-        constexpr double REST = 0.15;  // after the last movement the picture sharpens
         constexpr double PAUSE = 0.4;  // a movement after this long is a new one
         constexpr double FRAMING = 60; // bytes that ssh and TCP add
 
@@ -38,34 +45,69 @@ namespace speed_simulator
             return SIDES[static_cast<size_t>(rung)];
         }
 
-        int rung_of(double percent)
+        // Kitty's presenter without the pictures: only their sizes count here.
+        class Pictures final : public output::Presenter
         {
-            int rung = 0;
-            while (rung + 1 < static_cast<int>(std::size(SIDES)) && side(rung) < (percent / 100) - 1e-9)
+          public:
+            Pictures(double pixels, double bytes)
+                : m_width(static_cast<uint32_t>(std::sqrt(pixels * 1.6))),
+                  m_height(static_cast<uint32_t>(pixels / m_width)), m_bytes(bytes)
             {
-                rung++;
+                std::ranges::transform(
+                    SIDES, m_rungs.begin(), [](double share)
+                    { return output::Rung{ .cost = std::pow(share, 1.8), .look = share, .pixels = share * share }; }
+                );
             }
-            return rung;
-        }
 
-        std::vector<output::Rung> rungs()
-        {
-            std::vector<output::Rung> list;
-            for (const double share : SIDES)
+            [[nodiscard]] output::PixelSize
+            render_size(terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/) const override
             {
-                list.push_back({ .cost = std::pow(share, 1.8), .look = share, .pixels = share * share });
+                return { m_width, m_height };
             }
-            return list;
-        }
+            [[nodiscard]] std::span<const output::Rung> rungs() const override { return m_rungs; }
+            [[nodiscard]] output::PixelSize
+            motion_size(int rung, terminal::CellRect /*area*/, terminal::CellMetrics /*cell*/) const override
+            {
+                return { static_cast<uint32_t>(std::lround(m_width * side(rung))),
+                         static_cast<uint32_t>(std::lround(m_height * side(rung))) };
+            }
+            [[nodiscard]] size_t cut(std::string & /*picture*/, size_t from) const override { return from; }
+            void abandon(std::string & /*out*/) override {}
+            void encode(
+                const render::Image &image,
+                terminal::CellRect /*area*/,
+                terminal::CellMetrics /*cell*/,
+                std::string &out
+            ) override
+            {
+                const double share = static_cast<double>(image.width) / m_width;
+                out.append(static_cast<size_t>(m_bytes * std::pow(share, 1.8)), 'x');
+            }
+            void forget(bool /*cut*/) override {}
+            void withdraw(std::string & /*out*/) override {}
+            [[nodiscard]] std::string_view emergency_removal() const override { return {}; }
+            bool set_pixel_limit(output::PixelSize /*limit*/) override { return false; }
+            [[nodiscard]] output::Traits traits() const override
+            {
+                return { .first_rung = FIRST_RUNG, .rest_growth = 3.5, .rest_unsure = 2.4 };
+            }
+            [[nodiscard]] output::PixelSize pixels_per_cell(terminal::CellMetrics /*cell*/) const override
+            {
+                return { 1, 1 };
+            }
+            [[nodiscard]] const output::EncodeStats &stats() const override { return m_stats; }
+
+          private:
+            uint32_t m_width;
+            uint32_t m_height;
+            double m_bytes;
+            std::array<output::Rung, std::size(SIDES)> m_rungs;
+            output::EncodeStats m_stats;
+        };
 
         Clock::time_point at(double seconds)
         {
-            return Clock::time_point(std::chrono::duration_cast<Clock::duration>(Governor::Seconds(seconds)));
-        }
-
-        double seconds(Clock::time_point time)
-        {
-            return Governor::Seconds(time.time_since_epoch()).count();
+            return Clock::time_point(std::chrono::duration_cast<Clock::duration>(Seconds(seconds)));
         }
 
         bool within(double now, const Span &span)
@@ -88,10 +130,10 @@ namespace speed_simulator
             std::mt19937 m_engine;
         };
 
-        struct Answer
+        struct Reply
         {
             double at = 0.0;
-            std::optional<Fence> fence;
+            Answer kind = Answer::Status;
         };
 
         // Everything between the viewer's write and the terminal's answer.
@@ -100,7 +142,52 @@ namespace speed_simulator
           public:
             Line(const Scenario &scenario, Dice &dice) : m_scenario(scenario), m_dice(dice) {}
 
-            // Bytes without a question. Returns when the terminal has worked through them.
+            // The bytes of one write, whose questions are at its end. Returns when the terminal is done
+            // with what comes before them.
+            double write(double now, std::string_view bytes, bool picture)
+            {
+                std::vector<Answer> questions;
+                for (;;)
+                {
+                    if (bytes.ends_with("\033[5n"))
+                    {
+                        questions.push_back(Answer::Status);
+                        bytes.remove_suffix(4);
+                    }
+                    else if (bytes.ends_with("\033[c"))
+                    {
+                        questions.push_back(Answer::DeviceAttributes);
+                        bytes.remove_suffix(3);
+                    }
+                    else if (bytes.ends_with("\033[>c"))
+                    {
+                        questions.push_back(Answer::SecondaryDeviceAttributes);
+                        bytes.remove_suffix(4);
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+                const double done = send(now, static_cast<double>(bytes.size()), picture);
+                for (size_t i = questions.size(); i > 0; i--)
+                {
+                    answer(now, questions[i - 1]);
+                }
+                return done;
+            }
+
+            void deliver(double now, FrameSender &sender)
+            {
+                while (!m_replies.empty() && m_replies.front().at <= now)
+                {
+                    sender.answered(m_replies.front().kind, at(m_replies.front().at));
+                    m_replies.pop();
+                }
+            }
+
+          private:
+            // Returns when the terminal has worked through the bytes.
             double send(double now, double bytes, bool picture)
             {
                 const bool changed = now >= m_scenario.change.from && now < m_scenario.change.until;
@@ -115,38 +202,18 @@ namespace speed_simulator
                 return m_terminal;
             }
 
-            // The same with a question behind them.
-            double ask(double now, double bytes, bool picture, std::optional<Fence> fence = {})
+            void answer(double now, Answer kind)
             {
-                const double done = send(now, bytes, picture);
+                const double done = m_terminal;
                 const double typed = m_scenario.link.ssh_steps ? std::ceil(done / 0.02) * 0.02 : done;
                 m_answered = std::max(m_answered, typed + (m_way / 2) + m_dice.exponential(m_scenario.link.jitter));
                 m_asked++;
                 if (m_asked != m_scenario.lost_answer && !within(now, m_scenario.silence))
                 {
-                    m_answers.push({ .at = m_answered, .fence = fence });
-                }
-                return done;
-            }
-
-            void deliver(double now, Governor &governor)
-            {
-                while (!m_answers.empty() && m_answers.front().at <= now)
-                {
-                    const Answer answer = m_answers.front();
-                    m_answers.pop();
-                    if (answer.fence)
-                    {
-                        governor.fence_answered(at(answer.at), *answer.fence);
-                    }
-                    else
-                    {
-                        governor.answered(at(answer.at));
-                    }
+                    m_replies.push({ .at = m_answered, .kind = kind });
                 }
             }
 
-          private:
             void carry(double now, double bytes)
             {
                 m_free = std::max(m_free, now);
@@ -194,7 +261,7 @@ namespace speed_simulator
             double m_terminal = 0.0;
             double m_answered = 0.0;
             long m_asked = 0;
-            std::queue<Answer> m_answers;
+            std::queue<Reply> m_replies;
             double m_window = 14480;
             double m_sent = -9;
             double m_round = -9;
@@ -268,47 +335,50 @@ namespace speed_simulator
           public:
             Viewer(const Scenario &scenario, uint32_t seed)
                 : m_scenario(scenario), m_dice(seed), m_line(scenario, m_dice), m_hand(scenario, m_dice),
-                  m_governor(rungs(), FIRST_RUNG, at(0)), m_budget(output::SampleBudget::Counts::OwnWork),
-                  m_pixels(scenario.megapixels * 1e6), m_bytes(m_pixels * scenario.bytes_per_pixel),
-                  m_allowed{ .lowest = rung_of(scenario.lowest_percent), .highest = rung_of(scenario.highest_percent) }
+                  m_pictures(scenario.megapixels * 1e6, scenario.megapixels * 1e6 * scenario.bytes_per_pixel),
+                  m_sender(
+                      m_pictures,
+                      { .question = output::Question::Status,
+                        .starts_small = !scenario.whole_first,
+                        .worst = scenario.lowest_percent,
+                        .best = scenario.highest_percent,
+                        .target_fps = scenario.target_fps },
+                      at(0)
+                  ),
+                  m_picture{ .area = {}, .cell = {}, .supersample = static_cast<uint32_t>(scenario.max_factor) },
+                  m_full(m_pictures.render_size({}, {}))
             {
-                m_governor.set_top(scenario.top_fps);
-                m_governor.set_target(scenario.target_fps);
-                m_budget.set_floors(!scenario.target_fps);
-                std::vector<double> steps;
-                for (int factor = 1; factor <= scenario.max_factor; factor++)
-                {
-                    steps.push_back(m_pixels * factor * factor);
-                }
-                for (int rung = m_allowed.lowest; rung <= m_allowed.highest; rung++)
-                {
-                    steps.push_back(m_pixels * side(rung) * side(rung));
-                }
-                m_budget.set_steps(steps, m_pixels);
+                m_sender.set_top(scenario.top_fps);
             }
 
             Result run()
             {
-                open();
+                if (m_scenario.whole_first || m_scenario.opens > 0)
+                {
+                    moving_frame();
+                    m_begun = -1;
+                }
                 double before = 0;
                 while (m_now < m_scenario.end)
                 {
-                    m_line.deliver(m_now, m_governor);
+                    m_line.deliver(m_now, m_sender);
                     const bool moving = m_hand.moves(m_now);
                     if (moving && m_now > settled())
                     {
                         m_tally.moving += m_now - before;
                     }
                     before = m_now;
-                    if (moving && m_now >= seconds(m_governor.next_frame()) && m_now > 0.3)
+                    if (moving && at(m_now) >= m_sender.next_frame() && m_now > 0.3)
                     {
                         moving_frame();
                     }
-                    else if (!moving && !m_sharp && m_now - m_moved > (m_opened ? REST : 0.0) &&
-                             m_now >= seconds(m_governor.next_piece()) &&
-                             (m_governor.knows_speed() || m_now >= m_scenario.opens))
+                    else if (!moving)
                     {
-                        resting_piece();
+                        const std::optional<Clock::time_point> due = m_sender.rest_deadline();
+                        if (due && at(m_now) >= *due)
+                        {
+                            resting_picture();
+                        }
                     }
                     m_now += TICK;
                 }
@@ -318,31 +388,19 @@ namespace speed_simulator
           private:
             [[nodiscard]] double settled() const { return m_scenario.end * 2 / 3; }
 
-            void open()
+            // The time this computer needs from here.
+            void spend(double time)
             {
-                if (!m_scenario.whole_first && m_scenario.opens == 0)
-                {
-                    m_opened = true;
-                    return;
-                }
-                const int best = static_cast<int>(std::size(SIDES)) - 1;
-                const int rung = m_scenario.whole_first ? best : m_governor.rung(at(0), m_allowed);
-                const double bytes = m_bytes * std::pow(side(rung), 1.8);
-                m_governor.sent_probe(at(0));
-                m_line.ask(0, 4, false);
-                m_line.ask(0, bytes, true);
-                m_governor.sent_frame(at(0), at(0), static_cast<size_t>(bytes), rung);
-                m_sharp = m_scenario.whole_first;
-                m_opened = m_scenario.whole_first;
+                m_now += (time * (within(m_now, m_scenario.busy) ? m_scenario.load : 1)) + m_dice.uniform(0, 0.0003);
             }
 
-            void fence(bool behind_last_piece = false)
+            void draw(const FrameSender::Render &render)
             {
-                if (const std::optional<Fence> which = m_governor.wants_fence(at(m_now), behind_last_piece))
-                {
-                    m_governor.sent_fence(at(m_now));
-                    m_line.ask(m_now, 3, false, which);
-                }
+                const double pixels = static_cast<double>(render.size.width) * render.size.height;
+                spend(
+                    m_scenario.per_frame + (pixels * render.supersample * render.supersample * m_scenario.per_sample)
+                );
+                m_image = { .width = render.size.width, .height = render.size.height };
             }
 
             void moving_frame()
@@ -351,57 +409,38 @@ namespace speed_simulator
                 {
                     m_begun = m_now;
                 }
-                m_left = 0;
-                m_sharp = false;
                 const bool first = m_now - m_moved > PAUSE;
-                if (first)
-                {
-                    m_budget.moving_again();
-                }
-                output::RungRange allowed = m_allowed;
-                while (allowed.highest > allowed.lowest &&
-                       m_pixels * side(allowed.highest) * side(allowed.highest) > m_budget.samples() * 1.001)
-                {
-                    allowed.highest--;
-                }
-                fence();
-                const int rung = m_governor.rung(at(m_now), allowed);
-                const double pixels = m_pixels * side(rung) * side(rung);
-                const double bytes = m_bytes * std::pow(side(rung), 1.8);
-                const int most = side(rung) < 1 ? 4 : m_scenario.max_factor;
-                const int factor =
-                    std::clamp(static_cast<int>(std::sqrt(m_budget.samples() * 1.001 / pixels)), 1, most);
-                const double samples = pixels * factor * factor;
-
                 const double start = m_now;
-                const double slower = within(start, m_scenario.busy) ? m_scenario.load : 1;
-                m_governor.sent_probe(at(start));
-                m_line.ask(start, 4, false);
-                m_now +=
-                    ((m_scenario.per_frame + (samples * m_scenario.per_sample)) * slower) + m_dice.uniform(0, 0.0003);
-                m_line.deliver(m_now, m_governor);
-                m_now += pixels * m_scenario.per_pixel * slower;
-                m_budget.took(
-                    Governor::Seconds(m_now - start), samples,
-                    std::max(m_governor.period(), m_governor.frame_time(bytes)), at(m_now)
-                );
-                const double done = m_line.ask(m_now, bytes, true);
-                m_governor.sent_frame(at(start), at(m_now), static_cast<size_t>(bytes), rung);
+                const FrameSender::Render render = m_sender.next_motion(at(start), m_picture);
+                draw(render);
+                m_line.deliver(m_now, m_sender);
+                m_line.write(m_now, m_sender.ask(at(m_now)), false);
+                m_out.clear();
+                m_sender.encode_moving(m_image, m_picture, m_out);
+                spend(static_cast<double>(m_image.width) * m_image.height * m_scenario.per_pixel);
+                m_sender.sent_moving(at(start), at(m_now), m_out.size(), Seconds(m_now - start));
+                m_out += m_sender.behind();
+                const double done = m_line.write(m_now, m_out, true);
                 m_moved = m_now;
-                count(rung, first, start, done);
+                count(render.size.width, first, start, done);
+                if (!m_sender.rest_deadline())
+                {
+                    count_exact(done);
+                }
             }
 
-            void count(int rung, bool first, double start, double done)
+            void count(uint32_t width, bool first, double start, double done)
             {
                 if (first && m_scenario.motion == Motion::Stops)
                 {
                     m_waits.push_back(done - start - (m_scenario.link.round_trip / 2));
                 }
+                const double share = static_cast<double>(width) / m_full.width;
                 if (m_now >= settled())
                 {
                     m_tally.frames++;
-                    m_tally.changes += m_rung >= 0 && rung != m_rung && !m_was_cold ? 1 : 0;
-                    m_tally.size += side(rung);
+                    m_tally.changes += m_width != 0 && width != m_width && !m_was_cold ? 1 : 0;
+                    m_tally.size += share;
                     m_tally.late += done - start;
                     if (first)
                     {
@@ -417,48 +456,51 @@ namespace speed_simulator
                     m_movement = start;
                     m_best_yet = false;
                 }
-                if (!m_best_yet && rung == m_allowed.highest)
+                if (!m_best_yet && share * 100 > m_scenario.highest_percent - 0.5)
                 {
                     m_best_yet = true;
                     m_result.best = std::max(m_result.best, start - m_movement);
                 }
                 m_shown = done;
-                m_rung = rung;
-                m_was_cold = m_governor.state().cold;
+                m_width = width;
+                m_was_cold = m_sender.speed().cold;
             }
 
-            void resting_piece()
+            void resting_picture()
             {
-                if (m_left <= 0)
+                if (const std::optional<FrameSender::Render> render = m_sender.next_rest(at(m_now), m_picture))
                 {
-                    m_left = m_bytes;
-                    m_stopped = m_moved;
+                    const double start = m_now;
+                    draw(*render);
+                    const double drawn = m_now;
+                    m_sender.encode_resting(m_image, m_picture, Seconds(drawn - start));
+                    spend(static_cast<double>(m_image.width) * m_image.height * m_scenario.per_pixel);
+                    m_line.deliver(m_now, m_sender);
                 }
-                fence();
-                const size_t allowed = m_governor.piece(at(m_now));
-                if (allowed == 0)
+                const FrameSender::Write part = m_sender.next_part(at(m_now));
+                if (part.update.empty() && part.after.empty())
                 {
                     return;
                 }
-                const double part = std::min(static_cast<double>(allowed), m_left);
-                m_left -= part;
-                const bool last = m_left <= 0;
-                const double done = m_line.ask(m_now, part, last);
-                m_governor.sent_piece(at(m_now), static_cast<size_t>(part), last);
-                if (!last)
+                m_out = part.update;
+                m_out += part.after;
+                const bool exact = !m_sender.rest_deadline();
+                const double done = m_line.write(m_now, m_out, exact);
+                if (exact)
                 {
-                    return;
+                    count_exact(done);
                 }
-                fence(true);
-                m_sharp = true;
-                if (!m_opened)
+            }
+
+            void count_exact(double done)
+            {
+                if (m_result.opened == 0)
                 {
-                    m_opened = true;
                     m_result.opened = done;
                 }
                 if (m_now > settled())
                 {
-                    m_result.exact = std::max(m_result.exact, done - m_stopped);
+                    m_result.exact = std::max(m_result.exact, done - m_moved);
                 }
             }
 
@@ -472,7 +514,7 @@ namespace speed_simulator
                 m_result.first = 1000 * m_tally.first;
                 m_result.gap = 1000 * m_tally.gap;
                 m_result.changes = m_tally.changes / moving;
-                m_result.rate = m_governor.state().rate / m_scenario.link.rate;
+                m_result.rate = m_sender.speed().rate / m_scenario.link.rate;
                 m_result.begun = m_begun - 1;
                 if (!m_waits.empty())
                 {
@@ -486,23 +528,20 @@ namespace speed_simulator
             Dice m_dice;
             Line m_line;
             Hand m_hand;
-            Governor m_governor;
-            output::SampleBudget m_budget;
-            double m_pixels;
-            double m_bytes;
-            output::RungRange m_allowed;
+            Pictures m_pictures;
+            FrameSender m_sender;
+            FrameSender::Picture m_picture;
+            output::PixelSize m_full;
+            render::Image m_image;
+            std::string m_out;
 
             double m_now = 0.0;
             double m_moved = -9.0;
             double m_begun = -1.0;
-            double m_left = 0.0;    // of the resting picture on its way
-            double m_stopped = 0.0; // the movement before it
-            bool m_sharp = true;
-            bool m_opened = false;
             double m_shown = 0.0;
             double m_movement = 0.0;
             bool m_best_yet = false;
-            int m_rung = -1;
+            uint32_t m_width = 0;
             bool m_was_cold = false;
             Tally m_tally;
             std::vector<double> m_waits;

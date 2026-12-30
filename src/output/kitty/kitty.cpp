@@ -9,6 +9,7 @@
 #include <cstring>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -18,11 +19,12 @@ namespace
     constexpr size_t BYTES_PER_CHUNK = 3072;
 
     // Suppress frame replies and keep full-height placements from advancing the cursor.
-    void
-    append_transmit_keys(std::string &out, const char *medium_and_format, int width, int height, int cols, int rows)
+    void append_transmit_keys(
+        std::string &out, const char *medium_and_format, int id, int width, int height, int cols, int rows
+    )
     {
         out += "q=2,i=";
-        append_uint(out, kitty::IMAGE_ID);
+        append_uint(out, static_cast<unsigned int>(id));
         out += ",p=";
         append_uint(out, kitty::PLACEMENT_ID);
         out += ",a=T,";
@@ -49,7 +51,9 @@ namespace
 namespace kitty
 {
 
-    void append_transmit_png(std::string &out, std::span<const uint8_t> file, int width, int height, int cols, int rows)
+    void append_transmit_png(
+        std::string &out, std::span<const uint8_t> file, int id, int width, int height, int cols, int rows
+    )
     {
         const size_t chunks = std::max<size_t>(1, (file.size() + BYTES_PER_CHUNK - 1) / BYTES_PER_CHUNK);
         out.reserve(out.size() + (((file.size() + 2) / 3) * 4) + (chunks * 32) + 128);
@@ -62,7 +66,7 @@ namespace kitty
             out += "\033_G";
             if (c == 0)
             {
-                append_transmit_keys(out, "t=d,f=100", width, height, cols, rows);
+                append_transmit_keys(out, "t=d,f=100", id, width, height, cols, rows);
                 if (chunks > 1)
                 {
                     out += ",m=1";
@@ -81,15 +85,43 @@ namespace kitty
     void append_transmit_shm(std::string &out, const char *shm_name, int width, int height, int cols, int rows)
     {
         out += "\033_G";
-        append_transmit_keys(out, "t=s,f=32", width, height, cols, rows);
+        append_transmit_keys(out, "t=s,f=32", IMAGE_ID, width, height, cols, rows);
         out += ';';
         append_base64_str(out, shm_name);
         out += "\033\\";
     }
 
-    void append_delete(std::string &out)
+    size_t cut_transmit(std::string &bytes, size_t from)
     {
-        out += DELETE_IMAGE;
+        constexpr std::string_view END = "\033\\";
+        constexpr std::string_view MORE = "m=1;";
+        constexpr std::string_view NEXT = "\033\\\033_Gq=2,m=1;";
+        // A cut that saves less is not worth its keys.
+        constexpr size_t WORTH = 256;
+
+        const size_t end = bytes.find(END, from);
+        const size_t text = end == std::string::npos ? std::string::npos : bytes.rfind(';', end);
+        if (text == std::string::npos || text + 1 < MORE.size() ||
+            std::string_view(bytes).substr(text + 1 - MORE.size(), MORE.size()) != MORE)
+        {
+            return bytes.size();
+        }
+        // The base64 text of every chunk but the last has a multiple of four characters.
+        const size_t first = text + 1;
+        const size_t cut = from > first ? first + ((from - first + 3) / 4 * 4) : end;
+        if (cut + WORTH >= end)
+        {
+            return end + END.size();
+        }
+        bytes.insert(cut, NEXT);
+        return cut + END.size();
+    }
+
+    void append_delete(std::string &out, int id)
+    {
+        out += "\033_Gq=2,a=d,d=I,i=";
+        append_uint(out, static_cast<unsigned int>(id));
+        out += "\033\\";
     }
 
 } // namespace kitty

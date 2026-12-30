@@ -1,6 +1,7 @@
 #include "src/output/protocol.h"
 
 #include "src/output/blocks/blocks.h"
+#include "src/output/kitty/kitty_png_presenter.h"
 #include "src/output/kitty/kitty_presenter.h"
 #include "src/output/presenter.h"
 #include "src/output/sixel/sixel_presenter.h"
@@ -53,7 +54,7 @@ namespace output
         switch (protocol)
         {
         case Protocol::Kitty:
-            return make_kitty_presenter(caps, pool);
+            return caps.kitty_shared_memory ? make_kitty_presenter(caps, pool) : make_kitty_png_presenter(pool);
         case Protocol::Sixel:
             return make_sixel_presenter(caps, pool, options.sixel_colors);
         case Protocol::Blocks:
