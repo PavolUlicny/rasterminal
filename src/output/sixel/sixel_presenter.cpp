@@ -10,12 +10,14 @@
 #include "src/render/image.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/capabilities.h"
+#include "src/terminal/session.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,11 +69,16 @@ namespace output
             return (px / cell_px) + static_cast<uint32_t>(px % cell_px != 0);
         }
 
+        // xterm keeps 16 images and frees the oldest; the ones left from a smaller piece count need
+        // room beside the new ones.
+        constexpr uint32_t MAX_PIECES = 12;
+
         class SixelPresenter final : public Presenter
         {
           public:
             SixelPresenter(const terminal::Capabilities &caps, platform::ThreadPool *pool, sixel::ColorRange colors)
                 : m_pool(pool), m_max_w(caps.sixel_max_width), m_max_h(caps.sixel_max_height),
+                  m_max_bytes(caps.quirks.sixel_max_bytes), m_clear_every(caps.quirks.sixel_clear_every),
                   m_palette(sixel::cap_to_registers(
                       colors, static_cast<int>(std::min<uint32_t>(caps.sixel_registers, sixel::MAX_REGISTERS))
                   ))
@@ -95,20 +102,24 @@ namespace output
                 const size_t before = out.size();
                 if (image.width != 0 && image.height != 0 && area.cols != 0 && area.rows != 0)
                 {
-                    detail::append_cursor_position(
-                        out, area.row + 1 + offset(image.height, area.rows, cell.height),
-                        area.col + 1 + offset(image.width, area.cols, cell.width)
-                    );
                     m_palette.update(image);
                     map(image);
-                    encode_frame(image, out);
+                    append_clear(out);
+                    append_pieces(
+                        image, area.row + offset(image.height, area.rows, cell.height),
+                        area.col + offset(image.width, area.cols, cell.width), cell.height, out
+                    );
                 }
                 m_stats.encode_ms = detail::elapsed_ms(start);
                 m_stats.bytes = out.size() - before;
             }
 
-            // Every encode already sends a whole image.
-            void forget(bool /*cut*/) override {}
+            // Every encode already sends whole images.
+            void forget(bool /*cut*/) override
+            {
+                m_pieces = 1;
+                m_since_clear = 0;
+            }
 
             bool set_pixel_limit(PixelSize limit) override
             {
@@ -165,13 +176,64 @@ namespace output
                 detail::for_ranges(m_pool, image.height, std::max<size_t>(1, image.height / slots), rows);
             }
 
-            // Bands are independent, so band ranges encoded apart and joined in order are the
-            // serial frame byte for byte.
-            void encode_frame(const render::Image &image, std::string &out)
+            void append_clear(std::string &out)
             {
-                const unsigned char *idx = m_idx.data();
+                if (m_clear_every == 0)
+                {
+                    return;
+                }
+                if (m_since_clear == m_clear_every)
+                {
+                    out += terminal::CLEAR_SCREEN;
+                    m_since_clear = 0;
+                }
+                m_since_clear++;
+            }
+
+            // The frame as one image, or as several below each other where the terminal limits the
+            // bytes of one. `row` and `col` count from 0.
+            void append_pieces(
+                const render::Image &image, uint32_t row, uint32_t col, uint32_t cell_height, std::string &out
+            )
+            {
                 const auto w = static_cast<int>(image.width);
-                const auto h = static_cast<int>(image.height);
+                // A piece starts on a cell row, where the cursor can go, and holds whole bands.
+                const uint32_t step = std::lcm(static_cast<uint32_t>(BAND_ROWS), std::max(cell_height, 1u));
+                const uint32_t most =
+                    m_max_bytes == 0 || cell_height == 0 ? 1 : std::clamp(image.height / step, 1u, MAX_PIECES);
+                m_pieces = std::min(m_pieces, most);
+                const size_t before = out.size();
+                while (true)
+                {
+                    size_t largest = 0;
+                    for (uint32_t piece = 0; piece < m_pieces; piece++)
+                    {
+                        const auto cut = [&](uint32_t n) { return image.height / step * n / m_pieces * step; };
+                        const uint32_t y0 = cut(piece);
+                        const uint32_t y1 = piece + 1 == m_pieces ? image.height : cut(piece + 1);
+                        detail::append_cursor_position(
+                            out, row + 1 + (cell_height == 0 ? 0 : y0 / cell_height), col + 1
+                        );
+                        const size_t start = out.size();
+                        append_image(m_idx.data() + (size_t{ y0 } * image.width), w, static_cast<int>(y1 - y0), out);
+                        largest = std::max(largest, out.size() - start);
+                    }
+                    if (m_max_bytes == 0 || largest <= m_max_bytes || m_pieces == most)
+                    {
+                        return;
+                    }
+                    // The count only grows, since xterm replaces an image only by one of the same
+                    // place and size. The tenth on top is for frames that grow a little.
+                    const size_t want = ((out.size() - before) * 11 / 10 / m_max_bytes) + 1;
+                    m_pieces = static_cast<uint32_t>(std::clamp<size_t>(want, m_pieces + 1, most));
+                    out.resize(before);
+                }
+            }
+
+            // Bands are independent, so band ranges encoded apart and joined in order are the
+            // serial image byte for byte.
+            void append_image(const unsigned char *idx, int w, int h, std::string &out)
+            {
                 const std::string &registers = m_palette.register_block();
                 const auto bands = static_cast<size_t>(sixel::band_count(h));
                 const size_t slots = detail::slot_count(m_pool);
@@ -207,6 +269,10 @@ namespace output
             platform::ThreadPool *m_pool;
             uint32_t m_max_w;
             uint32_t m_max_h;
+            uint32_t m_max_bytes;
+            uint32_t m_clear_every;
+            uint32_t m_since_clear = 0;
+            uint32_t m_pieces = 1;
             sixel::FittedPalette m_palette;
             detail::ByteBuffer m_idx;
             sixel::Scratch m_scratch;

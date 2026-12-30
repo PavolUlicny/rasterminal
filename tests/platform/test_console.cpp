@@ -1942,6 +1942,16 @@ TEST(platform, classify_known_truecolor_terms)
     ASSERT_EQ(platform::classify_term_color(nullptr, "XTERM-KITTY", P256, false, false), TC);
 }
 
+TEST(platform, classify_mintty_by_its_program_name)
+{
+    ASSERT_EQ(platform::classify_term_color(nullptr, "xterm-256color", P256, false, false, "mintty"), TC);
+    ASSERT_EQ(platform::classify_term_color(nullptr, "xterm-256color", P256, false, false, "tmux"), P256);
+    // Inside screen the name is the outer terminal's.
+    ASSERT_EQ(platform::classify_term_color(nullptr, "xterm", P256, false, true, "mintty"), P256);
+    ASSERT_EQ(platform::classify_term_color(nullptr, "screen", P256, false, false, "mintty"), P256);
+    ASSERT_EQ(platform::classify_term_color(nullptr, "dumb", P256, false, false, "mintty"), DUMB);
+}
+
 TEST(platform, classify_real_screen_floors_colorterm)
 {
     // GNU screen 4.x misparses 24-bit SGR.

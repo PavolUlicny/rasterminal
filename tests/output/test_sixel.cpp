@@ -327,6 +327,126 @@ TEST(sixel_presenter, every_frame_is_one_whole_image_at_a_fixed_place)
     ASSERT_TRUE(second == third);
 }
 
+namespace
+{
+    struct Piece
+    {
+        std::string position; // the escape in front of the image
+        size_t bytes = 0;
+        SixelFrame image;
+    };
+
+    std::vector<Piece> split_pieces(const std::string &out)
+    {
+        std::vector<Piece> pieces;
+        size_t at = 0;
+        while (at < out.size())
+        {
+            const size_t dcs = out.find("\033P", at);
+            const size_t st = out.find("\033\\", dcs);
+            ASSERT_TRUE(dcs != std::string::npos && st != std::string::npos);
+            const std::string image = out.substr(dcs, st + 2 - dcs);
+            pieces.push_back({ out.substr(at, dcs - at), image.size(), sixel_decode(image) });
+            at = st + 2;
+        }
+        return pieces;
+    }
+
+    std::vector<int> joined(const std::vector<Piece> &pieces)
+    {
+        std::vector<int> plane;
+        for (const Piece &piece : pieces)
+        {
+            plane.insert(plane.end(), piece.image.plane.begin(), piece.image.plane.end());
+        }
+        return plane;
+    }
+} // namespace
+
+TEST(sixel_presenter, a_byte_limit_splits_the_frame_below_itself)
+{
+    const CellRect area{ 3, 2, 40, 20 };
+    const CellMetrics cell{ 8, 16 };
+    terminal::Capabilities caps;
+    const auto whole = output::make_sixel_presenter(caps, nullptr);
+    const output::PixelSize size = whole->render_size(area, cell);
+    const TestImage img = gradient(size.width, size.height);
+    const std::string one = encode(*whole, img, area, cell);
+    ASSERT_EQ(split_pieces(one).size(), 1u);
+
+    // Room for a third of the frame, with the palette each piece repeats.
+    caps.quirks.sixel_max_bytes = static_cast<uint32_t>(one.size() / 3u) + 1000u;
+    const auto split = output::make_sixel_presenter(caps, nullptr);
+    const std::vector<Piece> pieces = split_pieces(encode(*split, img, area, cell));
+    ASSERT_TRUE(pieces.size() >= 3 && pieces.size() <= 6);
+    int y = 0;
+    for (const Piece &piece : pieces)
+    {
+        ASSERT_TRUE(piece.bytes <= caps.quirks.sixel_max_bytes);
+        ASSERT_EQ(piece.image.w, static_cast<int>(size.width));
+        // The next piece starts where this one ends: on a cell row and a whole band.
+        ASSERT_EQ(y % 48, 0);
+        ASSERT_EQ(piece.position, "\033[" + std::to_string(3 + (y / 16)) + ";4H");
+        y += piece.image.h;
+    }
+    ASSERT_EQ(y, static_cast<int>(size.height));
+    ASSERT_TRUE(joined(pieces) == decode(one).plane);
+}
+
+// xterm frees an image only for one of the same place and size, so the cuts have to stay put.
+TEST(sixel_presenter, the_piece_count_only_grows_until_the_screen_is_cleared)
+{
+    const CellRect area{ 0, 0, 40, 20 };
+    const CellMetrics cell{ 8, 16 };
+    terminal::Capabilities caps;
+    const auto count = [&](Presenter &p, const TestImage &img)
+    { return split_pieces(encode(p, img, area, cell)).size(); };
+    const output::PixelSize size = output::make_sixel_presenter(caps, nullptr)->render_size(area, cell);
+    TestImage flat(size.width, size.height);
+    flat.fill(10, 20, 30);
+    const TestImage busy = gradient(size.width, size.height);
+
+    caps.quirks.sixel_max_bytes = 20000;
+    const auto p = output::make_sixel_presenter(caps, nullptr);
+    ASSERT_EQ(count(*p, flat), 1u);
+    const size_t grown = count(*p, busy);
+    ASSERT_TRUE(grown > 1);
+    ASSERT_EQ(count(*p, flat), grown);
+    p->forget(false);
+    ASSERT_EQ(count(*p, flat), 1u);
+
+    // A limit no split can meet stops at the most pieces that fit: 6 of 48 rows, and 12 at all.
+    caps.quirks.sixel_max_bytes = 100;
+    ASSERT_EQ(count(*output::make_sixel_presenter(caps, nullptr), busy), 6u);
+    const TestImage tall = gradient(40, 960);
+    const auto q = output::make_sixel_presenter(caps, nullptr);
+    ASSERT_EQ(split_pieces(encode(*q, tall, { 0, 0, 5, 60 }, cell)).size(), 12u);
+    // Nothing says where a second piece would go without the cell size.
+    ASSERT_EQ(split_pieces(encode(*q, tall, { 0, 0, 5, 60 }, {})).size(), 1u);
+}
+
+TEST(sixel_presenter, clears_the_screen_after_as_many_frames_as_the_terminal_can_keep)
+{
+    terminal::Capabilities caps;
+    caps.quirks.sixel_clear_every = 3;
+    const auto p = output::make_sixel_presenter(caps, nullptr);
+    const TestImage img = gradient(40, 24);
+    const auto clears = [&] { return encode(*p, img).rfind("\033[2J\033[", 0) == 0; };
+    std::string seen;
+    for (int i = 0; i < 8; i++)
+    {
+        seen += clears() ? 'C' : '-';
+    }
+    ASSERT_EQ(seen, "---C--C-");
+    p->forget(false);
+    seen.clear();
+    for (int i = 0; i < 4; i++)
+    {
+        seen += clears() ? 'C' : '-';
+    }
+    ASSERT_EQ(seen, "---C");
+}
+
 TEST(sixel_presenter, background_toggle_refits_on_its_frame)
 {
     TestImage img(64, 48);

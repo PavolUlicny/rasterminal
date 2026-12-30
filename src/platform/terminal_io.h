@@ -487,9 +487,15 @@ namespace platform
         };
     } // namespace detail
 
-    // Cap GNU screen at 256 colors; otherwise prefer COLORTERM, then TERM.
+    // Cap GNU screen at 256 colors; otherwise prefer COLORTERM, then TERM. mintty has 24-bit color
+    // but names itself in TERM_PROGRAM alone.
     constexpr TermColor classify_term_color(
-        const char *colorterm, const char *term, TermColor unset_default, bool under_tmux, bool in_screen
+        const char *colorterm,
+        const char *term,
+        TermColor unset_default,
+        bool under_tmux,
+        bool in_screen,
+        const char *term_program = nullptr
     ) noexcept
     {
         const bool has_term = term != nullptr && *term != '\0';
@@ -502,6 +508,10 @@ namespace platform
             return TermColor::Palette256;
         }
         if (colorterm != nullptr && (detail::ieq(colorterm, "truecolor") || detail::ieq(colorterm, "24bit")))
+        {
+            return TermColor::TrueColor;
+        }
+        if (term_program != nullptr && detail::ieq(term_program, "mintty"))
         {
             return TermColor::TrueColor;
         }
@@ -562,10 +572,11 @@ namespace platform
     inline TermColor detect_term_color() noexcept
     {
         // Startup is single-threaded and the program never calls setenv.
-        const char *colorterm = std::getenv("COLORTERM"); // NOLINT(concurrency-mt-unsafe)
-        const char *term = std::getenv("TERM");           // NOLINT(concurrency-mt-unsafe)
-        const char *tmux = std::getenv("TMUX");           // NOLINT(concurrency-mt-unsafe)
-        const char *sty = std::getenv("STY");             // NOLINT(concurrency-mt-unsafe)
+        const char *colorterm = std::getenv("COLORTERM");  // NOLINT(concurrency-mt-unsafe)
+        const char *term = std::getenv("TERM");            // NOLINT(concurrency-mt-unsafe)
+        const char *tmux = std::getenv("TMUX");            // NOLINT(concurrency-mt-unsafe)
+        const char *sty = std::getenv("STY");              // NOLINT(concurrency-mt-unsafe)
+        const char *program = std::getenv("TERM_PROGRAM"); // NOLINT(concurrency-mt-unsafe)
         const bool under_tmux = tmux != nullptr && *tmux != '\0';
         const bool in_screen = sty != nullptr && *sty != '\0';
 #ifdef _WIN32
@@ -573,7 +584,7 @@ namespace platform
 #else
         constexpr TermColor unset_default = TermColor::Palette256;
 #endif
-        return classify_term_color(colorterm, term, unset_default, under_tmux, in_screen);
+        return classify_term_color(colorterm, term, unset_default, under_tmux, in_screen, program);
     }
 
 } // namespace platform
