@@ -34,22 +34,4 @@ namespace ui
         uint32_t rows = 0;
         std::vector<Span> spans; // cells no span covers are blank
     };
-
-    class CellRenderer
-    {
-      public:
-        virtual ~CellRenderer() = default;
-
-        CellRenderer(const CellRenderer &) = delete;
-        CellRenderer &operator=(const CellRenderer &) = delete;
-        CellRenderer(CellRenderer &&) = delete;
-        CellRenderer &operator=(CellRenderer &&) = delete;
-
-        // Draws `layout` with its top-left cell at (col, row) of the screen, blanking cells no
-        // span covers, and appends the output to `out`.
-        virtual void draw(const CellLayout &layout, uint32_t col, uint32_t row, std::string &out) = 0;
-
-      protected:
-        CellRenderer() = default;
-    };
 } // namespace ui

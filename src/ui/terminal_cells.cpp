@@ -57,7 +57,7 @@ namespace ui
         }
     } // namespace
 
-    void TerminalCells::draw(const CellLayout &layout, uint32_t col, uint32_t row, std::string &out)
+    void TerminalCells::draw(const CellLayout &layout, uint32_t col, uint32_t row, std::string &out) const
     {
         std::vector<const Span *> spans(layout.spans.size());
         std::ranges::transform(layout.spans, spans.begin(), [](const Span &span) { return &span; });

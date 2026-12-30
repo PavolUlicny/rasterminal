@@ -11,14 +11,15 @@
 
 namespace ui
 {
-    class TerminalCells final : public CellRenderer
+    class TerminalCells
     {
       public:
         // Truecolor writes the role colors as they are; 256 colors quantizes them.
         explicit TerminalCells(ColorMode mode) : m_mode(mode) {}
 
-        // Writes every cell of every row, blanks included, and ends with an SGR reset.
-        void draw(const CellLayout &layout, uint32_t col, uint32_t row, std::string &out) override;
+        // Draws `layout` with its top-left cell at (col, row) of the screen and appends the output to
+        // `out`: every cell of every row, blanks included, and an SGR reset at the end.
+        void draw(const CellLayout &layout, uint32_t col, uint32_t row, std::string &out) const;
 
       private:
         ColorMode m_mode;

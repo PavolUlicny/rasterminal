@@ -13,7 +13,7 @@
 // Each interface stays a pure interface or a non-copyable owner.
 static_assert(std::is_abstract_v<render::Backend> && !std::is_copy_constructible_v<render::Backend>);
 static_assert(std::is_abstract_v<render::gpu::Device> && std::is_abstract_v<render::gpu::Commands>);
-static_assert(std::is_abstract_v<output::Presenter> && std::is_abstract_v<ui::CellRenderer>);
+static_assert(std::is_abstract_v<output::Presenter>);
 static_assert(!std::is_copy_constructible_v<terminal::Session> && !std::is_move_constructible_v<terminal::Session>);
 static_assert(std::is_aggregate_v<frame::FrameInput> && std::is_aggregate_v<viewer::OptionInfo>);
 static_assert(std::is_aggregate_v<ui::Field>);

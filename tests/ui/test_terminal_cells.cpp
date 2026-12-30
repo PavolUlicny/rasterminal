@@ -57,7 +57,7 @@ namespace
 
 TEST(ui_terminal_cells, two_spans_in_truecolor)
 {
-    ui::TerminalCells cells(ColorMode::TrueColor);
+    const ui::TerminalCells cells(ColorMode::TrueColor);
     std::string out = "kept";
     cells.draw(two_spans(), 3, 7, out);
     expect_bytes(out, "kept\033[8;4H\033[38;2;95;175;215mab\033[0m   \033[38;2;215;175;0mcd\033[0m     \033[0m");
@@ -65,7 +65,7 @@ TEST(ui_terminal_cells, two_spans_in_truecolor)
 
 TEST(ui_terminal_cells, two_spans_in_256_colors)
 {
-    ui::TerminalCells cells(ColorMode::Palette256);
+    const ui::TerminalCells cells(ColorMode::Palette256);
     std::string out;
     cells.draw(two_spans(), 0, 0, out);
     expect_bytes(out, "\033[1;1H\033[38;5;74mab\033[0m   \033[38;5;178mcd\033[0m     \033[0m");
@@ -73,7 +73,7 @@ TEST(ui_terminal_cells, two_spans_in_256_colors)
 
 TEST(ui_terminal_cells, the_other_roles)
 {
-    ui::TerminalCells cells(ColorMode::TrueColor);
+    const ui::TerminalCells cells(ColorMode::TrueColor);
     const ui::CellLayout layout = {
         3, 2, { { 0, 0, "a", ui::Role::Normal }, { 0, 1, "b", ui::Role::Dim }, { 1, 2, "c", ui::Role::Error } }
     };
@@ -89,7 +89,7 @@ TEST(ui_terminal_cells, the_other_roles)
 TEST(ui_terminal_cells, a_shorter_layout_overwrites_every_cell)
 {
     std::vector<std::string> screen(2, std::string(14, '#'));
-    ui::TerminalCells cells(ColorMode::TrueColor);
+    const ui::TerminalCells cells(ColorMode::TrueColor);
     std::string out;
     cells.draw({ 10, 1, { { 0, 0, "0123456789", ui::Role::Normal } } }, 2, 1, out);
     cells.draw({ 10, 1, { { 0, 4, "ab", ui::Role::Accent } } }, 2, 1, out);
