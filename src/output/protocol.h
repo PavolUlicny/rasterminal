@@ -1,7 +1,6 @@
 #pragma once
 
 #include "src/output/presenter.h"
-#include "src/output/sixel/sixel.h"
 #include "src/platform/thread_pool.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
@@ -35,7 +34,6 @@ namespace output
         ColorMode color = ColorMode::TrueColor; // blocks
         // For blocks; unset: what the terminal's font is known to have.
         std::optional<terminal::BlockGlyphs> glyphs;
-        sixel::ColorRange sixel_colors;
     };
 
     [[nodiscard]] std::unique_ptr<Presenter> make_presenter(

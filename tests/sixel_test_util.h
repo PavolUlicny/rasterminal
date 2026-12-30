@@ -1,9 +1,12 @@
 #pragma once
 
+#include "src/output/sixel/sixel.h"
+#include "src/terminal/color.h"
 #include "tests/test.h"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -29,7 +32,7 @@ struct SixelFrame
     int h = 0;
     std::array<SixelRgb, 256> palette{};
     std::array<bool, 256> defined{};
-    // Register painted per pixel, -1 where no pass painted (P2=1 transparency).
+    // Register painted per pixel, -1 where no pass painted.
     std::vector<int> plane;
 };
 
@@ -171,3 +174,117 @@ inline SixelFrame sixel_decode(const std::string &s)
     ASSERT_EQ(i, s.size()); // nothing after ST
     return f;
 }
+
+// The pixels of a terminal that shows images over each other, each with the color it got and the
+// number of the output that painted it last.
+class SixelScreen
+{
+  public:
+    struct Image
+    {
+        uint32_t x = 0;
+        uint32_t y = 0;
+        size_t bytes = 0;
+        SixelFrame frame;
+    };
+
+    SixelScreen(uint32_t width, uint32_t height, uint32_t cell_width, uint32_t cell_height)
+        : m_width(width), m_height(height), m_cell_width(cell_width), m_cell_height(cell_height),
+          m_pixels(size_t{ width } * height)
+    {
+    }
+
+    // Reads cursor positions, clears and images, and accepts nothing else.
+    void take(const std::string &out)
+    {
+        m_images.clear();
+        m_clears = 0;
+        m_time++;
+        size_t at = 0;
+        while (at < out.size())
+        {
+            if (out.compare(at, 2, "\033[") == 0)
+            {
+                at = control(out, at + 2);
+                continue;
+            }
+            const size_t end = out.find("\033\\", at);
+            ASSERT_TRUE(end != std::string::npos);
+            const std::string bytes = out.substr(at, end + 2 - at);
+            m_images.push_back({ m_x, m_y, bytes.size(), sixel_decode(bytes) });
+            show(m_images.back());
+            at = end + 2;
+        }
+    }
+
+    [[nodiscard]] Color at(uint32_t x, uint32_t y) const { return pixel(x, y).color; }
+    [[nodiscard]] bool painted_now(uint32_t x, uint32_t y) const { return pixel(x, y).time == m_time; }
+    // Of the last output.
+    [[nodiscard]] const std::vector<Image> &images() const { return m_images; }
+    [[nodiscard]] int clears() const { return m_clears; }
+
+  private:
+    struct Pixel
+    {
+        Color color;
+        int time = 0;
+    };
+
+    [[nodiscard]] const Pixel &pixel(uint32_t x, uint32_t y) const { return m_pixels[(size_t{ y } * m_width) + x]; }
+
+    size_t control(const std::string &out, size_t at)
+    {
+        if (out.compare(at, 2, "2J") == 0)
+        {
+            ASSERT_TRUE(m_images.empty());
+            m_clears++;
+            m_pixels.assign(m_pixels.size(), {});
+            return at + 2;
+        }
+        const size_t split = out.find(';', at);
+        const size_t end = out.find('H', at);
+        ASSERT_TRUE(split < end && end != std::string::npos);
+        m_y = (static_cast<uint32_t>(std::stoul(out.substr(at, split - at))) - 1) * m_cell_height;
+        m_x = (static_cast<uint32_t>(std::stoul(out.substr(split + 1, end - split - 1))) - 1) * m_cell_width;
+        return end + 1;
+    }
+
+    void show(const Image &image)
+    {
+        const SixelFrame &frame = image.frame;
+        const auto width = static_cast<uint32_t>(frame.w);
+        const auto height = static_cast<uint32_t>(frame.h);
+        ASSERT_EQ(frame.p2, 0);
+        ASSERT_EQ(frame.pan, 1);
+        ASSERT_EQ(frame.pad, 1);
+        // A terminal scrolls or cuts what does not fit.
+        ASSERT_TRUE(image.x + width <= m_width && image.y + height <= m_height);
+        for (uint32_t y = 0; y < height; y++)
+        {
+            for (uint32_t x = 0; x < width; x++)
+            {
+                const int painted = frame.plane[(size_t{ y } * width) + x];
+                const auto reg = static_cast<size_t>(painted < 0 ? 0 : painted);
+                ASSERT_TRUE(frame.defined[reg]);
+                const SixelRgb c = frame.palette[reg];
+                m_pixels[(size_t{ image.y + y } * m_width) + image.x + x] = {
+                    { sixel::channel_from_pct(static_cast<uint32_t>(c.r)),
+                      sixel::channel_from_pct(static_cast<uint32_t>(c.g)),
+                      sixel::channel_from_pct(static_cast<uint32_t>(c.b)) },
+                    m_time
+                };
+            }
+        }
+    }
+
+    uint32_t m_width;
+    uint32_t m_height;
+    uint32_t m_cell_width;
+    uint32_t m_cell_height;
+    std::vector<Pixel> m_pixels;
+    std::vector<Image> m_images;
+    uint32_t m_x = 0;
+    uint32_t m_y = 0;
+    int m_clears = 0;
+    int m_time = 0;
+};

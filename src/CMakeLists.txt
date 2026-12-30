@@ -318,9 +318,13 @@ rasterminal_module(output
     output/palette/tracker.cpp
     output/png/png.cpp
     output/protocol.cpp
+    output/sixel/bands.cpp
+    output/sixel/changed_box.cpp
+    output/sixel/encoder.cpp
+    output/sixel/flat_areas.cpp
     output/sixel/sixel.cpp
-    output/sixel/sixel_palette.cpp
     output/sixel/sixel_presenter.cpp
+    output/sixel/sixel_rungs.cpp
   USES terminal platform simd
   LIBS rasterminal_vendor rasterminal_c)
 # The noise of the exact pictures. The renderer has a copy of its own, since neither module uses the

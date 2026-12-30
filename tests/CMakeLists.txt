@@ -68,7 +68,7 @@ add_executable(rasterminal_tests
   output/test_sample_budget.cpp
   output/test_sixel.cpp
   output/test_sixel_encoder.cpp
-  output/test_sixel_palette.cpp
+  output/test_sixel_frames.cpp
   output/test_speed_control.cpp
   import/test_byte_reader.cpp
   import/test_resources.cpp

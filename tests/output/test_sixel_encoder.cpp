@@ -1,367 +1,404 @@
-#include "src/output/sixel/sixel.h"
+// The parts of the sixel encoder that need no presenter: registers, bands, flat areas, changed boxes.
 
+#include "src/output/palette/palette.h"
+#include "src/output/sixel/bands.h"
+#include "src/output/sixel/changed_box.h"
+#include "src/output/sixel/flat_areas.h"
+#include "src/output/sixel/sixel.h"
+#include "src/platform/thread_pool.h"
+#include "src/terminal/cielab.h"
+#include "src/terminal/color.h"
+#include "tests/output_test_util.h"
 #include "tests/sixel_test_util.h"
 #include "tests/test.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <random>
 #include <string>
 #include <vector>
 
 namespace
 {
-
-    std::vector<unsigned char> solid_plane(int w, int h, unsigned char index)
+    // Register numbers, a row of `columns` for each row of pixels, or for two when `pixel` is 2.
+    struct Plane
     {
-        std::vector<unsigned char> plane(static_cast<size_t>(w) * static_cast<size_t>(h), index);
-        return plane;
-    }
+        uint32_t columns;
+        uint32_t rows;
+        std::vector<uint8_t> numbers;
 
-    // Definitions for registers 0..count-1, each a distinct colour.
-    std::string block_of(int count)
-    {
-        std::string block;
-        for (int j = 0; j < count; j++)
-        {
-            const auto v = static_cast<uint8_t>(j);
-            sixel::append_register(block, j, { v, static_cast<uint8_t>(255 - j), static_cast<uint8_t>(j / 2) });
-        }
-        return block;
-    }
+        Plane(uint32_t w, uint32_t h, uint8_t number = 0) : columns(w), rows(h), numbers(size_t{ w } * h, number) {}
+        [[nodiscard]] uint8_t &at(uint32_t x, uint32_t y) { return numbers[(size_t{ y } * columns) + x]; }
+    };
 
-    const std::string &full_block()
-    {
-        static const std::string block = block_of(sixel::MAX_REGISTERS);
-        return block;
-    }
-
-    std::string encode(const std::vector<unsigned char> &plane, int w, int h)
+    // The characters of the plane, with each number `pixel` wide and high.
+    std::string bands_of(sixel::BandWriter &writer, Plane &plane, uint32_t pixel, uint32_t width)
     {
         std::string out;
-        sixel::Scratch scratch;
-        sixel::append_frame(out, plane.data(), w, h, full_block(), scratch);
+        const uint32_t height = plane.rows * pixel;
+        for (uint32_t top = 0; top < height; top += sixel::BAND_ROWS)
+        {
+            sixel::BandRows rows;
+            for (uint32_t r = 0; r < std::min(sixel::BAND_ROWS, height - top); r++)
+            {
+                const uint8_t *row = &plane.at(0, (top + r) / pixel);
+                if (rows.count == 0 || rows.row[rows.count - 1] != row)
+                {
+                    rows.row[rows.count++] = row;
+                }
+                rows.bits[rows.count - 1] |= static_cast<uint8_t>(1u << r);
+            }
+            out += top == 0 ? "" : "-";
+            writer.append(out, rows, { .columns = plane.columns, .pixel = pixel, .pixels = width });
+        }
         return out;
     }
 
-} // namespace
-
-TEST(sixel, non_positive_dimensions_append_nothing)
-{
-    std::string out;
-    sixel::Scratch scratch;
-    // volatile so constant propagation cannot mint an append_frame clone
-    // specialized for a negative width: GCC's LTO alloc-size analysis then
-    // flags the guarded (dead) allocation path inside that clone.
-    volatile int zero = 0;
-    volatile int neg = -1;
-    sixel::append_frame(out, nullptr, zero, 6, full_block(), scratch);
-    sixel::append_frame(out, nullptr, 4, zero, full_block(), scratch);
-    sixel::append_frame(out, nullptr, neg, neg, full_block(), scratch);
-    ASSERT_TRUE(out.empty());
-}
-
-TEST(sixel, dirty_scratch_reuse_encodes_cleanly)
-{
-    // The scratch masks are deliberately left dirty between frames (the stamp
-    // gates every first touch); a reused scratch must round-trip a different
-    // plane exactly, including one that shrinks the width.
-    sixel::Scratch scratch;
-    std::string first;
-    const auto plane_a = solid_plane(9, 12, 40);
-    sixel::append_frame(first, plane_a.data(), 9, 12, full_block(), scratch);
-
-    std::vector<unsigned char> plane_b(static_cast<size_t>(5) * 6u);
-    for (size_t i = 0; i < plane_b.size(); i++)
+    void expect_round_trip(sixel::BandWriter &writer, Plane &plane, uint32_t pixel, uint32_t width)
     {
-        plane_b[i] = static_cast<unsigned char>(1u + (i % 200u));
-    }
-    std::string second;
-    sixel::append_frame(second, plane_b.data(), 5, 6, full_block(), scratch);
-    const SixelFrame f = sixel_decode(second);
-    for (size_t i = 0; i < plane_b.size(); i++)
-    {
-        ASSERT_EQ(f.plane[i], plane_b[i]);
-    }
-}
-
-TEST(sixel, header_declares_transparent_zeros_and_raster_size)
-{
-    const auto plane = solid_plane(4, 6, 40);
-    const std::string out = encode(plane, 4, 6);
-    ASSERT_TRUE(out.rfind("\033P0;1;0q\"1;1;4;6", 0) == 0);
-    ASSERT_TRUE(out.size() >= 2 && out.compare(out.size() - 2, 2, "\033\\") == 0);
-    const SixelFrame f = sixel_decode(out);
-    ASSERT_EQ(f.p2, 1);
-    ASSERT_EQ(f.w, 4);
-    ASSERT_EQ(f.h, 6);
-}
-
-TEST(sixel, header_carries_the_register_block)
-{
-    // Only the registers the caller defines go out, at any count the encoder can address.
-    for (const int count : { 1, 2, 24, 64, 255, 256 })
-    {
-        const std::string block = block_of(count);
-        const auto plane = solid_plane(2, 6, static_cast<unsigned char>(count - 1));
         std::string out;
-        sixel::Scratch scratch;
-        sixel::append_frame(out, plane.data(), 2, 6, block, scratch);
-        ASSERT_TRUE(out.find(block) != std::string::npos);
-        const SixelFrame f = sixel_decode(out);
-        for (int j = 0; j < sixel::MAX_REGISTERS; j++)
+        sixel::append_header(out, width, plane.rows * pixel);
+        out += bands_of(writer, plane, pixel, width);
+        out += sixel::FOOTER;
+        const SixelFrame frame = sixel_decode(out);
+        for (uint32_t y = 0; y < plane.rows * pixel; y++)
         {
-            const auto i = static_cast<size_t>(j);
-            ASSERT_EQ(f.defined[i], j < count);
-            if (j < count)
+            for (uint32_t x = 0; x < width; x++)
             {
-                const auto v = static_cast<uint8_t>(j);
-                ASSERT_EQ(f.palette[i].r, static_cast<int>(sixel::channel_pct(v)));
-                ASSERT_EQ(f.palette[i].g, static_cast<int>(sixel::channel_pct(static_cast<uint8_t>(255 - j))));
-                ASSERT_EQ(f.palette[i].b, static_cast<int>(sixel::channel_pct(static_cast<uint8_t>(j / 2))));
+                ASSERT_EQ(frame.plane[(size_t{ y } * width) + x], int{ plane.at(x / pixel, y / pixel) });
             }
         }
-        for (const int reg : f.plane)
-        {
-            ASSERT_EQ(reg, count - 1);
-        }
     }
+
+    std::mt19937 repeatable()
+    {
+        return std::mt19937(5); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    }
+} // namespace
+
+TEST(sixel, an_image_is_opaque_and_says_its_size)
+{
+    std::string out;
+    sixel::append_header(out, 640, 366);
+    ASSERT_EQ(out, "\033P0;0;0q\"1;1;640;366");
+    out.clear();
+    sixel::append_register(out, 254, { 255, 128, 0 });
+    ASSERT_EQ(out, "#254;2;100;50;0");
 }
 
 TEST(sixel, percent_conversion_round_trips)
 {
-    // A percentage read back as 8 bits encodes to the same percentage, so a palette that
-    // rounds its entries through both directions matches what the terminal shows.
-    for (unsigned int p = 0; p <= 100; p++)
+    for (uint32_t p = 0; p <= 100; p++)
     {
         ASSERT_EQ(sixel::channel_pct(sixel::channel_from_pct(p)), p);
     }
-    for (unsigned int v = 0; v <= 255; v++)
+    for (uint32_t v = 0; v <= 255; v++)
     {
-        const uint8_t once = sixel::channel_from_pct(sixel::channel_pct(static_cast<uint8_t>(v)));
+        const uint32_t once = sixel::channel_from_pct(sixel::channel_pct(static_cast<uint8_t>(v)));
         ASSERT_TRUE((once > v ? once - v : v - once) <= 1u);
-        ASSERT_EQ(sixel::channel_from_pct(sixel::channel_pct(once)), once);
     }
     ASSERT_EQ(sixel::channel_pct(128), 50u);
     ASSERT_EQ(sixel::channel_from_pct(50), 128u);
 }
 
-TEST(sixel, two_color_split_uses_a_return_between_passes)
+TEST(sixel, a_register_gets_the_nearest_color_it_can_have)
 {
-    auto plane = solid_plane(8, 6, 16);
-    for (int y = 0; y < 6; y++)
+    std::mt19937 random = repeatable();
+    for (int i = 0; i < 300; i++)
     {
-        for (int x = 4; x < 8; x++)
+        // Dark ones too, where a percent is a large step.
+        const auto code = [&] { return static_cast<uint8_t>(random() % (i % 2 == 0 ? 256 : 40)); };
+        const Color color{ code(), code(), code() };
+        const Lab lab = cielab_from_srgb8(color);
+        const Color got = sixel::register_color(lab);
+        for (const uint8_t channel : { got.r, got.g, got.b })
         {
-            plane[(static_cast<size_t>(y) * 8u) + static_cast<size_t>(x)] = 231;
+            ASSERT_EQ(sixel::channel_from_pct(sixel::channel_pct(channel)), channel);
         }
-    }
-    const std::string out = encode(plane, 8, 6);
-    // One band, two colour passes: exactly one `$` in the whole stream.
-    size_t dollars = 0;
-    for (const char c : out)
-    {
-        dollars += (c == '$') ? 1u : 0u;
-    }
-    ASSERT_EQ(dollars, 1u);
-    const SixelFrame f = sixel_decode(out);
-    for (int y = 0; y < 6; y++)
-    {
-        for (int x = 0; x < 8; x++)
+        const float distance = palette::squared_distance(cielab_from_srgb8(got), lab);
+        for (int r = -2; r <= 2; r++)
         {
-            const int want = (x < 4) ? 16 : 231;
-            ASSERT_EQ(f.plane[(static_cast<size_t>(y) * 8u) + static_cast<size_t>(x)], want);
-        }
-    }
-}
-
-TEST(sixel, earlier_pass_paints_under_later_colours)
-{
-    // A shape inside a background: the background pass may set the shape's bits too, since
-    // the shape's pass repaints them, so it is one run across the band.
-    auto plane = solid_plane(8, 6, 1);
-    for (int y = 2; y < 4; y++)
-    {
-        for (int x = 3; x < 5; x++)
-        {
-            plane[(static_cast<size_t>(y) * 8u) + static_cast<size_t>(x)] = 2;
-        }
-    }
-    const std::string out = encode(plane, 8, 6);
-    ASSERT_TRUE(out.find("#1!8~$#2") != std::string::npos);
-    const SixelFrame f = sixel_decode(out);
-    for (size_t i = 0; i < plane.size(); i++)
-    {
-        ASSERT_EQ(f.plane[i], plane[i]);
-    }
-}
-
-TEST(sixel, earlier_pass_skips_wide_gaps)
-{
-    // Painting the background under a shape writes its pixels twice. xterm's decode time follows
-    // those writes, so a shape 16 or more columns wide is skipped and a narrower one painted under.
-    const auto check = [](int shape, const char *expected)
-    {
-        const int w = 20 + shape;
-        auto plane = solid_plane(w, 6, 1);
-        for (int y = 0; y < 6; y++)
-        {
-            for (int x = 10; x < 10 + shape; x++)
+            for (int g = -2; g <= 2; g++)
             {
-                plane[(static_cast<size_t>(y) * static_cast<size_t>(w)) + static_cast<size_t>(x)] = 2;
-            }
-        }
-        const std::string out = encode(plane, w, 6);
-        ASSERT_TRUE(out.find(expected) != std::string::npos);
-        const SixelFrame f = sixel_decode(out);
-        for (size_t i = 0; i < plane.size(); i++)
-        {
-            ASSERT_EQ(f.plane[i], plane[i]);
-        }
-    };
-    check(16, "#1!10~!16?!10~$#2!10?!16~");
-    check(15, "#1!35~$#2!10?!15~");
-}
-
-TEST(sixel, blocky_planes_roundtrip)
-{
-    // Few registers in horizontal runs up to 24 long, so passes merge across columns of other
-    // colours, skip gaps on both sides of the skip threshold, and runs end inside and at the
-    // edges of the eight-column steps. Heights that are not a multiple of six check that no pass
-    // sets bits below the image.
-    unsigned int seed = 0xBEEFu;
-    const auto next = [&seed]
-    {
-        seed = (seed * 1664525u) + 1013904223u;
-        return seed >> 16u;
-    };
-    for (int w = 1; w <= 100; w += 3)
-    {
-        for (const int h : { 1, 5, 6, 7, 13, 18 })
-        {
-            std::vector<unsigned char> plane(static_cast<size_t>(w) * static_cast<size_t>(h));
-            size_t i = 0;
-            while (i < plane.size())
-            {
-                const auto reg = static_cast<unsigned char>(next() % 4u);
-                const size_t len = 1u + (next() % 24u);
-                for (size_t k = 0; k < len && i < plane.size(); k++)
+                for (int b = -2; b <= 2; b++)
                 {
-                    plane[i++] = reg;
+                    const auto near = [](uint8_t channel, int step)
+                    {
+                        const int pct = static_cast<int>(sixel::channel_pct(channel)) + step;
+                        return sixel::channel_from_pct(static_cast<uint32_t>(std::clamp(pct, 0, 100)));
+                    };
+                    const Color other{ near(color.r, r), near(color.g, g), near(color.b, b) };
+                    // Two percent away can win by a hair, since the search ends at one.
+                    ASSERT_TRUE(distance <= (palette::squared_distance(cielab_from_srgb8(other), lab) * 1.1f) + 1e-4f);
                 }
             }
-            const SixelFrame f = sixel_decode(encode(plane, w, h));
-            for (size_t j = 0; j < plane.size(); j++)
-            {
-                ASSERT_EQ(f.plane[j], plane[j]);
-            }
         }
     }
 }
 
-TEST(sixel, pseudo_random_plane_roundtrip)
+TEST(sixel_bands, one_color_is_one_run)
 {
-    const int w = 31;
-    const int h = 18;
-    std::vector<unsigned char> plane(static_cast<size_t>(w) * static_cast<size_t>(h));
-    unsigned int seed = 0x12345u;
-    for (auto &v : plane)
+    sixel::BandWriter writer;
+    Plane plane(8, 6, 40);
+    ASSERT_EQ(bands_of(writer, plane, 1, 8), "#40!8~");
+    ASSERT_TRUE(writer.used().test(40));
+    ASSERT_EQ(writer.used().count(), 1u);
+    // Pixels of three columns, the last one cut.
+    ASSERT_EQ(bands_of(writer, plane, 3, 23), "#40!23~-#40!23~-#40!23~");
+    Plane three(3, 6, 7);
+    ASSERT_EQ(bands_of(writer, three, 1, 3), "#7~~~");
+}
+
+// The later color covers it, so the band's first color does not have to stop at the shape.
+TEST(sixel_bands, an_earlier_color_runs_below_a_later_one)
+{
+    sixel::BandWriter writer;
+    Plane plane(12, 6, 1);
+    for (uint32_t y = 2; y < 4; y++)
     {
-        seed = (seed * 1664525u) + 1013904223u;
-        v = static_cast<unsigned char>((seed >> 16u) % 256u);
+        for (uint32_t x = 5; x < 7; x++)
+        {
+            plane.at(x, y) = 2;
+        }
     }
-    const SixelFrame f = sixel_decode(encode(plane, w, h));
-    for (size_t i = 0; i < plane.size(); i++)
+    ASSERT_EQ(bands_of(writer, plane, 1, 12), "#1!12~$#2!5?KK");
+    expect_round_trip(writer, plane, 1, 12);
+}
+
+TEST(sixel_bands, every_plane_comes_back)
+{
+    // One writer for all of them, so that something left from a larger band would show.
+    sixel::BandWriter writer;
+    std::mt19937 random = repeatable();
+    for (const uint32_t pixel : { 1u, 2u, 3u, 6u, 12u })
     {
-        ASSERT_EQ(f.plane[i], plane[i]);
+        for (uint32_t round = 0; round < 60; round++)
+        {
+            const uint32_t width = 1 + static_cast<uint32_t>(random() % 160);
+            Plane plane((width + pixel - 1) / pixel, 1 + static_cast<uint32_t>(random() % 13));
+            const uint32_t colors = round % 3 == 0 ? 255 : 2 + (round % 9);
+            const uint32_t longest = 1 + (round % 40);
+            size_t i = 0;
+            while (i < plane.numbers.size())
+            {
+                const auto number = static_cast<uint8_t>(random() % colors);
+                for (uint32_t left = 1 + (static_cast<uint32_t>(random()) % longest); left > 0; left--)
+                {
+                    if (i < plane.numbers.size())
+                    {
+                        plane.numbers[i++] = number;
+                    }
+                }
+            }
+            expect_round_trip(writer, plane, pixel, width);
+        }
     }
 }
 
-TEST(sixel, partial_band_reuses_a_register_from_the_full_band)
+TEST(sixel_bands, a_band_can_have_every_register)
 {
-    // Reuse one register across a full and partial band. Stale mask bits would
-    // paint beyond the declared height, which the decoder rejects.
-    const auto plane = solid_plane(5, 8, 40);
-    const SixelFrame f = sixel_decode(encode(plane, 5, 8));
-    for (size_t i = 0; i < plane.size(); i++)
+    sixel::BandWriter writer;
+    Plane plane(510, 6);
+    for (size_t i = 0; i < plane.numbers.size(); i++)
     {
-        ASSERT_EQ(f.plane[i], 40);
+        plane.numbers[i] = static_cast<uint8_t>(i % sixel::MAX_REGISTERS);
+    }
+    expect_round_trip(writer, plane, 1, 510);
+    ASSERT_EQ(writer.used().count(), size_t{ sixel::MAX_REGISTERS });
+    Plane one(510, 6, 3);
+    (void)bands_of(writer, one, 1, 510);
+    ASSERT_EQ(writer.used().count(), 1u);
+}
+
+namespace
+{
+    double mean_lightness_change(const TestImage &x, const TestImage &y, uint32_t left, uint32_t top, uint32_t side)
+    {
+        const auto light = [](const uint8_t *p) { return (0.3 * p[0]) + (0.6 * p[1]) + (0.1 * p[2]); };
+        double sum = 0;
+        for (uint32_t j = top; j < top + side; j++)
+        {
+            for (uint32_t i = left; i < left + side; i++)
+            {
+                const double change = light(x.at(i, j)) - light(y.at(i, j));
+                sum += change * change;
+            }
+        }
+        return std::sqrt(sum / (side * side));
+    }
+
+    void flatten_all(TestImage &image, const sixel::Flattening &how)
+    {
+        const uint32_t side = sixel::flat_square(how);
+        sixel::flatten({ image.bytes.data(), image.width, image.height }, how, 0, (image.height + side - 1) / side);
+    }
+} // namespace
+
+TEST(sixel_flat_areas, squares_get_the_largest_pixels_within_the_limit)
+{
+    // From left to right: one color, a slow ramp, a fast one and noise.
+    TestImage image(24, 6);
+    std::mt19937 random = repeatable();
+    for (uint32_t y = 0; y < 6; y++)
+    {
+        for (uint32_t x = 0; x < 24; x++)
+        {
+            const uint32_t code = x < 6    ? 80
+                                  : x < 12 ? 80 + (2 * x)
+                                  : x < 18 ? 20 * (x - 10)
+                                           : static_cast<uint32_t>(random() % 256);
+            image.set(x, y, static_cast<uint8_t>(code), static_cast<uint8_t>(code), static_cast<uint8_t>(code));
+        }
+    }
+    TestImage flat = image;
+    const sixel::Flattening how{ .limit = 12, .pixel = 2 };
+    ASSERT_EQ(sixel::flat_square(how), 6u);
+    flatten_all(flat, how);
+    const auto same = [](const uint8_t *x, const uint8_t *y) { return std::equal(x, x + 3, y); };
+    for (uint32_t y = 0; y < 6; y++)
+    {
+        for (uint32_t x = 0; x < 24; x++)
+        {
+            if (x < 6 || x >= 18)
+            {
+                ASSERT_TRUE(same(flat.at(x, y), image.at(x, y)));
+            }
+            else if (x < 12)
+            {
+                // 6 units are 3 pixels of the image.
+                ASSERT_TRUE(same(flat.at(x, y), flat.at(x / 3 * 3, y / 3 * 3)));
+            }
+            else
+            {
+                ASSERT_TRUE(same(flat.at(x, y), flat.at(x / 2 * 2, y / 2 * 2)));
+            }
+        }
+    }
+    for (uint32_t left = 0; left < 24; left += 6)
+    {
+        ASSERT_TRUE(mean_lightness_change(image, flat, left, 0, 6) <= 12.5);
+    }
+    ASSERT_FALSE(same(flat.at(12, 0), flat.at(14, 0)));
+}
+
+TEST(sixel_flat_areas, parts_of_a_picture_give_the_same_as_the_whole)
+{
+    // 2 and 1 rows and columns more than the squares take.
+    TestImage image(50, 37);
+    std::mt19937 random = repeatable();
+    for (uint32_t y = 0; y < image.height; y++)
+    {
+        for (uint32_t x = 0; x < image.width; x++)
+        {
+            const auto noise = static_cast<uint32_t>(random() % (x + 1));
+            image.set(x, y, static_cast<uint8_t>(100 + noise), static_cast<uint8_t>(3 * y), static_cast<uint8_t>(x));
+        }
+    }
+    for (const sixel::Flattening how :
+         { sixel::Flattening{ .limit = 20, .pixel = 2 }, sixel::Flattening{ .limit = 20, .pixel = 4, .unit = 2 } })
+    {
+        TestImage whole = image;
+        flatten_all(whole, how);
+        ASSERT_FALSE(whole.bytes == image.bytes);
+        TestImage parts = image;
+        const uint32_t rows = (image.height + sixel::flat_square(how) - 1) / sixel::flat_square(how);
+        for (uint32_t row = rows; row-- > 0;)
+        {
+            sixel::flatten({ parts.bytes.data(), parts.width, parts.height }, how, row, row + 1);
+        }
+        ASSERT_TRUE(parts.bytes == whole.bytes);
     }
 }
 
-TEST(sixel, all_256_registers_in_one_band)
+namespace
 {
-    // The colors/stamp/min_x/max_x arrays at their exact capacity boundary:
-    // one band whose row cycles through every register.
-    const int w = 512;
-    std::vector<unsigned char> plane(static_cast<size_t>(w) * 6u);
-    for (size_t i = 0; i < plane.size(); i++)
+    constexpr uint32_t BLACK = 0;
+
+    TestImage with_square(uint32_t width, uint32_t height, uint32_t x, uint32_t y, uint32_t side)
     {
-        plane[i] = static_cast<unsigned char>(i % 256u);
+        TestImage image(width, height);
+        for (uint32_t j = y; j < y + side; j++)
+        {
+            for (uint32_t i = x; i < x + side; i++)
+            {
+                image.set(i, j, 200, 100, 50);
+            }
+        }
+        return image;
     }
-    const SixelFrame f = sixel_decode(encode(plane, w, 6));
-    for (size_t i = 0; i < plane.size(); i++)
+
+    void expect_box(const sixel::Box &got, const sixel::Box &want)
     {
-        ASSERT_EQ(f.plane[i], plane[i]);
+        ASSERT_EQ(got.left, want.left);
+        ASSERT_EQ(got.top, want.top);
+        ASSERT_EQ(got.right, want.right);
+        ASSERT_EQ(got.bottom, want.bottom);
     }
+} // namespace
+
+TEST(sixel_changed_box, covers_what_was_and_what_is)
+{
+    const sixel::ChangedBox::Layout layout{ .full = { 400, 300 }, .pixel = 1, .cell = { 10, 20 } };
+    const sixel::Box whole{ .left = 0, .top = 0, .right = 400, .bottom = 300 };
+    sixel::ChangedBox changed;
+    expect_box(changed.next(with_square(400, 300, 105, 45, 30).view(), BLACK, layout, nullptr), whole);
+    // 105 to 195 and 45 to 115, moved out to cells; 60 rows are the least that end a band and a cell.
+    expect_box(
+        changed.next(with_square(400, 300, 165, 85, 30).view(), BLACK, layout, nullptr),
+        { .left = 100, .top = 40, .right = 200, .bottom = 160 }
+    );
+    // The first square is gone, so only the second and the third matter.
+    expect_box(
+        changed.next(with_square(400, 300, 171, 101, 9).view(), BLACK, layout, nullptr),
+        { .left = 160, .top = 80, .right = 200, .bottom = 140 }
+    );
+    // At the bottom the picture ends the box.
+    expect_box(
+        changed.next(with_square(400, 300, 171, 285, 9).view(), BLACK, layout, nullptr),
+        { .left = 170, .top = 60, .right = 180, .bottom = 300 }
+    );
+    expect_box(
+        changed.next(with_square(400, 300, 171, 285, 9).view(), BLACK, layout, nullptr),
+        { .left = 170, .top = 240, .right = 180, .bottom = 300 }
+    );
+    // Another background, none, and a screen that shows something else.
+    expect_box(changed.next(with_square(400, 300, 5, 5, 9).view(), 0x00FF00u, layout, nullptr), whole);
+    expect_box(changed.next(with_square(400, 300, 5, 5, 9).view(), std::nullopt, layout, nullptr), whole);
+    expect_box(changed.next(with_square(400, 300, 5, 5, 9).view(), BLACK, layout, nullptr), whole);
+    changed.forget();
+    expect_box(changed.next(with_square(400, 300, 5, 5, 9).view(), BLACK, layout, nullptr), whole);
 }
 
-TEST(sixel, appends_after_existing_bytes)
+TEST(sixel_changed_box, a_frame_without_a_change_still_has_an_image)
 {
-    // The production call shape: append_frame composes into a buffer that
-    // already holds frame bytes (the cursor home); the prefix must survive.
-    const auto plane = solid_plane(4, 6, 40);
-    std::string out = "PFX";
-    sixel::Scratch scratch;
-    sixel::append_frame(out, plane.data(), 4, 6, full_block(), scratch);
-    ASSERT_TRUE(out.rfind("PFX", 0) == 0);
-    const SixelFrame f = sixel_decode(out.substr(3));
-    ASSERT_EQ(f.w, 4);
-    ASSERT_EQ(f.h, 6);
+    const sixel::ChangedBox::Layout layout{ .full = { 400, 300 }, .pixel = 1, .cell = { 10, 20 } };
+    sixel::ChangedBox changed;
+    const TestImage empty(400, 300);
+    (void)changed.next(empty.view(), BLACK, layout, nullptr);
+    expect_box(changed.next(empty.view(), BLACK, layout, nullptr), { .left = 0, .top = 0, .right = 10, .bottom = 60 });
 }
 
-TEST(sixel, scratch_grows_back_after_shrinking)
+TEST(sixel_changed_box, starts_at_a_pixel_of_the_image)
 {
-    // One Scratch across big -> small -> big: the grow-only capacity must
-    // re-derive its stride from the current width every call.
-    sixel::Scratch scratch;
-    std::string out;
-    const auto big = solid_plane(64, 12, 40);
-    const auto small = solid_plane(3, 6, 41);
-    sixel::append_frame(out, big.data(), 64, 12, full_block(), scratch);
-    out.clear();
-    sixel::append_frame(out, small.data(), 3, 6, full_block(), scratch);
-    out.clear();
-    sixel::append_frame(out, big.data(), 64, 12, full_block(), scratch);
-    const SixelFrame f = sixel_decode(out);
-    for (size_t i = 0; i < big.size(); i++)
+    // 12 pixels of the screen for one of the image, and cells of 9x16: both meet every 36 and 48.
+    const sixel::ChangedBox::Layout layout{ .full = { 402, 300 }, .pixel = 12, .cell = { 9, 16 } };
+    platform::ThreadPool pool(4);
+    for (platform::ThreadPool *threads : { static_cast<platform::ThreadPool *>(nullptr), &pool })
     {
-        ASSERT_EQ(f.plane[i], 40);
+        sixel::ChangedBox changed;
+        (void)changed.next(with_square(34, 25, 10, 9, 2).view(), BLACK, layout, threads);
+        expect_box(
+            changed.next(with_square(34, 25, 10, 9, 2).view(), BLACK, layout, threads),
+            { .left = 108, .top = 96, .right = 144, .bottom = 144 }
+        );
+        // The last column of the image reaches past the picture.
+        (void)changed.next(with_square(34, 25, 32, 9, 2).view(), BLACK, layout, threads);
+        expect_box(
+            changed.next(with_square(34, 25, 32, 9, 2).view(), BLACK, layout, threads),
+            { .left = 360, .top = 96, .right = 402, .bottom = 144 }
+        );
     }
-}
-
-TEST(sixel, no_band_separator_after_the_last_band)
-{
-    // Single band: no `-` at all (the only place the encoder emits one).
-    const std::string one = encode(solid_plane(4, 6, 40), 4, 6);
-    ASSERT_TRUE(one.find('-') == std::string::npos);
-    // Two bands: exactly one, and not immediately before the terminator.
-    const std::string two = encode(solid_plane(4, 12, 40), 4, 12);
-    size_t seps = 0;
-    for (const char c : two)
-    {
-        seps += (c == '-') ? 1u : 0u;
-    }
-    ASSERT_EQ(seps, 1u);
-    ASSERT_TRUE(two[two.size() - 3] != '-');
-}
-
-TEST(sixel, runs_of_three_or_fewer_stay_literal)
-{
-    // 3-wide solid: a run of 3 full-mask chars, spelled out; `!` appears nowhere.
-    const std::string out = encode(solid_plane(3, 6, 40), 3, 6);
-    ASSERT_TRUE(out.find('!') == std::string::npos);
-    ASSERT_TRUE(out.find("~~~") != std::string::npos);
-    // 4-wide solid: the counted form takes over.
-    const std::string counted = encode(solid_plane(4, 6, 40), 4, 6);
-    ASSERT_TRUE(counted.find("!4~") != std::string::npos);
 }

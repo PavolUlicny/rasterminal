@@ -1,7 +1,6 @@
 #pragma once
 
 #include "src/output/presenter.h"
-#include "src/output/sixel/sixel.h"
 #include "src/platform/thread_pool.h"
 #include "src/terminal/capabilities.h"
 
@@ -9,11 +8,8 @@
 
 namespace output
 {
-    // DEC sixel at 1:1, centered in the area, with a palette fitted per frame within `colors`
-    // capped to the terminal's registers. Every encode sends the whole picture at the same place
-    // and size, since xterm replaces an image only by such a one and else stacks another on it.
-    // `caps.quirks` can cut the picture into several images and clear the screen now and then.
-    // Sixel has no alpha: the image must be opaque, and its alpha bytes are ignored.
-    [[nodiscard]] std::unique_ptr<Presenter>
-    make_sixel_presenter(const terminal::Capabilities &caps, platform::ThreadPool *pool, sixel::ColorRange colors = {});
+    // Sixel images centered in the area. Moving frames have a palette that follows the scene, resting
+    // pictures go out as several images below each other, so that a movement can come between them.
+    // `pool` (may be null) must outlive the presenter; the bytes do not depend on it.
+    std::unique_ptr<Presenter> make_sixel_presenter(const terminal::Capabilities &caps, platform::ThreadPool *pool);
 } // namespace output

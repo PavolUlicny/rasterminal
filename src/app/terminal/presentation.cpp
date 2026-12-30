@@ -88,11 +88,6 @@ namespace app
             options.glyphs =
                 settings.glyphs == viewer::Glyphs::Full ? terminal::BlockGlyphs::Full : terminal::BlockGlyphs::Reduced;
         }
-        if (settings.sixel_colors)
-        {
-            options.sixel_colors = { .min = static_cast<int>(settings.sixel_colors->min),
-                                     .max = static_cast<int>(settings.sixel_colors->max) };
-        }
         return options;
     }
 

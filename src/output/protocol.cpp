@@ -56,7 +56,7 @@ namespace output
         case Protocol::Kitty:
             return caps.kitty_shared_memory ? make_kitty_presenter(pool) : make_kitty_png_presenter(pool);
         case Protocol::Sixel:
-            return make_sixel_presenter(caps, pool, options.sixel_colors);
+            return make_sixel_presenter(caps, pool);
         case Protocol::Blocks:
             break;
         }
