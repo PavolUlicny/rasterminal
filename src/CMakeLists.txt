@@ -309,6 +309,12 @@ rasterminal_module(output
     output/kitty/kitty_presenter.cpp
     output/kitty/png_encoder.cpp
     output/kitty/png_matchers.cpp
+    output/palette/candidates.cpp
+    output/palette/fit.cpp
+    output/palette/map.cpp
+    output/palette/palette.cpp
+    output/palette/sample.cpp
+    output/palette/tracker.cpp
     output/png/png.cpp
     output/protocol.cpp
     output/sixel/sixel.cpp
@@ -316,11 +322,16 @@ rasterminal_module(output
     output/sixel/sixel_presenter.cpp
   USES terminal platform simd
   LIBS rasterminal_vendor rasterminal_c)
+# The noise of the exact pictures. The renderer has a copy of its own, since neither module uses the
+# other.
+rasterminal_embed(rasterminal_output NAME assets NAMESPACE output_assets
+  ITEMS "blue_noise_rgba|${PROJECT_SOURCE_DIR}/assets/blue_noise_64_rgba.bin|u8")
 rasterminal_cpu_isa(rasterminal_output SOURCES
   output/blocks/cell_fit_isa.cpp
   output/kitty/base64_isa.cpp
   output/kitty/png_filter_isa.cpp
-  output/kitty/png_rounding_isa.cpp)
+  output/kitty/png_rounding_isa.cpp
+  output/palette/map_isa.cpp)
 rasterminal_module(ui
   SOURCES
     ui/help.cpp

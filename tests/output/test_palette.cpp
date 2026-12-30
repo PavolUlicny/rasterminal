@@ -1,0 +1,637 @@
+#include "src/output/palette/candidates.h"
+#include "src/output/palette/fit.h"
+#include "src/output/palette/map.h"
+#include "src/output/palette/palette.h"
+#include "src/output/palette/pixel.h"
+#include "src/output/palette/sample.h"
+#include "src/output/palette/tracker.h"
+#include "src/platform/thread_pool.h"
+#include "src/render/image.h"
+#include "src/simd/levels.h"
+#include "src/terminal/cielab.h"
+#include "src/terminal/color.h"
+#include "tests/output_test_util.h"
+#include "tests/test.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace
+{
+    using palette::Area;
+    using palette::Candidates;
+    using palette::Mapper;
+    using palette::Mix;
+    using palette::Palette;
+
+    constexpr uint32_t BACKGROUND = 0x201810; // 16, 24, 32
+
+    Color as_code(Lab lab)
+    {
+        return srgb8_from_cielab(lab);
+    }
+
+    std::mt19937 repeatable()
+    {
+        return std::mt19937(11); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    }
+
+    void set(TestImage &image, uint32_t x, uint32_t y, uint32_t pixel)
+    {
+        image.set(
+            x, y, static_cast<uint8_t>(palette::red(pixel)), static_cast<uint8_t>(palette::green(pixel)),
+            static_cast<uint8_t>(palette::blue(pixel)), static_cast<uint8_t>(x * 31)
+        );
+    }
+
+    // Background around three parts: a slow ramp, noise and runs of one color.
+    TestImage mixed_picture(uint32_t width, uint32_t height)
+    {
+        TestImage image(width, height, 5);
+        std::mt19937 random = repeatable();
+        uint32_t run = 0;
+        for (uint32_t y = 0; y < height; y++)
+        {
+            for (uint32_t x = 0; x < width; x++)
+            {
+                const uint32_t part = (4 * x) / width;
+                uint32_t pixel = BACKGROUND;
+                if (y >= 2 && x >= 3 && part == 0)
+                {
+                    // Greens up to 3 apart, which is just smooth or just not.
+                    const uint32_t rough = y % 12 < 6 ? 0 : static_cast<uint32_t>(random() % 4);
+                    pixel = (60 + (y / 3)) | ((90 + (y / 4) + rough) << 8u) | ((120 + (x / 5)) << 16u);
+                }
+                else if (y >= 2 && part == 1)
+                {
+                    pixel = static_cast<uint32_t>(random()) & 0xFFFFFFu;
+                }
+                else if (y >= 2 && part == 2)
+                {
+                    run = random() % 5 == 0 ? static_cast<uint32_t>(random()) & 0xFFFFFFu : run;
+                    pixel = run;
+                }
+                set(image, x, y, pixel);
+            }
+        }
+        return image;
+    }
+
+    Palette palette_for(const TestImage &image, std::optional<uint32_t> background, size_t count)
+    {
+        palette::Tracker tracker(as_code);
+        return tracker.still(image.view(), background, count, nullptr);
+    }
+
+    // What the mapping has to give, pixel by pixel and without a vector.
+    class PlainMap
+    {
+      public:
+        PlainMap(const TestImage &image, Area area, const palette::detail::MapJob &job, Candidates &candidates)
+            : m_image(image), m_area(area), m_job(job), m_candidates(candidates),
+              m_first(size_t{ area.width } * area.height), m_second(m_first)
+        {
+            uint32_t begin = area.width;
+            uint32_t end = 0;
+            for (uint32_t y = 0; y < area.height; y++)
+            {
+                for (uint32_t x = 0; x < area.width; x++)
+                {
+                    if (pixel(x, y) != candidates.palette().background)
+                    {
+                        begin = std::min(begin, x);
+                        end = std::max(end, x + 1);
+                    }
+                }
+            }
+            for (uint32_t y = 0; y < area.height; y++)
+            {
+                for (uint32_t x = 0; x < area.width; x++)
+                {
+                    map(x, y, x >= begin + 2 && x + 2 < end && smooth(x, y));
+                }
+            }
+        }
+
+        [[nodiscard]] const std::vector<uint8_t> &first() const { return m_first; }
+        [[nodiscard]] const std::vector<uint8_t> &second() const { return m_second; }
+
+      private:
+        [[nodiscard]] uint32_t pixel(uint32_t x, uint32_t y) const
+        {
+            return palette::pixel_at(m_image.at(m_area.x, m_area.y + y), x);
+        }
+
+        [[nodiscard]] bool smooth(uint32_t x, uint32_t y) const
+        {
+            const auto code = [&](int dx, int dy)
+            {
+                const int row =
+                    std::clamp(static_cast<int>(m_area.y + y) + dy, 0, static_cast<int>(m_image.height) - 1);
+                return int{ m_image.at(
+                    static_cast<uint32_t>(static_cast<int>(m_area.x + x) + dx), static_cast<uint32_t>(row)
+                )[1] };
+            };
+            const std::array<int, 5> codes = { code(0, 0), code(-2, 0), code(2, 0), code(0, -2), code(0, 2) };
+            return *std::ranges::max_element(codes) - *std::ranges::min_element(codes) <= 2;
+        }
+
+        void map(uint32_t x, uint32_t y, bool is_smooth)
+        {
+            const size_t at = (size_t{ y } * m_area.width) + x;
+            const uint32_t p = pixel(x, y);
+            if (p == m_candidates.palette().background)
+            {
+                m_first[at] = m_second[at] = 0;
+                return;
+            }
+            if (is_smooth)
+            {
+                const palette::Pair pair = m_candidates.pair_for(p, m_spare);
+                const auto turn = [&](int limit) { return pair.share > limit ? pair.second : pair.first; };
+                const uint32_t row = m_area.y + y;
+                if (m_job.noise != nullptr)
+                {
+                    m_first[at] = m_second[at] = turn(m_job.noise[((row % 64) * 64) + ((m_area.x + x) % 64)]);
+                    return;
+                }
+                m_first[at] = turn(m_job.second == nullptr && row % 2 != 0 ? 191 : 64);
+                m_second[at] = turn(191);
+                return;
+            }
+            const Candidates::Lookup cells(m_candidates);
+            const Candidates::Cell &cell = cells.at(p, m_spare);
+            const int r = Candidates::half_codes(palette::red(p));
+            const int g = Candidates::half_codes(palette::green(p));
+            const int b = Candidates::half_codes(palette::blue(p));
+            const int above = y == 0 ? -1 : m_first[at - m_area.width];
+            std::array<int, Candidates::COUNT> cost{};
+            for (size_t k = 0; k < cost.size(); k++)
+            {
+                cost[k] = cell.base[k] + (cell.red[k] * r) + (cell.green[k] * g) + (cell.blue[k] * b);
+                cost[k] = std::clamp(cost[k] - (cell.color[k] == above ? m_job.run_price : 0), -6000, 8000);
+            }
+            const auto best = static_cast<size_t>(std::ranges::min_element(cost) - cost.begin());
+            uint8_t color = cell.color[best];
+            for (size_t k = 0; k < cost.size(); k++)
+            {
+                if (x > 0 && cell.color[k] == m_first[at - 1] && cost[k] <= cost[best] + m_job.run_price)
+                {
+                    color = cell.color[k];
+                }
+            }
+            m_first[at] = m_second[at] = color;
+        }
+
+        const TestImage &m_image;
+        Area m_area;
+        const palette::detail::MapJob &m_job;
+        Candidates &m_candidates;
+        Candidates::Cell m_spare;
+        std::vector<uint8_t> m_first;
+        std::vector<uint8_t> m_second;
+    };
+} // namespace
+
+TEST(palette_pixel, finds_the_ends_of_what_is_not_background)
+{
+    std::mt19937 random = repeatable();
+    const palette::OtherPixels others(BACKGROUND);
+    for (uint32_t width = 1; width < 70; width++)
+    {
+        TestImage row(width, 1);
+        for (int round = 0; round < 8; round++)
+        {
+            for (uint32_t x = 0; x < width; x++)
+            {
+                set(row, x, 0, BACKGROUND);
+            }
+            // One bit of one channel is enough.
+            size_t first = width;
+            size_t last = 0;
+            for (int i = 0; i < round % 3; i++)
+            {
+                const auto x = static_cast<uint32_t>(random() % width);
+                set(row, x, 0, BACKGROUND ^ (1u << (random() % 24)));
+                first = std::min<size_t>(first, x);
+                last = std::max<size_t>(last, x + 1);
+            }
+            ASSERT_EQ(others.first(row.bytes.data(), 0, width), first);
+            ASSERT_EQ(others.last(row.bytes.data(), 0, width), last);
+        }
+    }
+}
+
+TEST(palette_map, every_level_gives_what_the_plain_code_gives)
+{
+    const TestImage image = mixed_picture(331, 40);
+    std::vector<uint8_t> noise(size_t{ 64 } * 64);
+    std::mt19937 random = repeatable();
+    for (uint8_t &value : noise)
+    {
+        value = static_cast<uint8_t>(random());
+    }
+    // Areas in the middle of the picture, down to one column.
+    const std::array<Area, 6> areas = { { { .x = 0, .y = 0, .width = 331, .height = 40 },
+                                          { .x = 0, .y = 34, .width = 331, .height = 6 },
+                                          { .x = 9, .y = 7, .width = 200, .height = 12 },
+                                          { .x = 90, .y = 1, .width = 17, .height = 5 },
+                                          { .x = 100, .y = 13, .width = 1, .height = 6 },
+                                          { .x = 300, .y = 6, .width = 31, .height = 6 } } };
+    for (const size_t count : { size_t{ 2 }, size_t{ 16 }, size_t{ 128 }, size_t{ 250 } })
+    {
+        for (const std::optional<uint32_t> background : { std::optional(BACKGROUND), std::optional<uint32_t>() })
+        {
+            Candidates candidates;
+            candidates.use(palette_for(image, background, count));
+            for (const Area area : areas)
+            {
+                for (const int style : { 0, 1, 2, 3 })
+                {
+                    const size_t size = size_t{ area.width } * area.height;
+                    // Exactly sized, so that the address sanitizer sees a write past the end.
+                    std::vector<uint8_t> first(size, 254);
+                    std::vector<uint8_t> second(size, 254);
+                    const palette::detail::MapJob job{ .picture = image.view(),
+                                                       .area = area,
+                                                       .noise = style == 1 ? noise.data() : nullptr,
+                                                       .run_price = static_cast<int16_t>(style == 3 ? 160 : 24),
+                                                       .to = first.data(),
+                                                       .second = style == 2 ? second.data() : nullptr };
+                    const PlainMap want(image, area, job, candidates);
+                    for (const int64_t level : simd::levels())
+                    {
+                        std::ranges::fill(first, uint8_t{ 254 });
+                        Mapper::Scratch scratch;
+                        scratch.pairs.resize(palette::detail::KNOWN_PAIRS);
+                        simd::at(level, palette::detail::dispatched_map)(job, candidates, scratch);
+                        if (first != want.first() || (style == 2 && second != want.second()))
+                        {
+                            ASSERT_FAIL(std::string(simd::name(level)) + " differs in style " + std::to_string(style));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(palette_map, colors_are_the_nearest_ones_but_for_the_price_of_a_run)
+{
+    const TestImage image = mixed_picture(200, 60);
+    for (const size_t count : { size_t{ 16 }, size_t{ 64 }, size_t{ 128 }, size_t{ 250 } })
+    {
+        const Palette colors = palette_for(image, BACKGROUND, count);
+        Mapper mapper(1);
+        mapper.use(colors);
+        for (const float price : { 0.0f, 1.5f })
+        {
+            std::vector<uint8_t> numbers(size_t{ image.width } * image.height);
+            mapper.map(
+                image.view(), { .width = image.width, .height = image.height }, { .run_price = price }, numbers.data(),
+                nullptr, 0
+            );
+            double lost = 0;
+            size_t textured = 0;
+            for (size_t i = 0; i < numbers.size(); i++)
+            {
+                const auto x = static_cast<uint32_t>(i % image.width);
+                const uint32_t pixel = palette::pixel_at(image.at(0, static_cast<uint32_t>(i / image.width)), x);
+                ASSERT_EQ(numbers[i] == 0, pixel == BACKGROUND);
+                if (pixel == BACKGROUND || x < image.width / 4) // the ramp mixes colors on purpose
+                {
+                    continue;
+                }
+                const Lab lab = palette::lab_of_pixel(pixel);
+                float nearest = 1e9f;
+                for (size_t c = 1; c < colors.colors.size(); c++)
+                {
+                    nearest = std::min(nearest, palette::squared_distance(colors.lab[c], lab));
+                }
+                lost += static_cast<double>(palette::squared_distance(colors.lab[numbers[i]], lab) - nearest);
+                textured++;
+            }
+            // Squared dE. The costs are linear within a cell, which is not quite exact.
+            ASSERT_TRUE(lost / static_cast<double>(textured) < 0.25 + (2.0 * static_cast<double>(price)));
+        }
+    }
+}
+
+// Shares of a pair show the color between them, whichever way they take turns.
+TEST(palette_map, smooth_areas_average_to_their_color)
+{
+    TestImage image(256, 128);
+    for (uint32_t y = 0; y < image.height; y++)
+    {
+        for (uint32_t x = 0; x < image.width; x++)
+        {
+            const uint32_t light = 100 + (y / 6);
+            set(image, x, y, light | (light << 8u) | (light << 16u));
+        }
+    }
+    // Every other shade, so that half of them need two colors.
+    Palette colors;
+    for (uint32_t light = 99; light < 125; light += 2)
+    {
+        const auto code = static_cast<uint8_t>(light);
+        const Lab lab = cielab_from_srgb8({ code, code, code });
+        colors.lab.L[colors.colors.size()] = lab.L;
+        colors.colors.emplace_back(code, code, code);
+    }
+    Mapper mapper(1);
+    mapper.use(colors);
+    for (const Mix mix : { Mix::Rows, Mix::Noise })
+    {
+        std::vector<uint8_t> numbers(size_t{ image.width } * image.height);
+        mapper.map(
+            image.view(), { .width = image.width, .height = image.height }, { .mix = mix }, numbers.data(), nullptr, 0
+        );
+        double error = 0;
+        for (uint32_t y = 4; y + 8 < image.height; y += 6)
+        {
+            double sum = 0;
+            for (uint32_t row = y; row < y + 2; row++)
+            {
+                for (uint32_t x = 8; x < 248; x++)
+                {
+                    sum += static_cast<double>(colors.lab.L[numbers[(size_t{ row } * image.width) + x]]);
+                }
+            }
+            const auto want = static_cast<double>(palette::lab_of_pixel(palette::pixel_at(image.at(0, y), 8)).L);
+            error += std::fabs((sum / 480) - want);
+        }
+        // Without pairs half of the shades would be 0.4 off. A few still are: next to the edge of a
+        // cell one of their two colors is not among its four.
+        ASSERT_TRUE(error / 20 < 0.06);
+    }
+}
+
+TEST(palette_candidates, threads_that_fill_the_same_cells_agree)
+{
+    const TestImage image = mixed_picture(480, 96);
+    Mapper alone(1);
+    Mapper together(8);
+    platform::ThreadPool pool(8);
+    for (const size_t count : { size_t{ 64 }, size_t{ 200 }, size_t{ 96 } })
+    {
+        const Palette colors = palette_for(image, BACKGROUND, count);
+        alone.use(colors);
+        together.use(colors);
+        std::vector<uint8_t> want(size_t{ image.width } * image.height);
+        std::vector<uint8_t> got(want.size());
+        for (uint32_t y = 0; y < image.height; y += 6)
+        {
+            alone.map(
+                image.view(), { .y = y, .width = image.width, .height = 6 }, {},
+                want.data() + (size_t{ y } * image.width), nullptr, 0
+            );
+        }
+        pool.parallel_for(
+            image.height / 6, 1,
+            [&](size_t begin, size_t end, size_t slot)
+            {
+                for (size_t band = begin; band < end; band++)
+                {
+                    const auto y = static_cast<uint32_t>(6 * band);
+                    together.map(
+                        image.view(), { .y = y, .width = image.width, .height = 6 }, {},
+                        got.data() + (size_t{ y } * image.width), nullptr, slot
+                    );
+                }
+            }
+        );
+        ASSERT_TRUE(got == want);
+    }
+}
+
+namespace
+{
+    double distance_to_nearest(const palette::Cells &cells, const std::vector<Lab> &points)
+    {
+        double sum = 0;
+        double weight = 0;
+        for (size_t i = 0; i < cells.size(); i++)
+        {
+            float nearest = 1e9f;
+            for (const Lab point : points)
+            {
+                nearest = std::min(nearest, palette::squared_distance(point, cells[i]));
+            }
+            sum += static_cast<double>(nearest * cells.weight[i]);
+            weight += static_cast<double>(cells.weight[i]);
+        }
+        return sum / weight;
+    }
+
+    // Clouds of colors, each around its own middle.
+    palette::Cells clouds(size_t count, float moved)
+    {
+        palette::Cells cells;
+        std::mt19937 random = repeatable();
+        const auto part = [&random](float range)
+        { return (static_cast<float>(random() % 10001) / 10000.0f * 2.0f * range) - range; };
+        for (size_t cloud = 0; cloud < count; cloud++)
+        {
+            const Lab middle = { 50.0f + part(40), part(50), part(50) };
+            for (int i = 0; i < 40; i++)
+            {
+                cells.add({ middle.L + moved + part(1), middle.a + part(1), middle.b + part(1) }, 1.0f + part(0.5f));
+            }
+        }
+        return cells;
+    }
+} // namespace
+
+TEST(palette_fit, finds_every_cloud)
+{
+    platform::ThreadPool pool(4);
+    for (const size_t count : { size_t{ 1 }, size_t{ 2 }, size_t{ 20 }, size_t{ 200 } })
+    {
+        const palette::Cells cells = clouds(count, 0);
+        const std::vector<Lab> points = palette::fit(cells, count, 5, nullptr);
+        ASSERT_TRUE(points.size() <= count);
+        // A cloud's own spread is 1 squared dE.
+        ASSERT_TRUE(distance_to_nearest(cells, points) < (count == 200 ? 4.0 : 1.5));
+        const std::vector<Lab> threads = palette::fit(cells, count, 5, &pool);
+        ASSERT_EQ(threads.size(), points.size());
+        for (size_t i = 0; i < points.size(); i++)
+        {
+            ASSERT_TRUE(palette::squared_distance(threads[i], points[i]) == 0.0f);
+        }
+    }
+    // No more points than there are colors.
+    palette::Cells two;
+    two.add({ 10, 0, 0 }, 3);
+    two.add({ 90, 0, 0 }, 1);
+    ASSERT_TRUE(palette::fit(two, 64, 5, nullptr).size() <= 2);
+    ASSERT_TRUE(distance_to_nearest(two, palette::fit(two, 64, 5, nullptr)) < 1e-4);
+}
+
+TEST(palette_fit, a_follower_moves_only_what_it_has_to)
+{
+    palette::Follower follower;
+    const palette::Cells before = clouds(24, 0);
+    follower.step(before, 24, 5, nullptr);
+    for (int i = 0; i < 6; i++)
+    {
+        follower.step(before, 24, 5, nullptr);
+    }
+    const std::vector<Lab> settled = follower.points();
+    const auto moved = [&]
+    {
+        size_t count = 0;
+        for (size_t i = 0; i < settled.size(); i++)
+        {
+            count += static_cast<size_t>(palette::squared_distance(settled[i], follower.points()[i]) > 0);
+        }
+        return count;
+    };
+    follower.step(before, 24, 5, nullptr);
+    ASSERT_EQ(moved(), 0u);
+    follower.step(clouds(24, 0.3f), 24, 5, nullptr);
+    ASSERT_TRUE(moved() <= 4);
+    follower.step(clouds(24, 6), 24, 5, nullptr);
+    follower.step(clouds(24, 6), 24, 5, nullptr);
+    ASSERT_TRUE(distance_to_nearest(clouds(24, 6), follower.points()) < 3.0);
+    // Another number of colors is met within a few steps.
+    for (const size_t count : { size_t{ 60 }, size_t{ 9 } })
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            follower.step(before, count, 5, nullptr);
+            ASSERT_TRUE(follower.points().size() <= std::max<size_t>(count, 60));
+        }
+        ASSERT_TRUE(follower.points().size() <= count && follower.points().size() > count / 2);
+    }
+}
+
+namespace
+{
+    // Shades of one hue in front of the background.
+    TestImage shades(uint32_t red, uint32_t blue)
+    {
+        TestImage image(300, 200);
+        for (uint32_t y = 0; y < image.height; y++)
+        {
+            for (uint32_t x = 0; x < image.width; x++)
+            {
+                const uint32_t light = 20 + ((x * y) % 200);
+                const bool front = y > 0 && x > 50;
+                set(image, x, y,
+                    front ? ((light * red) / 255) | ((light / 2) << 8u) | (((light * blue) / 255) << 16u) : BACKGROUND);
+            }
+        }
+        return image;
+    }
+
+    float error_of(const Palette &colors, const TestImage &image)
+    {
+        palette::Sample sample;
+        sample.read(image.view(), colors.background);
+        return sample.error(image.view(), colors, nullptr).value_or(1e9f);
+    }
+} // namespace
+
+TEST(palette_tracker, a_background_covers_most_of_the_first_row)
+{
+    TestImage image(9, 2);
+    image.fill(1, 2, 3, 77);
+    ASSERT_TRUE(palette::find_background(image.view()) == 0x030201u);
+    for (uint32_t x = 1; x < 5; x++)
+    {
+        image.set(x, 0, 9, 9, 9);
+    }
+    ASSERT_TRUE(palette::find_background(image.view()) == 0x030201u);
+    image.set(5, 0, 9, 9, 9);
+    ASSERT_FALSE(palette::find_background(image.view()).has_value());
+    ASSERT_FALSE(palette::find_background(render::Image{}).has_value());
+}
+
+TEST(palette_tracker, a_moving_picture_gets_the_palette_of_the_one_before)
+{
+    const TestImage first = shades(255, 40);
+    const TestImage second = shades(235, 60);
+    const TestImage third = shades(215, 80);
+    palette::Tracker tracker(as_code);
+    const std::vector<Color> own = tracker.follow(first.view(), BACKGROUND, 32, nullptr).colors;
+    ASSERT_FALSE(tracker.fits_next());
+    ASSERT_EQ(own.size(), 32u);
+    ASSERT_TRUE(own[0] == (Color{ 16, 24, 32 }));
+
+    const Palette &shown = tracker.follow(second.view(), BACKGROUND, 32, nullptr);
+    ASSERT_TRUE(shown.colors == own);
+    ASSERT_TRUE(tracker.fits_next());
+    tracker.fit_next(second.view());
+    // Readers of the palette may still be at work.
+    ASSERT_TRUE(shown.colors == own);
+
+    const Palette next = tracker.follow(third.view(), BACKGROUND, 32, nullptr);
+    ASSERT_FALSE(next.colors == own);
+    ASSERT_TRUE(error_of(next, second) < 0.9f * error_of(palette_for(first, BACKGROUND, 32), second));
+    ASSERT_TRUE(error_of(next, second) < 1.3f * error_of(palette_for(second, BACKGROUND, 32), second));
+}
+
+TEST(palette_tracker, a_cut_or_another_background_does_not_wait)
+{
+    const TestImage red = shades(255, 20);
+    const TestImage blue = shades(20, 255);
+    for (const int kind : { 0, 1, 2, 3 })
+    {
+        palette::Tracker tracker(as_code);
+        (void)tracker.follow(red.view(), BACKGROUND, 32, nullptr);
+        (void)tracker.follow(red.view(), BACKGROUND, 32, nullptr);
+        tracker.fit_next(red.view());
+        const TestImage &next = kind == 0 ? blue : red;
+        std::optional<uint32_t> background = BACKGROUND;
+        if (kind == 1)
+        {
+            background = 0x112233;
+        }
+        else if (kind == 2)
+        {
+            background = std::nullopt;
+        }
+        else if (kind == 3)
+        {
+            tracker.restart();
+        }
+        const Palette &colors = tracker.follow(next.view(), background, 32, nullptr);
+        ASSERT_FALSE(tracker.fits_next());
+        ASSERT_TRUE(colors.background == background);
+        ASSERT_TRUE(error_of(colors, next) < 1.1f * error_of(palette_for(next, background, 32), next));
+    }
+}
+
+TEST(palette_tracker, a_still_picture_does_not_disturb_the_moving_ones)
+{
+    const TestImage image = shades(255, 40);
+    palette::Tracker tracker(as_code);
+    const std::vector<Color> moving = tracker.follow(image.view(), BACKGROUND, 32, nullptr).colors;
+    const Palette &still = tracker.still(image.view(), BACKGROUND, 250, nullptr);
+    ASSERT_TRUE(still.colors.size() > moving.size() && still.colors.size() <= 250);
+    ASSERT_FALSE(tracker.fits_next());
+    const Palette &after = tracker.follow(image.view(), BACKGROUND, 32, nullptr);
+    ASSERT_EQ(after.colors.size(), moving.size());
+    size_t kept = 0;
+    for (const Color color : moving)
+    {
+        kept += static_cast<size_t>(std::ranges::count(after.colors, color));
+    }
+    ASSERT_TRUE(kept >= 24);
+}
+
+TEST(palette_tracker, a_picture_of_background_only_still_has_a_color)
+{
+    TestImage image(40, 40);
+    image.fill(16, 24, 32);
+    palette::Tracker tracker(as_code);
+    ASSERT_EQ(tracker.follow(image.view(), BACKGROUND, 32, nullptr).colors.size(), 2u);
+    ASSERT_EQ(tracker.still(image.view(), BACKGROUND, 32, nullptr).colors.size(), 2u);
+}

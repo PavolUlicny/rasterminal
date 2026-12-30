@@ -60,6 +60,7 @@ add_executable(rasterminal_tests
   output/test_in_flight.cpp
   output/test_kitty.cpp
   output/test_kitty_encoder.cpp
+  output/test_palette.cpp
   output/test_png.cpp
   output/test_png_encoder.cpp
   output/test_png_kernels.cpp
