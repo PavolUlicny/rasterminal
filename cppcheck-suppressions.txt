@@ -16,10 +16,10 @@ missingInclude:src/render/gpu/visibility.cpp
 missingInclude:src/render/gpu/wire_lines.cpp
 
 // cppcheck cannot read Highway's headers in reasonable time, so its include path leaves them out.
-// simd/begin.h stands in for what the per-ISA sources use.
-missingInclude:src/render/cpu/levels.cpp
-missingInclude:src/render/cpu/*_isa.cpp
-missingInclude:src/render/cpu/simd/begin.h
+// src/simd/begin.h stands in for what the per-ISA sources use.
+missingInclude:src/simd/levels.cpp
+missingInclude:src/simd/begin.h
+missingInclude:src/*_isa.cpp
 
 // MikkTSpace calls these through the function pointers in its interface struct.
 unusedFunction:src/prep/mikktspace.cpp

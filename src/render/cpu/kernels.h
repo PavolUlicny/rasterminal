@@ -141,10 +141,6 @@ namespace render::cpu
         void (*fill_matcap)(float *texels) noexcept = nullptr;
     };
 
-    // The table of the level Highway picks, which is the best one this CPU runs unless levels.cpp has
-    // told Highway otherwise.
+    // The table of the level Highway picks: call it inside simd::at.
     [[nodiscard]] const Kernels *dispatched_kernels();
-
-    // Highway's bits of the levels in this build.
-    [[nodiscard]] int64_t compiled_targets() noexcept;
 } // namespace render::cpu

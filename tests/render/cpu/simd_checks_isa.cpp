@@ -4,13 +4,14 @@
 #include "tests/render/cpu/simd_checks.h"
 
 #include "src/render/cpu/kernels.h"
+#include "src/simd/levels.h"
 
 #include <array>
 
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "tests/render/cpu/simd_checks_isa.cpp"
 #include "hwy/foreach_target.h"
-#include "src/render/cpu/simd/begin.h"
+#include "src/simd/begin.h"
 
 namespace render::cpu::HWY_NAMESPACE
 {
@@ -479,7 +480,7 @@ namespace render::cpu::HWY_NAMESPACE
     }
 } // namespace render::cpu::HWY_NAMESPACE
 
-#include "src/render/cpu/simd/end.h"
+#include "src/simd/end.h"
 
 #if HWY_ONCE
 namespace render::cpu
@@ -488,10 +489,7 @@ namespace render::cpu
 
     const checks::SimdOps &checks::simd_ops_at(const Kernels &kernels)
     {
-        hwy::SetSupportedTargetsForTest(kernels.target);
-        const SimdOps *ops = HWY_DYNAMIC_DISPATCH(simd_ops)();
-        hwy::SetSupportedTargetsForTest(0);
-        return *ops;
+        return *simd::at(kernels.target, [] { return HWY_DYNAMIC_DISPATCH(simd_ops)(); });
     }
 } // namespace render::cpu
 #endif

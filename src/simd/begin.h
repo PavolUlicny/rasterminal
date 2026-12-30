@@ -6,25 +6,29 @@
 //   #undef HWY_TARGET_INCLUDE
 //   #define HWY_TARGET_INCLUDE "<path of the source itself>"
 //   #include "hwy/foreach_target.h"
-//   #include "src/render/cpu/simd/begin.h"
-//   namespace render::cpu::HWY_NAMESPACE { region headers, code }
-//   #include "src/render/cpu/simd/end.h"
+//   #include "src/simd/begin.h"
+//   namespace <the module's>::HWY_NAMESPACE { region headers, code }
+//   #include "src/simd/end.h"
 //
 // Everything defined between this file and end.h is compiled for the level's ISA. A header included
 // in the region would put raised copies of its inline functions into the object, and the linker may
 // keep such a copy for baseline callers too. Per-ISA code has no namespace-scope objects of SIMD
 // type: their initializers would run raised code before dispatch.
 //
-// Region headers (each folder of src/render/cpu/ but data/, scene/, front/ and frame/) are included
-// inside the level's namespace and include each other there. They must not include any other header,
-// which would land inside that namespace: a `Needs:` line in their opening comment names those they
-// use, and the per-ISA source includes them above foreach_target.h. Their guards test
-// HWY_TARGET_TOGGLE, which changes with every level, because #pragma once would leave the second
-// level without them. tools/check_layers.py checks the includes.
+// Where several such sources share per-ISA code, it is in region headers (in the CPU backend each
+// folder but data/, scene/, front/ and frame/). They are included inside the level's namespace and
+// include each other there. They must not include any other header, which would land inside that
+// namespace: a `Needs:` line in their opening comment names those they use, and the per-ISA source
+// includes them above foreach_target.h. Their guards test HWY_TARGET_TOGGLE, which changes with every
+// level, because #pragma once would leave the second level without them. tools/check_layers.py checks
+// the includes.
+//
+// The source ends with a function that returns the level's kernels through HWY_DYNAMIC_DISPATCH, and
+// everyone calls it inside simd::at (levels.h), which makes Highway's choice.
 //
 // No include guard: a per-ISA source includes it once per level.
 
-// What src/render/cpu/simd/ and src/render/cpu/math/ use, included at baseline.
+// What the region code uses, included at baseline.
 // IWYU pragma: begin_exports
 #include <bit>
 #include <cmath>

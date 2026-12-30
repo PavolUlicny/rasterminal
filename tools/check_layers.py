@@ -1,14 +1,16 @@
-"""Check every project #include in src/ against the module table and the CPU backend's folders.
+"""Check every project #include in src/ against the module table, the per-ISA code and the CPU backend.
 
 The module table is the USES list of each rasterminal_module() call in src/CMakeLists.txt, so linking and
 this check cannot disagree. Header-only use links nothing, which is why this check exists.
 
-The CPU backend has a table of its own, CPU_FOLDERS. Host code is compiled once; region code is
-compiled once per CPU level, inside the level's namespace. They meet only at plain data (data/) and
-the kernel table (kernels.h). A region header therefore includes nothing but region headers, and
-names what else it uses in `// Needs:` lines of its opening comment; the per-ISA source includes
-those before it opens the region (src/render/cpu/simd/begin.h). Only src/render/cpu/simd/ and the
-level choice name Highway, and nothing uses CPU intrinsics.
+Per-ISA code (src/simd/begin.h) is compiled once per CPU level, inside the level's namespace: the
+*_isa.cpp sources between begin.h and end.h, and region headers, which are *_isa.h and, in the CPU backend,
+every header of a region folder. A region header includes nothing but region headers, and names what else
+it uses in `// Needs:` lines of its opening comment; the per-ISA source includes those before it opens the
+region. Only per-ISA code and src/simd/ name Highway, and nothing uses CPU intrinsics.
+
+The CPU backend has a table of its own, CPU_FOLDERS. Host code is compiled once. It meets region code only
+at plain data (data/) and the kernel table (kernels.h), and there only src/render/cpu/simd/ names Highway.
 
 The app modules in TERMINAL_FREE may not reach a terminal header at any depth, so a front end without
 a terminal can use them.
@@ -60,8 +62,8 @@ _PASS = (*_SAMPLING, "texture/", "geometry/")
 CPU_FOLDERS = {
     "data/": ("data", ()),
     "kernels.h": ("border", ("data/",)),
-    "levels.h": ("border", ("data/",)),
-    "levels.cpp": ("border", ("data/", "kernels.h", "levels.h")),
+    "levels.h": ("border", ()),
+    "levels.cpp": ("border", ("kernels.h", "levels.h")),
     "simd/": (CPU_REGION, ()),
     "math/": (CPU_REGION, ("simd/",)),
     "texture/": (CPU_REGION, _SAMPLING),
@@ -78,13 +80,15 @@ CPU_FOLDERS = {
     "front/": ("host", ("data/", "kernels.h", "scene/")),
     "frame/": ("host", ("data/", "kernels.h", "levels.h", "scene/", "front/")),
 }
-# These open and close the region, so only a per-ISA source includes them.
-CPU_FRAME = ("simd/begin.h", "simd/end.h")
 # What the shared math headers may include inside the region besides region headers.
 CPU_SHARED_MATH = "src/render/shaders/shared/"
 
-# The files besides simd/ that may name Highway, and the names the frame of a per-ISA file has.
-CPU_HIGHWAY = ("kernels_isa.cpp", "levels.cpp")
+# These open and close the region, so only a per-ISA source includes them.
+SIMD_DIR = "src/simd/"
+SIMD_FRAME = [SIMD_DIR + "begin.h", SIMD_DIR + "end.h"]
+# The file of the CPU backend besides simd/ that may name Highway, and the names the frame of a per-ISA
+# file has.
+CPU_HIGHWAY = "kernels_isa.cpp"
 HIGHWAY = re.compile(r"\b(?:hn|hwy)::|\bHWY_(?!(?:NAMESPACE|TARGET_INCLUDE|TARGET_TOGGLE)\b)\w+")
 # Vector types and instructions of one CPU or compiler, by header, type, function or builtin.
 INTRINSICS = re.compile(r"\b(?:\w*intrin|arm_neon|arm_sve|altivec)\.h\b|\b_mm\d*_\w+|\b__m\d+[a-z]*\b|"
@@ -180,17 +184,59 @@ def cpu_folder(rel):
     return key if key in CPU_FOLDERS else None
 
 
+def is_region_header(rel):
+    if rel.startswith(CPU_DIR):
+        folder = cpu_folder(rel)
+        return folder is not None and CPU_FOLDERS[folder][0] == CPU_REGION and rel.endswith(".h")
+    return rel.endswith("_isa.h")
+
+
+def may_name_highway(rel):
+    if rel.startswith(CPU_DIR):
+        return cpu_folder(rel) == "simd/" or rel == CPU_DIR + CPU_HIGHWAY
+    return rel.startswith(SIMD_DIR) or rel.endswith(("_isa.cpp", "_isa.h"))
+
+
+def check_per_isa(rel, text):
+    """Returns the violations of the rules for per-ISA code in any file."""
+    errors = []
+    source = rel.endswith("_isa.cpp")
+    in_region = is_region_header(rel)
+    highway = may_name_highway(rel)
+    shared_math = cpu_folder(rel) == "math/" if rel.startswith(CPU_DIR) else False
+    frame = []
+    for n, line in enumerate(text.splitlines(), 1):
+        code = line.split("//")[0]
+        if found := INTRINSICS.search(code):
+            errors.append(f"{rel}:{n}: {found[0]}: use Highway")
+        if not highway and (found := HIGHWAY.search(code)):
+            errors.append(f"{rel}:{n}: {found[0]}: only per-ISA code uses Highway, in the CPU backend only simd/")
+        m = ANY_INCLUDE.match(line)
+        if not m:
+            continue
+        target = m.group(1)
+        if target in SIMD_FRAME:
+            frame.append(target)
+            in_region = frame == SIMD_FRAME[:1]
+            continue
+        shared = shared_math and target.startswith(CPU_SHARED_MATH)
+        if in_region and not is_region_header(target) and not shared:
+            errors.append(f"{rel}:{n}: {target} would land inside the level's namespace; name it in Needs")
+        if not in_region and is_region_header(target):
+            errors.append(f"{rel}:{n}: {target} belongs inside the level's namespace")
+    if frame != (SIMD_FRAME if source else []):
+        errors.append(f"{rel}: a per-ISA source, *_isa.cpp, opens its region with {SIMD_FRAME[0]} and ends it with "
+                      f"{SIMD_FRAME[1]}, and nothing else includes them")
+    return errors
+
+
 def check_cpu(rel, text):
     """Returns the violations of the CPU backend's folder rules in one of its files."""
     folder = cpu_folder(rel)
     if folder is None:
         return [f"{rel}: not in a folder of CPU_FOLDERS"]
     errors = []
-    sub = rel[len(CPU_DIR):]
-    kind, others = CPU_FOLDERS[folder]
-    source = kind == CPU_REGION and sub.endswith(".cpp")
-    in_region = kind == CPU_REGION and not source and sub not in CPU_FRAME
-    frame = []
+    _, others = CPU_FOLDERS[folder]
 
     def check_folder(target, n):
         to = cpu_folder(target)
@@ -198,32 +244,13 @@ def check_cpu(rel, text):
             errors.append(f"{rel}:{n}: {folder} may not use {target[len(CPU_DIR):]}")
 
     for n, line in enumerate(text.splitlines(), 1):
-        code = line.split("//")[0]
-        if found := INTRINSICS.search(code):
-            errors.append(f"{rel}:{n}: {found[0]}: use an operation of simd/")
-        if folder != "simd/" and sub not in CPU_HIGHWAY and (found := HIGHWAY.search(code)):
-            errors.append(f"{rel}:{n}: {found[0]}: only simd/ uses Highway")
         if m := NEEDS.match(line):
             for need in filter(None, map(str.strip, m.group(1).split(","))):
                 if not need.startswith(("<", "src/")):
                     check_folder(CPU_DIR + need, n)
         m = ANY_INCLUDE.match(line)
-        if not m:
-            continue
-        target = m.group(1)
-        if source and target.startswith(CPU_DIR) and target[len(CPU_DIR):] in CPU_FRAME:
-            frame.append(target[len(CPU_DIR):])
-            in_region = frame == ["simd/begin.h"]
-            continue
-        to = cpu_folder(target) if target.startswith(CPU_DIR) else None
-        if target.startswith(CPU_DIR):
-            check_folder(target, n)
-        nests = to is not None and CPU_FOLDERS[to][0] == CPU_REGION and target[len(CPU_DIR):] not in CPU_FRAME
-        shared = folder == "math/" and target.startswith(CPU_SHARED_MATH)
-        if in_region and not nests and not shared:
-            errors.append(f"{rel}:{n}: {target} would land inside the level's namespace; name it in Needs")
-    if source and frame != list(CPU_FRAME):
-        errors.append(f"{rel}: a per-ISA source opens its region with simd/begin.h and ends it with simd/end.h")
+        if m and m.group(1).startswith(CPU_DIR):
+            check_folder(m.group(1), n)
     return errors
 
 
@@ -238,6 +265,7 @@ def main():
             errors += check_text(rel, text, table)
             if module_of(rel) in TERMINAL_FREE:
                 errors += check_terminal_free(rel, includes)
+            errors += check_per_isa(rel, text)
             if rel.startswith(CPU_DIR):
                 errors += check_cpu(rel, text)
     for e in errors:

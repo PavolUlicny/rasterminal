@@ -29,6 +29,8 @@ rasterminal_module(platform
     platform/limits.cpp
     platform/stack_thread.cpp platform/wait_event.cpp
   LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB} ${RASTERMINAL_FOLDER_LIBS})
+rasterminal_module(simd SOURCES simd/levels.cpp)
+target_link_libraries(rasterminal_simd PRIVATE rasterminal_hwy)
 rasterminal_module(scene
   SOURCES scene/animation_target.cpp scene/validate.cpp
   USES math)
@@ -208,7 +210,7 @@ if(RASTERMINAL_GPU)
 endif()
 rasterminal_module(render
   SOURCES ${RASTERMINAL_RENDER_SOURCES}
-  USES frame prep scene platform math
+  USES frame prep scene platform math simd
   LIBS ${RASTERMINAL_RENDER_LIBS})
 # CMake has no property for automatic reference counting.
 target_compile_options(rasterminal_render PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
@@ -228,7 +230,6 @@ rasterminal_cpu_isa(rasterminal_render SOURCES
   render/cpu/shade/views_isa.cpp
   render/cpu/transparency/refraction_isa.cpp
   render/cpu/transparency/resolve_isa.cpp)
-target_link_libraries(rasterminal_render PRIVATE rasterminal_hwy)
 # The front end's clip matrices and the ground's corners feed the snapped vertices, which must not
 # depend on the build's math flags. Outside LTO, since GCC's would inline the files' functions into
 # fast-math callers and contract them there.

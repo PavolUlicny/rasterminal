@@ -6,6 +6,7 @@
 #include "src/render/cpu/data/scratch.h"
 #include "src/render/cpu/data/tile.h"
 #include "src/render/cpu/kernels.h"
+#include "src/simd/levels.h"
 
 #include <algorithm>
 #include <array>
@@ -14,7 +15,7 @@
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "tests/render/cpu/probes_isa.cpp"
 #include "hwy/foreach_target.h"
-#include "src/render/cpu/simd/begin.h"
+#include "src/simd/begin.h"
 
 namespace render::cpu::HWY_NAMESPACE
 {
@@ -1436,7 +1437,7 @@ namespace render::cpu::HWY_NAMESPACE
     }
 } // namespace render::cpu::HWY_NAMESPACE
 
-#include "src/render/cpu/simd/end.h"
+#include "src/simd/end.h"
 
 #if HWY_ONCE
 namespace render::cpu
@@ -1445,10 +1446,7 @@ namespace render::cpu
 
     const checks::Probes &checks::probes_at(const Kernels &kernels)
     {
-        hwy::SetSupportedTargetsForTest(kernels.target);
-        const Probes *found = HWY_DYNAMIC_DISPATCH(probes)();
-        hwy::SetSupportedTargetsForTest(0);
-        return *found;
+        return *simd::at(kernels.target, [] { return HWY_DYNAMIC_DISPATCH(probes)(); });
     }
 } // namespace render::cpu
 #endif

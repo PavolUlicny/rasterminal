@@ -26,7 +26,7 @@
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "src/render/cpu/raster/raster_isa.cpp"
 #include "hwy/foreach_target.h"
-#include "src/render/cpu/simd/begin.h"
+#include "src/simd/begin.h"
 
 namespace render::cpu::HWY_NAMESPACE
 {
@@ -666,4 +666,4 @@ namespace render::cpu::HWY_NAMESPACE
     }
 } // namespace render::cpu::HWY_NAMESPACE
 
-#include "src/render/cpu/simd/end.h"
+#include "src/simd/end.h"

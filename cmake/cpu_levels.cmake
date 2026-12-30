@@ -1,6 +1,6 @@
-# CPU levels. Highway (vendor/highway) compiles the CPU backend's hot sources, *_isa.cpp, once per
+# CPU levels. Highway (vendor/highway) compiles the hot sources, *_isa.cpp, once per
 # level inside each object, every copy at the baseline flags: a level raises the ISA only inside its
-# namespace (src/render/cpu/simd/begin.h). Highway also picks the level at run time.
+# namespace (src/simd/begin.h). Highway also picks the level at run time.
 #
 # Highway knows which levels each processor family and compiler has. What the build says:
 # - The levels left out. AVX-512 is no faster with vectors of 8 lanes. Nearly every CPU with SSSE3 has
@@ -94,7 +94,7 @@ add_library(rasterminal_hwy_headers INTERFACE)
 target_include_directories(rasterminal_hwy_headers SYSTEM INTERFACE ${PROJECT_SOURCE_DIR}/vendor/highway)
 target_compile_definitions(rasterminal_hwy_headers INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:${RASTERMINAL_HWY_DEFS}>")
 target_compile_options(rasterminal_hwy_headers INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:${RASTERMINAL_HWY_OPTS}>")
-# Highway's run-time half, which the render module links. The tests get it from there: naming it for
+# Highway's run-time half, which the simd module links. The tests get it from there: naming it for
 # them too puts it on their link line twice, which Apple's linker warns about.
 add_library(rasterminal_hwy STATIC
   vendor/highway/hwy/abort.cc vendor/highway/hwy/per_target.cc vendor/highway/hwy/targets.cc)
@@ -130,7 +130,7 @@ endif()
 
 # rasterminal_cpu_isa(<target> SOURCES <file>...)
 #
-# Compiles per-ISA sources (src/render/cpu/simd/begin.h) into an object library <target>_isa and adds
+# Compiles per-ISA sources (src/simd/begin.h) into an object library <target>_isa and adds
 # its objects to <target>. They stay out of LTO: dispatch reaches them through function pointers, which
 # it could not inline anyway.
 function(rasterminal_cpu_isa target)

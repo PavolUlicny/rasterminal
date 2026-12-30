@@ -21,11 +21,12 @@ Each directory under `src/` is a module and its own library. A module may includ
 | --- | --- | --- |
 | `math` | Vectors, matrices, bounds, camera math | |
 | `platform` | Threads, files, terminal I/O, memory | |
+| `simd` | The CPU levels and what per-level sources share (Highway) | |
 | `scene` | The scene that loaders fill, and its validation | `math` |
 | `import` | Format loaders, image decoders | `scene`, `platform`, `math` |
 | `prep` | The prepared scene | `scene`, `platform`, `math` |
 | `frame` | Animation, deformation, each frame's description | `prep`, `scene`, `platform`, `math` |
-| `render` | `render::Backend`, the CPU and GPU backends, the shaders | `frame`, `prep`, `scene`, `platform`, `math` |
+| `render` | `render::Backend`, the CPU and GPU backends, the shaders | `frame`, `prep`, `scene`, `platform`, `math`, `simd` |
 | `terminal` | Terminal session, queries, input parsing, colors | `platform` |
 | `output` | Terminal graphics and PNG files | `terminal`, `platform`, `src/render/image.h` |
 | `ui` | Text widths, HUD and help screen layout | `terminal` |
@@ -44,7 +45,7 @@ More rules that `check_layers.py` or review enforces:
 - Only `src/render/gpu/vulkan/` calls Vulkan, and only `src/render/gpu/metal/` calls Metal.
 - The two backends include nothing from each other.
 - `app_common` and `app_headless` reach no terminal header, not even through another module's header.
-- In the CPU backend, `*_isa.cpp` files compile once per CPU level and the rest once. They meet at the structs in `data/` and the table in `kernels.h`. `src/render/cpu/simd/begin.h` explains how to write such a file.
+- `*_isa.cpp` files compile once per CPU level and may use Highway. `src/simd/begin.h` explains how to write such a file, and `src/simd/levels.h` picks the level. In the CPU backend they meet the rest at the structs in `data/` and the table in `kernels.h`.
 
 ## Where new code goes
 
