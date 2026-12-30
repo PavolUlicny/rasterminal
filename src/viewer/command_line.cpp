@@ -808,8 +808,6 @@ namespace viewer
             return read_word(a, s.color);
         case Option::Glyphs:
             return read_word(a, s.glyphs);
-        case Option::SixelColors:
-            return read_auto_range(a, { .min = 2, .max = 256 }, s.sixel_colors);
         case Option::MaxFps:
             s.max_fps_given = true;
             return read_optional_integer(a, { .min = 1, .max = 1000 }, s.max_fps);

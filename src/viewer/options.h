@@ -60,7 +60,6 @@ namespace viewer
         Graphics,
         Color,
         Glyphs,
-        SixelColors,
         MaxFps,
         TargetFps,
         MotionQuality,

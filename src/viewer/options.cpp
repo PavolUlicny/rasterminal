@@ -241,18 +241,6 @@ namespace viewer
                         "has. auto takes full in terminals known to draw them all.",
                 .section = OUTPUT,
             },
-            // Integer, though MIN-MAX also parses: the kind only shapes help and config, and the
-            // parser reads this value itself. The same goes for motion-quality.
-            OptionInfo{
-                .option = Option::SixelColors,
-                .name = "sixel-colors",
-                .kind = ValueKind::Integer,
-                .words = AUTO_WORD,
-                .default_text = "auto",
-                .value_name = "N|MIN-MAX",
-                .help = "Sixel palette size: auto, N colors, or an adaptive range MIN-MAX, each from 2 to 256.",
-                .section = OUTPUT,
-            },
             OptionInfo{
                 .option = Option::MaxFps,
                 .name = "max-fps",
@@ -274,6 +262,8 @@ namespace viewer
                         "target above --max-fps raises that limit.",
                 .section = OUTPUT,
             },
+            // Integer, though MIN-MAX also parses: the kind only shapes help and config, and the
+            // parser reads this value itself.
             OptionInfo{
                 .option = Option::MotionQuality,
                 .name = "motion-quality",

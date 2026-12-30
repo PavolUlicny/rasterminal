@@ -138,7 +138,7 @@ TEST(viewer_command_line, defaults_match_the_help)
     ASSERT_TRUE(s.watch && s.input && s.hud && s.cull && s.textures && s.scene_lights);
     ASSERT_FALSE(s.show_fps || s.edges || s.flat_shading || s.spin || s.first_person || s.bench_json || s.play);
     // Measured, auto and "the file's default" stay unset.
-    ASSERT_FALSE(s.fxaa || s.ao || s.edge_color || s.background_color || s.supersample || s.sixel_colors);
+    ASSERT_FALSE(s.fxaa || s.ao || s.edge_color || s.background_color || s.supersample);
     ASSERT_FALSE(s.max_fps_given || s.target_fps || s.motion_quality);
     ASSERT_FALSE(s.threads || s.gpu || s.camera || s.variant || s.screenshot_size || s.bench);
     ASSERT_FALSE(s.animation_time || s.view || s.pitch);
@@ -255,24 +255,6 @@ TEST(viewer_command_line, integers)
     expect_error({ "--max-anisotropy", "x" }, "--max-anisotropy: 'x' is not a whole number");
 }
 
-TEST(viewer_command_line, sixel_colors)
-{
-    ASSERT_FALSE(settings_of({ "--sixel-colors", "auto" }).sixel_colors.has_value());
-    const auto single = settings_of({ "--sixel-colors", "2" }).sixel_colors;
-    ASSERT_TRUE(single && single->min == 2 && single->max == 2);
-    const auto range = settings_of({ "--sixel-colors", "24-256" }).sixel_colors;
-    ASSERT_TRUE(range && range->min == 24 && range->max == 256);
-    const auto equal = settings_of({ "--sixel-colors", "64-64" }).sixel_colors;
-    ASSERT_TRUE(equal && equal->min == 64 && equal->max == 64);
-    expect_error({ "--sixel-colors", "1" }, "--sixel-colors: '1' is not from 2 to 256");
-    expect_error({ "--sixel-colors", "24-257" }, "--sixel-colors: '257' is not from 2 to 256");
-    expect_error({ "--sixel-colors", "64-24" }, "--sixel-colors: '64-24' has MIN above MAX");
-    for (const std::string_view bad : { "x", "24-", "-24", "2-3-4", "AUTO" })
-    {
-        expect_error({ "--sixel-colors", bad }, "--sixel-colors: '" + std::string(bad) + "' is not auto, N or MIN-MAX");
-    }
-}
-
 TEST(viewer_command_line, motion_quality)
 {
     ASSERT_FALSE(settings_of({ "--motion-quality", "auto" }).motion_quality.has_value());
@@ -283,7 +265,14 @@ TEST(viewer_command_line, motion_quality)
     expect_error({ "--motion-quality", "0" }, "--motion-quality: '0' is not from 1 to 100");
     expect_error({ "--motion-quality", "10-101" }, "--motion-quality: '101' is not from 1 to 100");
     expect_error({ "--motion-quality", "50-10" }, "--motion-quality: '50-10' has MIN above MAX");
-    expect_error({ "--motion-quality", "50%" }, "--motion-quality: '50%' is not auto, N or MIN-MAX");
+    const auto equal = settings_of({ "--motion-quality", "64-64" }).motion_quality;
+    ASSERT_TRUE(equal && equal->min == 64 && equal->max == 64);
+    for (const std::string_view bad : { "50%", "x", "24-", "-24", "2-3-4", "AUTO" })
+    {
+        expect_error(
+            { "--motion-quality", bad }, "--motion-quality: '" + std::string(bad) + "' is not auto, N or MIN-MAX"
+        );
+    }
 }
 
 TEST(viewer_command_line, numbers)

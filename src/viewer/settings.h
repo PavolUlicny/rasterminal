@@ -152,7 +152,6 @@ namespace viewer
         Graphics graphics = Graphics::Auto;
         ColorDepth color = ColorDepth::Auto;
         Glyphs glyphs = Glyphs::Auto;
-        std::optional<IntegerRange> sixel_colors;   // unset: auto
         std::optional<uint32_t> max_fps = 60;       // unset: none
         bool max_fps_given = false;                 // the user set it, so it caps drags too
         std::optional<uint32_t> target_fps;         // unset: auto
