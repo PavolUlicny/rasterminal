@@ -25,6 +25,7 @@ add_executable(rasterminal_tests
   platform/test_console.cpp
   platform/test_terminal_session.cpp
   platform/test_file.cpp
+  terminal/test_input_feed.cpp
   terminal/test_input_reader.cpp
   platform/test_limits.cpp
   platform/test_thread_pool.cpp

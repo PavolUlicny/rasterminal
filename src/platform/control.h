@@ -1,5 +1,7 @@
 #pragma once
 
+#include "src/platform/wait_event.h"
+
 #include <algorithm>
 #include <atomic>
 #include <csignal>
@@ -134,7 +136,13 @@ namespace platform
         inline std::atomic_uint console_input_wake_handlers = {};
         // Only the thread whose handle is passed to cancellation may set this.
         inline std::atomic_bool console_input_read_active = {};
+        // The thread that installed the interrupt handler, set while it is installed.
         inline std::atomic<HANDLE> console_input_thread = {};
+        // The thread that reads the console in its place, while there is one.
+        inline std::atomic<HANDLE> console_reader_thread = {};
+        // Set by the interrupt handler to end wait_for_event. Resets itself, and stays open for the
+        // life of the process.
+        inline std::atomic<HANDLE> wake_event = {};
 
         using CancelSynchronousIoFn = BOOL(WINAPI *)(HANDLE);
 
@@ -195,7 +203,8 @@ namespace platform
             {
                 input = GetStdHandle(STD_INPUT_HANDLE);
             }
-            wake_console_input(input, console_input_thread.load());
+            const HANDLE reader = console_reader_thread.load();
+            wake_console_input(input, reader != nullptr ? reader : console_input_thread.load());
 
             if (close_input)
             {
@@ -247,6 +256,10 @@ namespace platform
             console_input_wake_handlers.fetch_add(1);
             // Count this handler before publishing the interrupt.
             interrupt_flag.store(true);
+            if (const HANDLE wake = wake_event.load(); wake != nullptr)
+            {
+                SetEvent(wake);
+            }
             if (console_input_wake_enabled.load())
             {
                 // _kbhit can report input just before _getch blocks.
@@ -285,7 +298,7 @@ namespace platform
             }
         }
 #else
-        // The signal handlers write a byte here so that a wait in poll() ends wherever the
+        // The signal handlers write a byte here so that a wait_for_event ends wherever the
         // handler runs. A process-directed signal can run on any thread that leaves it unblocked,
         // which a signal mask on the waiting thread does not cover. Both ends are nonblocking and
         // stay open for the life of the process.
@@ -295,13 +308,9 @@ namespace platform
         // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
         static_assert(std::atomic_int::is_always_lock_free);
 
-        inline bool open_wake_pipe() noexcept
+        // On failure errno says why.
+        inline bool open_nonblocking_pipe(int (&fds)[2]) noexcept
         {
-            if (wake_write_fd.load() >= 0)
-            {
-                return true;
-            }
-            int fds[2] = { -1, -1 };
             if (pipe(fds) != 0)
             {
                 return false;
@@ -312,10 +321,26 @@ namespace platform
                 if (flags < 0 || fcntl(fd, F_SETFL, static_cast<int>(static_cast<unsigned>(flags) | O_NONBLOCK)) != 0 ||
                     fcntl(fd, F_SETFD, FD_CLOEXEC) != 0)
                 {
+                    const int error = errno;
                     close(fds[0]);
                     close(fds[1]);
+                    errno = error;
                     return false;
                 }
+            }
+            return true;
+        }
+
+        inline bool open_wake_pipe() noexcept
+        {
+            if (wake_write_fd.load() >= 0)
+            {
+                return true;
+            }
+            int fds[2] = { -1, -1 };
+            if (!open_nonblocking_pipe(fds))
+            {
+                return false;
             }
             wake_read_fd.store(fds[0]);
             wake_write_fd.store(fds[1]);
@@ -612,6 +637,10 @@ namespace platform
         detail::interrupt_flag.store(false, std::memory_order_relaxed);
         detail::console_input_wake_enabled.store(false);
         detail::console_input_read_active.store(false);
+        if (detail::wake_event.load() == nullptr)
+        {
+            detail::wake_event.store(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        }
         HANDLE input_thread = nullptr;
         if (DuplicateHandle(
                 GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &input_thread, THREAD_TERMINATE, FALSE, 0
@@ -670,7 +699,7 @@ namespace platform
 #endif
     }
 
-    // A terminal resize ends wait_for_input. finish_termination puts the previous action back.
+    // A terminal resize ends wait_for_event. finish_termination puts the previous action back.
     // Windows reports a resize as console input instead.
     inline bool install_resize_handler() noexcept
     {
@@ -698,52 +727,71 @@ namespace platform
 #endif
     }
 
-    // Blocks until fd has input or hangs up, a handler installed here runs, or timeout_ms passes
-    // (negative: no limit). Windows waits on the console input instead of fd; its resize records
-    // and Ctrl+C's wake record (while the raw mode arms it) end the wait. Reads no input. False
-    // only on a timeout. A return can come before anything the caller watches has changed, so
-    // the caller checks its input and requests after every return.
-    inline bool wait_for_input([[maybe_unused]] int fd, int timeout_ms) noexcept
+    // Blocks until fd has input or hangs up, or `stop` is set, which alone returns false. For a
+    // thread that only reads: signal handlers end wait_for_event instead. Windows waits on the
+    // console input instead of fd; its resize records and Ctrl+C's wake record (while the raw mode
+    // arms it) end the wait too, and after Ctrl+C it no longer waits. Reads no input.
+    inline bool wait_for_input([[maybe_unused]] int fd, const WaitEvent &stop) noexcept
     {
 #ifdef _WIN32
         const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-        // Ctrl+C's wake record is missing when the console refused the write.
+        const HANDLE handles[2] = { stop.native(), input };
+        if (WaitForSingleObject(stop.native(), 0) == WAIT_OBJECT_0)
+        {
+            return false;
+        }
         if (interrupt_requested() || _kbhit() != 0)
         {
             return true;
         }
-        const DWORD timeout = timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms);
-        DWORD result = WAIT_FAILED;
-        // A timed wait ends on the system tick, 15.6 ms unless some process asks for less, which
-        // would hold --max-fps to whole ticks. A high-resolution timer (Windows 10 1803 and later)
-        // ends on time; older systems refuse the flag and keep the timed wait. Each waiting thread
-        // keeps its timer until exit.
-        thread_local const HANDLE timer =
-            CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-        LARGE_INTEGER due = {};
-        // Negative is relative, in 100 ns units.
-        due.QuadPart = -static_cast<LONGLONG>(timeout_ms) * 10'000;
-        if (timeout_ms > 0 && timer != nullptr && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) != 0)
-        {
-            const HANDLE handles[2] = { input, timer };
-            result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-            if (result == WAIT_OBJECT_0 + 1)
-            {
-                return false;
-            }
-        }
-        else
-        {
-            result = WaitForSingleObject(input, timeout);
-        }
-        if (result == WAIT_TIMEOUT)
+        if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0)
         {
             return false;
         }
         detail::discard_uncounted_console_input(input);
         return true;
 #else
-        pollfd fds[2] = { { fd, POLLIN, 0 }, { detail::wake_read_fd.load(), POLLIN, 0 } };
+        pollfd fds[2] = { { fd, POLLIN, 0 }, { stop.native(), POLLIN, 0 } };
+        while (poll_descriptors(fds, 2, -1) < 0 && errno == EINTR)
+        {
+        }
+        return fds[1].revents == 0;
+#endif
+    }
+
+    // Blocks until `event` is set, a handler installed here runs, or timeout_ms passes (negative:
+    // no limit). False only on a timeout. A return can come before anything the caller watches has
+    // changed, so the caller checks its input and requests after every return. For one thread,
+    // which takes the handlers' wake.
+    inline bool wait_for_event(const WaitEvent &event, int timeout_ms) noexcept
+    {
+#ifdef _WIN32
+        // A timed wait ends on the system tick, 15.6 ms unless some process asks for less, which
+        // would hold --max-fps to whole ticks. A high-resolution timer (Windows 10 1803 and later)
+        // ends on time; older systems refuse the flag and keep the timed wait. Each waiting thread
+        // keeps its timer until exit.
+        thread_local const HANDLE timer =
+            CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        HANDLE handles[3] = { event.native() };
+        DWORD count = 1;
+        if (const HANDLE wake = detail::wake_event.load(); wake != nullptr)
+        {
+            handles[count++] = wake;
+        }
+        DWORD timeout = timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms);
+        const DWORD timer_index = count;
+        LARGE_INTEGER due = {};
+        // Negative is relative, in 100 ns units.
+        due.QuadPart = -static_cast<LONGLONG>(timeout_ms) * 10'000;
+        if (timeout_ms > 0 && timer != nullptr && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) != 0)
+        {
+            handles[count++] = timer;
+            timeout = INFINITE;
+        }
+        const DWORD result = WaitForMultipleObjects(count, handles, FALSE, timeout);
+        return result != WAIT_TIMEOUT && (count == timer_index || result != WAIT_OBJECT_0 + timer_index);
+#else
+        pollfd fds[2] = { { event.native(), POLLIN, 0 }, { detail::wake_read_fd.load(), POLLIN, 0 } };
         // A handler's byte stays in the pipe until the drain after this poll, and the caller
         // checks its requests after the return, so a signal at any point before the poll ends it.
         // poll() skips a negative descriptor.
@@ -989,6 +1037,69 @@ namespace platform
         sigset_t m_previous = {};
 #endif
     };
+
+    // Held by the one thread that reads the terminal in place of the main thread.
+    class TerminalReaderThread
+    {
+      public:
+        TerminalReaderThread() noexcept
+        {
+#ifdef _WIN32
+            HANDLE self = nullptr;
+            if (DuplicateHandle(
+                    GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, THREAD_TERMINATE, FALSE, 0
+                ) != 0)
+            {
+                detail::console_reader_thread.store(self);
+            }
+#else
+            // A StackThread blocks it. A read by a background job would then fail instead of
+            // stopping the job.
+            sigset_t background = {};
+            if (sigemptyset(&background) == 0 && sigaddset(&background, SIGTTIN) == 0)
+            {
+                pthread_sigmask(SIG_UNBLOCK, &background, nullptr);
+            }
+#endif
+        }
+
+        ~TerminalReaderThread() noexcept
+        {
+#ifdef _WIN32
+            const HANDLE self = detail::console_reader_thread.exchange(nullptr);
+            // A handler that took the handle may still use it.
+            while (detail::console_input_wake_handlers.load() != 0)
+            {
+                Sleep(0);
+            }
+            if (self != nullptr)
+            {
+                CloseHandle(self);
+            }
+#endif
+        }
+
+        TerminalReaderThread(const TerminalReaderThread &) = delete;
+        TerminalReaderThread &operator=(const TerminalReaderThread &) = delete;
+        TerminalReaderThread(TerminalReaderThread &&) = delete;
+        TerminalReaderThread &operator=(TerminalReaderThread &&) = delete;
+    };
+
+    // Ends a TerminalReaderThread's read that waits, until `done`. Windows alone can wait in one:
+    // _kbhit counts records that hold no byte for _getch.
+    inline void end_terminal_read([[maybe_unused]] const std::atomic_bool &done) noexcept
+    {
+#ifdef _WIN32
+        while (!done.load())
+        {
+            // Counted as a handler, so the handle stays open.
+            detail::console_input_wake_handlers.fetch_add(1);
+            detail::cancel_console_input_read(detail::console_reader_thread.load(), CancelSynchronousIo);
+            detail::console_input_wake_handlers.fetch_sub(1);
+            Sleep(1);
+        }
+#endif
+    }
 
     // Call after releasing terminal state; resume only in the foreground.
     inline bool suspend_process([[maybe_unused]] int tty_fd) noexcept

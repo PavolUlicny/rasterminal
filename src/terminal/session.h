@@ -70,8 +70,9 @@ namespace terminal
         WriteResult request_sixel_geometry();
         void set_cell_size(CellMetrics cell);
 
-        // A reader of the session's input, told whether mouse reports will carry pixels.
-        [[nodiscard]] InputReader input_reader() const noexcept;
+        // A new reader of the session's input, told whether mouse reports will carry pixels. It
+        // gets input between enter and leave. One reader at a time, and a new one after suspend.
+        [[nodiscard]] InputReader input_reader() noexcept;
 
         // Alternate screen, raw mode, hidden cursor, focus and mouse reporting, and the kitty
         // keyboard flags pushed after the alternate screen is entered (kitty keyboard keeps one

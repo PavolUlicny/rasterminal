@@ -175,7 +175,7 @@ namespace input
             return code >= 'a' && code <= 'z';
         }
 
-        std::string quoted(std::string_view text)
+        std::string in_quotes(std::string_view text)
         {
             return "\"" + std::string(text) + "\"";
         }
@@ -237,13 +237,13 @@ namespace input
 
         if (rest.empty())
         {
-            return Unexpected{ quoted(spec) + ": no key (none unbinds the action)" };
+            return Unexpected{ in_quotes(spec) + ": no key (none unbinds the action)" };
         }
         if (equals_ignoring_case(rest, "none"))
         {
             if (key.ctrl || key.shift)
             {
-                return Unexpected{ quoted(spec) + ": none takes no prefix" };
+                return Unexpected{ in_quotes(spec) + ": none takes no prefix" };
             }
             return std::optional<Key>{};
         }
@@ -257,7 +257,7 @@ namespace input
             const std::optional<uint32_t> cp = single_code_point(rest);
             if (!cp || !terminal::detail::is_text_code_point(*cp))
             {
-                return Unexpected{ quoted(spec) + ": not a key name or a single character" };
+                return Unexpected{ in_quotes(spec) + ": not a key name or a single character" };
             }
             key.code = *cp;
             if (key.code >= 'A' && key.code <= 'Z')
@@ -271,11 +271,11 @@ namespace input
         // legacy terminals send Shift+Space as a plain space.
         if (key.shift && key.code <= terminal::detail::MAX_CODE_POINT && !is_lower_letter(key.code))
         {
-            return Unexpected{ quoted(spec) + ": shift applies only to letters and named keys other than space" };
+            return Unexpected{ in_quotes(spec) + ": shift applies only to letters and named keys other than space" };
         }
         if (key.ctrl && !key.shift && (key.code == 'c' || key.code == 'z'))
         {
-            return Unexpected{ quoted(spec) + ": ctrl+c and ctrl+z are reserved for quitting and suspending" };
+            return Unexpected{ in_quotes(spec) + ": ctrl+c and ctrl+z are reserved for quitting and suspending" };
         }
         return std::optional<Key>{ key };
     }
@@ -368,7 +368,7 @@ namespace input
             const std::optional<ActionId> id = find(line.action);
             if (!id)
             {
-                return where + "unknown action " + quoted(line.action);
+                return where + "unknown action " + in_quotes(line.action);
             }
             Action &action = actions[*id];
             if (action.kind != ActionKind::Trigger && action.kind != ActionKind::Held)
@@ -394,7 +394,7 @@ namespace input
                 std::ranges::find_if(bound, [&](const Bound &b) { return b.key == key && b.layer == action.layer; });
             if (earlier != bound.end())
             {
-                return where + quoted(line.key) + " is already bound at " + earlier->line->file + ":" +
+                return where + in_quotes(line.key) + " is already bound at " + earlier->line->file + ":" +
                        std::to_string(earlier->line->line);
             }
             bound.push_back({ key, action.layer, &line });

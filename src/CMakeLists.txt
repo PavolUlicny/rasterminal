@@ -26,7 +26,7 @@ rasterminal_module(math)
 rasterminal_module(platform
   SOURCES platform/thread_pool.cpp platform/config_path.cpp platform/memory.cpp
     platform/limits.cpp
-    platform/stack_thread.cpp
+    platform/stack_thread.cpp platform/wait_event.cpp
   LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB} ${RASTERMINAL_FOLDER_LIBS})
 rasterminal_module(scene
   SOURCES scene/animation_target.cpp scene/validate.cpp
@@ -279,6 +279,8 @@ rasterminal_module(terminal
   SOURCES
     terminal/capabilities.cpp
     terminal/color.cpp
+    terminal/input_feed.cpp
+    terminal/input_queue.cpp
     terminal/input_reader.cpp
     terminal/kitty_query.cpp
     terminal/query.cpp

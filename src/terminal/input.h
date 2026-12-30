@@ -3,6 +3,7 @@
 // Stateless terminal input grammar: bytes to key, mouse and reply events. src/terminal/input_reader.h
 // owns buffering and timing.
 
+#include <chrono>
 #include <cstdint>
 
 namespace terminal
@@ -120,6 +121,11 @@ namespace terminal
             SixelGeometry,
             // The kitty keyboard flags in effect; x carries them.
             KeyboardFlags,
+            // The answers to CSI 5 n, CSI c and CSI > c: everything sent before the question has
+            // been read.
+            Status,
+            DeviceAttributes,
+            SecondaryDeviceAttributes,
             // The terminal's window lost focus (mode 1004).
             FocusOut,
             // The input hung up or failed; no event follows.
@@ -129,6 +135,8 @@ namespace terminal
         KeyEvent key;     // valid when type == Key
         MouseEvent mouse; // valid when type == Mouse
         int x = 0, y = 0; // sizes for CellSize and SixelGeometry, flags for KeyboardFlags
+        // When its last byte came. parse_input leaves it to the InputReader.
+        std::chrono::steady_clock::time_point at;
     };
 
     namespace detail
@@ -876,6 +884,21 @@ namespace terminal
             if (final_byte == 'u' && buf[2] == '?')
             {
                 return parse_keyboard_flags_report(buf, fin);
+            }
+            // The operating status, good or not. CSI ? 997 ; 1 n comes unasked, on a color change.
+            if (fin == 3 && final_byte == 'n' && (buf[2] == '0' || buf[2] == '3'))
+            {
+                InputEvent ev;
+                ev.type = InputEvent::Type::Status;
+                return parse_complete(consumed, ev);
+            }
+            // Device attributes. rxvt sends CSI c for Shift+Right.
+            if (final_byte == 'c' && (buf[2] == '?' || buf[2] == '>'))
+            {
+                InputEvent ev;
+                ev.type =
+                    buf[2] == '?' ? InputEvent::Type::DeviceAttributes : InputEvent::Type::SecondaryDeviceAttributes;
+                return parse_complete(consumed, ev);
             }
             // Focus reports (mode 1004); focus in needs nothing.
             if (fin == 2 && final_byte == 'O')

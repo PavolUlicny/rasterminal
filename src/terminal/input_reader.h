@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/terminal/input.h"
+#include "src/terminal/input_queue.h"
 
 #include <algorithm>
 #include <chrono>
@@ -70,6 +71,7 @@ namespace terminal
         {
             char buf[MAX_PENDING] = {};
             int len = 0;
+            // When the last of them came to the terminal's input.
             std::chrono::steady_clock::time_point last_growth;
             // Skip mode keeps only the introducer and a possible ST-prefix ESC.
             bool skipping = false;
@@ -86,10 +88,9 @@ namespace terminal
     class InputReader
     {
       public:
-        // fd is the session's input, blocking or not. pixel_mouse says the session turned on SGR
-        // pixel reports (mode 1016), which look the same as cell reports. Windows reads the
-        // process console instead of fd.
-        InputReader(int fd, bool pixel_mouse) noexcept;
+        // `input` outlives the reader, and nothing else takes from it. pixel_mouse says the session
+        // turned on SGR pixel reports (mode 1016), which look the same as cell reports.
+        InputReader(InputQueue &input, bool pixel_mouse) noexcept;
 
         // One event, or Type::None when no complete event is buffered, which ends the drain pass.
         // Type::Closed after EOF or a read error, and on every call after that.
@@ -99,7 +100,7 @@ namespace terminal
         void end_input_pass() noexcept;
 
         // Blocks until input arrives, the input hangs up, a signal or console event ends
-        // platform::wait_for_input, or `deadline` passes (none: no limit). Buffered bytes that
+        // InputQueue::wait, or `deadline` passes (none: no limit). Buffered bytes that
         // poll() will time out bring the deadline forward to that time. Reads nothing; poll()
         // takes what arrived. May return early, so callers check everything after each return.
         void wait(std::optional<std::chrono::steady_clock::time_point> deadline) const;
@@ -108,7 +109,7 @@ namespace terminal
         [[nodiscard]] detail::Pending &pending() noexcept { return m_pending; }
 
       private:
-        int m_fd;
+        InputQueue *m_input; // a pointer, so that a reader can be assigned
         bool m_pixel_mouse;
         detail::Pending m_pending;
     };

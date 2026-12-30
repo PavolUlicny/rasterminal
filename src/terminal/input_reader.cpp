@@ -1,7 +1,7 @@
 #include "src/terminal/input_reader.h"
 
-#include "src/platform/control.h"
 #include "src/terminal/input.h"
+#include "src/terminal/input_queue.h"
 
 #include <algorithm>
 #include <chrono>
@@ -45,7 +45,9 @@ namespace terminal
         }
     } // namespace
 
-    InputReader::InputReader(int fd, bool pixel_mouse) noexcept : m_fd(fd), m_pixel_mouse(pixel_mouse) {}
+    InputReader::InputReader(InputQueue &input, bool pixel_mouse) noexcept : m_input(&input), m_pixel_mouse(pixel_mouse)
+    {
+    }
 
     void InputReader::end_input_pass() noexcept
     {
@@ -85,7 +87,7 @@ namespace terminal
                 const auto ms = std::chrono::ceil<std::chrono::milliseconds>(*deadline - now).count();
                 timeout_ms = static_cast<int>(std::min<decltype(ms)>(ms, INT_MAX));
             }
-            if (platform::wait_for_input(m_fd, timeout_ms))
+            if (m_input->wait(timeout_ms))
             {
                 return;
             }
@@ -127,6 +129,9 @@ namespace terminal
                     if (r.kind == detail::ParseResult::Kind::Complete)
                     {
                         r.event.mouse.pixels = r.event.type == InputEvent::Type::Mouse && m_pixel_mouse;
+                        // No bytes are taken while an event is still in the buffer, so the last
+                        // ones taken completed this one.
+                        r.event.at = p.last_growth;
                         return r.event;
                     }
                     continue;
@@ -147,7 +152,8 @@ namespace terminal
                 return InputEvent{};
             }
             p.refills++;
-            const int just_read = platform::read_waiting_input(m_fd, p.buf + p.len, detail::MAX_PENDING - p.len);
+            std::chrono::steady_clock::time_point arrived;
+            const int just_read = m_input->take(p.buf + p.len, detail::MAX_PENDING - p.len, arrived);
             if (just_read < 0)
             {
                 p = detail::Pending{};
@@ -157,7 +163,7 @@ namespace terminal
             if (just_read > 0)
             {
                 p.len += just_read;
-                p.last_growth = std::chrono::steady_clock::now();
+                p.last_growth = arrived;
                 read_this_call = true;
                 p.meter.record(just_read);
                 continue;
@@ -179,6 +185,7 @@ namespace terminal
                     ev.type = InputEvent::Type::Key;
                     ev.key.key = keys::ESC;
                     ev.key.plain = true;
+                    ev.at = p.last_growth;
                     return ev;
                 }
                 // Skip stale payload-sized prefixes; discard stale key-sized prefixes.

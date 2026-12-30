@@ -1,7 +1,9 @@
 #include "tests/test.h"
 #include "src/terminal/input.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -294,7 +296,6 @@ TEST(parse_input, malformed_or_unknown_key_csi_consumed_to_final)
     expect_dropped_whole("\033[1;5;1A");                       // a third field
     expect_dropped_whole("\033[1;5:4A");                       // event type 4
     expect_dropped_whole("\033[1;5:0A");                       // event type 0
-    expect_dropped_whole("\033[>1;2c");                        // secondary device attributes
     expect_dropped_whole("\033[1 A");                          // intermediate byte
     expect_dropped_whole("\033[1;5$A");                        // intermediate byte after the parameters
     expect_dropped_whole("\033[" + std::string(9, '9') + "~"); // past the parameter ceiling
@@ -435,10 +436,30 @@ TEST(parse_input, keys_typed_as_their_bytes_are_plain)
     }
 }
 
-TEST(parse_input, device_attributes_reply_consumed_whole)
+TEST(parse_input, answers_to_status_and_attribute_questions)
 {
-    // This real xterm DA1 reply ends with live keybindings.
-    expect_dropped_whole("\033[?62;1;2;6;7;8;9;15;16;17;18;21;22;23;24;42;44;45;46c");
+    using Type = terminal::InputEvent::Type;
+    const struct
+    {
+        const char *bytes;
+        Type type;
+    } answers[] = {
+        { "\033[0n", Type::Status },
+        { "\033[3n", Type::Status },
+        // xterm's, which would end in live keybindings.
+        { "\033[?62;1;2;6;7;8;9;15;16;17;18;21;22;23;24;42;44;45;46c", Type::DeviceAttributes },
+        { "\033[>41;390;0c", Type::SecondaryDeviceAttributes },
+    };
+    for (const auto &answer : answers)
+    {
+        const terminal::detail::ParseResult r = parse(answer.bytes);
+        ASSERT_EQ(r.event.type, answer.type);
+        ASSERT_EQ(static_cast<size_t>(r.consumed), std::strlen(answer.bytes));
+    }
+    // A color scheme change and rxvt's Shift+Right come unasked.
+    expect_dropped_whole("\033[?997;1n");
+    expect_dropped_whole("\033[c");
+    expect_dropped_whole("\033[0c");
 }
 
 TEST(parse_input, linux_console_function_keys_dropped)

@@ -5,6 +5,7 @@
 #include "src/platform/terminal_io.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
+#include "src/terminal/input_feed.h"
 #include "src/terminal/input_reader.h"
 #include "src/terminal/query.h"
 #include "src/terminal/terminals.h"
@@ -415,6 +416,7 @@ namespace terminal
             // Armed before the bytes go out, so a signal during the write still restores.
             arm();
             send(bytes);
+            feed.start();
         }
 
         void leave(std::string_view first)
@@ -424,6 +426,7 @@ namespace terminal
                 send_unsent();
                 return;
             }
+            feed.stop();
             console_title.restore();
             if (!closed)
             {
@@ -573,6 +576,7 @@ namespace terminal
 
         // Declared first, so the descriptors close after every member that uses them.
         OwnedTerminal terminal;
+        InputFeed feed{ terminal.fds.in };
         NonblockingOutput nonblocking;
         platform::ConsoleStateGuard console;
         platform::TerminalRestore restore;
@@ -629,9 +633,9 @@ namespace terminal
         m_state->set_cell_size(cell);
     }
 
-    InputReader Session::input_reader() const noexcept
+    InputReader Session::input_reader() noexcept
     {
-        return { m_state->terminal.fds.in, m_state->caps.pixel_mouse };
+        return { m_state->feed.queue(), m_state->caps.pixel_mouse };
     }
 
     void Session::enter(bool mouse)
