@@ -46,11 +46,15 @@ namespace terminal
         bool pixel_mouse = false;         // SGR pixel reports, mode 1016
         bool truecolor = false;
         bool over_ssh = false;
+        // What it answered at the start, so what can be asked again to time its work.
+        bool answers_status = false;     // CSI 5 n
+        bool answers_attributes = false; // DA1
+        bool slow_answer = false;        // the first of them took longer than on this computer
         Multiplexer multiplexer = Multiplexer::None;
         Quirks quirks;
         CellMetrics cell;
     };
 
-    // All but `truecolor` and `over_ssh`, which only the environment tells.
+    // All but `truecolor` and `over_ssh`, which only the environment tells, and `slow_answer`.
     [[nodiscard]] Capabilities capabilities_of(const QueryReplies &replies, platform::Multiplexer environment);
 } // namespace terminal

@@ -132,6 +132,7 @@ namespace terminal
             {
                 marked = true;
                 const Clock::time_point arrived = Clock::now();
+                out.first_marker = arrived - start;
                 deadline = std::min(deadline, arrived + std::max<Clock::duration>(MARKER_GAP, arrived - start));
             }
         }

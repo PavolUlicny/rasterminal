@@ -45,6 +45,8 @@ namespace terminal
         caps.synchronized_output = replies.synchronized_output;
         caps.kitty_keyboard = replies.kitty_keyboard;
         caps.pixel_mouse = replies.pixel_mouse;
+        caps.answers_status = replies.status;
+        caps.answers_attributes = replies.attributes;
         caps.multiplexer = multiplexer_of(replies.version, environment);
         if (replies.cell_w > 0 && replies.cell_h > 0)
         {

@@ -3,6 +3,7 @@
 #include "src/platform/terminal_io.h"
 #include "src/terminal/replies.h"
 
+#include <chrono>
 #include <functional>
 
 namespace terminal
@@ -24,6 +25,8 @@ namespace terminal
         bool interrupted = false;
         // The terminal took only a part of the query, or none.
         bool failed = false;
+        // Until the first end marker, zero when none came.
+        std::chrono::steady_clock::duration first_marker{};
     };
 
     // Reads up to `capacity` bytes and waits at most `timeout_ms` for the first; 0 for none yet and

@@ -38,6 +38,13 @@ namespace terminal
         Closed, // the terminal hung up; the program exits
     };
 
+    enum class LastQuestion : uint8_t
+    {
+        None,
+        DeviceAttributes,          // DA1
+        SecondaryDeviceAttributes, // DA2
+    };
+
     class Session
     {
       public:
@@ -81,22 +88,25 @@ namespace terminal
         // mode fails.
         void enter(bool mouse);
         // What a signal that ends the program sends before undoing the modes, such as the removal
-        // of an image; set before enter(). At most 64 bytes.
+        // of an image; set before enter(). At most 100 bytes.
         void set_emergency_removal(std::string_view bytes);
         // Undoes what enter() and set_title() sent, in reverse order, after the bytes `first`,
         // such as the removal of an image the alternate screen would leave behind. A control
         // request does not cut these writes short, so the exit after Ctrl+C still sends them.
-        // Without enter() it sends only what an earlier stalled leave still owes.
-        void leave(std::string_view first = {});
+        // Without enter() it sends only what an earlier stalled leave still owes. `last_question` names
+        // one whose answer is not on its way when others are, which would reach the shell as text: it
+        // is asked, and everything up to its answer dropped.
+        void leave(std::string_view first = {}, LastQuestion last_question = LastQuestion::None);
 
         // Writes one frame's bytes so that the terminal shows them at once, when it has a way to.
         // Retries short writes and waits out a stopped output (Ctrl+S) until it restarts or a
-        // control request arrives.
-        WriteResult write(std::string_view bytes);
+        // control request arrives. `after` follows the end of that update, for a question, since
+        // WezTerm answers nothing while one is open; with no `bytes` nothing is an update.
+        WriteResult write(std::string_view bytes, std::string_view after = {});
 
-        // Ctrl+Z: leave with `first`, raise SIGTSTP, and enter again on SIGCONT. The caller then
+        // Ctrl+Z: leave with these, raise SIGTSTP, and enter again on SIGCONT. The caller then
         // calls forget(false) on its presenter, since the terminal lost the image.
-        void suspend(std::string_view first);
+        void suspend(std::string_view first, LastQuestion last_question = LastQuestion::None);
 
         // The file name in the window title; the previous title comes back on leave(). Control
         // characters are dropped. Before enter() it waits for enter().

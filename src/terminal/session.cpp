@@ -51,6 +51,9 @@ namespace terminal
         // an empty stack keeps ours. xterm, foot and Ghostty restore the previous title.
         constexpr Change TITLE_STACK = { "\033[22;0t", "\033[23;0t" };
 
+        // A terminal on this computer or in the same building answers sooner.
+        constexpr std::chrono::milliseconds SLOW_ANSWER{ 20 };
+
         constexpr FrameMarks SYNCHRONIZED_OUTPUT = { "\033[?2026h", "\033[?2026l" };
 
         // Drops C0, DEL and UTF-8 encoded C1 controls, so a file name cannot end the OSC (a UTF-8
@@ -114,6 +117,25 @@ namespace terminal
             return known(cell) ? cell : CellMetrics{};
         }
 
+        // Whether the whole answer to it is in there.
+        bool holds_answer(std::string_view input, LastQuestion question)
+        {
+            if (question == LastQuestion::None)
+            {
+                return input.find("\033[0n") != std::string_view::npos;
+            }
+            const std::string_view start = question == LastQuestion::DeviceAttributes ? "\033[?" : "\033[>";
+            for (size_t at = input.find(start); at != std::string_view::npos; at = input.find(start, at + 1))
+            {
+                const size_t end = input.find_first_not_of("0123456789;", at + start.size());
+                if (end != std::string_view::npos && input[end] == 'c')
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // Closes an owned descriptor after every member that still uses it.
         struct OwnedTerminal
         {
@@ -172,7 +194,7 @@ namespace terminal
         {
             try
             {
-                leave({});
+                leave({}, LastQuestion::None);
             }
             catch (...) // NOLINT(bugprone-empty-catch): leave allocates its byte string; nothing is left to do here
             {
@@ -217,6 +239,7 @@ namespace terminal
             caps = capabilities_of(result.replies, environment);
             caps.truecolor = platform::detect_term_color() == platform::TermColor::TrueColor;
             caps.over_ssh = platform::over_ssh();
+            caps.slow_answer = result.first_marker > SLOW_ANSWER;
             if (known(caps.cell))
             {
                 set_cell_size(caps.cell);
@@ -339,31 +362,31 @@ namespace terminal
             return send(spans, count);
         }
 
-        WriteResult write(std::string_view bytes)
+        WriteResult write(std::string_view bytes, std::string_view after)
         {
             if (closed)
             {
                 return WriteResult::Closed;
             }
-            if (bytes.empty())
+            if (bytes.empty() && after.empty())
             {
                 return WriteResult::Written;
             }
             // Gathered into one write per attempt, so the frame bytes are never copied.
-            platform::OutputSpan spans[4] = {};
+            platform::OutputSpan spans[5] = {};
             size_t count = 0;
             if (frame_cut)
             {
                 spans[count++] = { frame_reset.data(), frame_reset.size() };
             }
-            if (!marks.begin.empty())
+            const bool marked = !bytes.empty() && !marks.begin.empty();
+            for (const std::string_view part :
+                 { marked ? marks.begin : std::string_view(), bytes, marked ? marks.end : std::string_view(), after })
             {
-                spans[count++] = { marks.begin.data(), marks.begin.size() };
-            }
-            spans[count++] = { bytes.data(), bytes.size() };
-            if (!marks.end.empty())
-            {
-                spans[count++] = { marks.end.data(), marks.end.size() };
+                if (!part.empty())
+                {
+                    spans[count++] = { part.data(), part.size() };
+                }
             }
             return send(spans, count);
         }
@@ -419,7 +442,7 @@ namespace terminal
             feed.start();
         }
 
-        void leave(std::string_view first)
+        void leave(std::string_view first, LastQuestion last_question)
         {
             if (!entered)
             {
@@ -448,12 +471,12 @@ namespace terminal
                 // Output that another program stopped (tcflow) takes nothing on Linux; the rest
                 // goes later.
                 unsent.assign(span.data, span.size);
-                if (caps.kitty_keyboard && unsent.empty())
+                if ((caps.kitty_keyboard || last_question != LastQuestion::None) && unsent.empty())
                 {
                     // A second set of undo bytes would pop what another program pushed, so a signal
                     // during the wait restores the input mode alone.
                     restore.arm(console, console_title, terminal.fds.out, unsent);
-                    discard_late_input();
+                    discard_late_input(last_question);
                 }
             }
             platform::disable_raw_mode(&console);
@@ -473,15 +496,16 @@ namespace terminal
         }
 
         // Until the terminal has read the undo bytes it reports key releases, and the release of
-        // the key that quit would reach the shell as text. The reply to a status request comes
-        // after the last report, so everything up to it is dropped. A terminal that takes longer than
-        // the timeout leaves both to the shell.
-        void discard_late_input() const
+        // the key that quit would reach the shell as text, as would the answers still on their way. The
+        // reply to one more question comes after all of them, so everything up to it is dropped. A
+        // terminal that takes longer than the timeout leaves them to the shell.
+        void discard_late_input(LastQuestion question) const
         {
-            constexpr std::string_view REQUEST = "\033[5n";
-            constexpr std::string_view REPLY = "\033[0n";
+            const std::string_view request = question == LastQuestion::None               ? "\033[5n"
+                                             : question == LastQuestion::DeviceAttributes ? "\033[c"
+                                                                                          : "\033[>c";
             constexpr std::chrono::milliseconds TIMEOUT{ 2000 };
-            platform::OutputSpan span = { REQUEST.data(), REQUEST.size() };
+            platform::OutputSpan span = { request.data(), request.size() };
             if (platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50) != platform::OutputStatus::Written)
             {
                 return;
@@ -505,12 +529,13 @@ namespace terminal
                     return;
                 }
                 input.append(bytes.data(), static_cast<size_t>(got));
-                if (input.find(REPLY) != std::string::npos)
+                if (holds_answer(input, question))
                 {
                     return;
                 }
                 // The reply can be split between two reads.
-                input.erase(0, input.size() - std::min(input.size(), REPLY.size() - 1));
+                constexpr size_t LONGEST = 64;
+                input.erase(0, input.size() - std::min(input.size(), LONGEST));
             }
         }
 
@@ -544,11 +569,11 @@ namespace terminal
             }
         }
 
-        void suspend(std::string_view first)
+        void suspend(std::string_view first, LastQuestion last_question)
         {
             const bool was_entered = entered;
             const bool with_mouse = mouse;
-            leave(first);
+            leave(first, last_question);
             platform::stop_for_job_control(terminal.fds.in);
             // A termination request that ended the stop ends the program, which leaves the
             // terminal to the shell instead of taking it back, from the background perhaps.
@@ -648,19 +673,19 @@ namespace terminal
         m_state->emergency_removal = bytes;
     }
 
-    void Session::leave(std::string_view first)
+    void Session::leave(std::string_view first, LastQuestion last_question)
     {
-        m_state->leave(first);
+        m_state->leave(first, last_question);
     }
 
-    WriteResult Session::write(std::string_view bytes)
+    WriteResult Session::write(std::string_view bytes, std::string_view after)
     {
-        return m_state->write(bytes);
+        return m_state->write(bytes, after);
     }
 
-    void Session::suspend(std::string_view first)
+    void Session::suspend(std::string_view first, LastQuestion last_question)
     {
-        m_state->suspend(first);
+        m_state->suspend(first, last_question);
     }
 
     void Session::set_title(std::string_view title)
