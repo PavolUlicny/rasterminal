@@ -810,7 +810,7 @@ namespace app
         input.supersample = supersample->factor;
         // The runtime tracks changes against the description it filled last, so the
         // screenshot reuses the screen's.
-        const bool on_screen = std::exchange(m_image, nullptr) != nullptr && m_shown;
+        const bool on_screen = std::exchange(m_image, nullptr) != nullptr;
         fill(input);
         const render::Image &rendered = m_backend->render(m_desc);
         m_unrendered = false;
@@ -839,7 +839,7 @@ namespace app
         // A screenshot usually renders far more pixels than the screen.
         m_backend->release_targets();
         // The terminal still shows its picture, so only what lookups under the cursor read is drawn again.
-        if (on_screen)
+        if (on_screen && m_shown)
         {
             fill(drawn(*m_shown));
             m_image = &m_backend->render(m_desc);
