@@ -46,14 +46,17 @@ add_executable(rasterminal_tests
   ui/test_hud.cpp
   ui/test_text.cpp
   ui/test_terminal_cells.cpp
+  output/speed_simulator.cpp
   output/test_blocks.cpp
   output/test_kitty.cpp
   output/test_kitty_encoder.cpp
   output/test_png.cpp
   output/test_protocol.cpp
+  output/test_sample_budget.cpp
   output/test_sixel.cpp
   output/test_sixel_encoder.cpp
   output/test_sixel_palette.cpp
+  output/test_speed_control.cpp
   import/test_byte_reader.cpp
   import/test_resources.cpp
   import/test_import.cpp

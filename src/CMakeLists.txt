@@ -289,6 +289,8 @@ rasterminal_module(terminal
   USES platform)
 rasterminal_module(output
   SOURCES
+    output/adapt/governor.cpp
+    output/adapt/sample_budget.cpp
     output/blocks/blocks.cpp
     output/kitty/kitty.cpp
     output/kitty/kitty_presenter.cpp

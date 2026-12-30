@@ -1,0 +1,504 @@
+#include "tests/output/speed_simulator.h"
+
+#include "tests/test.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace
+{
+    using speed_simulator::Motion;
+    using speed_simulator::Result;
+    using speed_simulator::Scenario;
+
+    // What a run has to show, in the units of Result.
+    struct Limits
+    {
+        double fps = 0.0;
+        double smallest = 0.0;
+        double largest = 101.0;
+        double exact = 1e9;
+        double late = 1e9;
+        double first = 1e9;
+        double gap = 1e9;
+        double changes = 1e9;
+        double slowest = 0.0;
+        double fastest = 1e9;
+        double opened = 1e9;
+        double stopped = 1e9;
+        double best = 1e9;
+    };
+
+    struct Case
+    {
+        Scenario scenario;
+        Limits limits;
+        // For the same link with TCP's slow start, where that makes a difference.
+        std::optional<Limits> slow_start{};
+    };
+
+    constexpr size_t SEEDS = 5;
+
+    // The median over runs that differ in jitter and moments. A single run can sit on a threshold.
+    Result typical(const Scenario &scenario)
+    {
+        std::array<Result, SEEDS> runs;
+        for (size_t i = 0; i < SEEDS; i++)
+        {
+            runs[i] = speed_simulator::run(scenario, static_cast<uint32_t>(i + 1));
+        }
+        Result middle;
+        for (double Result::*const field :
+             { &Result::fps, &Result::size, &Result::late, &Result::first, &Result::gap, &Result::changes,
+               &Result::rate, &Result::exact, &Result::opened, &Result::stopped, &Result::best, &Result::begun })
+        {
+            std::array<double, SEEDS> values{};
+            for (size_t i = 0; i < SEEDS; i++)
+            {
+                values[i] = runs[i].*field;
+            }
+            std::ranges::sort(values);
+            middle.*field = values[SEEDS / 2];
+        }
+        return middle;
+    }
+
+    std::string number(double value)
+    {
+        std::array<char, 32> text{};
+        std::snprintf(text.data(), text.size(), "%.4g", value);
+        return text.data();
+    }
+
+    // The limits a scenario misses, one line each; empty when it meets all.
+    std::string misses(const Case &item)
+    {
+        const Result result = typical(item.scenario);
+        const Limits &limits = item.limits;
+        std::string text;
+        const auto check = [&](const char *what, double value, double least, double most)
+        {
+            if (value < least || value > most || std::isnan(value))
+            {
+                text += "\n        " + std::string(item.scenario.name) + ": " + what + " " + number(value) +
+                        ", not in " + number(least) + " to " + number(most);
+            }
+        };
+        check("pictures a second", result.fps, limits.fps, 1e9);
+        check("size in percent", result.size, limits.smallest, limits.largest);
+        check("ms late", result.late, 0, limits.late);
+        check("ms for the first picture", result.first, 0, limits.first);
+        check("ms between two pictures", result.gap, 0, limits.gap);
+        check("size changes a second", result.changes, 0, limits.changes);
+        check("speed against the true one", result.rate, limits.slowest, limits.fastest);
+        check("s to the exact picture", result.exact, limits.exact < 1e9 ? 1e-3 : 0, limits.exact);
+        check("s to the first exact picture", result.opened, limits.opened < 1e9 ? 1e-3 : 0, limits.opened);
+        check("ms for 95% of first pictures", result.stopped, 0, limits.stopped);
+        check("s to the best size", result.best, 0, limits.best);
+        if (std::getenv("RASTERMINAL_SPEED_TABLE") != nullptr)
+        {
+            std::printf(
+                "%-28s %5.1f fps %5.1f%% late %4.0f first %4.0f gap %5.0f changes %3.1f rate %4.2f exact %5.2f open "
+                "%5.2f stops %4.0f begun %.2f %s\n",
+                item.scenario.name, result.fps, result.size, result.late, result.first, result.gap, result.changes,
+                result.rate, result.exact, result.opened, result.stopped, result.begun, text.empty() ? "" : "MISS"
+            );
+        }
+        return text;
+    }
+
+    void expect_all(std::initializer_list<Case> cases, bool with_slow_start = false)
+    {
+        std::string text;
+        for (const Case &item : cases)
+        {
+            text += misses(item);
+            if (with_slow_start)
+            {
+                Case twin = item;
+                twin.scenario.link.slow_start = true;
+                twin.limits = item.slow_start.value_or(item.limits);
+                text += misses(twin);
+            }
+        }
+        if (!text.empty())
+        {
+            ASSERT_FAIL(text);
+        }
+    }
+} // namespace
+
+// Moving again while the picture sharpens has to wait for what is on its way.
+TEST(speed_control, a_new_movement_is_on_screen_at_once_while_the_picture_sharpens)
+{
+    expect_all(
+        {
+            { { .name = "stops 150K",
+                .link = { .rate = 150000, .round_trip = 0.15 },
+                .motion = Motion::Stops,
+                .end = 60 },
+              { .stopped = 230 } },
+            { { .name = "stops 300K",
+                .link = { .rate = 300000, .round_trip = 0.1 },
+                .motion = Motion::Stops,
+                .end = 60 },
+              { .stopped = 230 } },
+            { { .name = "stops 1M", .link = { .rate = 1e6, .round_trip = 0.08 }, .motion = Motion::Stops, .end = 60 },
+              { .stopped = 230 } },
+            { { .name = "stops 1M jit",
+                .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.005 },
+                .motion = Motion::Stops,
+                .end = 60 },
+              { .stopped = 300 } },
+            { { .name = "stops 2M long",
+                .link = { .rate = 2e6, .round_trip = 0.15 },
+                .motion = Motion::Stops,
+                .end = 60 },
+              { .stopped = 280 },
+              Limits{ .stopped = 450 } },
+            { { .name = "stops 6M", .link = { .rate = 6e6, .round_trip = 0.04 }, .motion = Motion::Stops, .end = 60 },
+              { .stopped = 230 } },
+            { { .name = "stops 6M jit",
+                .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.005 },
+                .motion = Motion::Stops,
+                .end = 60 },
+              { .stopped = 230 } },
+            { { .name = "stops 15M", .link = { .rate = 1.5e7, .round_trip = 0.1 }, .motion = Motion::Stops, .end = 60 },
+              { .stopped = 230 },
+              Limits{ .stopped = 450 } },
+            { { .name = "stops 40M", .link = { .rate = 4e7, .round_trip = 0.02 }, .motion = Motion::Stops, .end = 60 },
+              { .stopped = 230 } },
+        },
+        true
+    );
+}
+
+// Over ssh the first picture is a small one, and its one answer says little about the link.
+TEST(speed_control, the_first_exact_picture_follows_a_small_one)
+{
+    expect_all(
+        {
+            { { .name = "open 150K 1.5",
+                .link = { .rate = 150000, .round_trip = 0.15 },
+                .end = 40,
+                .opens = 6.1,
+                .megapixels = 1.5 },
+              { .opened = 4.96 } },
+            { { .name = "open 1M 1.5",
+                .link = { .rate = 1e6, .round_trip = 0.08 },
+                .end = 40,
+                .opens = 2.2,
+                .megapixels = 1.5 },
+              { .opened = 1.23 } },
+            { { .name = "open 1M jit 1.5",
+                .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.01 },
+                .end = 40,
+                .opens = 2.2,
+                .megapixels = 1.5 },
+              { .opened = 1.93 } },
+            { { .name = "open 6M 1.5",
+                .link = { .rate = 6e6, .round_trip = 0.04 },
+                .end = 40,
+                .opens = 1.6,
+                .megapixels = 1.5 },
+              { .opened = 0.56 } },
+            { { .name = "open 6M jit 1.5",
+                .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.01 },
+                .end = 40,
+                .opens = 1.6,
+                .megapixels = 1.5 },
+              { .opened = 1.26 } },
+            { { .name = "open 40M 1.5",
+                .link = { .rate = 4e7, .round_trip = 0.02 },
+                .end = 40,
+                .opens = 1.5,
+                .megapixels = 1.5 },
+              { .opened = 0.4 } },
+            { { .name = "open 40M lan 1.5",
+                .link = { .rate = 4e7, .round_trip = 0.002 },
+                .end = 40,
+                .opens = 1.5,
+                .megapixels = 1.5 },
+              { .opened = 0.32 } },
+            { { .name = "open 110M lan 1.5",
+                .link = { .rate = 1.1e8, .round_trip = 0.0005 },
+                .end = 40,
+                .opens = 1.5,
+                .megapixels = 1.5 },
+              { .opened = 0.31 } },
+            { { .name = "open 150K 5.7",
+                .link = { .rate = 150000, .round_trip = 0.15 },
+                .end = 40,
+                .opens = 19.1,
+                .megapixels = 5.7 },
+              { .opened = 16.33 } },
+            { { .name = "open 1M 5.7",
+                .link = { .rate = 1e6, .round_trip = 0.08 },
+                .end = 40,
+                .opens = 4.1,
+                .megapixels = 5.7 },
+              { .opened = 2.93 } },
+            { { .name = "open 1M jit 5.7",
+                .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.01 },
+                .end = 40,
+                .opens = 4.1,
+                .megapixels = 5.7 },
+              { .opened = 3.63 } },
+            { { .name = "open 6M 5.7",
+                .link = { .rate = 6e6, .round_trip = 0.04 },
+                .end = 40,
+                .opens = 1.9,
+                .megapixels = 5.7 },
+              { .opened = 0.85 } },
+            { { .name = "open 6M jit 5.7",
+                .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.01 },
+                .end = 40,
+                .opens = 1.9,
+                .megapixels = 5.7 },
+              { .opened = 1.55 } },
+            { { .name = "open 40M 5.7",
+                .link = { .rate = 4e7, .round_trip = 0.02 },
+                .end = 40,
+                .opens = 1.6,
+                .megapixels = 5.7 },
+              { .opened = 0.44 },
+              Limits{ .opened = 0.6 } },
+            { { .name = "open 40M lan 5.7",
+                .link = { .rate = 4e7, .round_trip = 0.002 },
+                .end = 40,
+                .opens = 1.6,
+                .megapixels = 5.7 },
+              { .opened = 0.37 } },
+            { { .name = "open 110M lan 5.7",
+                .link = { .rate = 1.1e8, .round_trip = 0.0005 },
+                .end = 40,
+                .opens = 1.5,
+                .megapixels = 5.7 },
+              { .opened = 0.32 } },
+        },
+        true
+    );
+}
+
+TEST(speed_control, every_link_and_computer_meets_its_limits)
+{
+    expect_all({
+        { { .name = "150K 150ms", .link = { .rate = 150000, .round_trip = 0.15 }, .end = 60, .pause = 17 },
+          { .fps = 16, .exact = 16, .late = 230, .changes = 1.5, .slowest = 0.8, .fastest = 1.3 } },
+        { { .name = "1M 80ms" },
+          { .fps = 23, .smallest = 9, .exact = 2.5, .late = 100, .changes = 1.5, .slowest = 0.8, .fastest = 1.3 } },
+        { { .name = "1M 80ms spin", .motion = Motion::Spin },
+          { .fps = 23, .smallest = 9, .late = 100, .changes = 1.5, .slowest = 0.8, .fastest = 1.3 } },
+        { { .name = "6M 40ms", .link = { .rate = 6e6, .round_trip = 0.04 } },
+          { .fps = 29, .smallest = 15, .exact = 0.8, .late = 90, .changes = 2 } },
+        { { .name = "40M 8ms", .link = { .rate = 4e7, .round_trip = 0.008 } },
+          { .fps = 55, .smallest = 30, .exact = 0.5, .late = 60, .changes = 3 } },
+        { { .name = "1M, first picture whole", .whole_first = true },
+          { .fps = 23, .smallest = 9, .exact = 2.5, .slowest = 0.8 } },
+        { { .name = "local 300M",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .whole_first = true },
+          { .fps = 55, .smallest = 60, .exact = 0.4, .late = 40, .changes = 2 } },
+        { { .name = "rtt 20 to 50", .link = { .round_trip = 0.02 }, .change = { .from = 4.9, .round_trip = 0.05 } },
+          { .fps = 23, .smallest = 9, .exact = 2.6, .slowest = 0.8 } },
+        { { .name = "rtt 20 to 80", .link = { .round_trip = 0.02 }, .change = { .from = 4.9, .round_trip = 0.08 } },
+          { .fps = 23, .smallest = 9, .exact = 2.6, .slowest = 0.8 } },
+        { { .name = "rtt 20 to 220", .link = { .round_trip = 0.02 }, .change = { .from = 4.9, .round_trip = 0.22 } },
+          { .fps = 23, .smallest = 8, .exact = 2.8, .slowest = 0.8 } },
+        { { .name = "rtt 20 to 220 spin",
+            .link = { .round_trip = 0.02 },
+            .change = { .from = 4.9, .round_trip = 0.22 },
+            .motion = Motion::Spin },
+          { .fps = 23, .smallest = 8, .slowest = 0.8 } },
+        { { .name = "rtt 220 to 20", .link = { .round_trip = 0.22 }, .change = { .from = 4.9, .round_trip = 0.02 } },
+          { .fps = 23, .smallest = 9, .exact = 2.5, .slowest = 0.8 } },
+        { { .name = "jitter 50 on 20, 1M", .link = { .round_trip = 0.02, .jitter = 0.05 }, .end = 84, .pause = 14 },
+          { .fps = 15, .smallest = 5, .exact = 9, .late = 250 } },
+        { { .name = "jitter 50 on 20, 1M spin",
+            .link = { .round_trip = 0.02, .jitter = 0.05 },
+            .motion = Motion::Spin },
+          { .fps = 13, .late = 250 } },
+        { { .name = "jitter 50 on 20, 6M",
+            .link = { .rate = 6e6, .round_trip = 0.02, .jitter = 0.05 },
+            .end = 84,
+            .pause = 14 },
+          { .fps = 15, .smallest = 5, .exact = 12, .late = 250 } },
+        { { .name = "jitter 30 on 150, 150K",
+            .link = { .rate = 150000, .round_trip = 0.15, .jitter = 0.03 },
+            .end = 80,
+            .pause = 23 },
+          { .fps = 11, .exact = 22, .late = 400 } },
+        { { .name = "one answer lost", .lost_answer = 41 },
+          { .fps = 23, .smallest = 9, .exact = 2.6, .slowest = 0.8 } },
+        { { .name = "one answer lost, spin", .motion = Motion::Spin, .lost_answer = 41 },
+          { .fps = 23, .smallest = 9, .late = 110, .slowest = 0.8 } },
+        { { .name = "outage 6 s", .outage = { .from = 7, .until = 13 } },
+          { .fps = 23, .smallest = 9, .exact = 2.6, .slowest = 0.8 } },
+        { { .name = "outage 6 s, spin", .motion = Motion::Spin, .outage = { .from = 7, .until = 13 } },
+          { .fps = 23, .smallest = 8, .late = 120, .slowest = 0.8 } },
+        { { .name = "deaf from 8 s, spin", .motion = Motion::Spin, .silence = { .from = 8 } }, { .fps = 9 } },
+        { { .name = "deaf from 8 s", .end = 60, .pause = 8, .silence = { .from = 8 } }, { .fps = 9, .exact = 8 } },
+        { { .name = "deaf 8 to 14 s", .silence = { .from = 8, .until = 14 } },
+          { .fps = 23, .smallest = 9, .exact = 2.6, .slowest = 0.8 } },
+        { { .name = "6M to 600K",
+            .link = { .rate = 6e6, .round_trip = 0.04 },
+            .change = { .from = 8, .rate = 600000 },
+            .motion = Motion::Spin },
+          { .fps = 16, .largest = 12, .late = 150 } },
+        { { .name = "6M to 600K and back",
+            .link = { .rate = 6e6, .round_trip = 0.04 },
+            .change = { .from = 8, .until = 14, .rate = 600000 },
+            .motion = Motion::Spin },
+          { .fps = 29, .smallest = 15 } },
+        { { .name = "slow PC, 1M, 4M samples/s", .per_sample = 2.5e-7 }, { .fps = 20, .late = 200 } },
+        { { .name = "slow PC, 1M, 8M samples/s", .per_sample = 1.25e-7 }, { .fps = 20, .late = 200 } },
+        { { .name = "1M, 5 ms of work", .per_frame = 0.005 },
+          { .fps = 22, .smallest = 9, .late = 135, .changes = 2, .slowest = 0.8, .fastest = 1.35 } },
+        { { .name = "1M, 12 ms of work", .per_frame = 0.012 },
+          { .fps = 22, .smallest = 9, .late = 142, .changes = 2, .slowest = 0.8, .fastest = 1.35 } },
+        { { .name = "1M, 25 ms of work", .per_frame = 0.025 },
+          { .fps = 22, .smallest = 9, .late = 155, .changes = 2, .slowest = 0.7, .fastest = 1.35 } },
+        { { .name = "6M, 12 ms of work", .link = { .rate = 6e6, .round_trip = 0.04 }, .per_frame = 0.012 },
+          { .fps = 29, .late = 100, .changes = 2, .slowest = 0.65, .fastest = 1.35 } },
+        { { .name = "150K, 12 ms of work",
+            .link = { .rate = 150000, .round_trip = 0.15 },
+            .end = 60,
+            .pause = 17,
+            .per_frame = 0.012 },
+          { .fps = 16, .late = 260, .changes = 4, .slowest = 0.75, .fastest = 1.35 } },
+        { { .name = "1M, jitter 5", .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.005 } }, { .late = 138 } },
+        { { .name = "1M, jitter 10", .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.01 } }, { .late = 160 } },
+        { { .name = "1M, jitter 20", .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.02 } }, { .late = 138 } },
+        { { .name = "6M, jitter 5", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.005 } }, { .late = 118 } },
+        { { .name = "6M, jitter 10", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.01 } }, { .late = 118 } },
+        { { .name = "6M, jitter 20", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.02 } }, { .late = 118 } },
+        { { .name = "40M, jitter 5", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.005 } }, { .late = 89 } },
+        { { .name = "40M, jitter 10", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.01 } }, { .late = 89 } },
+        { { .name = "40M, jitter 20", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.02 } }, { .late = 89 } },
+        { { .name = "tcp 1M 80ms", .link = { .rate = 1e6, .round_trip = 0.08, .slow_start = true } },
+          { .fps = 23, .first = 100 } },
+        { { .name = "tcp 6M 40ms", .link = { .rate = 6e6, .round_trip = 0.04, .slow_start = true } },
+          { .fps = 23, .first = 170 } },
+        { { .name = "tcp 20M 150ms", .link = { .rate = 2e7, .round_trip = 0.15, .slow_start = true } },
+          { .fps = 23, .first = 130 } },
+        { { .name = "tcp 40M 8ms", .link = { .rate = 4e7, .round_trip = 0.008, .slow_start = true } },
+          { .fps = 23, .first = 65 } },
+        { { .name = "tcp 20M 30ms", .link = { .rate = 2e7, .round_trip = 0.03, .slow_start = true } },
+          { .fps = 23, .first = 170 } },
+        { { .name = "35M, rtt 170", .link = { .rate = 3.5e7, .round_trip = 0.17 }, .end = 60 },
+          { .fps = 38, .smallest = 22, .exact = 1, .late = 150 } },
+        { { .name = "28M, rtt 47", .link = { .rate = 2.86e7, .round_trip = 0.047 }, .end = 60 },
+          { .fps = 38, .smallest = 30, .exact = 1, .late = 80 } },
+        { { .name = "22M, rtt 129", .link = { .rate = 2.24e7, .round_trip = 0.129 }, .end = 60 },
+          { .fps = 38, .smallest = 24, .exact = 1, .late = 125 } },
+        { { .name = "terminal 15 ms",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .whole_first = true,
+            .terminal_picture = 0.015 },
+          { .fps = 36, .smallest = 30, .exact = 1, .late = 85 } },
+        { { .name = "terminal 30 ms",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .whole_first = true,
+            .terminal_picture = 0.03 },
+          { .fps = 20, .smallest = 30, .exact = 1, .late = 130 } },
+        { { .name = "terminal 45 ms",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .whole_first = true,
+            .terminal_picture = 0.045 },
+          { .fps = 13.3333, .smallest = 30, .exact = 1, .late = 175 } },
+        { { .name = "terminal 60 ms",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .whole_first = true,
+            .terminal_picture = 0.06 },
+          { .fps = 10, .smallest = 30, .exact = 1, .late = 220 } },
+        { { .name = "terminal 90 ms",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .whole_first = true,
+            .terminal_picture = 0.09 },
+          { .fps = 6.66667, .smallest = 30, .exact = 1, .late = 310 } },
+        { { .name = "terminal 45 ms, 1M", .terminal_picture = 0.045 },
+          { .fps = 15, .smallest = 3.9, .exact = 4, .late = 220 } },
+        { { .name = "slow PC, local",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .whole_first = true,
+            .per_sample = 4e-8,
+            .per_pixel = 1e-8,
+            .megapixels = 2,
+            .max_factor = 1 },
+          { .fps = 45, .smallest = 30 } },
+        { { .name = "slower PC, local",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .per_sample = 8e-8,
+            .per_pixel = 1e-8,
+            .megapixels = 2,
+            .max_factor = 1 },
+          { .fps = 38, .smallest = 24 } },
+        { { .name = "slow PC, 40M",
+            .link = { .rate = 4e7, .round_trip = 0.008 },
+            .per_sample = 4e-8,
+            .per_pixel = 1e-8,
+            .megapixels = 2,
+            .max_factor = 1 },
+          { .fps = 45, .smallest = 28 } },
+        { { .name = "busy 10 s, local",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .motion = Motion::Spin,
+            .busy = { .from = 5, .until = 15 } },
+          { .fps = 55, .smallest = 60 } },
+        { { .name = "busy 40 s, local",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .motion = Motion::Spin,
+            .end = 75,
+            .busy = { .from = 5, .until = 45 } },
+          { .fps = 55, .smallest = 60 } },
+        { { .name = "quality 100, 1M", .lowest_percent = 100 }, { .fps = 0.4, .smallest = 100, .late = 2600 } },
+        { { .name = "quality 100, 1M spin", .motion = Motion::Spin, .lowest_percent = 100 },
+          { .fps = 0.35, .smallest = 100, .late = 2600 } },
+        { { .name = "quality 100, 150K spin",
+            .link = { .rate = 150000, .round_trip = 0.15 },
+            .motion = Motion::Spin,
+            .end = 120,
+            .lowest_percent = 100 },
+          { .fps = 0.07, .late = 16000 } },
+        { { .name = "quality 100, 40M", .link = { .rate = 4e7, .round_trip = 0.008 }, .lowest_percent = 100 },
+          { .fps = 18, .smallest = 100, .late = 160 } },
+        { { .name = "quality 3-20, 40M", .link = { .rate = 4e7, .round_trip = 0.008 }, .highest_percent = 20 },
+          { .fps = 55, .smallest = 19 } },
+        { { .name = "target 60, 1M", .target_fps = 60 }, { .fps = 50, .late = 150 } },
+        { { .name = "target 5, 1M", .target_fps = 5 }, { .fps = 4.8, .smallest = 25 } },
+        { { .name = "top 120, local",
+            .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
+            .megapixels = 2,
+            .top_fps = 120 },
+          { .fps = 110, .smallest = 50 } },
+        { { .name = "top 120, 1M", .top_fps = 120 }, { .fps = 23, .smallest = 9 } },
+        { { .name = "top 10, 1M", .top_fps = 10 }, { .fps = 9.5, .smallest = 15 } },
+    });
+}
+
+// Small frames say little about the speed, and taken at their word they hold a fast terminal back.
+// The first picture is whole there, unless something looks like ssh.
+TEST(speed_control, a_fast_terminal_gets_the_best_size_soon)
+{
+    Scenario fast{ .name = "fast terminal",
+                   .link = { .rate = 1e9, .round_trip = 0.0002, .ssh_steps = false },
+                   .whole_first = true,
+                   .terminal_picture = 0.001,
+                   .terminal_byte = 1e-9,
+                   .megapixels = 2 };
+    Limits limits{ .fps = 58, .smallest = 99, .best = 0.15 };
+    expect_all({ { fast, limits } });
+    fast.name = "fast terminal, small first";
+    fast.whole_first = false;
+    limits.best = 1.5;
+    expect_all({ { fast, limits } });
+}
