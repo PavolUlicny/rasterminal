@@ -922,12 +922,13 @@ namespace app
             return true;
         }
         frame::FrameInput input = next_input();
+        const bool other_look = !m_shown || appearance(*m_shown) != appearance(input);
         if (draft)
         {
             input.output_width = draft->size.width;
             input.output_height = draft->size.height;
             // A look that just became ready has only the full picture's factor compiled.
-            input.supersample = m_factors_ready ? draft->supersample : input.supersample;
+            input.supersample = m_factors_ready && !other_look ? draft->supersample : input.supersample;
         }
         bool same = false; // the picture on screen, in whatever size
         bool shown = false;
@@ -950,7 +951,6 @@ namespace app
         {
             return false;
         }
-        const bool other_look = !m_shown || appearance(*m_shown) != appearance(input);
         m_image = &m_backend->render(m_desc);
         m_unrendered = false;
         if (other_look)
@@ -980,17 +980,19 @@ namespace app
         return input;
     }
 
-    // Asks for the pipelines of every supersample factor a draft with the look of m_desc can have.
+    // Asks for the pipelines of every supersample factor a draft with the look of m_desc can have, also
+    // for what its animations turn into.
     void SceneView::compile_factors()
     {
         const frame::View view = m_desc.view;
-        m_factors_ready = true;
         for (uint32_t factor = 1; factor <= m_backend->limits(m_desc.look).max_supersample; factor++)
         {
             m_desc.view.supersample = factor;
-            m_factors_ready = m_backend->ready(m_desc, std::chrono::milliseconds{ 0 }) && m_factors_ready;
+            static_cast<void>(m_backend->ready(m_desc, std::chrono::milliseconds{ 0 }));
+            static_cast<void>(compile_ahead());
         }
         m_desc.view = view;
+        m_factors_ready = !m_backend->compiling();
     }
 
     // Asks for the pipelines the scene's animations can need under the look of m_desc. True when the

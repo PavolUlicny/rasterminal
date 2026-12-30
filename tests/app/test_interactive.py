@@ -1179,7 +1179,8 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_images(8, mark)
         self.quit(viewer)
 
-    # The old look plays on until the new one and its glass are there, and the clock never stops.
+    # The old look plays on until the new one and its glass are there, and the clock never stops. A slow
+    # device misses the high frame rate and draws the moving frames with fewer samples.
     def test_an_animation_goes_on_while_a_look_compiles(self):
         model = self.turning_to_glass()
         # lavapipe leaves part of the compiling to the first draw, which would count as a pause here. Its cache on
@@ -1188,11 +1189,13 @@ class InteractiveTest(support.BinaryTest):
             viewer = self.start_gpu("--no-watch", "--play", shadows, model=model)
             viewer.wait_for(b"0.9/1.0s")
             self.quit(viewer)
-        viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=model, compile_delay=COMPILE_DELAY)
-        viewer.wait_for(b"0.1/1.0s")
-        viewer.send(b"s")
-        self.assertLess(self.longest_pause(viewer, 2.0 * COMPILE_DELAY / 1000), 0.6 * COMPILE_DELAY / 1000)
-        self.quit(viewer)
+        for rate in (("--max-fps", "30"), ("--target-fps", "200")):
+            with self.subTest(rate=rate):
+                viewer = self.start_gpu("--no-watch", "--play", *rate, model=model, compile_delay=COMPILE_DELAY)
+                viewer.wait_for(b"0.1/1.0s")
+                viewer.send(b"s")
+                self.assertLess(self.longest_pause(viewer, 2.0 * COMPILE_DELAY / 1000), 0.6 * COMPILE_DELAY / 1000)
+                self.quit(viewer)
 
     # The frame the turn renders loses the device while the clock stands.
     def test_device_loss_while_an_animation_waits(self):
@@ -1735,15 +1738,16 @@ class InteractiveTest(support.BinaryTest):
         self.quit(viewer)
 
     def drag_image(self, reply, press, drag):
-        """The first kitty frame, the last one after a left drag from `press` to `drag` (x, y in
-        report units), and whether the viewer turned on pixel reports."""
+        """The first picture, the last one after a left drag from `press` to `drag` (x, y in report
+        units), and whether the viewer turned on pixel reports."""
         viewer = self.start("--graphics", "kitty", reply=reply)
-        first = viewer.wait_frame(kitty_frame)
+        viewer.wait_frame(kitty_frame)
         time.sleep(0.3)
         mark = viewer.send(b"\x1b[<0;%d;%dM\x1b[<32;%d;%dM\x1b[<0;%d;%dm" % (*press, *drag, *drag))
         viewer.wait_frame(kitty_frame, mark)
         viewer.wait_quiet()
-        last = [f for f in viewer.frames(mark) if kitty_frame(f)][-1]
+        # Without their ids: whether a whole moving picture or a resting one comes last depends on the time.
+        (_, *first), (_, *last) = kitty_uploads(viewer.since(0))[0], kitty_uploads(viewer.since(mark))[-1]
         pixel_reports = b"\x1b[?1016h" in viewer.since(0)
         self.quit(viewer)
         return first, last, pixel_reports

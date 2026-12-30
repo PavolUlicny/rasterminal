@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -51,6 +52,8 @@ namespace
         bool compiling = false;   // no look but the one on screen is ready
         uint32_t renders = 0;
         frame::View view; // of the last render
+        // Asked for ahead of a render: how many frames with each supersample factor.
+        std::map<uint32_t, uint32_t> asked;
         float line_width = 0.0f;
         float point_size = 0.0f;
     };
@@ -81,8 +84,9 @@ namespace
             m_faults.point_size = frame.look.point_size;
             return m_inner->render(frame);
         }
-        [[nodiscard]] bool ready(const frame::FrameDesc & /*frame*/, std::chrono::milliseconds /*wait*/) override
+        [[nodiscard]] bool ready(const frame::FrameDesc &frame, std::chrono::milliseconds /*wait*/) override
         {
+            ++m_faults.asked[frame.view.supersample];
             return !m_faults.compiling;
         }
         [[nodiscard]] bool compiling() override { return m_faults.compiling; }
@@ -412,6 +416,38 @@ TEST(scene_view, a_draft_finds_the_surface_under_the_cursor)
     ASSERT_FALSE(v.message() == "No surface under the cursor");
     v.view->act(Action::SetPivot, v.now, { .x = -0.66, .y = -0.49 });
     ASSERT_TRUE(v.message() == "No surface under the cursor");
+}
+
+// Nothing asked for its other factors while the last look was on screen.
+TEST(scene_view, a_new_look_is_first_drawn_with_the_factor_it_was_compiled_for)
+{
+    viewer::Settings settings = cpu_settings();
+    settings.supersample = 2;
+    Viewer v({ HOUSE }, settings);
+    ASSERT_TRUE(v.draw());
+    const app::SceneView::Draft draft{ .size = SIZE, .supersample = 1 };
+    ASSERT_TRUE(v.view->render(v.now, draft, false));
+    ASSERT_EQ(v.faults.view.supersample, 1u);
+    v.view->act(Action::NextStyle, v.now);
+    ASSERT_TRUE(v.view->render(v.now, draft, false));
+    ASSERT_EQ(v.faults.view.supersample, 2u);
+    ASSERT_TRUE(v.view->render(v.now, draft, false));
+    ASSERT_EQ(v.faults.view.supersample, 1u);
+}
+
+// A slow computer can lower the factor before the animation changes what is drawn.
+TEST(scene_view, what_an_animation_turns_into_is_compiled_for_every_factor)
+{
+    Viewer still({ HOUSE });
+    ASSERT_TRUE(still.draw());
+    Viewer played({ PLAYED });
+    ASSERT_TRUE(played.draw());
+    ASSERT_TRUE(still.faults.asked.size() > 1u);
+    ASSERT_EQ(played.faults.asked.size(), still.faults.asked.size());
+    for (const auto &[factor, frames] : played.faults.asked)
+    {
+        ASSERT_TRUE(frames > still.faults.asked[factor]);
+    }
 }
 
 // A look is no longer awaited once the backend has it, before any frame shows it.
