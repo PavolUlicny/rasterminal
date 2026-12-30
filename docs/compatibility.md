@@ -6,17 +6,19 @@
 
 | Protocol | Terminals |
 | --- | --- |
-| Kitty graphics | kitty, Ghostty and others with the kitty graphics protocol |
-| Sixel | foot, mlterm, Windows Terminal 1.22 or newer, `xterm -ti vt340` |
+| Kitty graphics | kitty, Ghostty, WezTerm, Konsole, Rio, and VS Code with `terminal.integrated.enableImages` on |
+| Sixel | foot, Contour, mlterm, mintty, Tabby, Windows Terminal 1.22 or newer, `xterm -ti vt340` |
 | Half-blocks | Any terminal with UTF-8 and ANSI color, including the Windows 10 console |
 
-`--graphics` picks a protocol yourself, and `--color` sets the color depth.
+rasterminal asks the terminal what it can draw, so others with these protocols work too. `--graphics` picks a protocol yourself, and `--color` sets the color depth.
 
-**The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. Pixel graphics do not work through those, so run rasterminal outside them for full resolution.
+**The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. Pixel graphics do not work through those, so run rasterminal outside them for full resolution. In zellij they work locally but not over SSH.
 
 **Colors look wrong or banded.** rasterminal found only 256 colors. Try `--color truecolor`.
 
-**Frames disappear in xterm.** A detailed sixel frame passed xterm's size limit. Start it with `xterm -ti vt340 -xrm '*maxStringParse: 10000000'`.
+**Images are small in xterm.** xterm limits them to 1000x1000 pixels. Start it with `xterm -ti vt340 -xrm '*maxGraphicSize: 4000x4000'`.
+
+**Escape does nothing in GNU screen.** screen holds the key back until the next one while a program uses the mouse. Close the help with `?` instead.
 
 **It is slow over SSH.** Kitty graphics sends whole frames. A smaller window, a lower `--max-fps` or `--graphics blocks` sends less.
 

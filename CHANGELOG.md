@@ -86,6 +86,8 @@ This release replaces the renderer. rasterminal now draws physically based mater
   - The arrow keys orbit. `W` `A` `S` `D` move only in first-person mode.
   - `L`, `C`, `B` and `S` now mean headlight, camera, background and shadows.
 - On Linux and macOS the viewer opens the controlling terminal itself, so stdin and stdout can be redirected. `TERM=dumb` gets 256 colors instead of an error.
+- `--graphics auto` finds kitty graphics in WezTerm, Konsole, Rio and VS Code, and sixel in Contour. It checks that the terminal can draw a PNG before it trusts the answer.
+- Kitty graphics sends PNG images when it cannot use shared memory.
 - Sixel images use a palette fitted to each frame, so colors are much closer. Detailed scenes can send larger frames.
 
 #### Loading
@@ -142,6 +144,11 @@ This release replaces the renderer. rasterminal now draws physically based mater
 
 #### Terminals and systems
 
+- Ghostty 1.3.1 no longer crashes over SSH.
+- xterm shows detailed sixel frames instead of nothing, and mintty no longer collects every sixel frame in memory.
+- foot before 1.17 on a scaled display draws sixel images at the right size.
+- mintty gets 24-bit color.
+- GNU screen shows no leftover picture after quitting.
 - Linux and macOS: quitting while the terminal or SSH link has stopped reading restores the terminal.
 - A crash restores the terminal, on Windows too.
 - Windows: models and textures open from paths with non-ASCII characters, and from paths of 260 characters or more when long paths are enabled.

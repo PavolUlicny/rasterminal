@@ -785,6 +785,15 @@ multiplexer only when tmux answers or nothing does.
 .B STY
 caps color at 256.
 .TP
+.B TERM_PROGRAM
+.B mintty
+selects 24-bit color.
+.TP
+.BR SSH_CONNECTION ", " SSH_CLIENT ", " SSH_TTY
+Set by sshd. Inside zellij they make
+.B \-\-graphics auto
+draw half-blocks, since kitty graphics then ran seconds behind.
+.TP
 .BR XDG_CONFIG_HOME ", " HOME
 Locate the configuration file; see
 .BR CONFIGURATION .
