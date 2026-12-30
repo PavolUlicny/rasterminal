@@ -101,7 +101,7 @@ namespace
     TestImage noise(output::PixelSize size)
     {
         TestImage image(size.width, size.height);
-        std::mt19937 random(7); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) repeatable
+        std::mt19937_64 random(7); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) repeatable
         for (uint32_t y = 0; y < size.height; y++)
         {
             for (uint32_t x = 0; x < size.width; x++)
@@ -200,7 +200,7 @@ TEST(sixel_frames, nothing_stale_remains_after_any_sequence)
         setup.area = { .col = 3, .row = 1, .cols = 40, .rows = 14 };
         setup.cell = { .width = 9, .height = cell_height };
         SixelStage stage(setup);
-        std::mt19937 random(3); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) repeatable
+        std::mt19937_64 random(3); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) repeatable
         const auto share = [&random] { return static_cast<float>(random() % 1000) / 1000.0f; };
         SixelBall ball = ball_at(0.6f, 0.5f, 0.2f);
         int rung = stage.best();
@@ -361,6 +361,31 @@ TEST(sixel_frames, a_picture_too_large_for_every_split_loses_colors)
             stage.encode(simple, stage.best(), resting) == SixelStage(setup).encode(simple, stage.best(), resting)
         );
     }
+}
+
+TEST(sixel_frames, a_busy_frame_does_not_take_the_colors_of_a_picture_at_rest)
+{
+    SixelStage::Setup setup;
+    setup.over = false;
+    setup.max_bytes = 25000;
+    SixelStage stage(setup);
+    const TestImage simple = stage.draw(ball_at(0.4f, 0.4f, 0.3f), stage.best());
+    const auto colors = [&](const TestImage &image, bool resting)
+    {
+        stage.screen().take(stage.encode(image, stage.best(), resting));
+        size_t most = 0;
+        for (const SixelScreen::Image &shown : stage.screen().images())
+        {
+            most = std::max(most, static_cast<size_t>(std::ranges::count(shown.frame.defined, true)));
+        }
+        return most;
+    };
+    const size_t exact = colors(simple, true);
+    const size_t moving = colors(simple, false);
+    ASSERT_TRUE(colors(noise(stage.full()), false) < moving / 2);
+    ASSERT_TRUE(colors(simple, false) < moving / 2);
+    ASSERT_EQ(colors(simple, true), exact);
+    ASSERT_TRUE(colors(simple, false) > moving * 3 / 4);
 }
 
 TEST(sixel_frames, a_limit_nothing_meets_ends_at_the_fewest_colors)

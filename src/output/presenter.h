@@ -58,6 +58,8 @@ namespace output
         // The bytes of a resting picture in few colors against the exact one, for a last step before
         // that; 0: there is none.
         double few_colors = 0.0;
+        // The bytes of the exact picture against a moving frame at the best rung.
+        double exact_cost = 1.0;
         // A moving frame at the best rung is the resting picture, so nothing has to follow it.
         bool moving_is_exact = true;
         // Averages the pixels itself and can use an image this many times as large along each side as
@@ -81,8 +83,8 @@ namespace output
         Presenter(Presenter &&) = delete;
         Presenter &operator=(Presenter &&) = delete;
 
-        // The image size to render for `area`: blocks use two pixels per cell vertically, kitty
-        // the area in pixels, sixel the largest 1:1 image that fits, letterboxed.
+        // The image size to render for `area`: blocks use the samples of each cell, kitty the
+        // area in pixels, sixel the largest 1:1 image that fits, letterboxed.
         [[nodiscard]] virtual PixelSize render_size(terminal::CellRect area, terminal::CellMetrics cell) const = 0;
 
         // The qualities a moving frame can have in a picture of `whole` pixels at full size, at least

@@ -73,9 +73,9 @@ namespace
         }
     }
 
-    std::mt19937 repeatable()
+    std::mt19937_64 repeatable()
     {
-        return std::mt19937(5); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+        return std::mt19937_64(5); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     }
 } // namespace
 
@@ -106,7 +106,7 @@ TEST(sixel, percent_conversion_round_trips)
 
 TEST(sixel, a_register_gets_the_nearest_color_it_can_have)
 {
-    std::mt19937 random = repeatable();
+    std::mt19937_64 random = repeatable();
     for (int i = 0; i < 300; i++)
     {
         // Dark ones too, where a percent is a large step.
@@ -172,7 +172,7 @@ TEST(sixel_bands, every_plane_comes_back)
 {
     // One writer for all of them, so that something left from a larger band would show.
     sixel::BandWriter writer;
-    std::mt19937 random = repeatable();
+    std::mt19937_64 random = repeatable();
     for (const uint32_t pixel : { 1u, 2u, 3u, 6u, 12u })
     {
         for (uint32_t round = 0; round < 60; round++)
@@ -241,7 +241,7 @@ TEST(sixel_flat_areas, squares_get_the_largest_pixels_within_the_limit)
 {
     // From left to right: one color, a slow ramp, a fast one and noise.
     TestImage image(24, 6);
-    std::mt19937 random = repeatable();
+    std::mt19937_64 random = repeatable();
     for (uint32_t y = 0; y < 6; y++)
     {
         for (uint32_t x = 0; x < 24; x++)
@@ -288,7 +288,7 @@ TEST(sixel_flat_areas, parts_of_a_picture_give_the_same_as_the_whole)
 {
     // 2 and 1 rows and columns more than the squares take.
     TestImage image(50, 37);
-    std::mt19937 random = repeatable();
+    std::mt19937_64 random = repeatable();
     for (uint32_t y = 0; y < image.height; y++)
     {
         for (uint32_t x = 0; x < image.width; x++)

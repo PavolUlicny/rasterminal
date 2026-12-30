@@ -56,7 +56,6 @@ namespace sixel
         // The rows from which on a picture counts as a larger one.
         constexpr uint32_t MOST_SMALL_ROWS = 1600;
 
-        constexpr double FIRST_LOOK = LOOKS[2];
         constexpr uint32_t EXACT_COLORS = 250;
 
         bool same(const Look &x, const Look &y) noexcept
@@ -98,9 +97,6 @@ namespace sixel
         fill(m_small, SMALL);
         fill(m_tall, TALL);
         m_exact = { .colors = std::min(EXACT_COLORS, most), .exact = true };
-        const auto found =
-            std::ranges::find_if(m_small.rungs, [](const output::Rung &rung) { return rung.look >= FIRST_LOOK; });
-        m_first = static_cast<int>(found - m_small.rungs.begin());
     }
 
     const Rungs::List &Rungs::of(output::PixelSize whole) const noexcept

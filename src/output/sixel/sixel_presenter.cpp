@@ -155,7 +155,8 @@ namespace output
                 return { .needs_cell_size = true,
                          .pixel_limit = true,
                          .reserved_rows = 1,
-                         .first_rung = m_rungs.first(),
+                         .first_rung = sixel::Rungs::FIRST,
+                         .exact_cost = 1.6,
                          .moving_is_exact = false };
             }
 
@@ -238,10 +239,16 @@ namespace output
                         { .height = full.height, .pixel = look.pixel, .cell = place.cell.height, .most = m_most_parts }
                     );
                 }
+                // A moving frame starts from what the last one needed. A picture at rest tries all its
+                // colors, and so does the first frame after it.
+                if (m_resting)
+                {
+                    m_most_colors = sixel::MAX_REGISTERS;
+                }
+                look.colors = std::min(look.colors, m_most_colors);
                 const size_t start = out.size();
                 while (true)
                 {
-                    look.colors = std::min(look.colors, m_most_colors);
                     m_encoder.draw({ .image = image,
                                      .full = full,
                                      .cell = place.cell,
@@ -253,7 +260,11 @@ namespace output
                         return;
                     }
                     // An image above the limit would stay blank, so fewer colors are better.
-                    m_most_colors = std::max(LEAST_COLORS, look.colors / 2);
+                    look.colors = std::max(LEAST_COLORS, look.colors / 2);
+                    if (!m_resting)
+                    {
+                        m_most_colors = look.colors;
+                    }
                     m_encoder.restart_palette();
                     whole = true;
                     out.resize(start);
@@ -348,7 +359,7 @@ namespace output
             std::vector<uint32_t> m_strips; // where those of a resting picture start
             uint32_t m_since_clear = 0;
             uint32_t m_parts = 1;                          // of moving frames
-            uint32_t m_most_colors = sixel::MAX_REGISTERS; // fewer after a picture that did not fit
+            uint32_t m_most_colors = sixel::MAX_REGISTERS; // of moving frames, fewer after one that did not fit
             EncodeStats m_stats;
         };
     } // namespace
