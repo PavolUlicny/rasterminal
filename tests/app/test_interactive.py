@@ -59,6 +59,9 @@ KITTY_KEYS_REPLY = b"\x1b[?0u" + PLAIN_REPLY
 # XTVERSION, which the viewer asks alone first when TMUX or STY is set but TERM names neither.
 VERSION_QUERY = b"\x1b[>q"
 TMUX_VERSION_REPLY = b"\x1bP>|tmux 3.4\x1b\\\x1b[0n\x1b[?1;2;4c"
+OVER_SSH = {"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"}
+# The start of a picture as wide as the 80 columns of the fake terminal.
+FULL_PICTURE = b"s=800,v=460"
 # The left arrow, which turns the view and renders a frame.
 TURN = b"\x1b[D"
 
@@ -162,10 +165,12 @@ class Terminal:
     `reply`, or each query in turn with a list of replies (None leaves it to the test), then each
     question about its state as it comes, unless `answers` is off.
     `local_flags` are added to the pty's c_lflag and `input_flags` to its c_iflag. The reader stops
-    reading once `pause_at` has arrived, as a terminal that stopped reading would."""
+    reading once `pause_at` has arrived, as a terminal that stopped reading would. `link` gives the
+    bytes per second and the round trip in seconds of a line whose buffers never fill, as over ssh:
+    the output is there at once, and only the answers come when they would over that line."""
 
     def __init__(self, reply, cols, rows, cell, local_flags=0, input_flags=0, pause_at=None,
-                 answers=True):
+                 answers=True, link=None):
         self.master, self.slave = os.openpty()
         set_size(self.slave, cols, rows, *cell)
         modes = termios.tcgetattr(self.slave)
@@ -180,6 +185,9 @@ class Terminal:
         self.queries = 0
         self.answers = answers and bool(self.replies)
         self.answered = 0  # how far the output was searched for questions
+        self.link = link
+        self.line_free = 0.0  # when the line has carried everything so far
+        self.on_the_way = []  # (time an answer arrives, answer)
         self.output = bytearray()
         # (output length after a read, monotonic time of that read)
         self.arrivals = []
@@ -196,7 +204,12 @@ class Terminal:
         while not self.stop:
             if not self.reading.wait(0.05):
                 continue
-            ready, _, _ = select.select([self.master], [], [], 0.05)
+            wait = 0.05
+            if self.on_the_way:
+                wait = min(wait, max(0.0, self.on_the_way[0][0] - time.monotonic()))
+            ready, _, _ = select.select([self.master], [], [], wait)
+            while self.on_the_way and self.on_the_way[0][0] <= time.monotonic():
+                os.write(self.master, self.on_the_way.pop(0)[1])
             if not ready:
                 continue
             try:
@@ -218,6 +231,11 @@ class Terminal:
                 if self.pause_at is not None and self.pause_at in self.output:
                     self.pause_at = None
                     self.reading.clear()
+            if self.link:
+                rate, round_trip = self.link
+                self.line_free = max(self.line_free, time.monotonic()) + len(data) / rate
+                self.on_the_way += [(self.line_free + round_trip, answer) for answer in answers]
+                continue
             for answer in answers:
                 os.write(self.master, answer)
 
@@ -513,6 +531,29 @@ def kitty_frame(frame):
     return b"\x1b_G" in frame and b"a=T" in frame
 
 
+def kitty_pictures(out):
+    """The id and width of each PNG picture in `out` that arrived whole, in order. Fails when anything
+    but its next chunk follows a chunk that announced more, which a terminal would add to the picture."""
+    pictures = []
+    upload = None
+    data = b""
+    for keys, chunk in re.findall(b"\x1b_G([^;\x1b]*);?([^\x1b]*)\x1b\\\\", out):
+        fields = dict(key.split(b"=", 1) for key in keys.split(b","))
+        if upload is not None and not set(fields) <= {b"q", b"m"}:
+            raise AssertionError(f"{keys!r} inside the upload of {upload!r}")
+        if fields.get(b"a") == b"T":
+            upload = fields
+            data = b""
+        if upload is None:
+            continue
+        data += chunk
+        if fields.get(b"m", b"0") == b"0":
+            if base64.b64decode(data[:len(data) // 4 * 4]).endswith(b"IEND\xaeB`\x82"):
+                pictures.append((int(upload[b"i"]), int(upload[b"s"])))
+            upload = None
+    return pictures
+
+
 def triangle_soup(count, bin_name):
     """A glTF of `count` separate triangles in a row along +x, with its buffer in the file
     `bin_name` beside it; returns the glTF and the buffer's bytes."""
@@ -605,6 +646,79 @@ class InteractiveTest(support.BinaryTest):
         self.assert_killed(viewer, signal.SIGTERM)
         removed(viewer, mark)
 
+    def wait_exact(self, viewer, mark=0):
+        """The pictures that arrived whole after `mark`, once the exact one has."""
+        viewer.wait_for(lambda out: any(width == 800 for _, width in kitty_pictures(out)), mark)
+        return kitty_pictures(viewer.since(mark))
+
+    def start_over_link(self, rate, round_trip, **kwargs):
+        """The viewer sending kitty pictures over a line, once the exact one is there."""
+        viewer = self.start(reply=KITTY_REPLY, env=OVER_SSH, link=(rate, round_trip), **kwargs)
+        self.wait_exact(viewer)
+        return viewer
+
+    def test_slow_link_gets_smaller_pictures_while_moving(self):
+        viewer = self.start_over_link(60e3, 0.1)
+        first = [width for _, width in kitty_pictures(viewer.since(0))]
+        self.assertLess(first[0], 800)
+        self.assertEqual(first[-1], 800)
+        mark = viewer.size()
+        for _ in range(5):
+            start = viewer.send(TURN)
+            viewer.wait_frame(kitty_frame, start)
+        pictures = self.wait_exact(viewer, mark)
+        self.assertGreater(len(pictures), 5)
+        self.quit(viewer)
+
+    # The terminal is told that the upload is over before anything else.
+    def test_a_key_ends_the_picture_on_its_way(self):
+        viewer = self.start(reply=KITTY_REPLY, env=OVER_SSH, link=(10e3, 0.05))
+        viewer.wait_for(FULL_PICTURE)
+        mark = viewer.send(TURN)
+        viewer.wait_frame(kitty_frame, mark)
+        pictures = kitty_pictures(viewer.since(0))
+        self.assertTrue(all(width < 800 for _, width in pictures))
+        self.wait_exact(viewer, mark)
+        self.quit(viewer)
+
+    def test_leaving_ends_the_picture_on_its_way(self):
+        for key, report in ((b"q", "exit 0"), (b"\x1a", "stopped")):
+            with self.subTest(key=key):
+                viewer = self.start(reply=KITTY_REPLY, env=OVER_SSH, link=(10e3, 0.05))
+                viewer.wait_for(FULL_PICTURE)
+                mark = viewer.send(key)
+                self.assertEqual(viewer.next_report(), report)
+                viewer.ended = key == b"q"
+                out = viewer.wait_for(ALT_LEAVE, mark)
+                left = out.index(ALT_LEAVE)
+                self.assertTrue(all(width < 800 for _, width in kitty_pictures(viewer.since(0))))
+                self.assertNotIn(b"\x1b_G", out[left:])
+                # The last word on every image is its removal.
+                last = dict(re.findall(b"q=2,(?:a=d,d=I,)?i=(\\d)(,p=1,a=T)?", viewer.since(0)))
+                self.assertEqual(set(last.values()), {b""})
+
+    # Without the kitty keyboard protocol nothing else waits for the terminal, and what came late would
+    # be typed into the shell.
+    def test_answers_on_a_long_line_do_not_reach_the_shell(self):
+        viewer = self.start_over_link(1e6, 0.3)
+        viewer.send(TURN * 3)
+        mark = viewer.size()
+        viewer.wait_frame(kitty_frame, mark)
+        viewer.send(b"q")
+        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+        self.assertEqual(viewer.on_the_way, [])
+        self.assertEqual(viewer.typed_ahead(), 0)
+        self.assert_restored(viewer)
+
+    def test_frames_go_on_when_the_answers_stop(self):
+        viewer = self.start_over_link(1e6, 0.02)
+        viewer.answers = False
+        for _ in range(8):
+            mark = viewer.send(TURN)
+            viewer.wait_frame(kitty_frame, mark)
+        self.wait_exact(viewer, mark)
+        self.quit(viewer)
+
     # VS Code hatches the cells of a deleted image until something clears them.
     def test_kitty_image_goes_before_a_clear(self):
         viewer = self.start(reply=KITTY_REPLY)
@@ -652,7 +766,7 @@ class InteractiveTest(support.BinaryTest):
     # zellij passes pictures on, but they run seconds behind over ssh.
     def test_zellij_takes_blocks_over_ssh(self):
         reply = b"\x1bP>|Zellij(4602)\x1b\\" + KITTY_REPLY
-        for env, shown in (({}, kitty_frame), ({"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"}, image_frame)):
+        for env, shown in (({}, kitty_frame), (OVER_SSH, image_frame)):
             with self.subTest(env=env):
                 viewer = self.start(reply=reply, env=env)
                 viewer.wait_frame(shown)
