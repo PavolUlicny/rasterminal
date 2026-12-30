@@ -442,7 +442,9 @@ class Shell(Terminal):
     def __init__(self, path, reply):
         super().__init__(reply, 80, 24, (10, 20))
         self.pids = os.pipe()
-        env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor", PS1=PROMPT.decode())
+        # bash saves what the test types into the user's history file otherwise.
+        env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor", PS1=PROMPT.decode(),
+                   HISTFILE="/dev/null")
         for name in ("ENV", "RASTERMINAL_CPU_ISA", "TMUX", "STY"):
             env.pop(name, None)
         self.process = subprocess.Popen([sys.executable, "-c", SHELL_LEADER, path, str(self.pids[1])],
