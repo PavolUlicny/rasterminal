@@ -1300,9 +1300,11 @@ namespace app
                 m_out.clear();
                 if (m_need.clear)
                 {
-                    m_out += terminal::CLEAR_SCREEN;
                     m_presenter.forget(m_need.cut);
                     m_need.cut = false;
+                    // VS Code hatches the cells of a deleted image until something clears them.
+                    m_presenter.withdraw(m_out);
+                    m_out += terminal::CLEAR_SCREEN;
                 }
                 if (m_state.help_open())
                 {
@@ -1310,8 +1312,6 @@ namespace app
                     {
                         return true;
                     }
-                    // An image above the text, as kitty's, comes back with the next encode.
-                    m_presenter.withdraw(m_out);
                     const ui::CellLayout help =
                         ui::layout_help(m_help, m_help_key, m_size.cols, m_size.rows, m_help_first);
                     m_cells.draw(help, 0, 0, m_out);

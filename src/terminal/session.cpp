@@ -32,7 +32,9 @@ namespace terminal
             const char *undo;
         };
 
-        constexpr Change ALTERNATE_SCREEN = { "\033[?1049h", "\033[?1049l" };
+        // GNU screen has no alternate screen by default, so what was drawn goes before the shell is
+        // back.
+        constexpr Change ALTERNATE_SCREEN = { "\033[?1049h", "\033[H\033[2J\033[?1049l" };
         // Flags 31: disambiguate, event types, alternate keys, all keys as escapes, associated text.
         constexpr Change KITTY_KEYBOARD = { "\033[>31u", "\033[<u" };
         constexpr Change HIDDEN_CURSOR = { "\033[?25l", "\033[?25h" };

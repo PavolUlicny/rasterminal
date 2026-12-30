@@ -36,7 +36,8 @@ SYNC_BEGIN = b"\x1b[?2026h"
 SYNC_END = b"\x1b[?2026l"
 ALT_ENTER = b"\x1b[?1049h"
 ALT_LEAVE = b"\x1b[?1049l"
-UPPER_HALF = "▀".encode()
+CLEAR = b"\x1b[2J"
+LOWER_HALF = "▄".encode()
 DSR = b"\x1b[5n"
 CELL_SIZE_QUERY = b"\x1b[16t"
 KITTY_KEYS_PUSH = b"\x1b[>31u\x1b[?u"
@@ -63,7 +64,7 @@ def leave_bytes(kitty_keys=False):
     """What the viewer sends to leave the terminal with the file name in the title: every mode it
     set undone in reverse. A frame cut short, or a signal, puts its resets first."""
     return (b"\x1b[23;0t\x1b[?1002l\x1b[?1006l\x1b[?1004l\x1b[?25h"
-            + (KITTY_KEYS_POP if kitty_keys else b"") + ALT_LEAVE)
+            + (KITTY_KEYS_POP if kitty_keys else b"") + b"\x1b[H" + CLEAR + ALT_LEAVE)
 
 
 def enter_bytes(kitty_keys=False):
@@ -482,7 +483,7 @@ class Shell(Terminal):
 
 
 def image_frame(frame):
-    return UPPER_HALF in frame
+    return LOWER_HALF in frame
 
 
 def kitty_frame(frame):
@@ -554,7 +555,7 @@ class InteractiveTest(support.BinaryTest):
     def test_kitty(self):
         viewer = self.start(reply=KITTY_REPLY)
         frame = viewer.wait_frame(kitty_frame)
-        self.assertNotIn(UPPER_HALF, frame)
+        self.assertNotIn(LOWER_HALF, frame)
         # 80 columns and 23 rows of 10x20-pixel cells.
         self.assertIn(b"s=800,v=460", frame)
         mark = viewer.send(b"q")
@@ -566,7 +567,7 @@ class InteractiveTest(support.BinaryTest):
     def test_kitty_image_goes_with_every_exit(self):
         def removed(viewer, mark):
             out = viewer.wait_for(ALT_LEAVE, mark)
-            self.assertIn(b"a=d,d=I,i=1", out[:out.index(ALT_LEAVE)])
+            self.assertIn(b"a=d,d=I,i=1", out[:out.index(CLEAR + ALT_LEAVE)])
 
         viewer = self.start(reply=KITTY_REPLY)
         viewer.wait_frame(kitty_frame)
@@ -581,11 +582,23 @@ class InteractiveTest(support.BinaryTest):
         self.assert_killed(viewer, signal.SIGTERM)
         removed(viewer, mark)
 
+    # VS Code hatches the cells of a deleted image until something clears them.
+    def test_kitty_image_goes_before_a_clear(self):
+        viewer = self.start(reply=KITTY_REPLY)
+        viewer.wait_frame(kitty_frame)
+        mark = viewer.send(b"?")
+        frame = viewer.wait_frame(lambda f: b"? or Esc closes" in f, mark)
+        self.assertLess(frame.index(b"a=d,d=I,i=1"), frame.index(CLEAR))
+        # The same clear again would delete an image that is gone.
+        mark = viewer.send(b"?")
+        self.assertNotIn(b"a=d", viewer.wait_frame(kitty_frame, mark))
+        self.quit(viewer)
+
     # Without kitty in the reply, auto takes sixel.
     def test_sixel(self):
         viewer = self.start(reply=SIXEL_REPLY)
         frame = viewer.wait_frame(lambda f: b"\x1bP" in f and b"q" in f)
-        self.assertNotIn(UPPER_HALF, frame)
+        self.assertNotIn(LOWER_HALF, frame)
         self.assertNotIn(b"\x1b_G", frame)
         self.quit(viewer)
 
@@ -765,7 +778,7 @@ class InteractiveTest(support.BinaryTest):
     def test_a_new_look_compiles_in_the_background(self):
         viewer = self.start_slow_compiles()
         mark = viewer.send(b"s")
-        self.assertNotIn(UPPER_HALF, viewer.wait_frame(lambda f: True, mark))
+        self.assertNotIn(LOWER_HALF, viewer.wait_frame(lambda f: True, mark))
         viewer.wait_frame(image_frame, mark)
         viewer.wait_quiet()
         self.assertEqual(len(viewer.images(mark)), 1)
@@ -964,7 +977,7 @@ class InteractiveTest(support.BinaryTest):
                                      "extensions": {"KHR_materials_variants": mappings}}]}]))
         viewer = self.start_slow_compiles(model=path)
         mark = viewer.send(b"v")
-        self.assertNotIn(UPPER_HALF, viewer.wait_frame(lambda f: True, mark))
+        self.assertNotIn(LOWER_HALF, viewer.wait_frame(lambda f: True, mark))
         viewer.wait_frame(image_frame, mark)
         self.quit(viewer)
 
@@ -1248,12 +1261,12 @@ class InteractiveTest(support.BinaryTest):
         viewer = self.start_blocks()
         mark = viewer.send(b"v")
         shown = viewer.wait_frame(lambda f: b"This file has no material variants" in f, mark)
-        self.assertNotIn(UPPER_HALF, shown)
+        self.assertNotIn(LOWER_HALF, shown)
         self.assertEqual(shown.count(b"\x1b[24;1H"), 1)
         self.assertLess(len(shown), 400)
         cleared = viewer.wait_frame(lambda f: b"material variants" not in f, mark + viewer.since(mark).find(shown)
                                     + len(shown), timeout=10)
-        self.assertNotIn(UPPER_HALF, cleared)
+        self.assertNotIn(LOWER_HALF, cleared)
         self.assertIn(b"? help", cleared)
         self.quit(viewer)
 

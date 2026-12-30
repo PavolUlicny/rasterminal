@@ -666,6 +666,15 @@ TEST(session, leave_undoes_every_escape_of_enter_in_reverse_order)
     ASSERT_TRUE(index_of(undone, "\033[<u") < index_of(undone, "\033[?1049l"));
     ASSERT_TRUE(index_of(applied, "\033[?1016h") != NOT_FOUND);
 
+    // The picture goes too: GNU screen has no alternate screen by default.
+    const size_t cleared = index_of(undone, "\033[2J");
+    ASSERT_TRUE(cleared != NOT_FOUND);
+    ASSERT_EQ(undone[cleared - 1], "\033[H");
+    ASSERT_EQ(undone[cleared + 1], "\033[?1049l");
+    undone.erase(
+        undone.begin() + static_cast<std::ptrdiff_t>(cleared - 1),
+        undone.begin() + static_cast<std::ptrdiff_t>(cleared + 1)
+    );
     // No frame was cut short, so no reset comes before the undo escapes (kitty logs a lone ST as a
     // parse error).
     ASSERT_EQ(undone.size(), applied.size());
