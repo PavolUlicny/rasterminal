@@ -27,7 +27,7 @@ rasterminal_module(platform
   SOURCES platform/thread_pool.cpp platform/config_path.cpp platform/memory.cpp
     platform/kept_frames.cpp
     platform/limits.cpp
-    platform/stack_thread.cpp platform/wait_event.cpp
+    platform/stack_thread.cpp platform/tmux.cpp platform/wait_event.cpp
   LIBS rasterminal_threads ${RASTERMINAL_SHM_LIB} ${RASTERMINAL_FOLDER_LIBS})
 rasterminal_module(simd SOURCES simd/levels.cpp)
 target_link_libraries(rasterminal_simd PRIVATE rasterminal_hwy)

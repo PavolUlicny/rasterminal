@@ -6,7 +6,6 @@
 #include "src/terminal/kitty_query.h"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -81,9 +80,9 @@ namespace kitty
                 out += last ? "q=2,m=0" : "q=2,m=1";
             }
             out += ';';
-            std::array<char, base64_length(BYTES_PER_CHUNK)> text;
-            encode(file.data() + off, take, text.data());
-            out.append(text.data(), base64_length(take));
+            const size_t text = out.size();
+            out.resize(text + base64_length(take));
+            encode(file.data() + off, take, out.data() + text);
             out += "\033\\";
         }
     }

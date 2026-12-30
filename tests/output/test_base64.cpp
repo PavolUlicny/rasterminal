@@ -33,7 +33,7 @@ namespace
 
 TEST(base64, every_level_matches_the_plain_encoder)
 {
-    std::mt19937 random(1);
+    std::mt19937 random(1); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) repeatable
     for (size_t size = 0; size < 200; ++size)
     {
         // Exactly sized, so that the address sanitizer sees a read past the end.

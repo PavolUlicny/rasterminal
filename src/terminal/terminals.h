@@ -15,6 +15,13 @@ namespace terminal
         std::string_view end;
     };
 
+    // The block characters blocks mode may use.
+    enum class BlockGlyphs : uint8_t
+    {
+        Reduced, // the lower half and the left half, which every terminal's font has
+        Full,    // U+2580 to U+259F without the shades
+    };
+
     struct Quirks
     {
         // Accepts a broken PNG in a query, which proves nothing, but does draw PNG.
@@ -28,10 +35,25 @@ namespace terminal
         uint32_t sixel_clear_every = 0;
         // In place of synchronized output (mode 2026); empty for none.
         FrameMarks frame_marks;
+        // A smaller sixel image drawn over the last one leaves the rest of that on screen.
+        bool sixel_over_sixel = false;
+        BlockGlyphs glyphs = BlockGlyphs::Reduced;
+        // ECH fills with the background color.
+        bool erases_in_color = false;
+        // Every pair of character and colors it has not drawn yet costs it as much time as a long text.
+        bool slow_new_cells = false;
     };
 
-    // By what the terminal answered: its XTVERSION text, such as "xterm(390)", and the first
-    // parameter of its DA2 reply, 0 when it sent none. Environment names are left out, since a
-    // terminal inherits those of the one it was started from and ssh drops them.
-    [[nodiscard]] Quirks quirks_of(std::string_view version, int device_type) noexcept;
+    // What tells terminals apart. Other environment names are left out: a terminal inherits those of
+    // the one it was started from, and ssh drops them.
+    struct Identity
+    {
+        std::string_view version; // the XTVERSION text, such as "XTerm(390)"
+        int device_type = 0;      // the first two parameters of its DA2 reply
+        int device_version = 0;
+        bool synchronized_output = false; // it knows mode 2026
+        std::string_view term;            // TERM, which ssh carries
+    };
+
+    [[nodiscard]] Quirks quirks_of(const Identity &identity) noexcept;
 } // namespace terminal

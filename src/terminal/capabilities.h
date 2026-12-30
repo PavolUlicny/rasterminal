@@ -2,12 +2,14 @@
 
 // What the terminal can do, decided from its replies and the environment.
 
+#include "src/platform/tmux.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/replies.h"
 #include "src/terminal/terminals.h"
 
 #include <chrono>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace platform
@@ -66,6 +68,8 @@ namespace terminal
         bool over_ssh = false;
         bool multiplexer_is_here = false;
         std::chrono::steady_clock::duration first_answer{}; // zero when none came
+        std::string_view term;                              // TERM
+        std::span<const platform::TmuxViewers::Client> tmux_clients;
     };
 
     // All but `truecolor`, which only the environment tells.

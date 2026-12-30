@@ -1,5 +1,6 @@
 #include "src/terminal/terminals.h"
 
+#include <algorithm>
 #include <climits>
 #include <compare>
 #include <cstddef>
@@ -28,19 +29,73 @@ namespace terminal
             Quirks quirks;
         };
 
+        constexpr BlockGlyphs FULL = BlockGlyphs::Full;
+
+        // The first row that fits counts.
         constexpr Row ROWS[] = {
+            { .name = "kitty(", .quirks = { .glyphs = FULL, .erases_in_color = true } },
             // Ghostty 1.4 refuses the broken PNG, 1.3 does not.
-            { .name = "ghostty ", .quirks = { .png_unproven = true } },
-            { .name = "Konsole ", .quirks = { .png_unproven = true } },
-            { .name = "WezTerm ", .quirks = { .png_unproven = true } },
-            { .name = "xterm.js(", .quirks = { .png_unproven = true } },
+            { .name = "ghostty ", .quirks = { .png_unproven = true, .glyphs = FULL, .erases_in_color = true } },
+            { .name = "Konsole ",
+              .quirks = { .png_unproven = true, .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
+            { .name = "WezTerm ",
+              .quirks = { .png_unproven = true, .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
+            // It draws each new pair on a canvas and reads it back, 46 ms for 1000 of them.
+            { .name = "xterm.js(",
+              .quirks = { .png_unproven = true, .glyphs = FULL, .erases_in_color = true, .slow_new_cells = true } },
             // The limit is 600,000 bytes with the escape around the image.
             { .name = "XTerm(",
               .first = { 386, 0 },
               .last = { 392, INT_MAX },
-              .quirks = { .sixel_max_bytes = 590000 } },
-            { .name = "foot(", .last = { 1, 16 }, .quirks = { .cell_from_window = true } },
+              .quirks = { .sixel_max_bytes = 590000, .glyphs = FULL, .erases_in_color = true } },
+            { .name = "XTerm(", .quirks = { .glyphs = FULL, .erases_in_color = true } },
+            { .name = "foot(",
+              .last = { 1, 16 },
+              .quirks = { .cell_from_window = true,
+                          .sixel_over_sixel = true,
+                          .glyphs = FULL,
+                          .erases_in_color = true } },
+            { .name = "foot(", .quirks = { .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
+            { .name = "mlterm(", .quirks = { .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
+            { .name = "contour ", .quirks = { .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
+            { .name = "VTE(", .quirks = { .glyphs = FULL, .erases_in_color = true } },
+            { .name = "iTerm2 ", .quirks = { .glyphs = FULL, .erases_in_color = true } },
+            { .name = "Rio ", .quirks = { .glyphs = FULL, .erases_in_color = true } },
+            { .name = "mintty ", .quirks = { .glyphs = FULL, .erases_in_color = true } },
+            // What it has for glyphs is up to the terminals that watch it (capabilities_of).
+            { .name = "tmux ", .quirks = { .erases_in_color = true } },
         };
+
+        // Of the terminals that did not always answer XTVERSION or still do not.
+        constexpr std::string_view TERMS[] = { "alacritty", "contour", "foot",    "ghostty",       "konsole",
+                                               "mlterm",    "rio",     "wezterm", "xterm-ghostty", "xterm-kitty" };
+
+        // The Windows consoles and Windows Terminal, which alone of them knows mode 2026.
+        constexpr int CONSOLE_DEVICE_TYPE = 0;
+        constexpr int CONSOLE_DEVICE_VERSION = 10;
+        constexpr int APPLE_TERMINAL_DEVICE_TYPE = 1;
+        constexpr int APPLE_TERMINAL_DEVICE_VERSION = 95;
+        // Of VTE, whose older versions do not answer XTVERSION.
+        constexpr int VTE_DEVICE_TYPES[] = { 61, 65 };
+
+        // Only what blocks mode needs, for a terminal that does not give its name.
+        Quirks unnamed(const Identity &identity) noexcept
+        {
+            const Quirks draws_blocks = { .glyphs = FULL, .erases_in_color = true };
+            const auto device = [&identity](int type, int version)
+            { return identity.device_type == type && identity.device_version == version; };
+            if (std::ranges::any_of(TERMS, [&](std::string_view term) { return identity.term.starts_with(term); }) ||
+                std::ranges::count(VTE_DEVICE_TYPES, identity.device_type) != 0 ||
+                device(APPLE_TERMINAL_DEVICE_TYPE, APPLE_TERMINAL_DEVICE_VERSION))
+            {
+                return draws_blocks;
+            }
+            if (device(CONSOLE_DEVICE_TYPE, CONSOLE_DEVICE_VERSION))
+            {
+                return identity.synchronized_output ? draws_blocks : Quirks{ .erases_in_color = true };
+            }
+            return {};
+        }
 
         // mintty is known by its DA2 reply alone: a Windows program under mintty talks to a console
         // in between, which answers DA2 for itself and lets mintty's XTVERSION reply through late.
@@ -50,6 +105,8 @@ namespace terminal
         constexpr Quirks MINTTY = {
             .sixel_clear_every = 20,
             .frame_marks = { .begin = "\033P=1;420s\033\\", .end = "\033P=2s\033\\" },
+            .glyphs = FULL,
+            .erases_in_color = true,
         };
 
         // The number at the start of `text`, which moves past it; 0 without one.
@@ -80,17 +137,21 @@ namespace terminal
         }
     } // namespace
 
-    Quirks quirks_of(std::string_view version, int device_type) noexcept
+    Quirks quirks_of(const Identity &identity) noexcept
     {
-        if (device_type == MINTTY_DEVICE_TYPE)
+        if (identity.device_type == MINTTY_DEVICE_TYPE)
         {
             return MINTTY;
         }
+        if (identity.version.empty())
+        {
+            return unnamed(identity);
+        }
         for (const Row &row : ROWS)
         {
-            if (version.starts_with(row.name))
+            if (identity.version.starts_with(row.name))
             {
-                const Version number = take_version(version.substr(row.name.size()));
+                const Version number = take_version(identity.version.substr(row.name.size()));
                 if (number >= row.first && number <= row.last)
                 {
                     return row.quirks;

@@ -26,7 +26,8 @@ namespace terminal
         bool pixel_mouse = false;
         bool kitty_keyboard = false; // the flags reply arrived before DA1
         std::string version;         // the XTVERSION text
-        int device_type = 0;         // the first parameter of DA2
+        int device_type = 0;         // the first two parameters of DA2
+        int device_version = 0;
         // The two end markers, see query.cpp.
         bool status = false;
         bool attributes = false;  // DA1

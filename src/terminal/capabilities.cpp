@@ -1,9 +1,11 @@
 #include "src/terminal/capabilities.h"
 
 #include "src/platform/terminal_io.h"
+#include "src/platform/tmux.h"
 #include "src/terminal/replies.h"
 #include "src/terminal/terminals.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <string_view>
@@ -47,7 +49,22 @@ namespace terminal
     Capabilities capabilities_of(const QueryReplies &replies, platform::Multiplexer environment, const Way &way)
     {
         Capabilities caps;
-        caps.quirks = quirks_of(replies.version, replies.device_type);
+        caps.multiplexer = multiplexer_of(replies.version, environment);
+        // Inside one TERM names that, or a terminal it was started from long ago.
+        caps.quirks = quirks_of({ .version = replies.version,
+                                  .device_type = replies.device_type,
+                                  .device_version = replies.device_version,
+                                  .synchronized_output = replies.synchronized_output,
+                                  .term = caps.multiplexer == Multiplexer::None ? way.term : std::string_view() });
+        if (caps.multiplexer == Multiplexer::TmuxOrScreen && !way.tmux_clients.empty())
+        {
+            // All of them show the same cells, so the poorest decides.
+            const bool full = std::ranges::all_of(
+                way.tmux_clients, [](const platform::TmuxViewers::Client &client)
+                { return quirks_of({ .version = client.version, .term = client.term }).glyphs == BlockGlyphs::Full; }
+            );
+            caps.quirks.glyphs = full ? BlockGlyphs::Full : BlockGlyphs::Reduced;
+        }
         const bool png = replies.kitty_png && (replies.kitty_refused_broken_png || caps.quirks.png_unproven);
         caps.kitty_shared_memory = replies.kitty_shared_memory;
         caps.kitty_graphics = replies.kitty_shared_memory || png;
@@ -60,7 +77,6 @@ namespace terminal
         caps.pixel_mouse = replies.pixel_mouse;
         caps.answers_status = replies.status;
         caps.answers_attributes = replies.attributes;
-        caps.multiplexer = multiplexer_of(replies.version, environment);
         caps.passes_color_question = replies.color;
         caps.over_ssh = way.over_ssh;
         caps.slow_answer = way.first_answer > SLOW_ANSWER;

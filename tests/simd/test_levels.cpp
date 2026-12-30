@@ -30,8 +30,10 @@ TEST(simd_levels, threads_at_different_levels_get_their_own_kernels)
         ASSERT_EQ(std::ranges::count(want, want.back()), 1);
     }
     std::atomic<int> wrong = 0;
+    constexpr size_t THREADS = 4;
     std::vector<std::thread> threads;
-    for (size_t t = 0; t < 4; ++t)
+    threads.reserve(THREADS);
+    for (size_t t = 0; t < THREADS; ++t)
     {
         threads.emplace_back(
             [&, t]

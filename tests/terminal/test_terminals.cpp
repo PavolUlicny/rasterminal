@@ -2,6 +2,7 @@
 
 #include "src/output/protocol.h"
 #include "src/platform/terminal_io.h"
+#include "src/platform/tmux.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/input.h"
 #include "src/terminal/replies.h"
@@ -21,6 +22,7 @@ namespace
     using terminal::Quirks;
 
     constexpr terminal::CellMetrics NO_PIXELS = {};
+    constexpr terminal::BlockGlyphs FULL = terminal::BlockGlyphs::Full;
 
     // What a real terminal answered to each question, in the order they are asked; the status
     // reply is added before DA1.
@@ -37,6 +39,7 @@ namespace
         Quirks quirks = {};
         platform::Multiplexer environment = platform::Multiplexer::No;
         bool answers_status = true;
+        const char *term = "xterm-256color";
     };
 
     std::string dcs(const char *version)
@@ -64,7 +67,8 @@ namespace
               Protocol::Kitty,
               true,
               Protocol::Kitty,
-              true },
+              true,
+              { .glyphs = FULL, .erases_in_color = true } },
             { "kitty 0.32.2",
               { dcs("kitty(0.32.2)"), "\033[>1;4000;32c", SHM_OK, PNG_OK,
                 "\033_Gi=34;EBADPNG:ing[00]: invalid chunk type\033\\", "\033[6;18;9t", SYNC, MOUSE, KEYS },
@@ -72,7 +76,8 @@ namespace
               Protocol::Kitty,
               true,
               Protocol::Kitty,
-              true },
+              true,
+              { .glyphs = FULL, .erases_in_color = true } },
             { "Ghostty 1.4.0",
               { dcs("ghostty 1.4.0-arch2"), "\033[>1;10;0c", SHM_OK, PNG_OK, "\033_Gi=34;EINVAL: invalid data\033\\",
                 "\033[6;21;10t", SYNC, MOUSE, KEYS },
@@ -81,7 +86,7 @@ namespace
               true,
               Protocol::Kitty,
               true,
-              { .png_unproven = true } },
+              { .png_unproven = true, .glyphs = FULL, .erases_in_color = true } },
             { "Ghostty 1.3.1",
               { dcs("ghostty 1.3.1"), "\033[>1;10;0c", SHM_OK, PNG_OK, BROKEN_OK, "\033[6;21;10t", SYNC, MOUSE, KEYS },
               "\033[?62;22;52c",
@@ -89,7 +94,7 @@ namespace
               true,
               Protocol::Kitty,
               true,
-              { .png_unproven = true } },
+              { .png_unproven = true, .glyphs = FULL, .erases_in_color = true } },
             { "WezTerm 20260716",
               { dcs("WezTerm 20260716-195552-76b606ec"), "\033[>1;277;0c", SHM_OK, PNG_OK, BROKEN_OK, "\033[6;22;10t",
                 "\033[?2;0;1900;1056S", "\033[?1;0;65536S", SYNC, MOUSE },
@@ -98,11 +103,15 @@ namespace
               true,
               Protocol::Kitty,
               true,
-              { .png_unproven = true } },
+              { .png_unproven = true, .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
             { "WezTerm 20240203 on Windows, through its console",
               { "\033[>0;10;1c", "\033[?2026;0$y", "\033[?1016;0$y" },
               "\033[?61;6;7;22;23;24;28;32;42c",
-              Protocol::Blocks },
+              Protocol::Blocks,
+              false,
+              Protocol::Blocks,
+              false,
+              { .erases_in_color = true } },
             { "Konsole 26.12.0",
               { dcs("Konsole 26.12.0"), "\033[>1;115;0c", "\033_Gi=32;ENOTSUPPORTED:\033\\", PNG_OK, BROKEN_OK,
                 "\033[6;14;7t", "\033[?2;0;16384;16384S", "\033[?1;0;256S", KEYS },
@@ -111,7 +120,7 @@ namespace
               false,
               Protocol::Kitty,
               false,
-              { .png_unproven = true } },
+              { .png_unproven = true, .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
             { "Konsole 23.08.5",
               { dcs("Konsole 23.08.5"), "\033[>1;115;0c", "\033_Gi=32;ENOTSUPPORTED:\033\\", PNG_OK, BROKEN_OK,
                 "\033[6;14;7t", "\033[?2;0;16384;16384S", "\033[?1;0;256S" },
@@ -120,7 +129,7 @@ namespace
               false,
               Protocol::Kitty,
               false,
-              { .png_unproven = true } },
+              { .png_unproven = true, .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
             { "Rio 0.6.0",
               { dcs("Rio 0.6.0"), "\033[>0;600;1c", SHM_OK, PNG_OK, "\033_Gi=34;EINVAL: invalid data\033\\",
                 "\033[6;16;8t", "\033[?2;0;1912;999S", "\033[?1;0;1024S", SYNC, "\033[?1016;0$y", KEYS },
@@ -128,7 +137,8 @@ namespace
               Protocol::Kitty,
               true,
               Protocol::Kitty,
-              true },
+              true,
+              { .glyphs = FULL, .erases_in_color = true } },
             { "VS Code 1.138 with images",
               { dcs("xterm.js(6.1.0-beta.304)"), "\033[>0;276;0c",
                 "\033_Gi=32;EINVAL:unsupported transmission medium\033\\", PNG_OK, BROKEN_OK, "\033[6;17;8t",
@@ -138,7 +148,7 @@ namespace
               false,
               Protocol::Kitty,
               true,
-              { .png_unproven = true } },
+              { .png_unproven = true, .glyphs = FULL, .erases_in_color = true, .slow_new_cells = true } },
             { "VS Code 1.138",
               { dcs("xterm.js(6.1.0-beta.304)"), "\033[>0;276;0c", "\033[6;17;8t", SYNC, MOUSE, KEYS },
               "\033[?1;2c",
@@ -146,7 +156,7 @@ namespace
               false,
               Protocol::Blocks,
               true,
-              { .png_unproven = true } },
+              { .png_unproven = true, .glyphs = FULL, .erases_in_color = true, .slow_new_cells = true } },
             // Draws a PNG's bytes as pixels, so its two OKs must not count.
             { "Contour 0.8.0",
               { dcs("contour 0.8.0-v0.8.0.9335-ae6922a9e"), "\033[>65;800;0c",
@@ -156,7 +166,8 @@ namespace
               Protocol::Sixel,
               false,
               Protocol::Sixel,
-              true },
+              true,
+              { .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
             { "foot 1.29.0",
               { dcs("foot(1.29.0)"), "\033[>1;012900;0c", "\033[6;13;6t", "\033[?2;0;1920;1053S", "\033[?1;0;1024S",
                 SYNC, MOUSE, KEYS },
@@ -164,7 +175,8 @@ namespace
               Protocol::Sixel,
               false,
               Protocol::Sixel,
-              true },
+              true,
+              { .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
             { "foot 1.16.2",
               { dcs("foot(1.16.2)"), "\033[>1;011602;0c", "\033[6;13;6t", "\033[?2;0;1920;1053S", "\033[?1;0;1024S",
                 SYNC, MOUSE, KEYS },
@@ -173,14 +185,16 @@ namespace
               false,
               Protocol::Sixel,
               true,
-              { .cell_from_window = true } },
+              { .cell_from_window = true, .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
             { "xterm 415",
               { dcs("XTerm(415)"), "\033[>19;415;0c", "\033[6;13;6t", "\033[?2;0;1916;1076S", "\033[?1;0;1024S",
                 "\033[?2026;0$y", MOUSE },
               "\033[?63;1;2;3;4;6;9;15;17;22;28c",
               Protocol::Sixel,
               false,
-              Protocol::Sixel },
+              Protocol::Sixel,
+              false,
+              { .glyphs = FULL, .erases_in_color = true } },
             { "xterm 390",
               { dcs("XTerm(390)"), "\033[>19;390;0c", "\033[6;13;6t", "\033[?2;0;1000;1000S", "\033[?1;0;1024S",
                 "\033[?2026;0$y", MOUSE },
@@ -189,17 +203,23 @@ namespace
               false,
               Protocol::Sixel,
               false,
-              { .sixel_max_bytes = 590000 } },
+              { .sixel_max_bytes = 590000, .glyphs = FULL, .erases_in_color = true } },
             { "mlterm 3.9.3",
               { dcs("mlterm(3.9.3)"), "\033[>24;279;0c", "\033[6;17;8t", "\033[?2026;0$y" },
               "\033[?63;1;2;3;4;6;7;15;18;22;29c",
               Protocol::Sixel,
               false,
-              Protocol::Sixel },
+              Protocol::Sixel,
+              false,
+              { .sixel_over_sixel = true, .glyphs = FULL, .erases_in_color = true } },
             { "GNOME Terminal, VTE 8403",
               { dcs("VTE(8403)"), "\033[>61;8403;1c", "\033[?2;1S", "\033[?1;1S", "\033[?2026;4$y", "\033[?1016;4$y" },
               "\033[?61;1;21;22;28c",
-              Protocol::Blocks },
+              Protocol::Blocks,
+              false,
+              Protocol::Blocks,
+              false,
+              { .glyphs = FULL, .erases_in_color = true } },
             { "Tabby 1.0.238",
               { "\033[>0;276;0c", "\033[6;18;8t", "\033[?2;0;1880;1008S", "\033[?1;0;256S", "\033[?2026;0$y", MOUSE },
               "\033[?62;4;9;22c",
@@ -212,7 +232,11 @@ namespace
               Protocol::Blocks,
               false,
               Protocol::Blocks,
-              true },
+              true,
+              { .glyphs = FULL, .erases_in_color = true },
+              platform::Multiplexer::No,
+              true,
+              "alacritty" },
             { "Linux text console", {}, "\033[?6c", Protocol::Blocks },
             { "Windows Terminal 1.25",
               { "\033[>0;10;1c", "\033[6;20;10t", SYNC, "\033[?1016;0$y", KEYS },
@@ -220,11 +244,16 @@ namespace
               Protocol::Sixel,
               false,
               Protocol::Sixel,
-              true },
+              true,
+              { .glyphs = FULL, .erases_in_color = true } },
             { "Windows 11 console",
               { "\033[>0;10;1c", "\033[?2026;0$y", "\033[?1016;0$y" },
               "\033[?61;1;6;7;21;22;23;24;28;32;42;52c",
-              Protocol::Blocks },
+              Protocol::Blocks,
+              false,
+              Protocol::Blocks,
+              false,
+              { .erases_in_color = true } },
             { "Windows 10 console",
               {},
               "\033[?1;0c",
@@ -242,13 +271,20 @@ namespace
               false,
               Protocol::Sixel,
               false,
-              { .sixel_clear_every = 20, .frame_marks = { .begin = "\033P=1;420s\033\\", .end = "\033P=2s\033\\" } } },
+              { .sixel_clear_every = 20,
+                .frame_marks = { .begin = "\033P=1;420s\033\\", .end = "\033P=2s\033\\" },
+                .glyphs = FULL,
+                .erases_in_color = true } },
             // The console between a Windows program and mintty answers first and has none of its
             // quirks; the name comes through late.
             { "mintty 3.8.3 through the Windows console",
               { "\033[>0;10;1c", "\033[?2026;0$y", "\033[?1016;0$y", dcs("mintty 3.8.3") },
               "\033[?61;6;7;21;22;23;24;28;32;42c",
-              Protocol::Blocks },
+              Protocol::Blocks,
+              false,
+              Protocol::Blocks,
+              false,
+              { .glyphs = FULL, .erases_in_color = true } },
             // Offers no shared memory and tells the truth about PNG.
             { "zellij 0.46.2 in kitty",
               { dcs("Zellij(4602)"), "\033[>0;4602;1c",
@@ -268,7 +304,7 @@ namespace
               false,
               Protocol::Blocks,
               true,
-              {},
+              { .erases_in_color = true },
               platform::Multiplexer::Yes },
             // With a TERM that hides it, over ssh for one, tmux gets the kitty questions, and this
             // version accepts them whatever the terminal outside can show.
@@ -279,7 +315,8 @@ namespace
               Protocol::Blocks,
               false,
               Protocol::Blocks,
-              true },
+              true,
+              { .erases_in_color = true } },
             { "GNU screen 5.0.4",
               { "\033[>83;50004;0c" },
               "\033[?1;2c",
@@ -329,14 +366,16 @@ namespace
     {
         return a.png_unproven == b.png_unproven && a.cell_from_window == b.cell_from_window &&
                a.sixel_max_bytes == b.sixel_max_bytes && a.sixel_clear_every == b.sixel_clear_every &&
-               a.frame_marks.begin == b.frame_marks.begin && a.frame_marks.end == b.frame_marks.end;
+               a.frame_marks.begin == b.frame_marks.begin && a.frame_marks.end == b.frame_marks.end &&
+               a.sixel_over_sixel == b.sixel_over_sixel && a.glyphs == b.glyphs &&
+               a.erases_in_color == b.erases_in_color && a.slow_new_cells == b.slow_new_cells;
     }
 
     void expect_recorded(const Recorded &terminal, const std::string &bytes, size_t step)
     {
         const QueryReplies replies = parse(bytes, step);
         expect(terminal, replies.complete() == terminal.answers_status, "end markers");
-        const Capabilities caps = terminal::capabilities_of(replies, terminal.environment);
+        const Capabilities caps = terminal::capabilities_of(replies, terminal.environment, { .term = terminal.term });
         expect(terminal, output::auto_protocol(caps, caps.cell) == terminal.local, "protocol");
         expect(terminal, caps.kitty_shared_memory == terminal.shared_memory, "shared memory");
         expect(terminal, caps.synchronized_output == terminal.synchronized_output, "synchronized output");
@@ -487,12 +526,69 @@ TEST(terminals, a_quirk_covers_its_versions_only)
                                           { "XTerm(", 0u },
                                           { "XTerm(99999999999999999999)", 0u } })
     {
-        ASSERT_EQ(quirks_of(version, 41).sixel_max_bytes, bytes);
+        ASSERT_EQ(quirks_of({ .version = version }).sixel_max_bytes, bytes);
     }
-    ASSERT_TRUE(quirks_of("foot(1.16.2)", 1).cell_from_window);
-    ASSERT_TRUE(quirks_of("foot(1.9.0)", 1).cell_from_window);
-    ASSERT_FALSE(quirks_of("foot(1.17.0)", 1).cell_from_window);
-    ASSERT_FALSE(quirks_of("foot(2.0.0)", 1).cell_from_window);
+    ASSERT_TRUE(quirks_of({ .version = "foot(1.16.2)" }).cell_from_window);
+    ASSERT_TRUE(quirks_of({ .version = "foot(1.9.0)" }).cell_from_window);
+    ASSERT_FALSE(quirks_of({ .version = "foot(1.17.0)" }).cell_from_window);
+    ASSERT_FALSE(quirks_of({ .version = "foot(2.0.0)" }).cell_from_window);
+}
+
+// Neither the unknown terminal nor the one that hides behind a multiplexer may get characters its font
+// can lack.
+TEST(terminals, all_block_characters_need_a_known_terminal)
+{
+    using terminal::BlockGlyphs;
+    const auto glyphs = [](const terminal::Identity &identity) { return terminal::quirks_of(identity).glyphs; };
+    ASSERT_TRUE(glyphs({}) == BlockGlyphs::Reduced);
+    ASSERT_TRUE(glyphs({ .version = "SomeTerm 1.0" }) == BlockGlyphs::Reduced);
+    // The reply wins over a TERM left from another terminal.
+    ASSERT_TRUE(glyphs({ .version = "SomeTerm 1.0", .term = "alacritty" }) == BlockGlyphs::Reduced);
+    ASSERT_TRUE(glyphs({ .term = "xterm-256color" }) == BlockGlyphs::Reduced);
+    ASSERT_TRUE(glyphs({ .term = "alacritty-direct" }) == BlockGlyphs::Full);
+    ASSERT_TRUE(glyphs({ .device_type = 1, .device_version = 95 }) == BlockGlyphs::Full);
+    ASSERT_TRUE(glyphs({ .device_type = 1, .device_version = 96 }) == BlockGlyphs::Reduced);
+    ASSERT_TRUE(glyphs({ .device_type = 65, .device_version = 6003 }) == BlockGlyphs::Full);
+}
+
+TEST(terminals, tmux_draws_what_its_poorest_client_does)
+{
+    using platform::TmuxViewers;
+    using terminal::BlockGlyphs;
+    const auto glyphs = [](const char *version, const std::vector<TmuxViewers::Client> &clients)
+    {
+        QueryReplies replies;
+        replies.version = version;
+        return terminal::capabilities_of(
+                   replies, platform::Multiplexer::Yes, { .term = "foot", .tmux_clients = clients }
+        )
+            .quirks.glyphs;
+    };
+    const TmuxViewers::Client foot = { .version = "foot(1.16.2)", .term = "foot" };
+    const TmuxViewers::Client alacritty = { .version = "", .term = "alacritty" };
+    const TmuxViewers::Client unknown = { .version = "", .term = "xterm-256color" };
+    ASSERT_TRUE(glyphs("tmux 3.4", { foot }) == BlockGlyphs::Full);
+    ASSERT_TRUE(glyphs("tmux 3.4", { foot, alacritty }) == BlockGlyphs::Full);
+    ASSERT_TRUE(glyphs("tmux 3.4", { foot, unknown }) == BlockGlyphs::Reduced);
+    ASSERT_TRUE(glyphs("tmux 3.4", {}) == BlockGlyphs::Reduced);
+    // GNU screen, which has none to name.
+    ASSERT_TRUE(glyphs("", {}) == BlockGlyphs::Reduced);
+}
+
+TEST(terminals, tmux_tells_its_clients_and_whether_the_last_came_over_ssh)
+{
+    const platform::TmuxViewers two = platform::parse_tmux_viewers(
+        "client foot(1.16.2)|foot\nclient |xterm-256color\nSSH_CONNECTION=10.0.0.1 5 10.0.0.2 22\n"
+    );
+    ASSERT_EQ(two.clients.size(), size_t{ 2 });
+    ASSERT_EQ(two.clients[0].version, "foot(1.16.2)");
+    ASSERT_EQ(two.clients[0].term, "foot");
+    ASSERT_EQ(two.clients[1].version, "");
+    ASSERT_EQ(two.clients[1].term, "xterm-256color");
+    ASSERT_TRUE(two.over_ssh);
+    ASSERT_FALSE(platform::parse_tmux_viewers("client foot(1.16.2)|foot\n-SSH_CONNECTION\n").over_ssh);
+    ASSERT_TRUE(platform::parse_tmux_viewers("").clients.empty());
+    ASSERT_TRUE(platform::parse_tmux_viewers("client no bar\nclient").clients.empty());
 }
 
 // A reply can come after the query gave up, and must not press a key then.

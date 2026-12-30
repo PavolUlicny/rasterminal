@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -22,10 +23,10 @@ namespace render::cpu
         static const std::vector<const Kernels *> tables = []
         {
             std::vector<const Kernels *> found;
-            for (const int64_t level : simd::levels())
-            {
-                found.push_back(simd::at(level, dispatched_kernels));
-            }
+            std::ranges::transform(
+                simd::levels(), std::back_inserter(found),
+                [](int64_t level) { return simd::at(level, dispatched_kernels); }
+            );
             return found;
         }();
         return tables;

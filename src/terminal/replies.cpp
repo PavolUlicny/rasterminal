@@ -185,6 +185,11 @@ namespace terminal
             {
                 body.remove_prefix(1);
                 out.device_type = take_parameter(body).value_or(0);
+                if (body.starts_with(';'))
+                {
+                    body.remove_prefix(1);
+                    out.device_version = take_parameter(body).value_or(0);
+                }
             }
             else if (marker == '?')
             {

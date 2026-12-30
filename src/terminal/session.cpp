@@ -3,6 +3,7 @@
 #include "src/platform/console.h"
 #include "src/platform/control.h"
 #include "src/platform/terminal_io.h"
+#include "src/platform/tmux.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/input_feed.h"
@@ -15,6 +16,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -235,11 +237,16 @@ namespace terminal
                 }
                 platform::stop_for_job_control(terminal.fds.in);
             }
+            const bool multiplexed = multiplexer_of(result.replies.version, environment) == Multiplexer::TmuxOrScreen;
+            const platform::TmuxViewers tmux = multiplexed ? platform::tmux_viewers() : platform::TmuxViewers{};
+            const char *term = std::getenv("TERM"); // NOLINT(concurrency-mt-unsafe)
             caps = capabilities_of(
                 result.replies, environment,
-                { .over_ssh = platform::over_ssh(),
+                { .over_ssh = tmux.clients.empty() ? platform::over_ssh() : tmux.over_ssh,
                   .multiplexer_is_here = platform::multiplexer_is_here(),
-                  .first_answer = result.first_marker }
+                  .first_answer = result.first_marker,
+                  .term = term == nullptr ? std::string_view() : term,
+                  .tmux_clients = tmux.clients }
             );
             caps.truecolor = platform::detect_term_color() == platform::TermColor::TrueColor;
             if (known(caps.cell))
