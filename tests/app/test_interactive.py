@@ -83,6 +83,14 @@ def enter_bytes(kitty_keys=False):
 
 
 LEAVE = leave_bytes()
+
+
+def ends_restored(out):
+    """While a picture is on its way a last question follows, and the pty echoes an answer that comes
+    after the viewer is gone."""
+    return re.sub(b"(\x1b\\[>c)?(\\^\\[\\[[0-9;?>]*[cn])*$", b"", out).endswith(LEAVE)
+
+
 ENTER = enter_bytes()
 
 # The session leader of the pty. It starts the command in its own foreground process group and
@@ -532,6 +540,10 @@ def image_frame(frame):
     return BLOCK.search(frame) is not None
 
 
+# A moving picture has the first id, a resting one the others.
+SHOWN_IMAGE_DELETED = b"a=d,d=I,i=[1-3]"
+
+
 def kitty_frame(frame):
     return b"\x1b_G" in frame and b"a=T" in frame
 
@@ -639,14 +651,14 @@ class InteractiveTest(support.BinaryTest):
         self.assertIn(b"s=800,v=460", frame)
         mark = viewer.send(b"q")
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
-        viewer.wait_for(b"a=d,d=I,i=1", mark)
+        self.assertRegex(viewer.wait_for(ALT_LEAVE, mark), SHOWN_IMAGE_DELETED)
 
     # Ctrl+Z and a termination signal remove it too, before they leave the alternate screen: some
     # terminals would keep it over the shell.
     def test_kitty_image_goes_with_every_exit(self):
         def removed(viewer, mark):
             out = viewer.wait_for(ALT_LEAVE, mark)
-            self.assertIn(b"a=d,d=I,i=1", out[:out.index(ALT_LEAVE)])
+            self.assertRegex(out[:out.index(ALT_LEAVE)], SHOWN_IMAGE_DELETED)
 
         viewer = self.start(reply=KITTY_REPLY)
         viewer.wait_frame(kitty_frame)
@@ -810,7 +822,7 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_frame(kitty_frame)
         mark = viewer.send(b"?")
         frame = viewer.wait_frame(lambda f: b"? or Esc closes" in f, mark)
-        self.assertLess(frame.index(b"a=d,d=I,i=1"), frame.index(CLEAR))
+        self.assertRegex(frame[:frame.index(CLEAR)], SHOWN_IMAGE_DELETED)
         # The same clear again would delete an image that is gone.
         mark = viewer.send(b"?")
         self.assertNotIn(b"a=d", viewer.wait_frame(kitty_frame, mark))
@@ -2229,7 +2241,7 @@ class InteractiveTest(support.BinaryTest):
                 os.kill(viewer.pid, number)
                 self.assert_killed(viewer, number)
                 self.assert_restored(viewer)
-                viewer.wait_for(lambda out: out.endswith(LEAVE), mark)
+                viewer.wait_for(ends_restored, mark)
 
     # SIGTERM while a frame waits for a terminal that stopped reading: the cleanup still arrives
     # once the terminal reads again, after a stall longer than a suspend would wait.
@@ -2245,8 +2257,7 @@ class InteractiveTest(support.BinaryTest):
         viewer.reading.set()
         self.assert_killed(viewer, signal.SIGTERM)
         self.assert_restored(viewer)
-        # The pty echoes an answer that comes after the viewer is gone.
-        viewer.wait_for(lambda out: out.removesuffix(b"^[[0n").endswith(LEAVE), mark)
+        viewer.wait_for(ends_restored, mark)
 
 
 if __name__ == "__main__":
