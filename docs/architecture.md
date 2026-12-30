@@ -28,7 +28,7 @@ Each directory under `src/` is a module and its own library. A module may includ
 | `frame` | Animation, deformation, each frame's description | `prep`, `scene`, `platform`, `math` |
 | `render` | `render::Backend`, the CPU and GPU backends, the shaders | `frame`, `prep`, `scene`, `platform`, `math`, `simd` |
 | `terminal` | Terminal session, queries, input parsing, colors | `platform` |
-| `output` | Terminal graphics and PNG files | `terminal`, `platform`, `src/render/image.h` |
+| `output` | Terminal graphics and PNG files | `terminal`, `platform`, `simd`, `src/render/image.h` |
 | `ui` | Text widths, HUD and help screen layout | `terminal` |
 | `input` | Key bindings and actions | `terminal`, `platform` |
 | `viewer` | Options, config file, viewer state | `ui`, `frame`, `prep`, `import`, `scene`, `platform`, `math` |

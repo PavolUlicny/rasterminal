@@ -48,5 +48,5 @@ CheckOptions:
   # included instead of them.
   misc-include-cleaner.IgnoreHeaders: 'vulkan/.*'
   # Highway includes each per-ISA source again by the name in HWY_TARGET_INCLUDE. The SIMD_ macros
-  # define src/render/cpu/simd's operations for each type and level.
+  # depend on the level, such as the operations of src/render/cpu/simd.
   cppcoreguidelines-macro-usage.AllowedRegexp: '^(HWY_TARGET_INCLUDE|SIMD_[A-Z_]+)$'

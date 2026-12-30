@@ -1,9 +1,12 @@
 #include "src/output/kitty/kitty.h"
 
 #include "src/output/escape.h"
+#include "src/output/kitty/base64.h"
+#include "src/simd/levels.h"
 #include "src/terminal/kitty_query.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -55,8 +58,9 @@ namespace kitty
         std::string &out, std::span<const uint8_t> file, int id, int width, int height, int cols, int rows
     )
     {
+        static const Base64Encoder encode = simd::at(simd::level(), dispatched_base64);
         const size_t chunks = std::max<size_t>(1, (file.size() + BYTES_PER_CHUNK - 1) / BYTES_PER_CHUNK);
-        out.reserve(out.size() + (((file.size() + 2) / 3) * 4) + (chunks * 32) + 128);
+        out.reserve(out.size() + base64_length(file.size()) + (chunks * 32) + 128);
         // Kitty forbids interleaving graphics commands within a chunk run.
         for (size_t c = 0; c < chunks; c++)
         {
@@ -77,7 +81,9 @@ namespace kitty
                 out += last ? "q=2,m=0" : "q=2,m=1";
             }
             out += ';';
-            append_base64(out, file.data() + off, take);
+            std::array<char, base64_length(BYTES_PER_CHUNK)> text;
+            encode(file.data() + off, take, text.data());
+            out.append(text.data(), base64_length(take));
             out += "\033\\";
         }
     }

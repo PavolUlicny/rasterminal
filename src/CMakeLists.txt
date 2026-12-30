@@ -307,8 +307,10 @@ rasterminal_module(output
     output/sixel/sixel.cpp
     output/sixel/sixel_palette.cpp
     output/sixel/sixel_presenter.cpp
-  USES terminal platform
+  USES terminal platform simd
   LIBS rasterminal_vendor rasterminal_c)
+rasterminal_cpu_isa(rasterminal_output SOURCES
+  output/kitty/base64_isa.cpp)
 rasterminal_module(ui
   SOURCES
     ui/help.cpp
