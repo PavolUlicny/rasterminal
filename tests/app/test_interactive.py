@@ -43,17 +43,17 @@ KITTY_KEYS_POP = b"\x1b[<u"
 
 # Synchronized output on, so each frame arrives between SYNC_BEGIN and SYNC_END.
 PLAIN_REPLY = b"\x1b[?2026;2$y\x1b[?62;22c\x1b[0n"
-# Kitty graphics and a 10x20-pixel cell, then the same.
-KITTY_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t" + PLAIN_REPLY
+# Kitty graphics with PNG, proven by the refused broken one, and a 10x20-pixel cell, then the same.
+KITTY_REPLY = b"\x1b_Gi=33;OK\x1b\\\x1b_Gi=34;EBADPNG:x\x1b\\\x1b[6;20;10t" + PLAIN_REPLY
 # Kitty graphics with SGR pixel mouse reports (mode 1016).
-KITTY_PIXEL_MOUSE_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?1016;2$y" + PLAIN_REPLY
+KITTY_PIXEL_MOUSE_REPLY = b"\x1b[?1016;2$y" + KITTY_REPLY
 # Sixel in DA1 with xterm's geometry and register replies, and a 10x20-pixel cell.
 SIXEL_REPLY = b"\x1b[6;20;10t\x1b[?2026;2$y\x1b[?62;4;22c\x1b[?2;0;1000;600S\x1b[?1;0;256S\x1b[0n"
 # The kitty keyboard flags reply before DA1, so the viewer pushes its flags and keys arrive as CSI u.
 KITTY_KEYS_REPLY = b"\x1b[?0u" + PLAIN_REPLY
-# XTVERSION, which the viewer asks first when TMUX or STY is set but TERM names neither.
+# XTVERSION, which the viewer asks alone first when TMUX or STY is set but TERM names neither.
 VERSION_QUERY = b"\x1b[>q"
-TMUX_VERSION_REPLY = b"\x1bP>|tmux 3.4\x1b\\\x1b[0n"
+TMUX_VERSION_REPLY = b"\x1bP>|tmux 3.4\x1b\\\x1b[0n\x1b[?1;2;4c"
 # The left arrow, which turns the view and renders a frame.
 TURN = b"\x1b[D"
 
@@ -347,7 +347,7 @@ class Viewer(Terminal):
         self.stderr = tempfile.TemporaryFile()
         extra = env or {}
         env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
-        for name in ("RASTERMINAL_CPU_ISA", "TMUX", "STY"):
+        for name in ("RASTERMINAL_CPU_ISA", "TMUX", "STY", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
             env.pop(name, None)
         env.update(extra)
         config_args = ["--no-config"] if config is None else ["--config", str(config)]
@@ -591,7 +591,7 @@ class InteractiveTest(support.BinaryTest):
     def test_multiplexer_takes_blocks(self):
         tmux = {"TMUX": "/tmp/tmux-1000/default,1,0"}
         cases = ((tmux, [TMUX_VERSION_REPLY, SIXEL_REPLY]),
-                 ({"STY": "1.pts-0"}, [b"\x1b[0n", SIXEL_REPLY]),
+                 ({"STY": "1.pts-0"}, [b"\x1b[0n\x1b[?1;2c", SIXEL_REPLY]),
                  ({**tmux, "TERM": "tmux-256color"}, SIXEL_REPLY))
         for env, reply in cases:
             with self.subTest(env=env):
@@ -599,14 +599,23 @@ class InteractiveTest(support.BinaryTest):
                 viewer.wait_frame(image_frame)
                 self.assertNotIn(b"\x1b_G", viewer.since(0))
                 self.assertNotIn(b"\x1bP", viewer.since(0))
-                self.assertEqual(VERSION_QUERY in viewer.since(0), "TERM" not in env)
+                self.assertEqual(viewer.since(0).count(VERSION_QUERY), 1 if "TERM" in env else 2)
                 self.quit(viewer)
 
     # A terminal window started from inside tmux inherits TMUX, but answers XTVERSION itself.
     def test_inherited_multiplexer_variable(self):
-        viewer = self.start(reply=[b"\x1bP>|kitty(0.40.1)\x1b\\\x1b[0n", KITTY_REPLY], env={"TMUX": "/tmp/t,1,0"})
+        viewer = self.start(reply=[b"\x1bP>|kitty(0.40.1)\x1b\\\x1b[0n\x1b[?62c", KITTY_REPLY], env={"TMUX": "/tmp/t,1,0"})
         viewer.wait_frame(kitty_frame)
         self.quit(viewer)
+
+    # zellij passes pictures on, but they run seconds behind over ssh.
+    def test_zellij_takes_blocks_over_ssh(self):
+        reply = b"\x1bP>|Zellij(4602)\x1b\\" + KITTY_REPLY
+        for env, shown in (({}, kitty_frame), ({"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"}, image_frame)):
+            with self.subTest(env=env):
+                viewer = self.start(reply=reply, env=env)
+                viewer.wait_frame(shown)
+                self.quit(viewer)
 
     # A forced protocol the terminal did not answer for still runs, with a warning on the bar.
     def test_forced_protocol_without_its_reply_warns(self):

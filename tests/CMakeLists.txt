@@ -34,11 +34,13 @@ add_executable(rasterminal_tests
   platform/test_float_mode.cpp
   platform/test_config_path.cpp
   terminal/test_color.cpp
-  terminal/test_graphics.cpp
   terminal/test_input.cpp
   terminal/test_input_kitty.cpp
   terminal/test_input_mouse.cpp
+  terminal/test_query.cpp
+  terminal/test_replies.cpp
   terminal/test_session.cpp
+  terminal/test_terminals.cpp
   terminal/test_text.cpp
   terminal/test_viewport.cpp
   ui/test_help.cpp

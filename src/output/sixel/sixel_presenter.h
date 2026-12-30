@@ -3,7 +3,7 @@
 #include "src/output/presenter.h"
 #include "src/output/sixel/sixel.h"
 #include "src/platform/thread_pool.h"
-#include "src/terminal/session.h"
+#include "src/terminal/capabilities.h"
 
 #include <memory>
 

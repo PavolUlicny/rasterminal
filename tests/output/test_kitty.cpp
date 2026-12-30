@@ -5,7 +5,7 @@
 #include "src/platform/shared_memory.h"
 #include "src/platform/thread_pool.h"
 #include "src/terminal/cells.h"
-#include "src/terminal/session.h"
+#include "src/terminal/capabilities.h"
 #include "tests/b64_test_util.h"
 #include "tests/output_test_util.h"
 #include "tests/test.h"

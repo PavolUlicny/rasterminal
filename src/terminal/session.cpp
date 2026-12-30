@@ -3,9 +3,11 @@
 #include "src/platform/console.h"
 #include "src/platform/control.h"
 #include "src/platform/terminal_io.h"
+#include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/input_reader.h"
 #include "src/terminal/query.h"
+#include "src/terminal/terminals.h"
 
 #include <algorithm>
 #include <array>
@@ -45,8 +47,7 @@ namespace terminal
         // an empty stack keeps ours. xterm, foot and Ghostty restore the previous title.
         constexpr Change TITLE_STACK = { "\033[22;0t", "\033[23;0t" };
 
-        constexpr char SYNC_BEGIN[] = "\033[?2026h";
-        constexpr char SYNC_END[] = "\033[?2026l";
+        constexpr FrameMarks SYNCHRONIZED_OUTPUT = { "\033[?2026h", "\033[?2026l" };
 
         // Drops C0, DEL and UTF-8 encoded C1 controls, so a file name cannot end the OSC (a UTF-8
         // terminal reads U+009C as ST) or inject escapes.
@@ -181,19 +182,18 @@ namespace terminal
 
         void query()
         {
-            const platform::Multiplexer multiplexer = platform::multiplexer_from_environment();
-            SessionReplies replies;
-            replies.multiplexer = multiplexer != platform::Multiplexer::No;
+            const platform::Multiplexer environment = platform::multiplexer_from_environment();
+            QueryResult result;
             for (;;)
             {
                 // From before the mode changes until it is back, a termination signal restores it
                 // and leaves the alternate screen the query runs on.
-                restore.arm(console, console_title, terminal.fds.out, detail::QUERY_UNDO);
+                restore.arm(console, console_title, terminal.fds.out, QUERY_UNDO);
                 const bool ready = platform::begin_query_mode(console);
                 if (ready)
                 {
-                    replies = query_session_terminal(terminal.fds.in, terminal.fds.out, multiplexer);
-                    leave_query(replies.graphics.interrupted || replies.graphics.failed);
+                    result = query_terminal(terminal.fds.in, terminal.fds.out, environment);
+                    leave_query(result.interrupted || result.failed);
                 }
                 platform::end_query_mode(console);
                 if (unsent.empty())
@@ -204,37 +204,28 @@ namespace terminal
                 // the stop, since nothing ties the late replies to the first query. Windows has no
                 // suspend request, which cppcheck's multi-config scan reports as constant.
                 // cppcheck-suppress knownConditionTrueFalse
-                if (!ready || !replies.graphics.interrupted || !platform::suspend_requested() ||
-                    platform::interrupt_requested())
+                if (!ready || !result.interrupted || !platform::suspend_requested() || platform::interrupt_requested())
                 {
                     break;
                 }
                 platform::stop_for_job_control(terminal.fds.in);
             }
-            const TermGraphics &graphics = replies.graphics;
-            caps.kitty_graphics = graphics.kitty;
-            caps.kitty_shared_memory = graphics.kitty_shm;
-            caps.sixel = graphics.sixel;
-            caps.sixel_registers = positive(graphics.sixel_registers);
-            caps.sixel_max_width = positive(graphics.sixel_max_w);
-            caps.sixel_max_height = positive(graphics.sixel_max_h);
-            caps.synchronized_output = replies.synchronized_output;
-            caps.kitty_keyboard = replies.kitty_keyboard;
-            caps.multiplexer = replies.multiplexer;
-            caps.pixel_mouse = replies.pixel_mouse;
+            caps = capabilities_of(result.replies, environment);
             caps.truecolor = platform::detect_term_color() == platform::TermColor::TrueColor;
-            if (graphics.cell_w > 0 && graphics.cell_h > 0)
+            caps.over_ssh = platform::over_ssh();
+            if (known(caps.cell))
             {
-                caps.cell = { positive(graphics.cell_w), positive(graphics.cell_h) };
                 set_cell_size(caps.cell);
+            }
+            marks = caps.quirks.frame_marks;
+            if (marks.begin.empty() && caps.synchronized_output)
+            {
+                marks = SYNCHRONIZED_OUTPUT;
             }
             // ST ends a truncated kitty APC or sixel DCS and its ESC aborts a partial CSI. CAN
             // would do it too, but Ghostty 1.3.1 prints CAN in the ground state.
             frame_reset = "\033\\";
-            if (caps.synchronized_output)
-            {
-                frame_reset += SYNC_END;
-            }
+            frame_reset += marks.end;
             frame_reset += "\033[?7h\033[0m";
         }
 
@@ -254,8 +245,9 @@ namespace terminal
             // such a reply is in points (iTerm2 3.7.10 and earlier on a Retina display), while
             // the window and the images are in device pixels.
             const CellMetrics window = window_cell(measured);
+            const bool other_pixels = caps.quirks.cell_from_window || in_points(answered, window);
             const bool reply_holds =
-                known(answered) && (!known(window) || (same(window, answered_window) && !in_points(answered, window)));
+                known(answered) && (!known(window) || (same(window, answered_window) && !other_pixels));
             result.cell = reply_holds ? answered : window;
             return result;
         }
@@ -360,14 +352,14 @@ namespace terminal
             {
                 spans[count++] = { frame_reset.data(), frame_reset.size() };
             }
-            if (caps.synchronized_output)
+            if (!marks.begin.empty())
             {
-                spans[count++] = { SYNC_BEGIN, sizeof SYNC_BEGIN - 1 };
+                spans[count++] = { marks.begin.data(), marks.begin.size() };
             }
             spans[count++] = { bytes.data(), bytes.size() };
-            if (caps.synchronized_output)
+            if (!marks.end.empty())
             {
-                spans[count++] = { SYNC_END, sizeof SYNC_END - 1 };
+                spans[count++] = { marks.end.data(), marks.end.size() };
             }
             return send(spans, count);
         }
@@ -400,7 +392,7 @@ namespace terminal
             {
                 apply(bytes, KITTY_KEYBOARD);
                 // The reply says which flags the terminal took (zellij takes only the first).
-                bytes += detail::QUERY_KITTY_KEYBOARD;
+                bytes += QUERY_KITTY_KEYBOARD;
             }
             apply(bytes, HIDDEN_CURSOR);
             apply(bytes, FOCUS_EVENTS);
@@ -522,7 +514,7 @@ namespace terminal
         void leave_query(bool cut)
         {
             platform::restart_terminal_output_for_cleanup(terminal.fds.out);
-            const std::string_view bytes = cut ? detail::QUERY_UNDO : detail::QUERY_LEAVE;
+            const std::string_view bytes = cut ? QUERY_UNDO : QUERY_LEAVE;
             platform::OutputSpan span = { bytes.data(), bytes.size() };
             platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50);
             unsent.assign(span.data, span.size);
@@ -585,6 +577,7 @@ namespace terminal
         Capabilities caps;
         CellMetrics answered;        // the latest cell-size reply
         CellMetrics answered_window; // the window's pixels per cell when it came
+        FrameMarks marks;            // around each frame
         std::string frame_reset;
         std::string emergency_removal;
         std::optional<std::string> title;
@@ -620,12 +613,12 @@ namespace terminal
 
     WriteResult Session::request_cell_size()
     {
-        return m_state->send(detail::QUERY_CELL_SIZE);
+        return m_state->send(QUERY_CELL_SIZE);
     }
 
     WriteResult Session::request_sixel_geometry()
     {
-        return m_state->send(detail::QUERY_SIXEL_GEOMETRY);
+        return m_state->send(QUERY_SIXEL_GEOMETRY);
     }
 
     void Session::set_cell_size(CellMetrics cell)

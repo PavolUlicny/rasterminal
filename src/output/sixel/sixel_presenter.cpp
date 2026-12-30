@@ -9,7 +9,7 @@
 #include "src/platform/thread_pool.h"
 #include "src/render/image.h"
 #include "src/terminal/cells.h"
-#include "src/terminal/session.h"
+#include "src/terminal/capabilities.h"
 
 #include <algorithm>
 #include <chrono>

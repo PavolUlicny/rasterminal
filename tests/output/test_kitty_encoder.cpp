@@ -1,6 +1,7 @@
 #include "src/output/kitty/kitty.h"
 #include "src/terminal/kitty_query.h"
 #include "tests/b64_test_util.h"
+#include "tests/png_test_util.h"
 #include "tests/test.h"
 
 #include "miniz.h" // independent inflate for the deflated-transmit round trip
@@ -277,13 +278,20 @@ TEST(kitty, delete_frees_terminal_side_data)
     ASSERT_TRUE(out == "\033_Gq=2,a=d,d=I,i=1\033\\");
 }
 
-TEST(kitty, query_shape)
+// The first PNG has to be right to the last checksum, or a terminal that decodes it refuses both.
+TEST(kitty, png_questions_hold_one_good_file_and_one_broken)
 {
-    const std::string q = kitty::QUERY;
-    const auto apcs = split_apcs(q);
-    ASSERT_EQ(apcs.size(), 1u);
-    ASSERT_TRUE(has_key(apcs[0], "a=q"));
-    ASSERT_TRUE(has_key(apcs[0], "i=" + std::to_string(kitty::QUERY_ID)));
-    // 1x1 RGB probe: the payload must decode to exactly 3 bytes.
-    ASSERT_EQ(b64_decode(apcs[0].payload).size(), 3u);
+    const auto apcs = split_apcs(kitty::PNG_QUERIES);
+    ASSERT_EQ(apcs.size(), 2u);
+    const int ids[] = { kitty::PNG_QUERY_ID, kitty::BROKEN_PNG_QUERY_ID };
+    for (size_t i = 0; i < apcs.size(); i++)
+    {
+        ASSERT_TRUE(has_key(apcs[i], "a=q"));
+        ASSERT_TRUE(has_key(apcs[i], "f=100"));
+        ASSERT_TRUE(has_key(apcs[i], "i=" + std::to_string(ids[i])));
+        const std::vector<unsigned char> file = b64_decode(apcs[i].payload);
+        const PngFile png = read_png(file);
+        ASSERT_EQ(png.valid, i == 0);
+        ASSERT_TRUE(i != 0 || png.pixels == std::vector<unsigned char>({ 0xFF, 0xFF, 0xFF }));
+    }
 }

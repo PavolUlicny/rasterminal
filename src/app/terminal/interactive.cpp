@@ -114,8 +114,9 @@ namespace app
         {
             if (option == viewer::Graphics::Kitty && !caps.kitty_graphics)
             {
-                return caps.multiplexer ? "--graphics kitty: not passed through tmux or screen"
-                                        : "--graphics kitty: the terminal did not report kitty graphics";
+                return caps.multiplexer == terminal::Multiplexer::TmuxOrScreen
+                           ? "--graphics kitty: not passed through tmux or screen"
+                           : "--graphics kitty: the terminal did not report kitty graphics";
             }
             if (option == viewer::Graphics::Sixel && !caps.sixel)
             {

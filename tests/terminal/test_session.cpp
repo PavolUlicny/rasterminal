@@ -97,8 +97,8 @@ namespace
         return mode;
     }
 
-    // Collects everything the session writes and answers the startup query once, when its DSR
-    // sentinel arrives, the way a terminal would.
+    // Collects everything the session writes and answers the startup query once, when its status
+    // request arrives, the way a terminal would.
     class Responder
     {
       public:
@@ -205,12 +205,12 @@ namespace
     constexpr char DA1_WITHOUT_SIXEL[] = "\033[?62;22c";
     constexpr char DSR_OK[] = "\033[0n";
 
-    // A terminal with everything: kitty graphics, cell size 10x20, synchronized output, pixel
+    // A terminal with everything: kitty graphics by PNG, cell size 10x20, synchronized output, pixel
     // mouse, kitty keyboard flags before DA1, sixel in DA1 and both XTSMGRAPHICS items.
     std::string full_reply()
     {
-        return std::string("\033_Gi=31;OK\033\\") + "\033[6;20;10t" + "\033[?2026;2$y" + "\033[?1016;1$y" + "\033[?1u" +
-               "\033[?62;4;22c" + "\033[?2;0;1000;600S" + "\033[?1;0;256S" + DSR_OK;
+        return std::string("\033_Gi=33;OK\033\\\033_Gi=34;EBADPNG:x\033\\") + "\033[6;20;10t" + "\033[?2026;2$y" +
+               "\033[?1016;1$y" + "\033[?1u" + "\033[?62;4;22c" + "\033[?2;0;1000;600S" + "\033[?1;0;256S" + DSR_OK;
     }
 
     std::string plain_reply(const std::string &before_da1 = "")

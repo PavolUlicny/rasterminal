@@ -7,7 +7,7 @@
 #include "src/terminal/cells.h"
 #include "src/terminal/cielab.h"
 #include "src/terminal/color.h"
-#include "src/terminal/session.h"
+#include "src/terminal/capabilities.h"
 #include "tests/output_test_util.h"
 #include "tests/sixel_test_util.h"
 #include "tests/test.h"

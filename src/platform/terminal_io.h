@@ -546,6 +546,18 @@ namespace platform
         return set(tmux) || set(sty) ? Multiplexer::Maybe : Multiplexer::No;
     }
 
+    // Whether the terminal is at the other end of an ssh connection.
+    inline bool over_ssh() noexcept
+    {
+        // Startup is single-threaded and the program never calls setenv.
+        const auto set = [](const char *name)
+        {
+            const char *value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+            return value != nullptr && *value != '\0';
+        };
+        return set("SSH_CONNECTION") || set("SSH_CLIENT") || set("SSH_TTY");
+    }
+
     // Read the environment; unset TERM defaults to truecolor on Windows and 256 on POSIX.
     inline TermColor detect_term_color() noexcept
     {

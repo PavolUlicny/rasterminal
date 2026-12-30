@@ -277,11 +277,14 @@ if(RASTERMINAL_GPU)
 endif()
 rasterminal_module(terminal
   SOURCES
+    terminal/capabilities.cpp
     terminal/color.cpp
-    terminal/graphics.cpp
     terminal/input_reader.cpp
     terminal/kitty_query.cpp
+    terminal/query.cpp
+    terminal/replies.cpp
     terminal/session.cpp
+    terminal/terminals.cpp
     terminal/viewport.cpp
   USES platform)
 rasterminal_module(output

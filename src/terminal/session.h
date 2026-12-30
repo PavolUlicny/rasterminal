@@ -4,6 +4,7 @@
 // terminal behaves goes through here, so one place restores it on exit, on suspend and
 // after a crash signal.
 
+#include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/input_reader.h"
 
@@ -16,25 +17,6 @@ namespace terminal
     // Erases every cell, for a frame that draws the whole screen again. Changes no mode, so it
     // goes in the bytes given to Session::write.
     inline constexpr char CLEAR_SCREEN[] = "\033[2J";
-
-    // What the startup query found. Zero sizes mean unreported.
-    struct Capabilities
-    {
-        bool kitty_graphics = false;
-        bool kitty_shared_memory = false; // verified with a real object, not only the reply
-        bool sixel = false;
-        uint32_t sixel_registers = 0;
-        uint32_t sixel_max_width = 0; // XTSMGRAPHICS; xterm discards larger images
-        uint32_t sixel_max_height = 0;
-        bool synchronized_output = false; // mode 2026
-        bool kitty_keyboard = false;      // the flags reply arrived before DA1
-        bool pixel_mouse = false;         // SGR pixel reports, mode 1016
-        bool truecolor = false;
-        // tmux or GNU screen. Pixel graphics through them are not supported: the multiplexer
-        // answers for itself, not for the terminal outside it.
-        bool multiplexer = false;
-        CellMetrics cell;
-    };
 
     struct Size
     {
@@ -106,7 +88,7 @@ namespace terminal
         // Without enter() it sends only what an earlier stalled leave still owes.
         void leave(std::string_view first = {});
 
-        // Writes one frame's bytes inside a synchronized update when the terminal has one.
+        // Writes one frame's bytes so that the terminal shows them at once, when it has a way to.
         // Retries short writes and waits out a stopped output (Ctrl+S) until it restarts or a
         // control request arrives.
         WriteResult write(std::string_view bytes);

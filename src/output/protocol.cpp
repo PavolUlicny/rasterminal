@@ -5,8 +5,8 @@
 #include "src/output/presenter.h"
 #include "src/output/sixel/sixel_presenter.h"
 #include "src/platform/thread_pool.h"
+#include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
-#include "src/terminal/session.h"
 
 #include <memory>
 #include <string_view>
@@ -29,7 +29,10 @@ namespace output
 
     Protocol auto_protocol(const terminal::Capabilities &caps, terminal::CellMetrics cell)
     {
-        if (cell.width == 0 || cell.height == 0 || caps.multiplexer)
+        // Pictures ran 4 seconds behind through zellij over ssh.
+        const bool slow_pictures = caps.multiplexer == terminal::Multiplexer::Zellij && caps.over_ssh;
+        if (cell.width == 0 || cell.height == 0 || caps.multiplexer == terminal::Multiplexer::TmuxOrScreen ||
+            slow_pictures)
         {
             return Protocol::Blocks;
         }

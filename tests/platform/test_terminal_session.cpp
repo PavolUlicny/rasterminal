@@ -598,8 +598,8 @@ TEST(platform, raw_mode_restoration_in_background_preserves_signal_mask)
 
 TEST(platform, query_interruption_survives_canceled_suspend)
 {
-    TermGraphics interrupted;
-    terminal::detail::collect_query_replies(
+    terminal::QueryResult interrupted;
+    terminal::read_replies(
         [](char *, int, int timeout_ms)
         {
             if (timeout_ms == 0)
@@ -611,35 +611,35 @@ TEST(platform, query_interruption_survives_canceled_suspend)
             platform::detail::job_control_handler(SIGTSTP);
             return 0;
         },
-        interrupted, [](const char *, int) {}
+        interrupted
     );
     ASSERT_TRUE(interrupted.interrupted);
     ASSERT_FALSE(platform::control_requested());
 
-    TermGraphics retried;
-    terminal::detail::collect_query_replies(
+    terminal::QueryResult retried;
+    terminal::read_replies(
         [](char *out, int cap, int timeout_ms)
         {
             if (timeout_ms == 0)
             {
                 return -1;
             }
-            constexpr char reply[] = "\033_Gi=31;OK\033\\\033[0n";
+            constexpr char reply[] = "\033_Gi=33;OK\033\\\033[0n\033[?62c";
             constexpr int length = sizeof reply - 1;
             ASSERT_TRUE(cap >= length);
             std::memcpy(out, reply, length);
             return length;
         },
-        retried, [](const char *, int) {}
+        retried
     );
     ASSERT_FALSE(retried.interrupted);
-    ASSERT_TRUE(retried.kitty);
+    ASSERT_TRUE(retried.replies.kitty_png);
 }
 
 TEST(platform, query_continues_when_suspend_is_canceled_before_observation)
 {
-    TermGraphics completed;
-    terminal::detail::collect_query_replies(
+    terminal::QueryResult completed;
+    terminal::read_replies(
         [](char *out, int cap, int timeout_ms)
         {
             if (timeout_ms == 0)
@@ -654,10 +654,10 @@ TEST(platform, query_continues_when_suspend_is_canceled_before_observation)
             std::memcpy(out, reply, length);
             return length;
         },
-        completed, [](const char *, int) {}
+        completed
     );
     ASSERT_FALSE(completed.interrupted);
-    ASSERT_TRUE(completed.sixel);
+    ASSERT_TRUE(completed.replies.sixel);
     ASSERT_FALSE(platform::control_requested());
 }
 
@@ -984,19 +984,3 @@ TEST(platform, job_control_preserves_ignored_continue_through_cleanup)
 }
 
 #endif
-
-TEST(platform, version_reply_is_read_once_complete)
-{
-    bool seen = false;
-    std::string version;
-    const std::string reply = "\033[?62c\033P>|tmux 3.4\033\\\033[0n";
-    terminal::detail::scan_version_reply(reply.data(), static_cast<int>(reply.size()) - 6, seen, version);
-    ASSERT_FALSE(seen);
-    terminal::detail::scan_version_reply(reply.data(), static_cast<int>(reply.size()), seen, version);
-    ASSERT_TRUE(seen);
-    ASSERT_TRUE(version == "tmux 3.4");
-    const std::string none = "\033[0n";
-    seen = false;
-    terminal::detail::scan_version_reply(none.data(), static_cast<int>(none.size()), seen, version);
-    ASSERT_FALSE(seen);
-}
