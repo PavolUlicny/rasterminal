@@ -185,6 +185,10 @@ namespace terminal
             probe->append_query(query);
             query += kitty::PNG_QUERIES;
         }
+        else
+        {
+            query += QUERY_COLOR;
+        }
         query += QUERY_CELL_SIZE;
         query += QUERY_SIXEL_GEOMETRY;
         query += QUERY_SIXEL_REGISTERS;

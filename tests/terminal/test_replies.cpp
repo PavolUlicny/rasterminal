@@ -162,6 +162,14 @@ TEST(replies, sixel_is_a_plain_4_in_da1)
     }
 }
 
+TEST(replies, only_the_color_asked_for_counts)
+{
+    ASSERT_TRUE(scan("\033]4;255;rgb:eeee/eeee/eeee\033\\").color);
+    ASSERT_TRUE(scan("\033]4;255;rgb:eeee/eeee/eeee\a").color);
+    ASSERT_FALSE(scan("\033]4;25;rgb:eeee/eeee/eeee\033\\").color);
+    ASSERT_FALSE(scan("\033]11;rgb:eeee/eeee/eeee\033\\").color);
+}
+
 TEST(replies, a_malformed_da1_parameter_counts_for_nothing_and_leaves_the_others)
 {
     for (const char *yes : { "\033[?62:1;4;22c", "\033[?1;4;62 c", "\033[?9999999999999999999;4c" })

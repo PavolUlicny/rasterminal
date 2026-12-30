@@ -4,6 +4,7 @@
 #include "src/terminal/replies.h"
 #include "src/terminal/terminals.h"
 
+#include <chrono>
 #include <cstdint>
 #include <string_view>
 
@@ -11,6 +12,18 @@ namespace terminal
 {
     namespace
     {
+        // A terminal on this computer or in the same building answers sooner.
+        constexpr std::chrono::milliseconds SLOW_ANSWER{ 20 };
+        // Nothing comes back over a network this soon.
+        constexpr std::chrono::milliseconds LOCAL_ANSWER{ 1 };
+
+        // mosh sends no name and draws for itself what the terminal shows later.
+        bool looks_like_mosh(const QueryReplies &replies, const Way &way)
+        {
+            return replies.plain_vt220 && replies.version.empty() && way.first_answer.count() > 0 &&
+                   way.first_answer < LOCAL_ANSWER;
+        }
+
         uint32_t positive(int value)
         {
             return value > 0 ? static_cast<uint32_t>(value) : 0;
@@ -31,7 +44,7 @@ namespace terminal
         return environment == platform::Multiplexer::Yes || silent ? Multiplexer::TmuxOrScreen : Multiplexer::None;
     }
 
-    Capabilities capabilities_of(const QueryReplies &replies, platform::Multiplexer environment)
+    Capabilities capabilities_of(const QueryReplies &replies, platform::Multiplexer environment, const Way &way)
     {
         Capabilities caps;
         caps.quirks = quirks_of(replies.version, replies.device_type);
@@ -48,6 +61,12 @@ namespace terminal
         caps.answers_status = replies.status;
         caps.answers_attributes = replies.attributes;
         caps.multiplexer = multiplexer_of(replies.version, environment);
+        caps.passes_color_question = replies.color;
+        caps.over_ssh = way.over_ssh;
+        caps.slow_answer = way.first_answer > SLOW_ANSWER;
+        const bool multiplexer_answers =
+            caps.multiplexer != Multiplexer::None && way.multiplexer_is_here && !caps.passes_color_question;
+        caps.hides_link = way.over_ssh && (multiplexer_answers || looks_like_mosh(replies, way));
         if (replies.cell_w > 0 && replies.cell_h > 0)
         {
             caps.cell = { positive(replies.cell_w), positive(replies.cell_h) };

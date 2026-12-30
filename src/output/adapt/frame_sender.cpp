@@ -115,6 +115,11 @@ namespace output
             }
         }
         m_budget.set_floors(!options.target_fps);
+        if (options.question != Question::None)
+        {
+            m_behind = options.carrier;
+            m_behind += options.question == Question::Status ? STATUS : DEVICE_ATTRIBUTES;
+        }
     }
 
     void FrameSender::set_top(std::optional<double> fps)
@@ -256,16 +261,7 @@ namespace output
 
     std::string_view FrameSender::behind() const
     {
-        switch (m_options.question)
-        {
-        case Question::Status:
-            return STATUS;
-        case Question::DeviceAttributes:
-            return DEVICE_ATTRIBUTES;
-        case Question::None:
-            break;
-        }
-        return {};
+        return m_behind;
     }
 
     FrameSender::Clock::time_point FrameSender::send_at() const
@@ -276,7 +272,7 @@ namespace output
     void
     FrameSender::sent_moving(Clock::time_point start, Clock::time_point now, size_t bytes, std::optional<Seconds> work)
     {
-        const size_t load = bytes + AROUND;
+        const size_t load = bytes + AROUND + (2 * m_options.carrier.size());
         Seconds period = this->period();
         if (m_governor)
         {
@@ -541,6 +537,7 @@ namespace output
     {
         if (const std::optional<Fence> fence = m_governor->wants_fence(now, behind_last_piece))
         {
+            out += m_options.carrier;
             out += *fence == Fence::DeviceAttributes ? DEVICE_ATTRIBUTES : SECONDARY_DEVICE_ATTRIBUTES;
             m_governor->sent_fence(now);
             log(now, "fence", m_governor->deaf() ? 1.0 : 0.0);

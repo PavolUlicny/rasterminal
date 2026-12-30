@@ -48,6 +48,8 @@ namespace output
         struct Options
         {
             Question question = Question::None;
+            // Goes in front of every question, for a multiplexer that would answer it at once otherwise.
+            std::string_view carrier;
             // The terminal reads the frames from this computer's memory. No link limits them, so only one
             // is on its way at a time, and the terminal's work counts as this computer's.
             bool local = false;
@@ -190,6 +192,7 @@ namespace output
         Clock::time_point m_moved;
         Clock::time_point m_begun; // when drawing the last moving frame did
         Clock::time_point m_next;  // of a moving frame, without a governor
+        std::string m_behind;      // the question with its carrier
         std::string m_question;
 
         Shown m_shown;

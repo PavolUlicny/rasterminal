@@ -29,7 +29,9 @@ namespace terminal
         int device_type = 0;         // the first parameter of DA2
         // The two end markers, see query.cpp.
         bool status = false;
-        bool attributes = false; // DA1
+        bool attributes = false;  // DA1
+        bool plain_vt220 = false; // DA1 lists no extension, as mosh's
+        bool color = false;       // the answer to QUERY_COLOR
 
         [[nodiscard]] bool complete() const noexcept { return status && attributes; }
     };

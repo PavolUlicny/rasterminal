@@ -2038,6 +2038,27 @@ TEST(platform, detect_term_color_reads_env)
 #endif
 }
 
+TEST(platform, only_its_own_variables_say_that_a_multiplexer_runs_here)
+{
+    ScopedEnv term_guard("TERM");
+    ScopedEnv tmux_guard("TMUX");
+    ScopedEnv sty_guard("STY");
+    ScopedEnv zellij_guard("ZELLIJ");
+    constexpr const char *VARIABLES[] = { "TMUX", "STY", "ZELLIJ" };
+    for (const char *name : VARIABLES)
+    {
+        set_env(name, nullptr);
+    }
+    set_env("TERM", "tmux-256color");
+    ASSERT_FALSE(platform::multiplexer_is_here());
+    for (const char *name : VARIABLES)
+    {
+        set_env(name, "0");
+        ASSERT_TRUE(platform::multiplexer_is_here());
+        set_env(name, nullptr);
+    }
+}
+
 // A TERM that names the multiplexer settles it; its variables alone may be inherited.
 TEST(platform, multiplexer_from_environment)
 {

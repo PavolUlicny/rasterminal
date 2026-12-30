@@ -192,6 +192,7 @@ namespace terminal
                 if (final_byte == 'c')
                 {
                     out.attributes = true;
+                    out.plain_vt220 = body == "62";
                     out.sixel = lists_sixel(body);
                 }
                 else if (final_byte == 'u' && !out.attributes)
@@ -229,6 +230,7 @@ namespace terminal
                     break;
                 }
                 constexpr std::string_view XTVERSION = ">|";
+                constexpr std::string_view COLOR = "4;255;";
                 if (kind == '_' && string.body.starts_with('G'))
                 {
                     parse_kitty(string.body.substr(1), out);
@@ -236,6 +238,10 @@ namespace terminal
                 else if (kind == 'P' && string.body.starts_with(XTVERSION))
                 {
                     out.version = string.body.substr(XTVERSION.size());
+                }
+                else if (kind == ']' && string.body.starts_with(COLOR))
+                {
+                    out.color = true;
                 }
                 i = string.end;
             }

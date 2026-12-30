@@ -31,7 +31,7 @@ namespace output
     Protocol auto_protocol(const terminal::Capabilities &caps, terminal::CellMetrics cell)
     {
         // Pictures ran 4 seconds behind through zellij over ssh.
-        const bool slow_pictures = caps.multiplexer == terminal::Multiplexer::Zellij && caps.over_ssh;
+        const bool slow_pictures = caps.multiplexer == terminal::Multiplexer::Zellij && caps.hides_link;
         if (cell.width == 0 || cell.height == 0 || caps.multiplexer == terminal::Multiplexer::TmuxOrScreen ||
             slow_pictures)
         {

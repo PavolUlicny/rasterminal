@@ -51,9 +51,6 @@ namespace terminal
         // an empty stack keeps ours. xterm, foot and Ghostty restore the previous title.
         constexpr Change TITLE_STACK = { "\033[22;0t", "\033[23;0t" };
 
-        // A terminal on this computer or in the same building answers sooner.
-        constexpr std::chrono::milliseconds SLOW_ANSWER{ 20 };
-
         constexpr FrameMarks SYNCHRONIZED_OUTPUT = { "\033[?2026h", "\033[?2026l" };
 
         // Drops C0, DEL and UTF-8 encoded C1 controls, so a file name cannot end the OSC (a UTF-8
@@ -236,10 +233,13 @@ namespace terminal
                 }
                 platform::stop_for_job_control(terminal.fds.in);
             }
-            caps = capabilities_of(result.replies, environment);
+            caps = capabilities_of(
+                result.replies, environment,
+                { .over_ssh = platform::over_ssh(),
+                  .multiplexer_is_here = platform::multiplexer_is_here(),
+                  .first_answer = result.first_marker }
+            );
             caps.truecolor = platform::detect_term_color() == platform::TermColor::TrueColor;
-            caps.over_ssh = platform::over_ssh();
-            caps.slow_answer = result.first_marker > SLOW_ANSWER;
             if (known(caps.cell))
             {
                 set_cell_size(caps.cell);

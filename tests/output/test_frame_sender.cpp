@@ -219,6 +219,30 @@ TEST(frame_sender, a_question_goes_before_and_behind_a_frame)
     ASSERT_FALSE(other.sender.waiting());
 }
 
+TEST(frame_sender, the_carrier_goes_in_front_of_every_question)
+{
+    FrameSender::Options options = SMALL;
+    options.carrier = "+";
+    Caller caller(options);
+    caller.letters.scale = 1000;
+    std::string all = caller.move();
+    caller.answer(milliseconds(400));
+    for (int i = 0; i < 2000; i++)
+    {
+        const std::string out = caller.rest();
+        all += out;
+        caller.now += milliseconds(20);
+        if (out.size() > 1)
+        {
+            caller.sender.answered(Answer::Status, caller.now);
+        }
+    }
+    const size_t fences = count(all, "\033[c") + count(all, "\033[>c");
+    ASSERT_TRUE(fences > 0);
+    ASSERT_EQ(count(all, "\033["), count(all, "+\033["));
+    ASSERT_TRUE(count(all, "\033[5n") > 2);
+}
+
 TEST(frame_sender, a_small_first_picture_sharpens_at_once)
 {
     Caller caller(SMALL);

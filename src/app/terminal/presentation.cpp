@@ -5,6 +5,7 @@
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/color.h"
+#include "src/terminal/query.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
@@ -23,6 +24,8 @@ namespace app
         constexpr uint32_t DRAG_FPS = 120;
         // In percent. A smaller picture no longer shows what the shape is.
         constexpr viewer::IntegerRange AUTO_MOTION_QUALITY{ .min = 3, .max = 100 };
+        // Where nothing tells how far behind the terminal is.
+        constexpr uint32_t BLIND_FPS = 10;
     } // namespace
 
     ColorMode color_mode(const viewer::Settings &settings, const terminal::Capabilities &caps)
@@ -107,13 +110,22 @@ namespace app
         options.worst = quality.min;
         options.best = quality.max;
         options.local = protocol == output::Protocol::Kitty && caps.kitty_shared_memory;
-        if (caps.answers_status)
+        if (caps.hides_link)
+        {
+            options.target_fps =
+                settings.target_fps.value_or(std::min(BLIND_FPS, settings.max_fps.value_or(BLIND_FPS)));
+        }
+        else if (caps.answers_status)
         {
             options.question = output::Question::Status;
         }
         else if (caps.answers_attributes)
         {
             options.question = output::Question::DeviceAttributes;
+        }
+        if (caps.passes_color_question)
+        {
+            options.carrier = terminal::QUERY_COLOR;
         }
         // The answer covers what the environment does not name, as after sudo or in a container.
         options.starts_small = !options.local && (caps.over_ssh || caps.slow_answer);

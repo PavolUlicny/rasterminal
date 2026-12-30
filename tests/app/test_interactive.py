@@ -40,7 +40,9 @@ CLEAR = b"\x1b[2J"
 LOWER_HALF = "▄".encode()
 DSR = b"\x1b[5n"
 # What the viewer asks to time its frames, and before it leaves.
-ANSWERS = {DSR: b"\x1b[0n", b"\x1b[c": b"\x1b[?62;22c", b"\x1b[>c": b"\x1b[>1;10;0c"}
+COLOR_QUERY = b"\x1b]4;255;?\x1b\\"
+COLOR_REPLY = b"\x1b]4;255;rgb:eeee/eeee/eeee\x1b\\"
+ANSWERS = {DSR: b"\x1b[0n", b"\x1b[c": b"\x1b[?62;22c", b"\x1b[>c": b"\x1b[>1;10;0c", COLOR_QUERY: COLOR_REPLY}
 QUESTIONS = re.compile(b"|".join(re.escape(question) for question in ANSWERS))
 CELL_SIZE_QUERY = b"\x1b[16t"
 KITTY_KEYS_PUSH = b"\x1b[>31u\x1b[?u"
@@ -390,7 +392,8 @@ class Viewer(Terminal):
         self.stderr = tempfile.TemporaryFile()
         extra = env or {}
         env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
-        for name in ("RASTERMINAL_CPU_ISA", "TMUX", "STY", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+        for name in ("RASTERMINAL_CPU_ISA", "TMUX", "STY", "ZELLIJ", "SSH_CONNECTION", "SSH_CLIENT",
+                     "SSH_TTY"):
             env.pop(name, None)
         env.update(extra)
         config_args = ["--no-config"] if config is None else ["--config", str(config)]
@@ -755,6 +758,22 @@ class InteractiveTest(support.BinaryTest):
                 self.assertEqual(viewer.since(0).count(VERSION_QUERY), 1 if "TERM" in env else 2)
                 self.quit(viewer)
 
+    # tmux answers what the terminal behind it has not seen yet, unless a color was asked for first.
+    def test_tmux_over_ssh(self):
+        env = {"TERM": "tmux-256color", "TMUX": "/tmp/tmux-1000/default,1,0", **OVER_SSH}
+        for start, asks in ((COLOR_REPLY, True), (b"", False)):
+            with self.subTest(asks=asks):
+                viewer = self.start(reply=b"\x1bP>|tmux 3.6\x1b\\" + start + PLAIN_REPLY, env=env)
+                viewer.wait_frame(image_frame)
+                mark = viewer.size()
+                for _ in range(3):
+                    viewer.wait_frame(image_frame, viewer.send(TURN))
+                out = viewer.since(mark)
+                self.assertEqual(DSR in out, asks)
+                self.assertEqual(out.count(COLOR_QUERY + DSR), out.count(DSR))
+                self.quit(viewer)
+                self.assertEqual(viewer.typed_ahead(), 0)
+
     # A terminal window started from inside tmux inherits TMUX, but answers XTVERSION itself.
     def test_inherited_multiplexer_variable(self):
         viewer = self.start(
@@ -766,7 +785,8 @@ class InteractiveTest(support.BinaryTest):
     # zellij passes pictures on, but they run seconds behind over ssh.
     def test_zellij_takes_blocks_over_ssh(self):
         reply = b"\x1bP>|Zellij(4602)\x1b\\" + KITTY_REPLY
-        for env, shown in (({}, kitty_frame), (OVER_SSH, image_frame)):
+        here = {"ZELLIJ": "0"}
+        for env, shown in ((here, kitty_frame), (OVER_SSH, kitty_frame), ({**here, **OVER_SSH}, image_frame)):
             with self.subTest(env=env):
                 viewer = self.start(reply=reply, env=env)
                 viewer.wait_frame(shown)

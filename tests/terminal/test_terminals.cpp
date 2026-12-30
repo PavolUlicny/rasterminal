@@ -8,6 +8,7 @@
 #include "tests/test.h"
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -371,8 +372,9 @@ TEST(terminals, over_ssh_shared_memory_gives_way_to_png)
     {
         Recorded remote = terminal;
         std::ranges::replace(remote.replies, std::string(SHM_OK), std::string(SHM_MISSING));
-        Capabilities caps = terminal::capabilities_of(parse(stream(remote), 4096), terminal.environment);
-        caps.over_ssh = true;
+        const Capabilities caps = terminal::capabilities_of(
+            parse(stream(remote), 4096), terminal.environment, { .over_ssh = true, .multiplexer_is_here = true }
+        );
         expect(terminal, output::auto_protocol(caps, caps.cell) == terminal.over_ssh, "protocol over ssh");
         expect(terminal, !caps.kitty_shared_memory, "shared memory over ssh");
     }
@@ -403,6 +405,47 @@ TEST(terminals, png_needs_a_refused_broken_one_or_a_known_name)
         ASSERT_EQ(caps.kitty_graphics, c.kitty);
         ASSERT_FALSE(caps.kitty_shared_memory);
     }
+}
+
+// One started before ssh is part of the terminal: its answers cross the link as the pictures do.
+TEST(terminals, only_a_multiplexer_on_this_side_hides_the_link)
+{
+    using std::chrono::milliseconds;
+    constexpr terminal::Way SSH = { .over_ssh = true, .multiplexer_is_here = true, .first_answer = milliseconds(5) };
+    const auto hides = [](const char *version, const terminal::Way &way, bool color = false)
+    {
+        QueryReplies replies;
+        replies.version = version;
+        replies.color = color;
+        return terminal::capabilities_of(replies, platform::Multiplexer::No, way).hides_link;
+    };
+    for (const char *version : { "tmux 3.4", "screen 5.0.0", "Zellij(4602)" })
+    {
+        ASSERT_TRUE(hides(version, SSH));
+        ASSERT_FALSE(hides(version, { .over_ssh = true }));
+        ASSERT_FALSE(hides(version, { .multiplexer_is_here = true }));
+    }
+    ASSERT_FALSE(hides("tmux 3.6", SSH, true));
+    // A window started from inside one inherits its variable.
+    ASSERT_FALSE(hides("kitty(0.40.1)", SSH));
+}
+
+TEST(terminals, mosh_is_known_by_all_of_its_signs)
+{
+    using std::chrono::microseconds;
+    const auto hides = [](const std::string &replies, bool over_ssh, microseconds first_answer)
+    {
+        return terminal::capabilities_of(
+                   parse(replies, 4096), platform::Multiplexer::No, { over_ssh, false, first_answer }
+        )
+            .hides_link;
+    };
+    const std::string mosh = "\033[0n\033[?62c";
+    ASSERT_TRUE(hides(mosh, true, microseconds(100)));
+    ASSERT_FALSE(hides(mosh, false, microseconds(100)));
+    ASSERT_FALSE(hides(mosh, true, microseconds(10000)));
+    ASSERT_FALSE(hides("\033[0n\033[?62;4c", true, microseconds(100)));
+    ASSERT_FALSE(hides(dcs("kitty(0.40.1)") + mosh, true, microseconds(100)));
 }
 
 TEST(terminals, pixel_graphics_need_the_cell_size)

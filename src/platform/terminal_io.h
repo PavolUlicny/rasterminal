@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <iterator>
 #include <string_view>
 
@@ -556,16 +557,30 @@ namespace platform
         return set(tmux) || set(sty) ? Multiplexer::Maybe : Multiplexer::No;
     }
 
+    inline bool any_set(std::initializer_list<const char *> names) noexcept
+    {
+        // Startup is single-threaded and the program never calls setenv.
+        return std::ranges::any_of(
+            names,
+            [](const char *name)
+            {
+                const char *value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+                return value != nullptr && *value != '\0';
+            }
+        );
+    }
+
     // Whether the terminal is at the other end of an ssh connection.
     inline bool over_ssh() noexcept
     {
-        // Startup is single-threaded and the program never calls setenv.
-        const auto set = [](const char *name)
-        {
-            const char *value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
-            return value != nullptr && *value != '\0';
-        };
-        return set("SSH_CONNECTION") || set("SSH_CLIENT") || set("SSH_TTY");
+        return any_set({ "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY" });
+    }
+
+    // Whether a multiplexer that the terminal names runs on this computer. ssh does not carry these, so
+    // one at the terminal's end of the connection leaves them unset.
+    inline bool multiplexer_is_here() noexcept
+    {
+        return any_set({ "TMUX", "STY", "ZELLIJ" });
     }
 
     // Read the environment; unset TERM defaults to truecolor on Windows and 256 on POSIX.

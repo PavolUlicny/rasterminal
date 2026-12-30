@@ -3,12 +3,14 @@
 #include "src/output/adapt/frame_sender.h"
 #include "src/output/protocol.h"
 #include "src/terminal/capabilities.h"
+#include "src/terminal/query.h"
 #include "src/viewer/settings.h"
 #include "tests/test.h"
 
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -62,6 +64,34 @@ TEST(presentation, the_sender_asks_what_the_terminal_answers)
     );
     caps.answers_status = true;
     ASSERT_TRUE(app::sender_options(settings, output::Protocol::Kitty, caps).question == output::Question::Status);
+}
+
+// Nothing says how late the pictures are, so they come at a rate a slow link takes.
+TEST(presentation, a_hidden_link_gets_a_fixed_rate)
+{
+    viewer::Settings settings;
+    terminal::Capabilities caps;
+    caps.answers_status = true;
+    caps.over_ssh = true;
+    caps.hides_link = true;
+    const auto sender = [&] { return app::sender_options(settings, output::Protocol::Blocks, caps); };
+    ASSERT_TRUE(sender().question == output::Question::None);
+    ASSERT_EQ(sender().target_fps.value_or(0), 10.0);
+    settings.max_fps = std::nullopt;
+    ASSERT_EQ(sender().target_fps.value_or(0), 10.0);
+    settings.max_fps = 5;
+    ASSERT_EQ(sender().target_fps.value_or(0), 5.0);
+    settings.target_fps = 30;
+    ASSERT_EQ(sender().target_fps.value_or(0), 30.0);
+}
+
+TEST(presentation, the_color_question_carries_the_others)
+{
+    terminal::Capabilities caps;
+    caps.answers_status = true;
+    ASSERT_TRUE(app::sender_options({}, output::Protocol::Blocks, caps).carrier.empty());
+    caps.passes_color_question = true;
+    ASSERT_EQ(app::sender_options({}, output::Protocol::Blocks, caps).carrier, std::string_view(terminal::QUERY_COLOR));
 }
 
 TEST(presentation, the_first_picture_is_small_where_the_link_may_be_slow)

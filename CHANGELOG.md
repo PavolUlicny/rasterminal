@@ -50,6 +50,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 
 - `--output` renders a PNG without a terminal, or an image sequence when the name has `{frame}`.
 - Over slow connections, kitty graphics stays smooth. rasterminal measures how fast the terminal answers, shrinks moving frames to match, and sends the sharp picture when nothing moves. `--target-fps` sets the frame rate to aim for and `--motion-quality` how far the quality may drop.
+- Inside tmux 3.6 and later, rasterminal keeps up with a slow SSH connection. In older tmux, GNU screen, zellij and mosh over SSH it draws 10 frames a second unless `--target-fps` says otherwise.
 - `--sixel-colors` sets the sixel palette size.
 - `--bench-graphics` measures terminal encoding, `--bench-json` prints JSON, and `--gpu-validation` turns on the graphics API's validation.
 

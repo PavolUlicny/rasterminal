@@ -6,6 +6,7 @@
 #include "src/terminal/replies.h"
 #include "src/terminal/terminals.h"
 
+#include <chrono>
 #include <cstdint>
 #include <string_view>
 
@@ -51,10 +52,23 @@ namespace terminal
         bool answers_attributes = false; // DA1
         bool slow_answer = false;        // the first of them took longer than on this computer
         Multiplexer multiplexer = Multiplexer::None;
+        bool passes_color_question = false; // tmux does, see QUERY_COLOR
+        // Something on this computer answers for a terminal at the other end of a link, so nothing
+        // tells how far behind that is.
+        bool hides_link = false;
         Quirks quirks;
         CellMetrics cell;
     };
 
-    // All but `truecolor` and `over_ssh`, which only the environment tells, and `slow_answer`.
-    [[nodiscard]] Capabilities capabilities_of(const QueryReplies &replies, platform::Multiplexer environment);
+    // What the replies alone do not tell about the way to the terminal.
+    struct Way
+    {
+        bool over_ssh = false;
+        bool multiplexer_is_here = false;
+        std::chrono::steady_clock::duration first_answer{}; // zero when none came
+    };
+
+    // All but `truecolor`, which only the environment tells.
+    [[nodiscard]] Capabilities
+    capabilities_of(const QueryReplies &replies, platform::Multiplexer environment, const Way &way = {});
 } // namespace terminal

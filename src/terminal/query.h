@@ -13,6 +13,10 @@ namespace terminal
     // A terminal with the kitty keyboard protocol answers it before DA1.
     inline constexpr char QUERY_KITTY_KEYBOARD[] = "\033[?u";
 
+    // tmux 3.6 and later pass it on to the terminal and hold their answers to later questions back
+    // until the color has come. Only so do those tell when the terminal is through.
+    inline constexpr char QUERY_COLOR[] = "\033]4;255;?\033\\";
+
     // ST ends a kitty APC split by cancellation, then the query leaves the alternate screen.
     // QUERY_LEAVE is the same for a query that was written whole.
     inline constexpr char QUERY_UNDO[] = "\033\\\033[?1049l";
