@@ -8,11 +8,13 @@
 | --- | --- |
 | Kitty graphics | kitty, Ghostty, WezTerm, Konsole, Rio, and VS Code with `terminal.integrated.enableImages` on |
 | Sixel | foot, Contour, mlterm, mintty, Tabby, Windows Terminal 1.22 or newer, `xterm -ti vt340` |
-| Half-blocks | Any terminal with UTF-8 and ANSI color, including the Windows 10 console |
+| Block characters | Any terminal with UTF-8 and ANSI color, including the Windows 10 console |
 
 rasterminal asks the terminal what it can draw, so others with these protocols work too. `--graphics` picks a protocol yourself, and `--color` sets the color depth.
 
 **The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. Pixel graphics do not work through those, so run rasterminal outside them for full resolution. In zellij they work locally but not over SSH.
+
+**Boxes or gaps in a picture of block characters.** The font lacks some of them. `--glyphs reduced` draws with the two that nearly every font has.
 
 **Colors look wrong or banded.** rasterminal found only 256 colors. Try `--color truecolor`.
 
@@ -47,7 +49,7 @@ The CPU backend uses every core and the CPU's vector instructions: SSE2, SSE4 or
 
 ## Windows
 
-- Use Windows Terminal 1.22 or newer for full-resolution images. The older console shows half-blocks.
+- Use Windows Terminal 1.22 or newer for full-resolution images. The older console shows block characters.
 - Paths with non-ASCII characters need Windows 10 1903 or newer.
 - Paths of 260 characters or more need [long paths](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation#enable-long-paths-in-windows-10-version-1607-and-later) enabled.
 

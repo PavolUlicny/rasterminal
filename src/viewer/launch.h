@@ -31,8 +31,8 @@ namespace viewer
     inline constexpr BackgroundDefaults KITTY_BACKGROUND = {
         .color = { 0x26, 0x28, 0x2c }, .gradient = { Rgb{ 0x48, 0x4c, 0x54 }, Rgb{ 0x16, 0x17, 0x1a } }
     };
-    // Truecolor blocks draw a cell whose two pixels differ as a half block with two colors, three
-    // times the bytes of a space, so the gradient spans six codes: a few cell rows hold a step.
+    // Every new color costs truecolor blocks up to 19 bytes, so the gradient spans six codes: a few
+    // cell rows hold a step. The full one takes 9% more in a window of 80x48 cells.
     inline constexpr BackgroundDefaults BLOCKS_BACKGROUND = {
         .color = { 0x26, 0x28, 0x2c }, .gradient = { Rgb{ 0x2c, 0x2e, 0x33 }, Rgb{ 0x26, 0x28, 0x2d } }
     };
