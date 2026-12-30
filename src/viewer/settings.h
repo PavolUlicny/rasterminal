@@ -41,6 +41,7 @@ namespace viewer
     enum class BenchGraphics : uint8_t
     {
         Kitty,
+        KittyShm,
         Sixel,
         Blocks,
     };

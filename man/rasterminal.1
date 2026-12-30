@@ -339,8 +339,9 @@ Bench render size. Default: 1920x1080.
 Frames run before measuring, 0 or more. Default: 20.
 .TP
 \fB\-\-\%bench\-graphics\fR \fIPROTOCOL\fR
-Also encode each frame for this terminal graphics protocol. Values: kitty,
-sixel, blocks.
+Also encode each frame for this terminal graphics protocol: at the best quality
+of a moving frame, and as the exact picture where that differs. kitty-shm is
+kitty over shared memory. Values: kitty, kitty-shm, sixel, blocks.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%bench\-json\fR
 Machine-readable bench report on stdout. Default: off.

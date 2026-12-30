@@ -9,10 +9,12 @@
 #include "src/frame/frame_desc.h"
 #include "src/frame/look.h"
 #include "src/frame/runtime.h"
+#include "src/import/resources.h"
 #include "src/output/presenter.h"
 #include "src/output/protocol.h"
 #include "src/output/sixel/sixel.h"
 #include "src/platform/file.h"
+#include "src/platform/shared_memory.h"
 #include "src/platform/terminal_io.h"
 #include "src/platform/thread_pool.h"
 #include "src/render/backend.h"
@@ -79,6 +81,7 @@ namespace app
             switch (graphics)
             {
             case viewer::BenchGraphics::Kitty:
+            case viewer::BenchGraphics::KittyShm:
                 return output::Protocol::Kitty;
             case viewer::BenchGraphics::Sixel:
                 return output::Protocol::Sixel;
@@ -90,7 +93,8 @@ namespace app
 
         std::string_view graphics_name(viewer::BenchGraphics graphics)
         {
-            return output::protocol_name(protocol(graphics));
+            return graphics == viewer::BenchGraphics::KittyShm ? "kitty-shm"
+                                                               : output::protocol_name(protocol(graphics));
         }
 
         ColorMode encoder_color(const viewer::Settings &settings)
@@ -105,14 +109,14 @@ namespace app
             terminal::CellRect area;
         };
 
-        // A terminal that answers for every protocol. Kitty sends by direct transmission:
-        // shared-memory objects would outlive the run with no terminal to delete them.
+        // A terminal that answers for every protocol.
         Encoder
         make_encoder(const viewer::Settings &settings, viewer::BenchGraphics graphics, platform::ThreadPool &pool)
         {
             terminal::Capabilities caps;
             caps.cell = BENCH_CELL;
             caps.kitty_graphics = true;
+            caps.kitty_shared_memory = graphics == viewer::BenchGraphics::KittyShm;
             caps.sixel = true;
             caps.sixel_registers = sixel::MAX_REGISTERS;
             Encoder encoder;
@@ -125,6 +129,25 @@ namespace app
                 .col = 0, .row = 0, .cols = size.width / per_cell.width, .rows = size.height / per_cell.height
             };
             return encoder;
+        }
+
+        // Unlinks the shared-memory object a frame names, as the terminal does once it has read it: an
+        // object still linked counts as unread and would not be used again. False without one.
+        bool take_shared_frame(std::string_view frame)
+        {
+            const size_t begin = frame.find(';', std::min(frame.find("t=s,"), frame.size()));
+            if (begin == std::string_view::npos)
+            {
+                return false;
+            }
+            const std::string_view name = frame.substr(begin + 1, frame.find('\033', begin) - begin - 1);
+            importer::DataUri decoded;
+            if (!importer::decode_data_uri("data:;base64," + std::string(name), decoded))
+            {
+                return false;
+            }
+            platform::shm_frame_remove(std::string(decoded.bytes.begin(), decoded.bytes.end()).c_str());
+            return true;
         }
 
         // GPU timestamps when the backend has them, else the wall time of the render call.
@@ -162,6 +185,7 @@ namespace app
             std::vector<Stage> stages;
             std::vector<Stage> passes; // FrameStats::passes, in the order the backend first reports them
             std::vector<double> bytes;
+            std::vector<double> exact_bytes; // empty where moving frames are exact
             // The GPU transparency pool over every frame, warmup included: the most strips and
             // nodes of a frame, the growths, and the frames that dropped fragments.
             uint32_t strips = 0;
@@ -216,7 +240,12 @@ namespace app
             }
             if (report.graphics)
             {
-                out += "  bytes     median " + fixed(summarize(report.bytes).median, 0) + "\n";
+                out += "  bytes     median " + fixed(summarize(report.bytes).median, 0);
+                if (!report.exact_bytes.empty())
+                {
+                    out += ", exact " + fixed(summarize(report.exact_bytes).median, 0);
+                }
+                out += "\n";
             }
             if (report.transparent_nodes > 0)
             {
@@ -283,6 +312,10 @@ namespace app
             if (report.graphics)
             {
                 field("bytes", fixed(summarize(report.bytes).median, 0));
+            }
+            if (!report.exact_bytes.empty())
+            {
+                field("exact_bytes", fixed(summarize(report.exact_bytes).median, 0));
             }
             field("strips", std::to_string(report.strips));
             field("transparent_nodes", std::to_string(report.transparent_nodes));
@@ -434,6 +467,11 @@ namespace app
             report.stages.push_back({ .name = "encode", .samples = {} });
             report.stages.push_back({ .name = "write", .samples = {} });
         }
+        const bool two_pictures = encoder.presenter && !encoder.presenter->traits().moving_is_exact;
+        if (two_pictures)
+        {
+            report.stages.push_back({ .name = "exact", .samples = {} });
+        }
         for (Stage &stage : report.stages)
         {
             stage.samples.reserve(report.frames);
@@ -449,7 +487,9 @@ namespace app
         try
         {
             frame::FrameInput &input = launched->input;
+            const int best_rung = encoder.presenter ? static_cast<int>(encoder.presenter->rungs().size()) - 1 : 0;
             std::string bytes;
+            std::string exact;
             const uint64_t total = uint64_t{ report.warmup } + report.frames;
             for (uint64_t i = 0; i < total; ++i)
             {
@@ -476,9 +516,12 @@ namespace app
                 report.truncated_frames += frame_stats.truncated ? 1U : 0U;
 
                 double write_ms = 0.0;
+                output::EncodeStats moving_stats;
+                output::EncodeStats exact_stats;
                 if (encoder.presenter)
                 {
                     bytes.clear();
+                    encoder.presenter->set_rung(best_rung, false);
                     encoder.presenter->encode(image, encoder.area, BENCH_CELL, bytes);
                     const Clock::time_point write_start = Clock::now();
                     if (std::fwrite(bytes.data(), 1, bytes.size(), sink.get()) != bytes.size() ||
@@ -487,6 +530,21 @@ namespace app
                         return fail(std::string("cannot write to ") + platform::null_device_path());
                     }
                     write_ms = ms_since(write_start);
+                    moving_stats = encoder.presenter->stats();
+                    if (report.graphics == viewer::BenchGraphics::KittyShm && !take_shared_frame(bytes))
+                    {
+                        return fail("--bench-graphics kitty-shm: no room in shared memory for a frame");
+                    }
+                }
+                if (two_pictures)
+                {
+                    exact.clear();
+                    encoder.presenter->set_rung(best_rung, true);
+                    encoder.presenter->encode(image, encoder.area, BENCH_CELL, exact);
+                    exact_stats = encoder.presenter->stats();
+                    // As sent whole, so that the next frame replaces it.
+                    bytes.clear();
+                    encoder.presenter->append_part(bytes, exact, true);
                 }
                 if (!measured)
                 {
@@ -498,10 +556,14 @@ namespace app
                 add_pass_samples(report.passes, frame_stats);
                 if (encoder.presenter)
                 {
-                    const output::EncodeStats &encode_stats = encoder.presenter->stats();
-                    report.stages[3].samples.push_back(encode_stats.encode_ms);
+                    report.stages[3].samples.push_back(moving_stats.encode_ms);
                     report.stages[4].samples.push_back(write_ms);
-                    report.bytes.push_back(static_cast<double>(encode_stats.bytes));
+                    report.bytes.push_back(static_cast<double>(moving_stats.bytes));
+                }
+                if (two_pictures)
+                {
+                    report.stages[5].samples.push_back(exact_stats.encode_ms);
+                    report.exact_bytes.push_back(static_cast<double>(exact_stats.bytes));
                 }
             }
         }

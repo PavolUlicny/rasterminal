@@ -13,6 +13,7 @@ import os
 import platform
 import re
 import struct
+import sys
 import unittest
 from pathlib import Path
 
@@ -428,6 +429,17 @@ class HeadlessTest(support.BinaryTest):
             # the warmup frame.
             if graphics != "blocks":
                 self.assertGreater(report["bytes"], 0)
+            if graphics == "kitty":
+                self.assertGreater(report["exact_bytes"], 0)
+                self.assertIsInstance(report["exact_ms"], (int, float))
+
+    @unittest.skipIf(sys.platform == "win32", "no shared memory for kitty graphics on Windows")
+    def test_bench_kitty_over_shared_memory(self):
+        report, _ = self.bench("--bench-graphics", "kitty-shm")
+        self.assertEqual(report["graphics"], "kitty-shm")
+        # The pixels stay out of the stream, and are the exact ones.
+        self.assertLess(report["bytes"], 200)
+        self.assertNotIn("exact_ms", report)
 
     # With a presenter, auto is the largest factor whose samples fit that presenter's budget for
     # the backend. On the CPU, kitty's and sixel's budgets are one sample per pixel at 1280x720.

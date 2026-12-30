@@ -28,7 +28,7 @@ namespace viewer
         constexpr std::array VIEW_WORDS = { "front"sv, "back"sv, "left"sv, "right"sv, "top"sv, "bottom"sv, "iso"sv };
         constexpr std::array PROJECTION_WORDS = { "perspective"sv, "orthographic"sv };
         constexpr std::array SPIN_DIRECTION_WORDS = { "left"sv, "right"sv };
-        constexpr std::array BENCH_GRAPHICS_WORDS = { "kitty"sv, "sixel"sv, "blocks"sv };
+        constexpr std::array BENCH_GRAPHICS_WORDS = { "kitty"sv, "kitty-shm"sv, "sixel"sv, "blocks"sv };
 
         constexpr std::array AUTO_WORD = { "auto"sv };
         constexpr std::array NONE_WORD = { "none"sv };
@@ -762,7 +762,8 @@ namespace viewer
                 .kind = ValueKind::Word,
                 .words = BENCH_GRAPHICS_WORDS,
                 .value_name = "PROTOCOL",
-                .help = "Also encode each frame for this terminal graphics protocol.",
+                .help = "Also encode each frame for this terminal graphics protocol: at the best quality of a moving "
+                        "frame, and as the exact picture where that differs. kitty-shm is kitty over shared memory.",
                 .section = DEVELOPER,
             },
             OptionInfo{
