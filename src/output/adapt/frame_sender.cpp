@@ -625,7 +625,6 @@ namespace output
         if (m_options.log != nullptr)
         {
             std::fprintf(m_options.log, "%.4f %s %.4f %.4f %.4f\n", Seconds(now - m_origin).count(), what, a, b, c);
-            std::fflush(m_options.log);
         }
     }
 } // namespace output
