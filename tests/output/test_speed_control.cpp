@@ -362,8 +362,9 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
             .change = { .from = 8, .until = 14, .rate = 600000 },
             .motion = Motion::Spin },
           { .fps = 29, .smallest = 15 } },
+        // More samples per pixel would make a full picture of 6 s, which the viewer never chooses.
         { { .name = "slow PC, 1M, 4M samples/s", .per_sample = 2.5e-7, .max_factor = 1 }, { .fps = 20, .late = 200 } },
-        { { .name = "slow PC, 1M, 8M samples/s", .per_sample = 1.25e-7 }, { .fps = 20, .late = 200 } },
+        { { .name = "slow PC, 1M, 8M samples/s", .per_sample = 1.25e-7, .max_factor = 1 }, { .fps = 20, .late = 200 } },
         { { .name = "1M, 5 ms of work", .per_frame = 0.005 },
           { .fps = 22, .smallest = 9, .late = 135, .changes = 2, .slowest = 0.8, .fastest = 1.35 } },
         { { .name = "1M, 12 ms of work", .per_frame = 0.012 },

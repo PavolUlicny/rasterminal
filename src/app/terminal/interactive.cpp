@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <exception>
 #include <memory>
@@ -257,9 +258,11 @@ namespace app
 
             // The question to ask before the terminal goes to another program, while answers to others are
             // still on their way.
-            [[nodiscard]] terminal::LastQuestion last_question() const
+            [[nodiscard]] terminal::LastQuestion last_question()
             {
                 using Kind = terminal::LastQuestion::Kind;
+                // Those behind the key that quit are here already and will not come again.
+                take_answers();
                 if (!m_sender.waiting())
                 {
                     return {};
@@ -947,6 +950,11 @@ namespace app
                 session->enter(true);
                 const int status = loop.run();
                 loop.finish();
+                if (log)
+                {
+                    // Ctrl+C ends the process before the file is closed.
+                    std::fflush(log.get());
+                }
                 session.reset();
                 held.release();
                 return end_terminal_use(status);

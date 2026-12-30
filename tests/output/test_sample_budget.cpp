@@ -144,6 +144,20 @@ TEST(sample_budget, a_step_that_is_just_too_large_is_not_tried_all_the_time)
 }
 
 // However long it lasted.
+// As a GPU without memory for the full size, or one that goes to the terminal another way.
+TEST(sample_budget, a_step_that_costs_more_than_its_share_is_not_tried_all_the_time)
+{
+    for (const double whole : { 0.03, 0.045, 0.06 })
+    {
+        Computer computer;
+        ASSERT_TRUE(
+            computer.run(300, [=](double samples) { return samples >= PIXELS ? whole * samples / PIXELS : 0.004; }) <=
+            25
+        );
+        ASSERT_TRUE(computer.side() < 1.0);
+    }
+}
+
 TEST(sample_budget, everything_is_back_soon_after_a_long_load)
 {
     for (const auto counts : { SampleBudget::Counts::OwnWork, SampleBudget::Counts::WholeFrame })

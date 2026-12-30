@@ -74,6 +74,8 @@ namespace output
         // The last step up, which the next judgement can take back.
         bool m_raised = false;
         double m_ceiling = 0.0;
+        double m_took_from = 0.0; // before it
+        double m_took_low = 0.0;  // before the last one that was taken back
         Seconds m_wait{ 2.0 };
         Clock::time_point m_ceiling_until;
     };

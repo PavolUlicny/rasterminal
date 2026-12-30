@@ -152,12 +152,15 @@ namespace output
             }
             return;
         }
-        if (time * larger_step() / m_now < 0.75 * period)
+        if (time * larger_step() / m_now < 0.75 * period && (m_took_low <= 0 || time < 0.9 * m_took_low))
         {
-            // The next step would fit easily: a load is gone, and so are its lessons.
+            // The next step would fit easily, and this one got faster since the next one failed: a load is
+            // gone, and so are its lessons. Without the second a step that costs more than its share
+            // would be tried all the time.
             m_hold = FIRST_HOLD;
             m_wait = FIRST_HOLD;
             m_ceiling_until = {};
+            m_took_low = {};
         }
         const bool adds_extra = m_now * 1.25 > m_pixels;
         if (time > (adds_extra ? rule.fast_extra : rule.fast) * period)
@@ -188,6 +191,7 @@ namespace output
         {
             m_raised = false;
             m_ceiling = m_now;
+            m_took_low = m_took_from;
             m_ceiling_until = after(now, m_wait);
             m_wait = std::min(LONGEST_HOLD, 2 * m_wait);
             m_now = m_from;
@@ -237,6 +241,7 @@ namespace output
             return;
         }
         m_from = m_now;
+        m_took_from = took;
         m_now = next;
         m_raised = true;
         m_good = 0;

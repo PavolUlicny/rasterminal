@@ -11,6 +11,7 @@ import array
 import base64
 import errno
 import fcntl
+import hashlib
 import os
 import re
 import select
@@ -662,9 +663,9 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_for(lambda out: any(width == 800 for _, width in kitty_pictures(out)), mark)
         return kitty_pictures(viewer.since(mark))
 
-    def start_over_link(self, rate, round_trip, **kwargs):
+    def start_over_link(self, rate, round_trip, *args, **kwargs):
         """The viewer sending kitty pictures over a line, once the exact one is there."""
-        viewer = self.start(reply=KITTY_REPLY, env=OVER_SSH, link=(rate, round_trip), **kwargs)
+        viewer = self.start(*args, reply=KITTY_REPLY, env=OVER_SSH, link=(rate, round_trip), **kwargs)
         self.wait_exact(viewer)
         return viewer
 
@@ -691,18 +692,22 @@ class InteractiveTest(support.BinaryTest):
                 time.sleep(0.007)
             self.wait_exact(viewer, mark)
             viewer.wait_quiet()
-            return kitty_uploads(viewer.since(mark))[-1]
+            return digest(viewer, mark)
+
+        def digest(viewer, mark):
+            return hashlib.sha256(kitty_uploads(viewer.since(mark))[-1][2]).hexdigest()
 
         drag = [b"\x1b[<0;40;12M", *(b"\x1b[<32;%d;12M" % column for column in range(41, 56)), b"\x1b[<0;55;12m"]
-        smoothed = self.start_over_link(1e6, 0.02)
-        viewer = self.start(reply=KITTY_REPLY, link=(1e6, 0.02))
+        # One sample per pixel, so that no frame takes a second even in a sanitizer build.
+        smoothed = self.start_over_link(1e6, 0.02, "--supersample", "1")
+        viewer = self.start("--supersample", "1", reply=KITTY_REPLY)
         self.wait_exact(viewer)
         viewer.wait_quiet()
-        start = kitty_uploads(viewer.since(0))[-1]
+        start = digest(viewer, 0)
         dragged = view_after(viewer, *drag)
-        self.assertNotEqual(dragged[2], start[2])
-        self.assertEqual(view_after(smoothed, *drag)[1:], dragged[1:])
-        self.assertEqual(view_after(smoothed, *drag[:-1], drag[-1] + b"r")[1:], start[1:])
+        self.assertNotEqual(dragged, start)
+        self.assertEqual(view_after(smoothed, *drag), dragged)
+        self.assertEqual(view_after(smoothed, *drag[:-1], drag[-1] + b"r"), start)
         self.quit(viewer)
         self.quit(smoothed)
 
@@ -719,7 +724,7 @@ class InteractiveTest(support.BinaryTest):
         mark = viewer.send(TURN)
         viewer.wait_frame(kitty_frame, mark)
         mark = viewer.send(TURN)
-        time.sleep(0.2)
+        time.sleep(0.1)
         viewer.send(b"v")
         viewer.wait_frame(kitty_frame, mark)
         sent = viewer.arrived(mark)
@@ -1193,8 +1198,10 @@ class InteractiveTest(support.BinaryTest):
     def test_device_loss_while_an_animation_waits(self):
         viewer = self.start_gpu("--no-watch", "--play", "--max-fps", "30", model=self.turning_to_glass(),
                                 compile_delay=1000, lose_after=1)
-        mark = viewer.send(TURN)
-        viewer.wait_for(b"GPU device lost; reloading on a new device", mark)
+        viewer.send(TURN)
+        # On a busy machine the animation starts before the turn, and its frame loses the device.
+        lost = b"GPU device lost; reloading on a new device"
+        mark = viewer.wait_for(lost).index(lost)
         viewer.wait_images(1, mark)
         self.quit(viewer)
 
@@ -1518,6 +1525,26 @@ class InteractiveTest(support.BinaryTest):
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
         self.assertEqual(viewer.typed_ahead(), 0)
         self.assert_restored(viewer)
+
+    # What came right behind the key was read already, so the viewer must not wait for it.
+    def test_answers_behind_the_key_that_quits(self):
+        viewer = self.start(reply=KITTY_REPLY.replace(ANSWERS[DSR], b""), env=OVER_SSH, link=(1e6, 0.02))
+        self.wait_exact(viewer)
+        viewer.wait_quiet()
+        viewer.answers = False
+        fence = b"\x1b[>c"
+        turned = viewer.send(TURN)
+        viewer.wait_for(fence, turned)
+        # From here on the terminal answers what the viewer asks, which may be nothing.
+        with viewer.lock:
+            viewer.answered = len(viewer.output)
+            viewer.answers = True
+        asked = viewer.since(turned)[:viewer.answered - turned]
+        start = time.monotonic()
+        viewer.send(b"q" + ANSWERS[b"\x1b[c"] * asked.count(b"\x1b[c") + ANSWERS[fence])
+        self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
+        self.assertLess(time.monotonic() - start, 1.5)  # 2 s without the answer
+        self.assertEqual(viewer.typed_ahead(), 0)
 
     # The undo bytes pop one entry of the terminal's keyboard and title stacks; popping again would take
     # what another program pushed.

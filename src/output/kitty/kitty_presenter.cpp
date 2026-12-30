@@ -208,9 +208,6 @@ namespace output
             }
             const std::span<unsigned char> memory = m_kept.acquire(size);
             const char *name = nullptr;
-            // Only Linux has kept memory, which cppcheck's scan of every configuration reads as a constant
-            // condition.
-            // cppcheck-suppress knownConditionTrueFalse
             if (!memory.empty())
             {
                 const size_t grain = std::max((image.height + COPY_THREADS - 1) / COPY_THREADS, LEAST_COPY / row_bytes);

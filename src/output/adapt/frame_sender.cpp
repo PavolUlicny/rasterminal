@@ -625,6 +625,12 @@ namespace output
         if (m_options.log != nullptr)
         {
             std::fprintf(m_options.log, "%.4f %s %.4f %.4f %.4f\n", Seconds(now - m_origin).count(), what, a, b, c);
+            // A write to a busy disk can hold a frame up for 50 ms, so not after every line.
+            if (now - m_flushed > std::chrono::seconds(1))
+            {
+                std::fflush(m_options.log);
+                m_flushed = now;
+            }
         }
     }
 } // namespace output

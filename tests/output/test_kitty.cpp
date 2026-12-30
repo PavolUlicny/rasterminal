@@ -24,6 +24,7 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -547,9 +548,11 @@ TEST(kitty_presenter, kept_memory_is_tried_again_after_a_rest)
     const std::string taken = "/rasterminal-" + std::to_string(getpid()) + "-k0";
     const int fd = shm_open(taken.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     ASSERT_TRUE(fd >= 0);
-    close(fd);
+    // Without the lock another viewer that starts would remove it.
+    ASSERT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);
     const bool while_taken = kept();
     const bool stayed = shm_unlink(taken.c_str()) == 0;
+    close(fd);
     ASSERT_FALSE(while_taken);
     ASSERT_TRUE(stayed);
     ASSERT_FALSE(kept());

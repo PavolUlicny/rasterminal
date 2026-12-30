@@ -196,6 +196,7 @@ namespace output
         double m_samples = 0.0; // the same with the samples of a fixed factor
         uint32_t m_most = 1;    // samples along a pixel's side the budget may add
         std::vector<double> m_steps;
+        mutable Clock::time_point m_flushed; // the log
 
         bool m_any = false; // a picture went out
         int m_rung = 0;     // the last moving frame's

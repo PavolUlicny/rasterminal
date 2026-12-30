@@ -10,6 +10,7 @@
 #include "src/viewer/settings.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -139,7 +140,13 @@ namespace app
     OutputLog open_output_log()
     {
         const char *name = std::getenv("RASTERMINAL_OUTPUT_LOG"); // NOLINT(concurrency-mt-unsafe)
-        return OutputLog(name == nullptr ? nullptr : std::fopen(name, "w"));
+        OutputLog log(name == nullptr ? nullptr : std::fopen(name, "w"));
+        if (log)
+        {
+            constexpr size_t BUFFER = 65536; // more than the sender writes between two flushes
+            std::setvbuf(log.get(), nullptr, _IOFBF, BUFFER);
+        }
+        return log;
     }
 
     viewer::PresenterDefaults presenter_defaults(output::Protocol protocol, ColorMode color)

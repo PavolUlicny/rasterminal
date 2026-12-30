@@ -770,7 +770,6 @@ namespace app
     }
 
     // Renders the view offscreen at --screenshot-size, as --output would, and saves it.
-    // The next frame renders at the interactive size again.
     void SceneView::screenshot(Clock::time_point now)
     {
         if (!m_backend)
@@ -839,7 +838,7 @@ namespace app
         // A screenshot usually renders far more pixels than the screen.
         m_backend->release_targets();
         // The terminal still shows its picture, so only what lookups under the cursor read is drawn again.
-        if (on_screen && m_shown)
+        if (on_screen && m_shown && drawable())
         {
             fill(drawn(*m_shown));
             m_image = &m_backend->render(m_desc);

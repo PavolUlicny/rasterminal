@@ -523,7 +523,6 @@ TEST(frame_sender, a_terminal_with_two_answers_gets_its_last_question_twice)
     ASSERT_EQ(caller.sender.final_question().count, 1);
 }
 
-// No probe before a frame: nothing on this computer packs the two together.
 // The next question of that kind would be the one a late answer fits.
 TEST(frame_sender, only_a_fence_on_its_way_changes_the_kind_of_the_next)
 {
@@ -538,6 +537,7 @@ TEST(frame_sender, only_a_fence_on_its_way_changes_the_kind_of_the_next)
     ASSERT_FALSE(caller.sender.speed().rate > 0);
 }
 
+// No probe before a frame: nothing on this computer packs the two together.
 TEST(frame_sender, a_local_frame_asks_once_and_the_next_waits)
 {
     Caller caller({ .question = Question::Status, .local = true });
