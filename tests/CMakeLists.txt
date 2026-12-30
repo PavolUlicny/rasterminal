@@ -145,6 +145,7 @@ add_executable(rasterminal_tests
   viewer/test_options.cpp
   viewer/test_command_line.cpp
   viewer/test_config.cpp
+  viewer/test_drag_smoother.cpp
   viewer/test_filename_template.cpp
   viewer/test_files.cpp
   viewer/test_formats.cpp

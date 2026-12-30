@@ -324,6 +324,7 @@ rasterminal_module(viewer
     viewer/options.cpp
     viewer/command_line.cpp
     viewer/config.cpp
+    viewer/drag_smoother.cpp
     viewer/filename_template.cpp
     viewer/files.cpp
     viewer/formats.cpp

@@ -34,6 +34,7 @@
 #include "src/ui/hud.h"
 #include "src/ui/terminal_cells.h"
 #include "src/viewer/actions.h"
+#include "src/viewer/drag_smoother.h"
 #include "src/viewer/files.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
@@ -65,6 +66,9 @@ namespace app
         // would be replaced at once.
         constexpr std::chrono::milliseconds SHADER_WAIT{ 500 };
 
+        // Frames are taken to be at most this far apart when a drag is spread over them.
+        constexpr double SLOWEST_DRAG_FPS = 60.0;
+
         // Input to viewer state, then a frame, the help screen or the HUD row alone, then a wait
         // until input or the next deadline.
         class Loop
@@ -88,8 +92,8 @@ namespace app
                   ),
                   m_presenter(presenter), m_sender(presenter, sending, Clock::now()),
                   m_cells(color_mode(settings, session.capabilities())), m_state(state),
-                  m_limits(frame_limits(settings)), m_pacer(m_limits.animation), m_help(help_entries(bindings)),
-                  m_help_key(first_key(bindings, "help"))
+                  m_smooths_drags(sending.starts_small), m_limits(frame_limits(settings)), m_pacer(m_limits.animation),
+                  m_help(help_entries(bindings)), m_help_key(first_key(bindings, "help"))
             {
                 m_mapper.set_first_person(state.first_person());
                 m_state.set_hint_keys(m_help_key, first_key(bindings, "toggle-play"));
@@ -349,6 +353,13 @@ namespace app
                     }
                     pointer = *converted;
                 }
+                if (payload == viewer::Payload::Drag && m_smooths_drags)
+                {
+                    apply(m_drag.add(action, pointer), now);
+                    m_view.redraw().image = true;
+                    return true;
+                }
+                apply(m_drag.rest(), now);
                 const viewer::Changes changes = m_view.act(action, now, pointer);
                 follow_view();
                 if (changes.viewport)
@@ -360,6 +371,15 @@ namespace app
                     help_changed();
                 }
                 return !changes.quit;
+            }
+
+            void apply(const std::optional<viewer::DragSmoother::Drag> &drag, Clock::time_point now)
+            {
+                if (drag)
+                {
+                    m_view.act(drag->action, now, drag->pointer);
+                    follow_view();
+                }
             }
 
             // Lines a scroll key or the wheel moves the open help screen by, as Esc closes it: the
@@ -589,6 +609,13 @@ namespace app
                 {
                     m_sender.restart_rest(now);
                 }
+                if (moves)
+                {
+                    const double fps = std::max<double>(m_limits.drag.value_or(0), SLOWEST_DRAG_FPS);
+                    // Less than half a pixel shows nothing.
+                    const double least = 0.5 / m_view.size().height;
+                    apply(m_drag.step(now, viewer::DragSmoother::Seconds(1.0 / fps), least), now);
+                }
                 output::FrameSender::Write part;
                 bool framed = false;
                 if (moves || again)
@@ -611,7 +638,7 @@ namespace app
                     draw_hud();
                 }
                 m_need = {};
-                redraw = {};
+                redraw = { .image = !m_drag.empty() };
                 if (!framed)
                 {
                     return written(m_session.write(m_out, part.after));
@@ -797,6 +824,8 @@ namespace app
             std::optional<Finished> m_held;
             ui::TerminalCells m_cells;
             viewer::State &m_state;
+            bool m_smooths_drags; // their input came over a link
+            viewer::DragSmoother m_drag;
             FrameLimits m_limits;
             FramePacer m_pacer;
             std::vector<ui::HelpEntry> m_help;
