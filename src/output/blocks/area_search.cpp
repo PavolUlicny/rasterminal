@@ -337,10 +337,19 @@ namespace blocks
         {
             try_two_colors(block, sum, split(block, sum, average), price, best);
         }
-        if (block.cells() == 1 || best.error <= price * WHOLE_WELL)
+        // Drawing what is no better than the screen would only repeat itself, however far off that is.
+        const auto store_best = [&]
         {
+            if (sum.kept <= best.error)
+            {
+                best = { .area = nothing, .cost = sum.kept, .error = sum.kept };
+            }
             store(block, best.area);
             return best.cost;
+        };
+        if (block.cells() == 1 || best.error <= price * WHOLE_WELL)
+        {
+            return store_best();
         }
 
         // Stored before the halves, which use the same memory and replace it where they are cheaper.
@@ -365,8 +374,7 @@ namespace blocks
             return halves;
         }
         m_chosen = shapes;
-        store(block, best.area);
-        return best.cost;
+        return store_best();
     }
 
     void AreaSearch::store(const Block &block, const Area &area)

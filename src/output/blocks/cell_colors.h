@@ -25,6 +25,10 @@ namespace blocks
         uint32_t shape : 8 = UNDRAWN;
         uint32_t back = 0;
 
+        [[nodiscard]] bool operator==(const Cell &other) const noexcept
+        {
+            return fore == other.fore && shape == other.shape && back == other.back;
+        }
         [[nodiscard]] bool drawn() const noexcept { return shape != UNDRAWN; }
         // The same picture without MIRROR.
         [[nodiscard]] Cell plain() const noexcept

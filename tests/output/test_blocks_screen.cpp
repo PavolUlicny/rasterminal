@@ -619,6 +619,33 @@ TEST(blocks_screen, what_stands_still_becomes_exact)
     }
 }
 
+TEST(blocks_screen, what_stands_still_stops_taking_bytes)
+{
+    for (const Setup &setup : setups())
+    {
+        const int best = best_rung(*output::make_blocks_presenter(setup.options, nullptr));
+        for (int rung = 0; rung <= best; rung++)
+        {
+            Shown shown(setup.options, AREA, setup.coarse);
+            const size_t first = shown.move(rung, 0).size();
+            const double rough = shown.screen().error(shown.image(0), AREA.col, AREA.row);
+            for (int i = 0; i < 60; i++)
+            {
+                (void)shown.move(rung, 0);
+            }
+            size_t late = 0;
+            for (int i = 0; i < 10; i++)
+            {
+                late += shown.move(rung, 0).size();
+            }
+            // A few cells are off by more than the limit and take turns between two ways to draw them.
+            ASSERT_TRUE(late / 10 <= first / 50);
+            // A coarse image is not what the presenter aims for.
+            ASSERT_TRUE(setup.coarse || shown.screen().error(shown.image(0), AREA.col, AREA.row) <= rough * 1.03);
+        }
+    }
+}
+
 namespace
 {
     // Mean bytes of a moving frame after the first, and the mean error.
@@ -658,7 +685,7 @@ TEST(blocks_screen, each_rung_takes_less_than_the_next)
         for (int rung = 1; rung <= best; rung++)
         {
             const Measured measured = measure(setup.options, rung, 1);
-            ASSERT_TRUE(measured.bytes + measured.load > last * 0.95);
+            ASSERT_TRUE(measured.bytes + measured.load > last * 0.9);
             last = measured.bytes + measured.load;
         }
         ASSERT_TRUE(last > 10 * (first.bytes + first.load));

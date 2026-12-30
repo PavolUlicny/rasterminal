@@ -410,9 +410,7 @@ namespace blocks
                 const float still = still_share(m_seen[cell].age);
                 const Limits limits{ .byte = quality.limits.byte * still,
                                      .off = static_cast<int32_t>(static_cast<float>(quality.limits.off) * still) };
-                Cell drawn;
-                painter.paint(sums, fit, row, column, limits, drawn);
-                screen[cell] = drawn;
+                painter.paint(sums, fit, row, column, limits, screen[cell]);
             }
         }
     }

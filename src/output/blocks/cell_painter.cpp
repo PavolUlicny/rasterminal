@@ -199,6 +199,10 @@ namespace blocks
         {
             return false;
         }
+        if (cell == shown)
+        {
+            return true;
+        }
         m_writer.move(row, column);
         m_writer.put(match.shape);
         shown = cell;
@@ -260,6 +264,11 @@ namespace blocks
         const Code fore = mirrored ? picture.back_code : picture.fore_code;
         const Code back = mirrored ? picture.fore_code : picture.back_code;
         const int shape = static_cast<int>(picture.shape) + (mirrored ? MIRROR : 0);
+        // Colors that are only near what they should be can give what is there already.
+        if (make_cell(shape, kept.fore ? m_writer.fore() : fore, kept.back ? m_writer.back() : back) == shown)
+        {
+            return;
+        }
         m_writer.move(row, column);
         m_writer.colors(kept.fore ? std::nullopt : std::optional(fore), kept.back ? std::nullopt : std::optional(back));
         m_writer.put(shape);
@@ -387,6 +396,10 @@ namespace blocks
                     }
                 }
             }
+        }
+        if (cell == *shown)
+        {
+            return;
         }
         m_writer.move(row, column);
         const Code fore = cell.fore;
