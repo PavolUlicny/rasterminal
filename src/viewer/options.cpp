@@ -18,6 +18,7 @@ namespace viewer
         constexpr std::array BACKEND_WORDS = { "auto"sv, "gpu"sv, "cpu"sv };
         constexpr std::array GRAPHICS_WORDS = { "auto"sv, "kitty"sv, "sixel"sv, "blocks"sv };
         constexpr std::array COLOR_WORDS = { "auto"sv, "truecolor"sv, "256"sv };
+        constexpr std::array GLYPHS_WORDS = { "auto"sv, "reduced"sv, "full"sv };
         constexpr std::array STYLE_WORDS = { "pbr"sv, "solid"sv, "unlit"sv, "wireframe"sv };
         constexpr std::array SOLID_LIGHTING_WORDS = { "studio"sv, "matcap"sv };
         constexpr std::array SOLID_COLOR_WORDS = { "material"sv, "neutral"sv, "random"sv };
@@ -228,6 +229,18 @@ namespace viewer
                 .help = "Terminal color depth.",
                 .section = OUTPUT,
             },
+            OptionInfo{
+                .option = Option::Glyphs,
+                .name = "glyphs",
+                .kind = ValueKind::Word,
+                .words = GLYPHS_WORDS,
+                .default_text = "auto",
+                .value_name = "SET",
+                .help = "Characters that blocks graphics draws with: full for every block character from U+2580 to "
+                        "U+259F but the shades, reduced for the lower and the left half, which nearly every font "
+                        "has. auto takes full in terminals known to draw them all.",
+                .section = OUTPUT,
+            },
             // Integer, though MIN-MAX also parses: the kind only shapes help and config, and the
             // parser reads this value itself. The same goes for motion-quality.
             OptionInfo{
@@ -302,7 +315,8 @@ namespace viewer
                 .value_name = "N",
                 .help = "Render at N times the output size, then downsample: 1 to 4, or auto, the largest factor "
                         "whose samples per frame fit the budget measured for this terminal output and backend. With "
-                        "--output, auto is 4 unless the GPU cannot render that large.",
+                        "--output, auto is 4 unless the GPU cannot render that large. For blocks graphics the output "
+                        "has 2x4 pixels in a cell, and N above 2 changes nothing.",
                 .section = OUTPUT,
             },
             OptionInfo{

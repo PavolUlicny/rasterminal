@@ -59,6 +59,7 @@ namespace viewer
         Gpu,
         Graphics,
         Color,
+        Glyphs,
         SixelColors,
         MaxFps,
         TargetFps,

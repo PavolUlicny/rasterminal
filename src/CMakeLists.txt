@@ -297,7 +297,11 @@ rasterminal_module(output
     output/adapt/governor.cpp
     output/adapt/in_flight.cpp
     output/adapt/sample_budget.cpp
+    output/blocks/area_search.cpp
     output/blocks/blocks.cpp
+    output/blocks/cell_encoder.cpp
+    output/blocks/cell_painter.cpp
+    output/blocks/cell_writer.cpp
     output/kitty/checksums.cpp
     output/kitty/deflate.cpp
     output/kitty/kitty.cpp
@@ -313,6 +317,7 @@ rasterminal_module(output
   USES terminal platform simd
   LIBS rasterminal_vendor rasterminal_c)
 rasterminal_cpu_isa(rasterminal_output SOURCES
+  output/blocks/cell_fit_isa.cpp
   output/kitty/base64_isa.cpp
   output/kitty/png_filter_isa.cpp
   output/kitty/png_rounding_isa.cpp)

@@ -965,7 +965,7 @@ jobs:
           # Blocks at 1920x1080 would be a 1920-column terminal; 240x124 is a real one.
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics kitty bench/Duck.glb
           ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 1920x1080 --bench-graphics sixel bench/Duck.glb
-          ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 240x124 --bench-graphics blocks bench/Duck.glb
+          ./build/rasterminal --backend cpu --bench 30 --bench-warmup 5 --bench-size 480x248 --bench-graphics blocks bench/Duck.glb
 
       # The jobs without a level run every test at AVX2, the best level of the runners.
       - name: Test at this CPU level

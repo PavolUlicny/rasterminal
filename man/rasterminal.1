@@ -34,7 +34,7 @@ views 3D models in the terminal and renders them to PNG files, with physically
 based materials, image-based lighting, the file's own lights and cameras, shadows and
 animation. It renders on the GPU, through Metal on Macs with Apple silicon and
 through Vulkan elsewhere, or on the CPU, and draws the image through the kitty
-graphics protocol, sixel graphics or Unicode half-block characters, whichever the
+graphics protocol, sixel graphics or Unicode block characters, whichever the
 terminal supports.
 .PP
 Each
@@ -132,6 +132,12 @@ Terminal graphics protocol. Values: auto, kitty, sixel, blocks. Default: auto.
 \fB\-\-\%color\fR \fIDEPTH\fR
 Terminal color depth. Values: auto, truecolor, 256. Default: auto.
 .TP
+\fB\-\-\%glyphs\fR \fISET\fR
+Characters that blocks graphics draws with: full for every block character from
+U+2580 to U+259F but the shades, reduced for the lower and the left half, which
+nearly every font has. auto takes full in terminals known to draw them all.
+Values: auto, reduced, full. Default: auto.
+.TP
 \fB\-\-\%sixel\-colors\fR \fIN|MIN-MAX\fR
 Sixel palette size: auto, N colors, or an adaptive range MIN-MAX, each from 2 to
 256. Default: auto.
@@ -162,7 +168,8 @@ Smooth edges with FXAA. Default: off.
 Render at N times the output size, then downsample: 1 to 4, or auto, the largest
 factor whose samples per frame fit the budget measured for this terminal output
 and backend. With \-\-output, auto is 4 unless the GPU cannot render that large.
-Default: auto.
+For blocks graphics the output has 2x4 pixels in a cell, and N above 2 changes
+nothing. Default: auto.
 .TP
 \fB\-\-\fR[\fBno\-\fR]\fB\%transparent\-background\fR
 Leave the background transparent in PNG output and kitty graphics. Default: off.
@@ -779,7 +786,7 @@ or
 .B tmux
 marks a terminal multiplexer, under which
 .B \-\-graphics auto
-draws half-blocks.
+draws blocks.
 .B screen
 names also get 256 colors unless
 .B TMUX
@@ -803,7 +810,7 @@ selects 24-bit color.
 .BR SSH_CONNECTION ", " SSH_CLIENT ", " SSH_TTY
 Set by sshd. Inside zellij they make
 .B \-\-graphics auto
-draw half-blocks, since kitty graphics then ran seconds behind.
+draw blocks, since kitty graphics then ran seconds behind.
 .TP
 .BR XDG_CONFIG_HOME ", " HOME
 Locate the configuration file; see

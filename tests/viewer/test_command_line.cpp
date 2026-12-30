@@ -394,6 +394,8 @@ TEST(viewer_command_line, words)
                                  "blocks",
                                  "--color",
                                  "256",
+                                 "--glyphs",
+                                 "full",
                                  "--bench-graphics",
                                  "kitty",
                                  "--up",
@@ -411,6 +413,7 @@ TEST(viewer_command_line, words)
     ASSERT_TRUE(s.backend == viewer::Backend::Cpu);
     ASSERT_TRUE(s.graphics == viewer::Graphics::Blocks);
     ASSERT_TRUE(s.color == viewer::ColorDepth::Palette256);
+    ASSERT_TRUE(s.glyphs == viewer::Glyphs::Full);
     ASSERT_TRUE(s.bench_graphics == viewer::BenchGraphics::Kitty);
     ASSERT_TRUE(s.up == scene::Axis::NegZ);
 
@@ -419,6 +422,13 @@ TEST(viewer_command_line, words)
     for (size_t i = 0; i < style_words.size(); ++i)
     {
         ASSERT_EQ(static_cast<size_t>(settings_of({ "--style", style_words[i] }).style), i);
+    }
+    ASSERT_TRUE(viewer::Settings{}.glyphs == viewer::Glyphs::Auto);
+    const auto glyph_words = viewer::find_option("glyphs")->words;
+    ASSERT_EQ(glyph_words.size(), size_t{ 3 });
+    for (size_t i = 0; i < glyph_words.size(); ++i)
+    {
+        ASSERT_EQ(static_cast<size_t>(settings_of({ "--glyphs", glyph_words[i] }).glyphs), i);
     }
     const auto tone_words = viewer::find_option("tone-mapping")->words;
     for (size_t i = 0; i < tone_words.size(); ++i)

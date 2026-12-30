@@ -49,9 +49,12 @@ add_executable(rasterminal_tests
   ui/test_text.cpp
   ui/test_terminal_cells.cpp
   simd/test_levels.cpp
+  output/cell_screen.cpp
   output/speed_simulator.cpp
   output/test_base64.cpp
+  output/test_block_fit.cpp
   output/test_blocks.cpp
+  output/test_blocks_screen.cpp
   output/test_deflate.cpp
   output/test_frame_sender.cpp
   output/test_in_flight.cpp

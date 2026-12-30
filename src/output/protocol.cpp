@@ -60,6 +60,12 @@ namespace output
         case Protocol::Blocks:
             break;
         }
-        return make_blocks_presenter(options.color, pool);
+        return make_blocks_presenter(
+            { .color = options.color,
+              .glyphs = options.glyphs.value_or(caps.quirks.glyphs),
+              .erases_in_color = caps.quirks.erases_in_color,
+              .slow_new_cells = caps.quirks.slow_new_cells },
+            pool
+        );
     }
 } // namespace output

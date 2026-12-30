@@ -4,6 +4,7 @@
 #include "src/output/presenter.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/capabilities.h"
+#include "src/terminal/terminals.h"
 #include "tests/output_test_util.h"
 #include "tests/test.h"
 
@@ -69,6 +70,8 @@ TEST(protocol, traits_follow_each_presenter)
     ASSERT_FALSE(blocks.dithers);
     ASSERT_FALSE(blocks.pixel_limit);
     ASSERT_EQ(blocks.reserved_rows, 0u);
+    ASSERT_FALSE(blocks.moving_is_exact);
+    ASSERT_EQ(blocks.averages_up_to, 2u);
 
     const output::Traits sixel = presenter(output::Protocol::Sixel)->traits();
     ASSERT_FALSE(sixel.keeps_alpha);
@@ -76,6 +79,7 @@ TEST(protocol, traits_follow_each_presenter)
     ASSERT_FALSE(sixel.dithers);
     ASSERT_TRUE(sixel.pixel_limit);
     ASSERT_EQ(sixel.reserved_rows, 1u);
+    ASSERT_EQ(sixel.averages_up_to, 0u);
 
     const output::Traits direct = presenter(output::Protocol::Kitty)->traits();
     ASSERT_TRUE(direct.keeps_alpha);
@@ -101,6 +105,45 @@ TEST(protocol, pixels_per_cell_is_what_render_size_gives_a_cell)
     const output::PixelSize sixel = presenter(output::Protocol::Sixel)->pixels_per_cell(cell);
     ASSERT_EQ(sixel.width, 9u);
     ASSERT_EQ(sixel.height, 18u);
+}
+
+// Every quirk of the terminal reaches the blocks, and the option goes before the font it is known to have.
+TEST(protocol, blocks_follow_the_terminal)
+{
+    TestImage img(8, 8);
+    img.fill(10, 20, 30);
+    img.set(0, 0, 250, 250, 250); // the corner of a cell of 2x4 pixels, which only the full set has
+    const auto text = [&](const terminal::Capabilities &caps, const output::PresenterOptions &options)
+    {
+        const auto blocks = output::make_presenter(output::Protocol::Blocks, caps, options, nullptr);
+        std::string out;
+        blocks->encode(img.view(), { 0, 0, 4, 2 }, {}, out);
+        return out + std::to_string(blocks->stats().extra_load);
+    };
+    terminal::Capabilities caps;
+    const std::string plain = text(caps, {});
+    caps.quirks.glyphs = terminal::BlockGlyphs::Full;
+    const std::string full = text(caps, {});
+    ASSERT_TRUE(full != plain);
+    ASSERT_EQ(text({}, { .glyphs = terminal::BlockGlyphs::Full }), full);
+    ASSERT_EQ(text(caps, { .glyphs = terminal::BlockGlyphs::Reduced }), plain);
+    caps.quirks.slow_new_cells = true;
+    ASSERT_EQ(text(caps, {}), full.substr(0, full.size() - 1) + "650");
+
+    caps.quirks.slow_new_cells = false;
+    TestImage flat(32, 8);
+    flat.fill(10, 20, 30);
+    const auto erases = [&]
+    {
+        const auto blocks = output::make_presenter(output::Protocol::Blocks, caps, {}, nullptr);
+        std::string out;
+        blocks->set_rung(blocks->traits().first_rung, false);
+        blocks->encode(flat.view(), { 0, 0, 16, 2 }, {}, out);
+        return out.find('X') != std::string::npos;
+    };
+    ASSERT_FALSE(erases());
+    caps.quirks.erases_in_color = true;
+    ASSERT_TRUE(erases());
 }
 
 // A kitty image sits above the text, so a screen clear leaves it; blocks and sixel draw into

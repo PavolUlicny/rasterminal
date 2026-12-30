@@ -6,9 +6,11 @@
 #include "src/terminal/capabilities.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/color.h"
+#include "src/terminal/terminals.h"
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace output
@@ -31,6 +33,8 @@ namespace output
     struct PresenterOptions
     {
         ColorMode color = ColorMode::TrueColor; // blocks
+        // For blocks; unset: what the terminal's font is known to have.
+        std::optional<terminal::BlockGlyphs> glyphs;
         sixel::ColorRange sixel_colors;
     };
 

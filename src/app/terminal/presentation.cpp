@@ -8,6 +8,7 @@
 #include "src/terminal/cells.h"
 #include "src/terminal/color.h"
 #include "src/terminal/query.h"
+#include "src/terminal/terminals.h"
 #include "src/viewer/launch.h"
 #include "src/viewer/settings.h"
 
@@ -81,6 +82,11 @@ namespace app
     {
         output::PresenterOptions options;
         options.color = color;
+        if (settings.glyphs != viewer::Glyphs::Auto)
+        {
+            options.glyphs =
+                settings.glyphs == viewer::Glyphs::Full ? terminal::BlockGlyphs::Full : terminal::BlockGlyphs::Reduced;
+        }
         if (settings.sixel_colors)
         {
             options.sixel_colors = { .min = static_cast<int>(settings.sixel_colors->min),

@@ -38,6 +38,14 @@ namespace viewer
         Palette256,
     };
 
+    // The block characters of blocks graphics; auto: as many as the terminal is known to draw.
+    enum class Glyphs : uint8_t
+    {
+        Auto,
+        Reduced,
+        Full,
+    };
+
     enum class BenchGraphics : uint8_t
     {
         Kitty,
@@ -143,6 +151,7 @@ namespace viewer
         std::optional<ItemRef> gpu; // unset: auto
         Graphics graphics = Graphics::Auto;
         ColorDepth color = ColorDepth::Auto;
+        Glyphs glyphs = Glyphs::Auto;
         std::optional<IntegerRange> sixel_colors;   // unset: auto
         std::optional<uint32_t> max_fps = 60;       // unset: none
         bool max_fps_given = false;                 // the user set it, so it caps drags too

@@ -119,6 +119,13 @@ TEST(viewer_config, value_keeps_hash_and_equals)
     ASSERT_TRUE(settings.background_color.has_value());
 }
 
+TEST(viewer_config, glyphs_are_an_option_like_any)
+{
+    ASSERT_TRUE(settings_of("glyphs = reduced\n").glyphs == viewer::Glyphs::Reduced);
+    ASSERT_TRUE(settings_of("glyphs = full\n").glyphs == viewer::Glyphs::Full);
+    ASSERT_TRUE(resolve_error("glyphs = many\n").starts_with("test.conf:1: "));
+}
+
 TEST(viewer_config, switch_takes_true_or_false)
 {
     const viewer::Config config = config_of("hud = true\nwatch = false\n");

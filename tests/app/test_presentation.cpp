@@ -1,9 +1,12 @@
 #include "src/app/terminal/presentation.h"
 
 #include "src/output/adapt/frame_sender.h"
+#include "src/app/common/supersample.h"
+#include "src/output/presenter.h"
 #include "src/output/protocol.h"
 #include "src/terminal/capabilities.h"
 #include "src/terminal/query.h"
+#include "src/terminal/terminals.h"
 #include "src/viewer/settings.h"
 #include "tests/test.h"
 
@@ -51,6 +54,32 @@ TEST(presentation, a_target_above_the_limit_raises_it)
     settings = with_max(std::nullopt);
     settings.target_fps = 45;
     ASSERT_EQ(limits(settings), std::string("none none"));
+}
+
+// Unset leaves it to what the terminal's font is known to have.
+TEST(presentation, the_glyphs_option_goes_to_the_presenter)
+{
+    viewer::Settings settings;
+    ASSERT_FALSE(app::presenter_options(settings, {}).glyphs.has_value());
+    settings.glyphs = viewer::Glyphs::Full;
+    ASSERT_TRUE(app::presenter_options(settings, {}).glyphs == terminal::BlockGlyphs::Full);
+    settings.glyphs = viewer::Glyphs::Reduced;
+    ASSERT_TRUE(app::presenter_options(settings, {}).glyphs == terminal::BlockGlyphs::Reduced);
+}
+
+TEST(presentation, only_blocks_keep_the_samples)
+{
+    const auto sampling_of = [](output::Protocol protocol)
+    { return app::sampling(protocol, output::make_presenter(protocol, {}, {}, nullptr)->traits()); };
+    const app::Sampling blocks = sampling_of(output::Protocol::Blocks);
+    ASSERT_EQ(blocks.most_kept, 2u);
+    ASSERT_EQ(blocks.point_scale, 2.0F);
+    ASSERT_EQ(blocks.budgets.cpu, app::sample_budgets(output::Protocol::Blocks).cpu);
+    for (const output::Protocol protocol : { output::Protocol::Sixel, output::Protocol::Kitty })
+    {
+        ASSERT_EQ(sampling_of(protocol).most_kept, 0u);
+        ASSERT_EQ(sampling_of(protocol).point_scale, 1.0F);
+    }
 }
 
 TEST(presentation, the_sender_asks_what_the_terminal_answers)

@@ -1,359 +1,261 @@
 #include "src/output/blocks/blocks.h"
 
 #include "src/output/presenter.h"
+#include "src/output/rung.h"
 #include "src/terminal/cells.h"
 #include "src/terminal/color.h"
+#include "src/terminal/terminals.h"
+#include "tests/output/cell_screen.h"
 #include "tests/output_test_util.h"
 #include "tests/test.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 
+// The text itself, for images that leave no choice of characters and colors.
 namespace
 {
     using output::Presenter;
+    using terminal::BlockGlyphs;
     using terminal::CellRect;
 
-    std::unique_ptr<Presenter> blocks(ColorMode mode = ColorMode::TrueColor)
+    std::unique_ptr<Presenter> blocks(ColorMode color = ColorMode::TrueColor, bool erases = false)
     {
-        return output::make_blocks_presenter(mode, nullptr);
+        return output::make_blocks_presenter(
+            { .color = color, .glyphs = BlockGlyphs::Full, .erases_in_color = erases }, nullptr
+        );
     }
 
-    std::string encode(Presenter &p, const TestImage &img, CellRect area)
+    std::string encode(Presenter &presenter, const TestImage &image, CellRect area)
     {
         std::string out;
-        p.encode(img.view(), area, {}, out);
+        presenter.encode(image.view(), area, {}, out);
         return out;
     }
 
-    // The area an image fills from the top-left cell.
-    CellRect home(const TestImage &img)
+    // Fills samples of a cell of 4x8.
+    void paint(TestImage &image, uint32_t column, uint32_t row, uint32_t rows, ::Color color, uint32_t first = 0)
     {
-        return { 0, 0, img.width, img.height / 2 };
-    }
-
-    // Counts cursor advances of both forms, bare \033[C and counted \033[NC. Searching for the
-    // literal "\033[C" would miss "\033[3C", so an "emitted no advance" assertion must count.
-    size_t count_cursor_advances(const std::string &s)
-    {
-        size_t n = 0;
-        for (size_t i = 0; i + 2 < s.size(); i++)
+        for (uint32_t y = first; y < first + rows; y++)
         {
-            if (s[i] != '\033' || s[i + 1] != '[')
+            for (uint32_t x = 0; x < 4; x++)
             {
-                continue;
-            }
-            size_t j = i + 2;
-            while (j < s.size() && s[j] >= '0' && s[j] <= '9')
-            {
-                j++;
-            }
-            if (j < s.size() && s[j] == 'C')
-            {
-                n++;
+                image.set((column * 4) + x, (row * 8) + y, color.r, color.g, color.b);
             }
         }
-        return n;
     }
 
-    // Two cells by two, every color exact in the xterm palette so both modes have known escapes.
-    // The rows carry padding, which must never be read as pixels.
-    TestImage two_by_four()
+    // Two cells by two: one color, the lower half, one color, the lower quarter. Every color is one of the
+    // fixed ones. The rows carry padding, which must never be read as pixels.
+    TestImage two_by_two()
     {
-        TestImage img(2, 4, 8);
-        img.set(0, 0, 255, 0, 0);
-        img.set(1, 0, 0, 255, 0);
-        img.set(0, 1, 255, 0, 0);
-        img.set(1, 1, 0, 0, 255);
-        img.set(0, 2, 255, 255, 255);
-        img.set(1, 2, 255, 255, 255);
-        img.set(0, 3, 255, 255, 255);
-        img.set(1, 3, 95, 135, 175);
-        return img;
+        TestImage image(8, 16, 8);
+        paint(image, 0, 0, 8, { 255, 0, 0 });
+        paint(image, 1, 0, 4, { 0, 255, 0 });
+        paint(image, 1, 0, 4, { 0, 0, 255 }, 4);
+        paint(image, 0, 1, 8, { 255, 255, 255 });
+        paint(image, 1, 1, 6, { 255, 255, 255 });
+        paint(image, 1, 1, 2, { 95, 135, 175 }, 6);
+        return image;
     }
 
-    constexpr CellRect TWO_BY_TWO_AREA = { 3, 2, 2, 2 };
+    constexpr CellRect TWO_BY_TWO = { 3, 2, 2, 2 };
+    const std::string TRUECOLOR_TWO_BY_TWO = "\033[3;4H\033[48;2;255;0;0m "
+                                             "\033[38;2;0;0;255;48;2;0;255;0m\xe2\x96\x84"
+                                             "\033[4;4H\033[48;2;255;255;255m "
+                                             "\033[38;2;95;135;175m\xe2\x96\x82\033[0m";
+    const std::string FIXED_TWO_BY_TWO = "\033[3;4H\033[48;5;196m \033[38;5;21;48;5;46m\xe2\x96\x84"
+                                         "\033[4;4H\033[48;5;231m \033[38;5;67m\xe2\x96\x82\033[0m";
 
-    const std::string TRUECOLOR_TWO_BY_FOUR = "\033[3;4H\033[48;2;255;0;0m \033[38;2;0;0;255;48;2;0;255;0m\xe2\x96\x84"
-                                              "\033[4;4H\033[48;2;255;255;255m "
-                                              "\033[38;2;95;135;175m\xe2\x96\x84\033[0m";
-
-    const std::string PALETTE_TWO_BY_FOUR = "\033[3;4H\033[48;5;196m \033[38;5;21;48;5;46m\xe2\x96\x84"
-                                            "\033[4;4H\033[48;5;231m \033[38;5;67m\xe2\x96\x84\033[0m";
+    TestImage plain(uint32_t columns, uint32_t rows)
+    {
+        return { columns * 4, rows * 8 };
+    }
 } // namespace
 
-TEST(blocks, render_size_is_two_pixels_per_cell_vertically)
+TEST(blocks, an_image_has_eight_pixels_a_cell_and_up_to_four_times_as_many)
 {
-    const auto p = blocks();
-    const output::PixelSize size = p->render_size({ 4, 1, 80, 23 }, { 9, 18 });
-    ASSERT_EQ(size.width, 80u);
-    ASSERT_EQ(size.height, 46u);
+    const auto presenter = blocks();
     // Blocks needs no cell metrics, so a terminal that reports none still gets an image.
-    const output::PixelSize unreported = p->render_size({ 0, 0, 10, 5 }, {});
-    ASSERT_EQ(unreported.width, 10u);
-    ASSERT_EQ(unreported.height, 10u);
-}
-
-TEST(blocks, truecolor_bytes_for_a_two_by_four_image)
-{
-    const auto p = blocks();
-    ASSERT_TRUE(encode(*p, two_by_four(), TWO_BY_TWO_AREA) == TRUECOLOR_TWO_BY_FOUR);
-    ASSERT_EQ(p->stats().bytes, TRUECOLOR_TWO_BY_FOUR.size());
-    ASSERT_TRUE(p->stats().encode_ms >= 0.0);
-}
-
-TEST(blocks, palette_bytes_for_a_two_by_four_image)
-{
-    const auto p = blocks(ColorMode::Palette256);
-    ASSERT_TRUE(encode(*p, two_by_four(), TWO_BY_TWO_AREA) == PALETTE_TWO_BY_FOUR);
-}
-
-// Half blocks in a row that share a color send only the other one.
-TEST(blocks, a_color_the_terminal_still_has_is_not_sent_again)
-{
-    TestImage img(4, 2);
-    const auto column = [&img](uint32_t x, uint8_t top, uint8_t bottom)
+    const output::PixelSize size = presenter->render_size({ 4, 1, 80, 23 }, {});
+    ASSERT_EQ(size.width, 160u);
+    ASSERT_EQ(size.height, 92u);
+    ASSERT_EQ(presenter->traits().averages_up_to, 2u);
+    // Every rung has them all: only bytes are saved.
+    for (int rung = 0; rung < static_cast<int>(presenter->rungs().size()); rung++)
     {
-        img.set(x, 0, top, 0, 0);
-        img.set(x, 1, bottom, 0, 0);
-    };
-    column(0, 1, 2);
-    column(1, 1, 3);
-    column(2, 4, 3);
-    column(3, 4, 3);
-    ASSERT_EQ(
-        encode(*blocks(), img, { 0, 0, 4, 1 }), "\033[1;1H\033[38;2;2;0;0;48;2;1;0;0m\xe2\x96\x84"
-                                                "\033[38;2;3;0;0m\xe2\x96\x84"
-                                                "\033[48;2;4;0;0m\xe2\x96\x84\xe2\x96\x84\033[0m"
-    );
+        ASSERT_EQ(presenter->motion_size(rung, { 4, 1, 80, 23 }, {}).width, 160u);
+        ASSERT_EQ(presenter->rungs()[static_cast<size_t>(rung)].pixels, 1.0);
+    }
+}
+
+TEST(blocks, text_for_two_by_two_cells)
+{
+    const auto truecolor = blocks();
+    ASSERT_EQ(encode(*truecolor, two_by_two(), TWO_BY_TWO), TRUECOLOR_TWO_BY_TWO);
+    ASSERT_EQ(truecolor->stats().bytes, TRUECOLOR_TWO_BY_TWO.size());
+    ASSERT_EQ(truecolor->stats().extra_load, size_t{ 0 });
+    ASSERT_TRUE(truecolor->stats().encode_ms >= 0.0);
+    ASSERT_EQ(encode(*blocks(ColorMode::Palette256), two_by_two(), TWO_BY_TWO), FIXED_TWO_BY_TWO);
 }
 
 TEST(blocks, encode_appends_after_existing_bytes)
 {
-    const auto p = blocks();
+    const auto presenter = blocks();
     std::string out = "HEAD";
-    p->encode(two_by_four().view(), TWO_BY_TWO_AREA, {}, out);
-    ASSERT_TRUE(out == "HEAD" + TRUECOLOR_TWO_BY_FOUR);
-    ASSERT_EQ(p->stats().bytes, TRUECOLOR_TWO_BY_FOUR.size());
+    presenter->encode(two_by_two().view(), TWO_BY_TWO, {}, out);
+    ASSERT_EQ(out, "HEAD" + TRUECOLOR_TWO_BY_TWO);
+    ASSERT_EQ(presenter->stats().bytes, TRUECOLOR_TWO_BY_TWO.size());
 }
 
-TEST(blocks, unchanged_image_encodes_nothing)
+TEST(blocks, an_unchanged_image_sends_nothing)
 {
-    for (const ColorMode mode : { ColorMode::TrueColor, ColorMode::Palette256 })
+    for (const ColorMode color : { ColorMode::TrueColor, ColorMode::Palette256 })
     {
-        const auto p = blocks(mode);
-        const TestImage img = two_by_four();
-        (void)encode(*p, img, TWO_BY_TWO_AREA);
-        ASSERT_TRUE(encode(*p, img, TWO_BY_TWO_AREA).empty());
-        ASSERT_EQ(p->stats().bytes, size_t{ 0 });
+        const auto presenter = blocks(color);
+        (void)encode(*presenter, two_by_two(), TWO_BY_TWO);
+        ASSERT_TRUE(encode(*presenter, two_by_two(), TWO_BY_TWO).empty());
+        ASSERT_EQ(presenter->stats().bytes, size_t{ 0 });
     }
 }
 
-TEST(blocks, one_changed_pixel_repaints_one_cell)
+TEST(blocks, alpha_is_ignored)
 {
-    const auto p = blocks();
-    TestImage img = two_by_four();
-    (void)encode(*p, img, TWO_BY_TWO_AREA);
-    img.set(1, 3, 0, 0, 0);
-    // The colors are unknown after the last encode's SGR reset, so both are set again.
-    ASSERT_TRUE(encode(*p, img, TWO_BY_TWO_AREA) == "\033[4;5H\033[38;2;0;0;0;48;2;255;255;255m\xe2\x96\x84\033[0m");
-}
-
-TEST(blocks, forget_repaints_every_cell)
-{
-    for (const ColorMode mode : { ColorMode::TrueColor, ColorMode::Palette256 })
+    TestImage image = two_by_two();
+    for (size_t i = 3; i < image.bytes.size(); i += 4)
     {
-        const auto p = blocks(mode);
-        const TestImage img = two_by_four();
-        const std::string first = encode(*p, img, TWO_BY_TWO_AREA);
-        p->forget(false);
-        ASSERT_TRUE(encode(*p, img, TWO_BY_TWO_AREA) == first);
+        image.bytes[i] = static_cast<uint8_t>(i);
     }
+    ASSERT_EQ(encode(*blocks(), image, TWO_BY_TWO), TRUECOLOR_TWO_BY_TWO);
 }
 
-TEST(blocks, a_moved_area_repaints_every_cell)
+TEST(blocks, only_a_changed_cell_is_drawn)
 {
-    const auto p = blocks();
-    const TestImage img = two_by_four();
-    (void)encode(*p, img, TWO_BY_TWO_AREA);
-    const std::string moved = encode(*p, img, { 0, 0, 2, 2 });
-    ASSERT_TRUE(moved.rfind("\033[1;1H", 0) == 0);
+    const auto presenter = blocks();
+    TestImage image = two_by_two();
+    (void)encode(*presenter, image, TWO_BY_TWO);
+    paint(image, 1, 1, 2, { 0, 0, 0 }, 6);
+    // The last text ended with a reset, so both colors are set again.
+    ASSERT_EQ(encode(*presenter, image, TWO_BY_TWO), "\033[4;5H\033[38;2;0;0;0;48;2;255;255;255m\xe2\x96\x82\033[0m");
+}
+
+TEST(blocks, a_forgotten_screen_is_drawn_whole)
+{
+    const auto presenter = blocks();
+    const std::string first = encode(*presenter, two_by_two(), TWO_BY_TWO);
+    presenter->forget(false);
+    ASSERT_EQ(encode(*presenter, two_by_two(), TWO_BY_TWO), first);
+}
+
+TEST(blocks, a_moved_or_resized_area_is_drawn_whole)
+{
+    const auto presenter = blocks();
+    const TestImage image = two_by_two();
+    (void)encode(*presenter, image, TWO_BY_TWO);
+    const std::string moved = encode(*presenter, image, { 0, 0, 2, 2 });
+    ASSERT_TRUE(moved.starts_with("\033[1;1H"));
     ASSERT_TRUE(moved.find("\033[2;1H") != std::string::npos);
+    ASSERT_EQ(encode(*presenter, plain(3, 1), { 0, 0, 3, 1 }), "\033[1;1H\033[48;2;0;0;0m   \033[0m");
 }
 
-TEST(blocks, a_resized_area_repaints_every_cell)
+TEST(blocks, the_cursor_skips_cells_that_stay)
 {
-    // One cell row, then two: the second encode is a full repaint of both rows.
-    const auto p = blocks();
-    TestImage tiny(4, 2);
-    (void)encode(*p, tiny, home(tiny));
-    ASSERT_TRUE(encode(*p, tiny, home(tiny)).empty());
-    TestImage tall(4, 4);
-    const std::string out = encode(*p, tall, home(tall));
-    ASSERT_TRUE(out.find("\033[1;1H") != std::string::npos);
-    ASSERT_TRUE(out.find("\033[2;1H") != std::string::npos);
-}
-
-TEST(blocks, incremental_single_skip_emits_cursor_advance)
-{
-    // A dirty cell starts the row and exactly one unchanged cell follows before the next dirty
-    // one: the skip is the bare \033[C, not \033[1C.
-    const auto p = blocks();
-    TestImage img(4, 2);
-    (void)encode(*p, img, home(img));
-    img.set(0, 0, 100, 0, 0);
-    img.set(2, 0, 0, 100, 0);
-    const std::string inc = encode(*p, img, home(img));
-    ASSERT_EQ(count_cursor_advances(inc), size_t{ 1 }); // column 1 only; column 3's tail is dropped
-    ASSERT_TRUE(inc.find("\033[C") != std::string::npos);
-}
-
-TEST(blocks, incremental_multi_skip_emits_counted_cursor_advance)
-{
-    // The clean run has to end at a dirty cell: a run reaching the row's end emits nothing.
-    const auto p = blocks();
-    TestImage img(6, 2);
-    (void)encode(*p, img, home(img));
-    img.set(0, 0, 100, 0, 0);
-    img.set(5, 0, 0, 100, 0);
-    const std::string inc = encode(*p, img, home(img));
-    ASSERT_EQ(count_cursor_advances(inc), size_t{ 1 });
-    ASSERT_TRUE(inc.find("\033[4C") != std::string::npos);
-}
-
-TEST(blocks, next_dirty_row_repositions_after_a_dropped_advance)
-{
-    // Row 0 ends in a dropped clean run, so row 1 must still position absolutely. Nothing after a
-    // row's clean tail relies on the cursor, since every row positions itself.
-    const auto p = blocks();
-    TestImage img(4, 4);
-    (void)encode(*p, img, home(img));
-    img.set(0, 0, 200, 0, 0);
-    img.set(0, 2, 0, 200, 0);
-    const std::string inc = encode(*p, img, home(img));
-    ASSERT_EQ(count_cursor_advances(inc), size_t{ 0 });
-    ASSERT_TRUE(inc.find("\033[1;1H") != std::string::npos);
-    ASSERT_TRUE(inc.find("\033[2;1H") != std::string::npos);
-}
-
-TEST(blocks, dirty_last_column_positions_there_directly)
-{
-    const auto p = blocks();
-    TestImage img(4, 2);
-    (void)encode(*p, img, home(img));
-    img.set(3, 0, 200, 0, 0);
-    const std::string out = encode(*p, img, home(img));
-    ASSERT_TRUE(out.find("\033[1;4H") != std::string::npos);
-    ASSERT_EQ(count_cursor_advances(out), size_t{ 0 });
-}
-
-TEST(blocks, every_cell_dirty_never_skips)
-{
-    const auto p = blocks();
-    TestImage img(4, 4);
-    (void)encode(*p, img, home(img));
-    img.fill(200, 100, 50);
-    const std::string out = encode(*p, img, home(img));
-    ASSERT_TRUE(out.find("\033[48;2;200;100;50m") != std::string::npos);
-    ASSERT_EQ(count_cursor_advances(out), size_t{ 0 });
-}
-
-TEST(blocks, equal_halves_share_one_background_sgr)
-{
-    // Two adjacent cells whose halves match: the first sets the background, the second prints
-    // only a space.
-    for (const ColorMode mode : { ColorMode::TrueColor, ColorMode::Palette256 })
+    const auto presenter = blocks();
+    TestImage image = plain(8, 2);
+    const CellRect area = { 0, 0, 8, 2 };
+    (void)encode(*presenter, image, area);
+    for (const uint32_t column : { 0U, 2U, 6U })
     {
-        const auto p = blocks(mode);
-        TestImage img(2, 2);
-        img.fill(100, 150, 200);
-        const std::string out = encode(*p, img, home(img));
-        char sgr[32];
-        if (mode == ColorMode::TrueColor)
+        paint(image, column, 0, 8, { 200, 0, 0 });
+    }
+    paint(image, 7, 1, 8, { 200, 0, 0 });
+    ASSERT_EQ(encode(*presenter, image, area), "\033[1;1H\033[48;2;200;0;0m \033[C \033[3C \033[B \033[0m");
+}
+
+// Terminals keep the cursor on the last column or put it behind.
+TEST(blocks, after_the_last_column_the_cursor_is_placed_anew)
+{
+    const auto presenter = blocks();
+    TestImage image = plain(4, 3);
+    (void)encode(*presenter, image, { 0, 0, 4, 3 });
+    paint(image, 3, 0, 8, { 200, 0, 0 });
+    paint(image, 3, 1, 8, { 200, 0, 0 });
+    ASSERT_EQ(encode(*presenter, image, { 0, 0, 4, 3 }), "\033[1;4H\033[48;2;200;0;0m \033[2;4H \033[0m");
+}
+
+TEST(blocks, every_number_of_digits)
+{
+    for (const int value : { 0, 9, 10, 99, 100, 255 })
+    {
+        TestImage image = plain(1, 1);
+        image.fill(static_cast<uint8_t>(value), 1, 2);
+        ASSERT_EQ(
+            encode(*blocks(), image, { 0, 0, 1, 1 }), "\033[1;1H\033[48;2;" + std::to_string(value) + ";1;2m \033[0m"
+        );
+    }
+}
+
+TEST(blocks, colors_that_share_a_fixed_one_read_as_unchanged)
+{
+    ASSERT_EQ(static_cast<int>(quantize_256({ 16, 16, 16 })), static_cast<int>(quantize_256({ 20, 20, 20 })));
+    const auto presenter = blocks(ColorMode::Palette256);
+    TestImage image = plain(4, 1);
+    image.fill(16, 16, 16);
+    (void)encode(*presenter, image, { 0, 0, 4, 1 });
+    image.fill(20, 20, 20);
+    ASSERT_TRUE(encode(*presenter, image, { 0, 0, 4, 1 }).empty());
+}
+
+TEST(blocks, an_image_smaller_or_larger_than_the_area)
+{
+    const auto presenter = blocks();
+    ASSERT_TRUE(encode(*presenter, TestImage(0, 0), { 0, 0, 0, 0 }).empty());
+    ASSERT_TRUE(encode(*presenter, TestImage(4, 7), { 0, 0, 1, 1 }).empty());
+    ASSERT_TRUE(encode(*presenter, TestImage(8, 0), { 0, 0, 2, 1 }).empty());
+    TestImage image = plain(4, 2);
+    image.fill(9, 9, 9);
+    ASSERT_EQ(encode(*presenter, image, { 0, 0, 2, 1 }), "\033[1;1H\033[48;2;9;9;9m  \033[0m");
+    ASSERT_EQ(encode(*presenter, image, { 0, 0, 4, 9 }), "\033[1;1H\033[48;2;9;9;9m    \033[2;1H    \033[0m");
+}
+
+TEST(blocks, only_a_terminal_that_fills_erased_cells_gets_erasures)
+{
+    TestImage image = plain(16, 8);
+    image.fill(9, 9, 9);
+    const CellRect area = { 0, 0, 16, 8 };
+    for (const bool erases : { false, true })
+    {
+        const auto presenter = blocks(ColorMode::TrueColor, erases);
+        presenter->set_rung(0, false);
+        const std::string out = encode(*presenter, image, area);
+        ASSERT_EQ(out.find("\033[16X") != std::string::npos, erases);
+        CellScreen screen(16, 8, { .erases_in_color = erases });
+        screen.write(out);
+        ASSERT_EQ(screen.error(image), 0.0);
+    }
+}
+
+TEST(blocks, rungs_get_dearer_and_better)
+{
+    for (const bool slow : { false, true })
+    {
+        for (const ColorMode color : { ColorMode::TrueColor, ColorMode::Palette256 })
         {
-            std::snprintf(sgr, sizeof sgr, "\033[48;2;100;150;200m");
+            const auto presenter = output::make_blocks_presenter({ .color = color, .slow_new_cells = slow }, nullptr);
+            const std::span<const output::Rung> rungs = presenter->rungs();
+            ASSERT_EQ(rungs.size(), color == ColorMode::TrueColor ? 12u : 10u);
+            for (size_t i = 1; i < rungs.size(); i++)
+            {
+                ASSERT_TRUE(rungs[i].cost > rungs[i - 1].cost);
+                ASSERT_TRUE(rungs[i].look > rungs[i - 1].look);
+            }
+            ASSERT_EQ(rungs.back().cost, 1.0);
+            ASSERT_EQ(rungs.back().look, 1.0);
+            ASSERT_EQ(presenter->traits().first_rung, 5);
         }
-        else
-        {
-            std::snprintf(sgr, sizeof sgr, "\033[48;5;%dm", static_cast<int>(quantize_256({ 100, 150, 200 })));
-        }
-        const size_t first = out.find(sgr);
-        ASSERT_TRUE(first != std::string::npos);
-        ASSERT_TRUE(out.find(sgr, first + 1) == std::string::npos);
-        ASSERT_TRUE(out.find("\xe2\x96\x84") == std::string::npos);
-        ASSERT_TRUE(out.find(mode == ColorMode::TrueColor ? "38;2;" : "38;5;") == std::string::npos);
     }
-}
-
-TEST(blocks, byte_values_at_digit_boundaries)
-{
-    // One-, two- and three-digit channel values through the red channel of a foreground SGR.
-    for (const int v : { 0, 9, 10, 99, 100, 255 })
-    {
-        const auto p = blocks();
-        TestImage img(1, 2);
-        img.set(0, 1, static_cast<uint8_t>(v), 1, 2);
-        char expected[32];
-        std::snprintf(expected, sizeof expected, "\033[38;2;%d;1;2;", v);
-        ASSERT_TRUE(encode(*p, img, home(img)).find(expected) != std::string::npos);
-    }
-}
-
-TEST(blocks, palette_colors_sharing_an_index_read_as_unchanged)
-{
-    // The diff compares palette indices in 256 colors, so a change the palette cannot show
-    // sends nothing.
-    ASSERT_EQ(static_cast<int>(quantize_256({ 16, 16, 16 })), 233);
-    ASSERT_EQ(static_cast<int>(quantize_256({ 20, 20, 20 })), 233);
-    const auto p = blocks(ColorMode::Palette256);
-    TestImage img(4, 2);
-    img.fill(16, 16, 16);
-    (void)encode(*p, img, home(img));
-    img.fill(20, 20, 20);
-    ASSERT_TRUE(encode(*p, img, home(img)).empty());
-}
-
-TEST(blocks, palette_single_skip_emits_cursor_advance)
-{
-    const auto p = blocks(ColorMode::Palette256);
-    TestImage img(4, 2);
-    (void)encode(*p, img, home(img));
-    img.set(0, 0, 200, 0, 0);
-    img.set(2, 0, 0, 200, 0);
-    const std::string inc = encode(*p, img, home(img));
-    ASSERT_EQ(count_cursor_advances(inc), size_t{ 1 });
-    ASSERT_TRUE(inc.find("\033[C") != std::string::npos);
-}
-
-TEST(blocks, degenerate_sizes_encode_nothing)
-{
-    for (const ColorMode mode : { ColorMode::TrueColor, ColorMode::Palette256 })
-    {
-        const auto p = blocks(mode);
-        const TestImage empty(0, 0);
-        ASSERT_TRUE(encode(*p, empty, { 0, 0, 0, 0 }).empty());
-        // A single pixel row fills no cell row.
-        TestImage one_row(4, 1);
-        one_row.fill(50, 50, 50);
-        ASSERT_TRUE(encode(*p, one_row, { 0, 0, 4, 1 }).empty());
-        // An odd height drops its last pixel row, which has no cell to share.
-        TestImage odd(2, 3);
-        odd.set(0, 2, 100, 150, 200);
-        const std::string out = encode(*p, odd, { 0, 0, 2, 2 });
-        ASSERT_FALSE(out.empty());
-        ASSERT_TRUE(out.find("\033[2;1H") == std::string::npos);
-    }
-}
-
-TEST(blocks, an_image_larger_than_the_area_is_clipped_to_it)
-{
-    const auto p = blocks();
-    TestImage img(4, 4);
-    img.fill(9, 9, 9);
-    const std::string out = encode(*p, img, { 0, 0, 2, 1 });
-    ASSERT_TRUE(out.find("\033[2;1H") == std::string::npos);
-    ASSERT_TRUE(out == "\033[1;1H\033[48;2;9;9;9m  \033[0m");
 }
