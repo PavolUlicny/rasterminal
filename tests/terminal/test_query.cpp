@@ -21,11 +21,17 @@ namespace
         milliseconds delay{ 0 };
         Clock::time_point start = Clock::now();
         size_t sent = 0;
+        // The longest wait asked for after the whole reply arrived.
+        int longest_wait_after = 0;
 
         int operator()(char *out, int capacity, int timeout_ms)
         {
             const Clock::time_point until = Clock::now() + milliseconds(timeout_ms);
             const Clock::time_point due = start + delay;
+            if (sent == reply.size())
+            {
+                longest_wait_after = std::max(longest_wait_after, timeout_ms);
+            }
             if (sent == reply.size() || due > until)
             {
                 std::this_thread::sleep_until(until);
@@ -43,6 +49,7 @@ namespace
     {
         terminal::QueryResult result;
         milliseconds took{ 0 };
+        int longest_wait_after = 0;
     };
 
     Outcome ask(const std::string &reply, milliseconds delay = milliseconds(0))
@@ -52,6 +59,7 @@ namespace
         const Clock::time_point start = terminal.start;
         terminal::read_replies(std::ref(terminal), outcome.result);
         outcome.took = std::chrono::duration_cast<milliseconds>(Clock::now() - start);
+        outcome.longest_wait_after = terminal.longest_wait_after;
         return outcome;
     }
 
@@ -81,7 +89,7 @@ TEST(query, both_end_markers_end_the_wait_at_once)
 {
     const Outcome outcome = ask(std::string(STATUS) + DA1, milliseconds(20));
     ASSERT_TRUE(outcome.result.replies.complete());
-    ASSERT_TRUE(outcome.took < milliseconds(100));
+    ASSERT_EQ(outcome.longest_wait_after, 0);
 }
 
 TEST(query, replies_past_the_buffer_arrive_in_parts)

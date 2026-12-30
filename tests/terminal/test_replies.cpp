@@ -12,7 +12,7 @@ namespace
     constexpr char CELL_SIZE[] = "\033[6;33;15t"; // 33 px tall, 15 px wide
     constexpr char STATUS[] = "\033[0n";
     constexpr char DA1[] = "\033[?62;22c";
-    constexpr std::string END = std::string(STATUS) + DA1;
+    constexpr char END[] = "\033[0n\033[?62;22c";
 
     // One scan of a byte string, as when everything arrives in one read.
     QueryReplies scan(const std::string &s)
@@ -57,8 +57,8 @@ TEST(replies, both_end_markers_in_either_order_complete_the_replies)
     ASSERT_FALSE(scan(DA1).complete());
     // What follows stays for the caller.
     QueryReplies r;
-    const std::string s = END + "q";
-    ASSERT_EQ(terminal::parse_replies(s.data(), static_cast<int>(s.size()), r), static_cast<int>(END.size()));
+    const std::string s = std::string(END) + "q";
+    ASSERT_EQ(terminal::parse_replies(s.data(), static_cast<int>(s.size()), r), static_cast<int>(sizeof END - 1));
 }
 
 TEST(replies, a_whole_batch)
