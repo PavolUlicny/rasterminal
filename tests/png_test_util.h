@@ -4,19 +4,22 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
-// An 8-bit RGB or RGBA PNG whose rows have no filter, read as strictly as a terminal may: every
-// length, checksum and the chunk order count, which the decoder of src/import does not check.
+// An 8-bit RGB or RGBA PNG, read as strictly as a terminal may: every length, checksum and the chunk
+// order count, which the decoder of src/import does not check.
 struct PngFile
 {
     bool valid = false;
     uint32_t width = 0;
     uint32_t height = 0;
     size_t channels = 0;
-    int data_chunks = 0; // IDAT
+    int data_chunks = 0;                             // IDAT
+    std::vector<std::vector<unsigned char>> streams; // their data
+    std::vector<unsigned char> filters;              // by row
     std::vector<unsigned char> pixels;
 };
 
@@ -37,6 +40,21 @@ inline uint32_t png_crc(const unsigned char *data, size_t size)
         }
     }
     return ~crc;
+}
+
+// What PNG's filters predict from the bytes to the left, above and above the left one.
+inline int png_prediction(int filter, int left, int above, int corner)
+{
+    if (filter == 4)
+    {
+        const int estimate = left + above - corner;
+        const int to_left = std::abs(estimate - left);
+        const int to_above = std::abs(estimate - above);
+        const int to_corner = std::abs(estimate - corner);
+        return to_left <= to_above && to_left <= to_corner ? left : to_above <= to_corner ? above : corner;
+    }
+    const int predictions[] = { 0, left, above, (left + above) / 2 };
+    return predictions[filter];
 }
 
 inline PngFile read_png(const std::vector<unsigned char> &file)
@@ -91,6 +109,7 @@ inline PngFile read_png(const std::vector<unsigned char> &file)
             }
             png.data_chunks++;
             stream.insert(stream.end(), body, body + length);
+            png.streams.emplace_back(body, body + length);
         }
         last = name;
         at += length + 12;
@@ -105,14 +124,26 @@ inline PngFile read_png(const std::vector<unsigned char> &file)
     {
         return png;
     }
+    const size_t row_pixels = row - 1;
+    png.pixels.resize(row_pixels * png.height);
     for (size_t y = 0; y < png.height; y++)
     {
-        const auto from = rows.begin() + static_cast<std::ptrdiff_t>(y * row);
-        if (*from != 0)
+        const unsigned char *from = rows.data() + (y * row);
+        const int filter = *from++;
+        if (filter > 4)
         {
             return png;
         }
-        png.pixels.insert(png.pixels.end(), from + 1, from + static_cast<std::ptrdiff_t>(row));
+        png.filters.push_back(static_cast<unsigned char>(filter));
+        unsigned char *to = png.pixels.data() + (y * row_pixels);
+        for (size_t i = 0; i < row_pixels; i++)
+        {
+            const bool first = i < png.channels;
+            const int left = first ? 0 : to[i - png.channels];
+            const int above = y == 0 ? 0 : (to - row_pixels)[i];
+            const int corner = first || y == 0 ? 0 : (to - row_pixels)[i - png.channels];
+            to[i] = static_cast<unsigned char>(from[i] + png_prediction(filter, left, above, corner));
+        }
     }
     png.valid = true;
     return png;

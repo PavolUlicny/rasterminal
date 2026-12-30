@@ -191,8 +191,9 @@ namespace output
                 {
                     detail::append_cursor_position(out, area.row + 1u, area.col + 1u);
                 }
+                const kitty::PngPixels pixels = m_resting ? kitty::PngPixels::Exact : kitty::PngPixels::Rounded;
                 kitty::append_transmit_png(
-                    out, m_png.encode(image), id, static_cast<int>(image.width), static_cast<int>(image.height),
+                    out, m_png.encode(image, pixels), id, static_cast<int>(image.width), static_cast<int>(image.height),
                     static_cast<int>(area.cols), static_cast<int>(area.rows)
                 );
                 // What this one replaces has to go in the same write: WezTerm draws the newer of two

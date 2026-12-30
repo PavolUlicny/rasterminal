@@ -111,6 +111,14 @@ namespace
         return out;
     }
 
+    // Whether the pixels are the image's, off by no more than rounding makes them.
+    bool nearly(const std::vector<unsigned char> &pixels, const std::vector<unsigned char> &image)
+    {
+        return std::ranges::equal(
+            pixels, image, [](unsigned char a, unsigned char b) { return a - b <= 1 && b - a <= 1; }
+        );
+    }
+
     // Smooth gradients with a hash of noise: compressible like a render, but not trivially.
     TestImage frame(uint32_t w, uint32_t h, uint32_t seed, size_t padding = 0)
     {
@@ -207,7 +215,7 @@ TEST(kitty_presenter, direct_rgb_frame_is_placed_at_the_area)
     {
         ASSERT_TRUE(keys.find(key) != std::string::npos);
     }
-    ASSERT_TRUE(sent(out).pixels == image_bytes(img, 3));
+    ASSERT_TRUE(nearly(sent(out).pixels, image_bytes(img, 3)));
     ASSERT_EQ(p->stats().bytes, out.size());
 }
 
@@ -220,21 +228,34 @@ TEST(kitty_presenter, direct_rgba_frame_keeps_alpha)
         const auto p = direct();
         const PngFile png = sent(encode(*p, img));
         ASSERT_EQ(png.channels, 4u);
-        ASSERT_TRUE(png.pixels == image_bytes(img, 4));
+        ASSERT_TRUE(nearly(png.pixels, image_bytes(img, 4)));
     }
+}
+
+TEST(kitty_presenter, moving_frames_are_rounded_and_resting_ones_exact)
+{
+    const TestImage img = frame(200, 100, 8);
+    const auto p = direct();
+    p->set_rung(27, false);
+    const PngFile moving = sent(encode(*p, img));
+    ASSERT_FALSE(moving.pixels == image_bytes(img, 3));
+    ASSERT_TRUE(nearly(moving.pixels, image_bytes(img, 3)));
+    p->set_rung(27, true);
+    ASSERT_TRUE(sent(encode(*p, img)).pixels == image_bytes(img, 3));
+    ASSERT_FALSE(p->traits().moving_is_exact);
 }
 
 TEST(kitty_presenter, a_large_frame_is_one_file_from_many_bands)
 {
-    // 700x500 RGB is past the 1 MB threshold, so its bands are compressed apart.
+    // 700x500 RGB is 8 times 128 KB.
     const TestImage img = frame(700, 500, 3, 4);
     platform::ThreadPool pool(4);
     const PngFile png = sent(encode(*direct(&pool), img));
-    ASSERT_TRUE(png.pixels == image_bytes(img, 3));
-    ASSERT_TRUE(png.data_chunks >= 16);
+    ASSERT_TRUE(nearly(png.pixels, image_bytes(img, 3)));
+    ASSERT_EQ(png.data_chunks, 8);
     // One long row cannot be split.
     const TestImage row = frame(400000, 1, 4);
-    ASSERT_TRUE(sent(encode(*direct(&pool), row)).pixels == image_bytes(row, 3));
+    ASSERT_TRUE(nearly(sent(encode(*direct(&pool), row)).pixels, image_bytes(row, 3)));
 }
 
 TEST(kitty_presenter, pixels_that_do_not_compress_still_fit)
@@ -251,7 +272,7 @@ TEST(kitty_presenter, pixels_that_do_not_compress_still_fit)
             img.set(x, y, static_cast<uint8_t>(rng), static_cast<uint8_t>(rng >> 8u), static_cast<uint8_t>(rng >> 16u));
         }
     }
-    ASSERT_TRUE(sent(encode(*direct(), img)).pixels == image_bytes(img, 3));
+    ASSERT_TRUE(nearly(sent(encode(*direct(), img)).pixels, image_bytes(img, 3)));
 }
 
 TEST(kitty_presenter, bytes_do_not_depend_on_the_pool)
@@ -268,7 +289,7 @@ TEST(kitty_presenter, bytes_do_not_depend_on_the_pool)
             platform::ThreadPool eight(8);
             ASSERT_TRUE(encode(*direct(&one), img) == serial);
             ASSERT_TRUE(encode(*direct(&eight), img) == serial);
-            ASSERT_TRUE(sent(serial).pixels == image_bytes(img, alpha ? 4u : 3u));
+            ASSERT_TRUE(nearly(sent(serial).pixels, image_bytes(img, alpha ? 4u : 3u)));
         }
     }
 }
@@ -280,7 +301,7 @@ TEST(kitty_presenter, a_second_frame_replaces_the_staging_entirely)
     const auto p = direct(&pool);
     (void)encode(*p, frame(640, 480, 5, 4));
     const TestImage second = frame(640, 480, 6, 4);
-    ASSERT_TRUE(sent(encode(*p, second)).pixels == image_bytes(second, 3));
+    ASSERT_TRUE(nearly(sent(encode(*p, second)).pixels, image_bytes(second, 3)));
 }
 
 TEST(kitty_presenter, forget_ends_a_cut_transmission_and_deletes_the_image)

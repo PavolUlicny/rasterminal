@@ -52,11 +52,14 @@ add_executable(rasterminal_tests
   output/speed_simulator.cpp
   output/test_base64.cpp
   output/test_blocks.cpp
+  output/test_deflate.cpp
   output/test_frame_sender.cpp
   output/test_in_flight.cpp
   output/test_kitty.cpp
   output/test_kitty_encoder.cpp
   output/test_png.cpp
+  output/test_png_encoder.cpp
+  output/test_png_kernels.cpp
   output/test_protocol.cpp
   output/test_sample_budget.cpp
   output/test_sixel.cpp

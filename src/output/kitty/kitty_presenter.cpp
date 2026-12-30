@@ -291,7 +291,7 @@ namespace output
         void KittyPresenter::transmit_direct(const render::Image &image, terminal::CellRect area, std::string &out)
         {
             kitty::append_transmit_png(
-                out, m_png.encode(image), kitty::IMAGE_ID, static_cast<int>(image.width),
+                out, m_png.encode(image, kitty::PngPixels::Exact), kitty::IMAGE_ID, static_cast<int>(image.width),
                 static_cast<int>(image.height), static_cast<int>(area.cols), static_cast<int>(area.rows)
             );
         }

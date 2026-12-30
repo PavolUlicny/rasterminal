@@ -298,10 +298,13 @@ rasterminal_module(output
     output/adapt/in_flight.cpp
     output/adapt/sample_budget.cpp
     output/blocks/blocks.cpp
+    output/kitty/checksums.cpp
+    output/kitty/deflate.cpp
     output/kitty/kitty.cpp
     output/kitty/kitty_png_presenter.cpp
     output/kitty/kitty_presenter.cpp
     output/kitty/png_encoder.cpp
+    output/kitty/png_matchers.cpp
     output/png/png.cpp
     output/protocol.cpp
     output/sixel/sixel.cpp
@@ -310,7 +313,9 @@ rasterminal_module(output
   USES terminal platform simd
   LIBS rasterminal_vendor rasterminal_c)
 rasterminal_cpu_isa(rasterminal_output SOURCES
-  output/kitty/base64_isa.cpp)
+  output/kitty/base64_isa.cpp
+  output/kitty/png_filter_isa.cpp
+  output/kitty/png_rounding_isa.cpp)
 rasterminal_module(ui
   SOURCES
     ui/help.cpp
