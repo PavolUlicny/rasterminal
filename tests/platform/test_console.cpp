@@ -1038,6 +1038,8 @@ TEST(platform, console_keys_arrive_as_utf8_in_one_read)
 {
     ScopedWindowsConsole console;
     ASSERT_TRUE(console.valid);
+    const UINT code_page = GetConsoleCP();
+    ASSERT_TRUE(SetConsoleCP(437) != 0);
     ASSERT_TRUE(FlushConsoleInputBuffer(console.input) != 0);
     INPUT_RECORD focus = {};
     focus.EventType = FOCUS_EVENT;
@@ -1056,6 +1058,7 @@ TEST(platform, console_keys_arrive_as_utf8_in_one_read)
     ASSERT_TRUE(GetNumberOfConsoleInputEvents(console.input, &left) != 0);
     ASSERT_EQ(left, static_cast<DWORD>(0));
     ASSERT_EQ(platform::read_waiting_input(0, bytes, sizeof bytes), 0);
+    ASSERT_TRUE(SetConsoleCP(code_page) != 0);
 }
 
 TEST(platform, console_close_event_uses_default_handler)

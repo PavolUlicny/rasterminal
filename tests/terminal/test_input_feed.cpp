@@ -40,9 +40,9 @@ namespace
     constexpr std::chrono::seconds LONG_WAIT{ 10 };
 
     // The next event, which the thread may still have to read.
-    terminal::InputEvent next_event(terminal::InputReader &reader)
+    terminal::InputEvent next_event(terminal::InputReader &reader, Clock::duration limit = LONG_WAIT)
     {
-        const Clock::time_point give_up = Clock::now() + LONG_WAIT;
+        const Clock::time_point give_up = Clock::now() + limit;
         terminal::InputEvent event = reader.poll();
         while (event.type == Type::None && Clock::now() < give_up)
         {
@@ -679,9 +679,12 @@ TEST(input_feed, windows_answers_close_together_stay_whole)
     terminal::InputFeed feed(0);
     feed.start();
     terminal::InputReader reader(feed.queue(), false);
-    for (int i = 0; i < 1000; i++)
+    DWORD written = 0;
+    ASSERT_TRUE(WriteFile(output, "\033[c", 3, &written, nullptr) != 0);
+    // Wine's console never answers.
+    const bool answers = next_event(reader, std::chrono::seconds(2)).type == Type::DeviceAttributes;
+    for (int i = 0; answers && i < 1000; i++)
     {
-        DWORD written = 0;
         ASSERT_TRUE(WriteFile(output, "\033[c", 3, &written, nullptr) != 0);
         // The gaps cover the moment the first answer is read.
         const Clock::time_point second = Clock::now() + std::chrono::microseconds(i);
@@ -695,5 +698,9 @@ TEST(input_feed, windows_answers_close_together_stay_whole)
     feed.stop();
     SetConsoleMode(output, mode);
     CloseHandle(output);
+    if (!answers)
+    {
+        SKIP("no console that answers");
+    }
 }
 #endif

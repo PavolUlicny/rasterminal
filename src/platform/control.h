@@ -13,8 +13,6 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <cstdio>
-#include <io.h>
 #include <windows.h>
 // Windows defines near and far as macros.
 #undef near
