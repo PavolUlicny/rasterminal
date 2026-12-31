@@ -3,6 +3,7 @@
 // Picks when moving frames go out and how good they are, from the times at which the terminal
 // answers questions sent with them. It never waits for an answer. No I/O and no clock of its own.
 
+#include "src/output/adapt/terminal_time.h"
 #include "src/output/rung.h"
 
 #include <chrono>
@@ -46,6 +47,9 @@ namespace output
         // ones until a rest of some seconds. Giving up sooner would take late answers for lost ones, and a
         // link that stalls is far more common.
         void set_fenceless() noexcept { m_fenceless = true; }
+        // For a terminal that is not known to be behind a link. It counts as one on this computer once an
+        // answer comes quickly, and then nothing but its own work takes time.
+        void set_near() noexcept { m_near = true; }
         // Holds this rate instead of choosing one; nothing chooses again.
         void set_target(std::optional<double> fps) noexcept { m_target = fps.value_or(0.0); }
 
@@ -166,6 +170,7 @@ namespace output
         [[nodiscard]] double since_start(Clock::time_point time) const;
         [[nodiscard]] Clock::time_point at(double seconds) const;
 
+        [[nodiscard]] bool is_near() const noexcept;
         [[nodiscard]] bool knows_round_trip() const noexcept;
         [[nodiscard]] double cost(int rung) const { return m_rungs.at(static_cast<size_t>(rung)).cost; }
         [[nodiscard]] double frame_time(int rung, double rate) const;
@@ -173,8 +178,14 @@ namespace output
 
         void choose_period(bool fresh, double rate);
         [[nodiscard]] double wanted_period(bool fresh, double rate) const;
+        [[nodiscard]] double worthwhile_period(double period) const;
+        void choose_near_period(bool fresh);
+        [[nodiscard]] int near_rung(bool fresh);
+        [[nodiscard]] int telling_rung() const;
+        [[nodiscard]] bool holds_target() const noexcept;
         void slow_start(double now, bool fresh, int wanted);
 
+        [[nodiscard]] double expected(double load, Kind kind) const;
         void ask(double now, double load, Kind kind);
         void expect(double now);
         void give_up();
@@ -190,6 +201,7 @@ namespace output
         void last_piece_done(double now);
         void learn_round_trip(const Question &question, double now);
         void learn_queue(double now, double queue);
+        void learn_terminal(double load, double took);
         void learn_slow_terminal(double load, double took, double now);
         [[nodiscard]] double frame_took(const Question &question, double now) const;
         [[nodiscard]] Fit fit_fixed_cost();
@@ -214,10 +226,14 @@ namespace output
         double m_slow_terminal = 0.0; // what this terminal needs for any frame, 0 for a quick one
         double m_full = 0.0;
         double m_period = 1.0 / 24.0;
+        bool m_near = false;
+        TerminalTime m_terminal; // only while near
         bool m_unsure = true;
         bool m_known = false; // six frames were answered
 
         double m_round_trip = UNKNOWN;
+        double m_least_trip = UNKNOWN;
+        double m_empty_trip = 0.0;        // the last one with nothing else on its way
         double m_shortest_trip = UNKNOWN; // since m_shortest_from
         double m_shortest_from = 0.0;
         double m_queue = 0.0;

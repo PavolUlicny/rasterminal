@@ -217,8 +217,21 @@ namespace speed_simulator
                 m_way = changed && m_scenario.change.round_trip > 0 ? m_scenario.change.round_trip : link.round_trip;
                 carry(now, bytes + FRAMING);
                 const double arrived = m_free + (m_way / 2) + m_dice.exponential(link.jitter);
-                const double work = (picture ? m_scenario.terminal_picture : 5e-5) +
-                                    (bytes * m_scenario.terminal_byte) + m_dice.uniform(0, 0.0003);
+                double work = (picture ? m_scenario.terminal_picture : 5e-5) + (bytes * m_scenario.terminal_byte) +
+                              m_dice.uniform(0, 0.0003);
+                if (picture && now < m_scenario.loaded_until)
+                {
+                    work += m_scenario.terminal_load;
+                }
+                if (picture && m_scenario.terminal_noise > 0)
+                {
+                    if (now >= m_stretch)
+                    {
+                        m_stretch = now + 0.5;
+                        m_busy = m_dice.uniform(0, 1) < 0.4;
+                    }
+                    work += m_dice.uniform(0, m_scenario.terminal_noise) + (m_busy ? m_scenario.terminal_noise : 0);
+                }
                 m_terminal = std::max(arrived, m_terminal) + work;
                 return m_terminal;
             }
@@ -282,6 +295,8 @@ namespace speed_simulator
             double m_free = 0.0; // when the link is done with what it has
             double m_terminal = 0.0;
             double m_answered = 0.0;
+            double m_stretch = 0.0; // when the next begins
+            bool m_busy = false;
             long m_asked = 0;
             std::queue<Reply> m_replies;
             double m_window = 14480;
@@ -362,6 +377,7 @@ namespace speed_simulator
                       m_pictures,
                       { .question = scenario.only_da1 ? output::Question::DeviceAttributes : output::Question::Status,
                         .starts_small = !scenario.whole_first,
+                        .over_ssh = !scenario.whole_first && scenario.over_ssh,
                         .worst = scenario.lowest_percent,
                         .best = scenario.highest_percent,
                         .target_fps = scenario.target_fps },
@@ -484,6 +500,7 @@ namespace speed_simulator
                     m_best_yet = true;
                     m_result.best = std::max(m_result.best, start - m_movement);
                 }
+                m_result.least = std::min(m_result.least, share * 100);
                 m_shown = done;
                 m_width = width;
                 m_was_cold = m_sender.speed().cold;

@@ -71,6 +71,7 @@ add_executable(rasterminal_tests
   output/test_sixel_frames.cpp
   output/test_sixel_strips.cpp
   output/test_speed_control.cpp
+  output/test_terminal_time.cpp
   import/test_byte_reader.cpp
   import/test_resources.cpp
   import/test_import.cpp

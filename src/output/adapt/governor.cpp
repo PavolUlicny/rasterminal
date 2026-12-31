@@ -65,6 +65,19 @@ namespace output
         // No more pieces while the queue is longer than this.
         constexpr double RESTING_QUEUE = 0.06;
 
+        // Near terminals: how much a better look counts against a higher rate, both as logarithms, and what
+        // the present rate has ahead of others.
+        constexpr double LOOK_WEIGHT = 0.5;
+        constexpr double KEEP = 0.1;
+        // How much longer than the period a frame may take there before it gets smaller.
+        constexpr double SPARE = 1.3;
+        // A period for one size is this much longer than its frame, so that it fits when times wobble.
+        constexpr double LITTLE_ROOM = 1.03;
+        // A frame of more times the fixed part is slow because of its bytes, and fewer would help.
+        constexpr double MOST_FIXED = 2.5;
+        // The seconds a byte takes at least.
+        constexpr double FASTEST = 1e-9;
+
         // A frame rate and how good its motion must look to be worth it.
         struct Step
         {
@@ -102,6 +115,12 @@ namespace output
     Governor::Clock::time_point Governor::at(double seconds) const
     {
         return m_origin + std::chrono::duration_cast<Clock::duration>(Seconds(seconds));
+    }
+
+    // An answer that never came quickly has a link before it, whatever the environment says.
+    bool Governor::is_near() const noexcept
+    {
+        return m_near && m_least_trip < SSH_STEP;
     }
 
     bool Governor::knows_round_trip() const noexcept
@@ -151,6 +170,33 @@ namespace output
         return best;
     }
 
+    // A size far enough from the reference to see what one gains. A small reference says little about
+    // the bytes, so from there it goes up.
+    int Governor::telling_rung() const
+    {
+        const double reference = m_terminal.reference();
+        const auto bytes = [&](int rung) { return m_full * cost(rung); };
+        int rung = m_allowed.highest;
+        if (reference * 4 > bytes(m_allowed.highest) && bytes(m_allowed.lowest) * 2 <= reference)
+        {
+            while (bytes(rung) * 2 > reference)
+            {
+                rung--;
+            }
+            return rung;
+        }
+        while (rung > m_allowed.lowest && bytes(rung - 1) >= reference * 4)
+        {
+            rung--;
+        }
+        return rung;
+    }
+
+    bool Governor::holds_target() const noexcept
+    {
+        return m_period * m_target > 0 && m_period * m_target < 1 + 1e-6;
+    }
+
     int Governor::rung(Clock::time_point time, RungRange allowed)
     {
         const double now = since_start(time);
@@ -170,6 +216,10 @@ namespace output
         {
             m_delays.clear();
             m_queue = 0;
+        }
+        if (is_near())
+        {
+            return choose(near_rung(fresh));
         }
         const double rate = m_rate * room(now);
         choose_period(fresh, rate);
@@ -200,6 +250,35 @@ namespace output
         }
         m_good = 0;
         return choose(std::min(wanted, m_rung + 2));
+    }
+
+    // The best that fits into the period, as over a link, but nothing queues here. So a frame a little too
+    // long delays the next one and needs no smaller picture, and one step leads to any size.
+    int Governor::near_rung(bool fresh)
+    {
+        m_cold = 0;
+        choose_near_period(fresh);
+        const double top = m_target > 0 ? m_target : m_top;
+        const int wanted = best_rung(m_period, m_rate);
+        // Where the best picture is quick enough there is nothing to find out.
+        if (m_terminal.known() && !m_terminal.tells_parts() && frame_time(m_allowed.highest, m_rate) * top > 1)
+        {
+            m_good = 0;
+            return telling_rung();
+        }
+        const bool fits = !holds_target() && frame_time(m_rung, m_rate) < SPARE * m_period;
+        if (fresh || (wanted < m_rung && !fits))
+        {
+            m_good = 0;
+            return wanted;
+        }
+        m_good = wanted > m_rung ? m_good + 1 : 0;
+        if (m_good < 3)
+        {
+            return m_rung;
+        }
+        m_good = 0;
+        return wanted;
     }
 
     // Holds a frame below what TCP can send at once after a pause. One that needs few doublings, or
@@ -262,6 +341,39 @@ namespace output
         return std::max(1 / std::min(17.0, m_top), m_slow_terminal / 0.85);
     }
 
+    // In a terminal that needs long for any picture a rougher one gains little speed. So a slower rate
+    // stands where its picture is better by more than the motion loses.
+    double Governor::worthwhile_period(double period) const
+    {
+        const auto worth = [&](double candidate)
+        {
+            const int rung = best_rung(candidate, m_rate);
+            const double look = m_rungs.at(static_cast<size_t>(rung)).look;
+            const double takes = std::max(candidate, frame_time(rung, m_rate));
+            const double stays = std::abs(candidate - m_period) < 1e-6 ? KEEP : 0.0;
+            return (LOOK_WEIGHT * std::log(look)) - std::log(takes) + stays;
+        };
+        double best = period;
+        const auto consider = [&](double candidate)
+        {
+            if (candidate > period && worth(candidate) > worth(best))
+            {
+                best = candidate;
+            }
+        };
+        for (const Step &step : STEPS)
+        {
+            consider(1 / step.fps);
+        }
+        // Slower than all of those only where the fixed part is to blame.
+        const double full = frame_time(m_allowed.highest, m_rate) * LITTLE_ROOM;
+        if (full < MOST_FIXED * m_fixed)
+        {
+            consider(full);
+        }
+        return best;
+    }
+
     void Governor::choose_period(bool fresh, double rate)
     {
         if (m_target > 0)
@@ -278,6 +390,26 @@ namespace output
         {
             m_period = wanted;
             m_slower = 0;
+            m_faster = 0;
+        }
+    }
+
+    void Governor::choose_near_period(bool fresh)
+    {
+        if (m_target > 0)
+        {
+            // Where even the smallest picture misses the target by far, rough ones gain nothing.
+            const double lowest = frame_time(m_allowed.lowest, m_rate);
+            const bool missed = m_terminal.tells_parts() && lowest * m_target > (holds_target() ? SPARE : 1);
+            m_period = missed ? worthwhile_period(lowest) : 1 / m_target;
+            return;
+        }
+        const double fastest = wanted_period(fresh, m_rate);
+        const double wanted = m_terminal.tells_parts() ? worthwhile_period(fastest) : fastest;
+        m_faster = wanted < m_period - 1e-6 ? m_faster + 1 : 0;
+        if (fresh || wanted > m_period || m_faster >= 12)
+        {
+            m_period = wanted;
             m_faster = 0;
         }
     }
@@ -307,7 +439,10 @@ namespace output
         }
         else if (m_rate > 0)
         {
-            wait = std::max(m_period, m_fixed + (load / (m_rate * room(now))));
+            // A terminal that is behind catches up in a longer wait, as a rougher picture would hardly help.
+            const double behind = 0.5 * std::clamp(lateness(now), 0.0, m_period);
+            wait = is_near() ? std::max(m_period, m_fixed + (load / m_rate)) + behind
+                             : std::max(m_period, m_fixed + (load / (m_rate * room(now))));
         }
         // A frame a little late keeps to the grid, so that motion stays even.
         if (start - m_next > m_period * 0.4 || m_next <= 0)
@@ -481,10 +616,16 @@ namespace output
 
     // ---- Answers
 
+    double Governor::expected(double load, Kind kind) const
+    {
+        const double fixed = is_near() && kind == Kind::Frame ? m_fixed : 0;
+        return fixed + (load / (m_rate > 0 ? m_rate : PATIENT_RATE));
+    }
+
     void Governor::ask(double now, double load, Kind kind)
     {
         // A large picture takes its time and is not late before that.
-        m_link_free = std::max(m_link_free, now) + (load / (m_rate > 0 ? m_rate : PATIENT_RATE));
+        m_link_free = std::max(m_link_free, now) + expected(load, kind);
         m_open.push_back({ .at = now,
                            .load = load,
                            .kind = kind,
@@ -500,7 +641,7 @@ namespace output
         m_link_free = now - trip;
         for (Question &question : m_open)
         {
-            m_link_free = std::max(m_link_free, question.at) + (question.load / (m_rate > 0 ? m_rate : PATIENT_RATE));
+            m_link_free = std::max(m_link_free, question.at) + expected(question.load, question.kind);
             question.due = m_link_free + trip;
         }
     }
@@ -608,10 +749,17 @@ namespace output
     void Governor::learn_round_trip(const Question &question, double now)
     {
         const double trip = now - question.at;
+        m_least_trip = std::min(m_least_trip, trip);
         const double carried = question.kind == Kind::Piece && m_rate > 0 ? question.load / m_rate : 0;
         const double empty = std::max(trip - carried, 0.0);
         if (question.alone && question.kind == Kind::Probe)
         {
+            // Nothing else was waiting in the terminal, so there is a link after all. Once can be a hiccup.
+            if (std::min(trip, m_empty_trip) >= SSH_STEP)
+            {
+                m_least_trip = trip;
+            }
+            m_empty_trip = trip;
             m_round_trip = empty;
         }
         else if (question.alone)
@@ -625,7 +773,8 @@ namespace output
         m_shortest_trip = std::min(m_shortest_trip, trip);
         if (now - m_shortest_from > 10)
         {
-            if (m_shortest_from > 0)
+            // A near terminal has no other route, only a queue makes the way there longer.
+            if (m_shortest_from > 0 && !is_near())
             {
                 m_round_trip = std::max(m_round_trip, m_shortest_trip);
             }
@@ -674,6 +823,11 @@ namespace output
         {
             return;
         }
+        if (is_near())
+        {
+            learn_terminal(question.load, took);
+            return;
+        }
         m_frames.push_back({ .load = question.load, .took = took, .at = now });
         // ssh's steps cancel out over many answers, never in one.
         while (m_frames.size() > static_cast<size_t>(MIN_FRAMES) &&
@@ -683,6 +837,16 @@ namespace output
         }
         learn_slow_terminal(question.load, took, now);
         learn_rate(fit_fixed_cost(), now);
+    }
+
+    void Governor::learn_terminal(double load, double took)
+    {
+        m_terminal.learn(load, took);
+        m_fixed = m_terminal.fixed();
+        m_slow_terminal = m_fixed > FIXED_MAX ? m_fixed : 0;
+        m_rate = 1 / std::max(m_terminal.per_byte(), FASTEST);
+        m_known = true;
+        m_unsure = false;
     }
 
     // Some terminals take long for any frame. Smaller ones do not help there, and their time would
@@ -849,6 +1013,10 @@ namespace output
         {
             m_pieces.pop_front();
         }
+        if (is_near() && m_terminal.known())
+        {
+            return;
+        }
         if (now - first_at(m_pieces) > 0.055 && through(m_pieces) > m_rate)
         {
             m_rate = through(m_pieces);
@@ -879,7 +1047,7 @@ namespace output
     {
         // The time covers decoding all of it, so the link is at least this fast.
         const double least = m_picture / std::max(now - m_picture_from, 1e-3);
-        if (least > m_rate)
+        if (least > m_rate && !(is_near() && m_terminal.known()))
         {
             m_rate = least;
             m_frames.clear();

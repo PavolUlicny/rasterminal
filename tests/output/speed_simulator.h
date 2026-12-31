@@ -53,6 +53,7 @@ namespace speed_simulator
         double pause = 3.5; // between drags
 
         bool whole_first = false; // the first picture is the exact one
+        bool over_ssh = true;     // the environment says so, unless whole_first
         double opens = 0.0;       // the first picture is a small one and nothing moves before this
 
         Span outage{};         // nothing gets through, then all of it
@@ -70,6 +71,11 @@ namespace speed_simulator
         // The terminal: per picture and per byte.
         double terminal_picture = 0.003;
         double terminal_byte = 5e-9;
+        // Up to this much longer, new for each picture, and as much again in some stretches of half a second.
+        double terminal_noise = 0.0;
+        // Another program makes each picture take so much longer until then.
+        double terminal_load = 0.0;
+        double loaded_until = 0.0;
 
         double megapixels = 5.7;
         double bytes_per_pixel = 0.29;
@@ -85,6 +91,7 @@ namespace speed_simulator
     {
         double fps = 0.0;
         double size = 0.0;    // percent of the full side, mean
+        double least = 100.0; // percent of the full side, the smallest of the whole run
         double late = 0.0;    // from the start of a frame's work to its picture, mean
         double first = 0.0;   // the same for the first picture of a movement, the worst
         double gap = 0.0;     // between two pictures of a movement, the worst

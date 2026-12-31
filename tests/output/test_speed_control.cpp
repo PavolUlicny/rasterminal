@@ -36,6 +36,7 @@ namespace
         double opened = 1e9;
         double stopped = 1e9;
         double best = 1e9;
+        double least = 0.0;
     };
 
     struct Case
@@ -57,9 +58,9 @@ namespace
             runs[i] = speed_simulator::run(scenario, static_cast<uint32_t>(i + 1));
         }
         Result middle;
-        for (double Result::*const field :
-             { &Result::fps, &Result::size, &Result::late, &Result::first, &Result::gap, &Result::changes,
-               &Result::rate, &Result::exact, &Result::opened, &Result::stopped, &Result::best, &Result::begun })
+        for (double Result::*const field : { &Result::fps, &Result::size, &Result::late, &Result::first, &Result::gap,
+                                             &Result::changes, &Result::rate, &Result::exact, &Result::opened,
+                                             &Result::stopped, &Result::best, &Result::begun, &Result::least })
         {
             std::array<double, SEEDS> values{};
             for (size_t i = 0; i < SEEDS; i++)
@@ -104,6 +105,7 @@ namespace
         check("s to the first exact picture", result.opened, limits.opened < 1e9 ? 1e-3 : 0, limits.opened);
         check("ms for 95% of first pictures", result.stopped, 0, limits.stopped);
         check("s to the best size", result.best, 0, limits.best);
+        check("smallest size in percent", result.least, limits.least, 101);
         if (std::getenv("RASTERMINAL_SPEED_TABLE") != nullptr) // NOLINT(concurrency-mt-unsafe): nothing sets it
         {
             std::printf(
@@ -532,4 +534,171 @@ TEST(speed_control, a_fast_terminal_gets_the_best_size_soon)
     fast.whole_first = false;
     limits.best = 1.5;
     expect_all({ { fast, limits } });
+}
+
+// Some terminals need long for any picture, however small, so a rougher one gains nothing there. The
+// times are WezTerm's with sixel on two computers, which are uneven, and VS Code's.
+TEST(speed_control, a_slow_terminal_on_this_computer_keeps_its_size)
+{
+    const speed_simulator::Link here{ .rate = 1e9, .round_trip = 0.0002, .ssh_steps = false };
+    expect_all({
+        { { .name = "168 ms a picture",
+            .link = here,
+            .whole_first = true,
+            .per_sample = 0,
+            .per_frame = 0.005,
+            .terminal_picture = 0.158,
+            .terminal_byte = 1e-8,
+            .terminal_noise = 0.012,
+            .megapixels = 6.6,
+            .bytes_per_pixel = 0.05 },
+          { .fps = 4.8, .smallest = 90, .late = 210, .changes = 0.3, .least = 30 } },
+        { { .name = "15 to 40 ms a picture",
+            .link = here,
+            .whole_first = true,
+            .per_sample = 0,
+            .per_frame = 0.004,
+            .terminal_picture = 0.0145,
+            .terminal_byte = 1.4e-8,
+            .terminal_noise = 0.008,
+            .megapixels = 4,
+            .bytes_per_pixel = 0.12 },
+          { .fps = 25, .smallest = 90, .late = 60, .changes = 1, .least = 40 } },
+        { { .name = "30 to 45 ms a picture",
+            .link = here,
+            .whole_first = true,
+            .per_sample = 0,
+            .per_frame = 0.004,
+            .terminal_picture = 0.03,
+            .terminal_byte = 1.4e-8,
+            .terminal_noise = 0.005,
+            .megapixels = 2,
+            .bytes_per_pixel = 0.12 },
+          { .fps = 21, .smallest = 95, .late = 60, .changes = 0.6, .least = 40 } },
+    });
+}
+
+// Where the time follows the bytes, a smaller picture does help. One size alone would not show it.
+TEST(speed_control, a_terminal_slow_with_bytes_gets_smaller_pictures)
+{
+    const speed_simulator::Link here{ .rate = 1e9, .round_trip = 0.0002, .ssh_steps = false };
+    Scenario slow{ .name = "110 ms of bytes",
+                   .link = here,
+                   .whole_first = true,
+                   .per_sample = 0,
+                   .per_frame = 0.004,
+                   .terminal_picture = 0.002,
+                   .terminal_byte = 2.3e-7,
+                   .megapixels = 4,
+                   .bytes_per_pixel = 0.12 };
+    expect_all({ { slow, { .fps = 35, .smallest = 25, .late = 50 } } });
+    slow.name = "50 ms of bytes";
+    slow.terminal_byte = 1e-7;
+    expect_all({ { slow, { .fps = 50, .smallest = 35, .late = 45 } } });
+}
+
+// What was learned about the terminal is wrong in each of these at first.
+TEST(speed_control, a_terminal_on_this_computer_never_sticks_at_a_wrong_size)
+{
+    const Scenario bytes{ .link = { .rate = 1e9, .round_trip = 0.0002, .ssh_steps = false },
+                          .whole_first = true,
+                          .per_sample = 0,
+                          .per_frame = 0.004,
+                          .terminal_picture = 0.003,
+                          .terminal_byte = 2.5e-7,
+                          .megapixels = 4,
+                          .bytes_per_pixel = 0.12 };
+    // The first picture's time is then taken for a link's.
+    Scenario late = bytes;
+    late.name = "late first answer";
+    late.outage = { .from = 0, .until = 0.05 };
+    // The load was in the fixed part and is gone from there only.
+    Scenario loaded = bytes;
+    loaded.name = "load that goes away";
+    loaded.motion = Motion::Spin;
+    loaded.terminal_load = 0.16;
+    loaded.loaded_until = 8;
+    // A movement that began while it still counted as a link must not stay small.
+    Scenario fast = bytes;
+    fast.name = "fast, very late first answer";
+    fast.motion = Motion::Spin;
+    fast.terminal_byte = 4e-9;
+    fast.outage = { .from = 0, .until = 0.5 };
+    // It was slow when the viewer started, which looks like a link too.
+    Scenario slow_start = bytes;
+    slow_start.name = "slow at the start";
+    slow_start.whole_first = false;
+    slow_start.over_ssh = false;
+    slow_start.terminal_picture = 0.16;
+    slow_start.terminal_byte = 1e-8;
+    // An ssh connection that the environment does not show, as inside sudo.
+    Scenario hidden = bytes;
+    hidden.name = "hidden ssh";
+    hidden.link = { .rate = 1e6, .round_trip = 0.008, .jitter = 0.002 };
+    hidden.motion = Motion::Stops;
+    hidden.terminal_byte = 1e-8;
+    hidden.bytes_per_pixel = 0.2;
+    // Quick at first, then over another route.
+    Scenario slower = hidden;
+    slower.name = "hidden ssh, longer way";
+    slower.link = { .rate = 1e7, .round_trip = 0.005 };
+    slower.change = { .from = 10, .rate = 3e6, .round_trip = 0.3 };
+    slower.motion = Motion::Drags;
+    slower.end = 60;
+    expect_all({
+        { late, { .fps = 35, .smallest = 25, .late = 50 } },
+        { loaded, { .fps = 35, .smallest = 25, .late = 50 } },
+        { fast, { .fps = 58, .smallest = 99, .late = 30 } },
+        { slow_start, { .fps = 4.8, .smallest = 95, .late = 210 } },
+        { slower, { .fps = 22, .smallest = 12, .late = 260 } },
+        { hidden, { .fps = 26, .smallest = 12, .late = 90 } },
+    });
+}
+
+// While frames follow each other without a gap, what waits in the terminal must not count as normal.
+TEST(speed_control, a_long_movement_does_not_fall_behind)
+{
+    Scenario spin{ .name = "two minutes",
+                   .link = { .rate = 1e9, .round_trip = 0.0002, .ssh_steps = false },
+                   .motion = Motion::Spin,
+                   .end = 120,
+                   .whole_first = true,
+                   .per_sample = 0,
+                   .per_frame = 0.004,
+                   .terminal_picture = 0.012,
+                   .terminal_byte = 1.5e-8,
+                   .megapixels = 4,
+                   .bytes_per_pixel = 0.12 };
+    expect_all({ { spin, { .fps = 40, .smallest = 90, .late = 60 } } });
+    // Its answers always wait behind a picture here, which must not make it a link.
+    spin.name = "two minutes at full size";
+    spin.terminal_picture = 0.0145;
+    spin.terminal_byte = 2.5e-8;
+    spin.lowest_percent = 100;
+    expect_all({ { spin, { .fps = 33, .smallest = 99, .late = 75 } } });
+}
+
+TEST(speed_control, a_target_holds_unless_no_picture_is_that_quick)
+{
+    Scenario slow{ .name = "target within reach",
+                   .link = { .rate = 1e9, .round_trip = 0.0002, .ssh_steps = false },
+                   .motion = Motion::Spin,
+                   .whole_first = true,
+                   .per_sample = 0,
+                   .per_frame = 0.004,
+                   .terminal_picture = 0.01,
+                   .terminal_byte = 1e-7,
+                   .megapixels = 4,
+                   .bytes_per_pixel = 0.12,
+                   .target_fps = 20 };
+    expect_all({ { slow, { .fps = 19.5, .smallest = 65, .late = 70 } } });
+    slow.name = "target just within reach";
+    slow.terminal_picture = 0.026;
+    slow.terminal_byte = 2e-8;
+    slow.target_fps = 30;
+    expect_all({ { slow, { .fps = 29.5, .smallest = 3, .late = 60 } } });
+    slow.name = "target out of reach";
+    slow.terminal_picture = 0.168;
+    slow.terminal_byte = 1e-8;
+    expect_all({ { slow, { .fps = 4.8, .smallest = 90, .late = 210 } } });
 }

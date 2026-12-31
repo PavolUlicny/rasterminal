@@ -201,7 +201,7 @@ namespace
     }
 
     constexpr FrameSender::Options ASKS{ .question = Question::Status };
-    constexpr FrameSender::Options SMALL{ .question = Question::Status, .starts_small = true };
+    constexpr FrameSender::Options SMALL{ .question = Question::Status, .starts_small = true, .over_ssh = true };
 
     // Sends resting pictures over a link of so many bytes a millisecond until nothing more is due, and
     // calls `sent` with everything that goes out.
@@ -707,7 +707,9 @@ TEST(frame_sender, the_range_bounds_moving_frames_and_not_the_resting_one)
 {
     const auto widths = [](std::optional<double> worst, std::optional<double> best)
     {
-        Caller caller({ .question = Question::Status, .starts_small = true, .worst = worst, .best = best });
+        Caller caller(
+            { .question = Question::Status, .starts_small = true, .over_ssh = true, .worst = worst, .best = best }
+        );
         (void)caller.move();
         const uint32_t first = caller.render.size.width;
         // A quick terminal, long enough for the best rung.
@@ -880,7 +882,7 @@ TEST(frame_sender, leaving_asks_what_is_not_on_its_way)
 // The Windows 10 console leaves every other question open.
 TEST(frame_sender, a_terminal_with_one_answer_gets_no_other_question)
 {
-    Caller caller({ .question = Question::DeviceAttributes, .starts_small = true });
+    Caller caller({ .question = Question::DeviceAttributes, .starts_small = true, .over_ssh = true });
     ASSERT_TRUE(caller.sender.final_question() == Answer::CursorPosition);
     std::string all;
     for (int i = 0; i < 500; i++)
@@ -1037,7 +1039,7 @@ TEST(frame_sender, a_resize_in_a_drag_keeps_the_look_and_the_speed)
 
 TEST(frame_sender, a_new_list_keeps_the_rung_within_the_range)
 {
-    Caller caller({ .question = Question::Status, .starts_small = true, .worst = 50, .best = 50 });
+    Caller caller({ .question = Question::Status, .starts_small = true, .over_ssh = true, .worst = 50, .best = 50 });
     for (const bool tall : { false, true, false, true })
     {
         caller.letters.tall = tall;
@@ -1082,7 +1084,8 @@ TEST(frame_sender, a_resize_at_rest_keeps_the_look_it_reports)
 {
     for (const bool tall : { true, false })
     {
-        Caller caller({ .question = Question::Status, .starts_small = true, .worst = 50, .best = 50 });
+        Caller caller({ .question = Question::Status, .starts_small = true, .over_ssh = true, .worst = 50, .best = 50 }
+        );
         caller.letters.tall = !tall;
         (void)caller.move();
         caller.answer(milliseconds(5));
@@ -1097,7 +1100,7 @@ TEST(frame_sender, a_resize_at_rest_keeps_the_look_it_reports)
 // A movement whose drawing was given up changes the list while a resting picture is still going out.
 TEST(frame_sender, a_resize_while_a_step_is_on_its_way_keeps_what_the_step_was)
 {
-    Caller caller({ .question = Question::Status, .starts_small = true, .best = 10 });
+    Caller caller({ .question = Question::Status, .starts_small = true, .over_ssh = true, .best = 10 });
     caller.letters.scale = 1000;
     (void)caller.move();
     ASSERT_EQ(caller.render.size.width, 100u);

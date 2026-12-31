@@ -122,6 +122,10 @@ namespace output
         {
             m_governor.emplace(m_rungs, presenter.traits().first_rung, now);
             m_governor->set_target(options.target_fps);
+            if (!options.over_ssh)
+            {
+                m_governor->set_near();
+            }
             if (options.question == Question::DeviceAttributes)
             {
                 m_governor->set_fenceless();

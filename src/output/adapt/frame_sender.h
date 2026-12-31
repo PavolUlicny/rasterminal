@@ -56,6 +56,8 @@ namespace output
             bool local = false;
             // The link may be slow, so the first picture is a small one too.
             bool starts_small = false;
+            // The environment says so. Otherwise quick answers show that the terminal is on this computer.
+            bool over_ssh = false;
             // The worst and the best moving frames, in percent of a rung's look. Unset: every rung.
             std::optional<double> worst;
             std::optional<double> best;
