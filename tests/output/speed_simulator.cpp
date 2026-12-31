@@ -74,6 +74,11 @@ namespace speed_simulator
                 return { static_cast<uint32_t>(std::lround(m_width * side(rung))),
                          static_cast<uint32_t>(std::lround(m_height * side(rung))) };
             }
+            void set_rung(int rung, bool resting) override
+            {
+                m_exact = resting && static_cast<size_t>(rung) + 1 == m_rungs.size();
+            }
+            void set_colors(output::Colors colors) override { m_exact = colors == output::Colors::Exact; }
             [[nodiscard]] size_t cut(std::string & /*picture*/, size_t from) const override { return from; }
             void abandon(std::string & /*out*/) override {}
             void encode(
@@ -84,7 +89,7 @@ namespace speed_simulator
             ) override
             {
                 const double share = static_cast<double>(image.width) / m_width;
-                out.append(static_cast<size_t>(m_bytes * std::pow(share, 1.8)), 'x');
+                out.append(static_cast<size_t>(m_bytes * std::pow(share, 1.8) * (m_exact ? EXACT_COST : 1)), 'x');
             }
             void forget(bool /*cut*/) override {}
             void withdraw(std::string & /*out*/) override {}
@@ -92,7 +97,12 @@ namespace speed_simulator
             bool set_pixel_limit(output::PixelSize /*limit*/) override { return false; }
             [[nodiscard]] output::Traits traits() const override
             {
-                return { .first_rung = FIRST_RUNG, .rest_growth = 3.5, .rest_unsure = 2.4 };
+                return { .first_rung = FIRST_RUNG,
+                         .rest_growth = 3.5,
+                         .rest_unsure = 2.4,
+                         .exact_cost = EXACT_COST,
+                         .close_colors = true,
+                         .moving_is_exact = false };
             }
             [[nodiscard]] output::PixelSize pixels_per_cell(terminal::CellMetrics /*cell*/) const override
             {
@@ -101,9 +111,12 @@ namespace speed_simulator
             [[nodiscard]] const output::EncodeStats &stats() const override { return m_stats; }
 
           private:
+            static constexpr double EXACT_COST = 1.2;
+
             uint32_t m_width;
             uint32_t m_height;
             double m_bytes;
+            bool m_exact = false;
             std::array<output::Rung, std::size(SIDES)> m_rungs;
             output::EncodeStats m_stats;
         };
@@ -430,6 +443,7 @@ namespace speed_simulator
                 m_out += m_sender.behind();
                 const double done = m_line.write(m_now, m_out, true);
                 m_moved = m_now;
+                m_last_done = done;
                 count(render.size.width, first, start, done);
                 if (!m_sender.rest_deadline())
                 {
@@ -486,17 +500,15 @@ namespace speed_simulator
                     m_line.deliver(m_now, m_sender);
                 }
                 const FrameSender::Write part = m_sender.next_part(at(m_now));
-                if (part.update.empty() && part.after.empty())
+                if (!part.update.empty() || !part.after.empty())
                 {
-                    return;
+                    m_out = part.update;
+                    m_out += part.after;
+                    m_last_done = m_line.write(m_now, m_out, !m_sender.rest_deadline());
                 }
-                m_out = part.update;
-                m_out += part.after;
-                const bool exact = !m_sender.rest_deadline();
-                const double done = m_line.write(m_now, m_out, exact);
-                if (exact)
+                if (!m_sender.rest_deadline())
                 {
-                    count_exact(done);
+                    count_exact(m_last_done);
                 }
             }
 
@@ -547,6 +559,7 @@ namespace speed_simulator
             double m_moved = -9.0;
             double m_begun = -1.0;
             double m_shown = 0.0;
+            double m_last_done = 0.0; // the last picture is on screen
             double m_movement = 0.0;
             bool m_best_yet = false;
             uint32_t m_width = 0;

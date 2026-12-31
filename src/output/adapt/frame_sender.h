@@ -1,7 +1,7 @@
 #pragma once
 
 // Decides what each picture looks like and when its bytes go out: moving frames as good as the link
-// and this computer allow, then a resting picture in steps up to the exact one. No I/O and no clock
+// and this computer allow, then a resting picture in steps up to the best one. No I/O and no clock
 // of its own. The caller renders, writes and passes the answers on.
 
 #include "src/output/adapt/governor.h"
@@ -163,6 +163,7 @@ namespace output
         {
             double cost = 0.0;  // of its rung
             bool whole = false; // the full size
+            bool close = false; // the exact picture but for its close colors
             bool exact = false; // nothing better can follow
         };
 
@@ -170,7 +171,7 @@ namespace output
         {
             int rung = 0;
             uint32_t supersample = 1;
-            bool exact = false;           // the last one
+            bool exact = false;           // all but its colors is as good as it gets
             std::optional<Colors> colors; // empty: those of the rung
         };
 
@@ -189,6 +190,8 @@ namespace output
         void follow(const Picture &picture);
         void take_rungs(std::span<const Rung> rungs);
         [[nodiscard]] Step rest_step(const Picture &picture) const;
+        // Exact colors would take a while longer than close ones, which look the same.
+        [[nodiscard]] bool close_will_do() const;
         [[nodiscard]] uint32_t step_factor(int index, const Picture &picture) const;
         void append_fence(Governor &governor, Clock::time_point now, bool behind_last_piece, std::string &out) const;
         void log(Clock::time_point now, const char *what, double a = 0.0, double b = 0.0, double c = 0.0) const;

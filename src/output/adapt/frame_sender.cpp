@@ -47,9 +47,9 @@ namespace output
         // and forth.
         constexpr double MORE_ROOM = 1.3;
 
-        // Seconds on the link. An exact picture that takes at most this goes out alone.
+        // Seconds on the link. A last picture that takes at most this goes out alone.
         constexpr double SHORT_WAIT = 1.2;
-        // One with exact colors. The difference to close ones cannot be seen, and those are faster.
+        // One with exact colors, which look no different from close ones.
         constexpr double EXACT_WAIT = 0.2;
         // A step before it takes at most this.
         constexpr double STEP_WAIT = 0.6;
@@ -420,6 +420,7 @@ namespace output
         // m_motion.exact is about how the frame was drawn, which `m_full_work` above learns from.
         m_shown = { .cost = moving_cost(),
                     .whole = m_rung == best_rung(),
+                    .close = m_motion.exact && m_rung == best_rung() && m_presenter.traits().close_colors,
                     .exact = m_motion.exact && m_presenter.traits().moving_is_exact };
 
         log(now, "work", work.value_or(Seconds(0)).count() * 1e3, m_drew / 1e6, 1.0 / apart.count());
@@ -460,6 +461,13 @@ namespace output
         );
     }
 
+    bool FrameSender::close_will_do() const
+    {
+        const Traits traits = m_presenter.traits();
+        return traits.close_colors && m_governor &&
+               link_time(m_governor->full_bytes() * traits.exact_cost) > EXACT_WAIT;
+    }
+
     FrameSender::Step FrameSender::rest_step(const Picture &picture) const
     {
         Step exact{ .rung = best_rung(), .supersample = picture.supersample, .exact = true, .colors = {} };
@@ -469,12 +477,12 @@ namespace output
         }
         const double full = m_governor->full_bytes();
         const Traits traits = m_presenter.traits();
-        double all = link_time(full * traits.exact_cost);
-        if (traits.close_colors && all > EXACT_WAIT)
+        const bool rounded = close_will_do();
+        if (rounded)
         {
             exact.colors = Colors::Close;
-            all = link_time(full);
         }
+        const double all = link_time(full * (rounded ? 1.0 : traits.exact_cost));
         if (m_shown.whole)
         {
             return exact;
@@ -521,6 +529,11 @@ namespace output
             return std::nullopt;
         }
         follow(picture);
+        if (m_shown.close && close_will_do())
+        {
+            m_shown.exact = true;
+            return std::nullopt;
+        }
         m_step = rest_step(picture);
         if (m_step.rung == best_rung() && !m_waited && m_full_work && *m_full_work > SLOW_DRAWING)
         {
@@ -603,7 +616,11 @@ namespace output
         {
             m_open = false;
             const double cost = m_step.colors == Colors::Few ? m_presenter.traits().few_colors : rung(m_step.rung).cost;
-            m_shown = { .cost = cost, .whole = m_step.rung == best_rung(), .exact = m_step.exact };
+            // By now the speed is known better, so after close colors exact ones may still follow.
+            const bool rounded = m_step.exact && m_step.colors == Colors::Close;
+            m_shown = {
+                .cost = cost, .whole = m_step.rung == best_rung(), .close = rounded, .exact = m_step.exact && !rounded
+            };
             m_rest_at = now;
         }
         else if (!m_governor)
@@ -637,7 +654,8 @@ namespace output
             keep_memory(now);
             m_rest_at = std::max(m_rest_at, m_rest_after);
             log(now,
-                m_step.exact                   ? "sharp"
+                m_shown.exact                  ? "sharp"
+                : m_shown.close                ? "close"
                 : m_step.colors == Colors::Few ? "few"
                                                : "step",
                 rung(m_step.rung).look, static_cast<double>(end) / 1e3);
@@ -675,6 +693,7 @@ namespace output
         }
         // Over a slow link the new picture starts with a rougher one again.
         m_shown.cost = std::min(m_shown.cost, SMALL_SHARE);
+        m_shown.close = false;
         m_shown.exact = false;
         m_rest_at = now;
     }

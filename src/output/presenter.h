@@ -63,7 +63,7 @@ namespace output
         // seconds, while the link's speed is only known to be at least something.
         double rest_unsure = 1.2;
         // Bytes against a moving frame at the best rung. Of a resting picture in few colors, for a last
-        // step before the exact one; 0: there is none.
+        // step before the best one; 0: there is none.
         double few_colors = 0.0;
         // Of the exact picture.
         double exact_cost = 1.0;

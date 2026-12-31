@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -202,10 +203,10 @@ namespace
     constexpr FrameSender::Options ASKS{ .question = Question::Status };
     constexpr FrameSender::Options SMALL{ .question = Question::Status, .starts_small = true };
 
-    // Returns the kinds of the resting pictures in the order in which they went out.
-    std::string resting_kinds(Caller &caller, size_t bytes_per_ms)
+    // Sends resting pictures over a link of so many bytes a millisecond until nothing more is due, and
+    // calls `sent` with everything that goes out.
+    void rest_over_link(Caller &caller, size_t bytes_per_ms, const std::function<void(const std::string &out)> &sent)
     {
-        std::string kinds;
         Clock::time_point link_free = caller.now;
         std::deque<Clock::time_point> answers;
         for (int i = 0; i < 6000 && caller.sender.rest_deadline(); i++)
@@ -213,10 +214,7 @@ namespace
             const std::string out = caller.rest();
             if (out.size() > 1)
             {
-                if (const size_t at = out.find("rest"); at != std::string::npos)
-                {
-                    kinds += out.substr(at + 4, out.find('x', at) - at - 4);
-                }
+                sent(out);
                 link_free = std::max(link_free, caller.now) + milliseconds(out.size() / bytes_per_ms);
                 answers.push_back(link_free);
             }
@@ -228,6 +226,22 @@ namespace
                 answers.pop_front();
             }
         }
+    }
+
+    // Returns the kinds of the resting pictures in the order in which they went out.
+    std::string resting_kinds(Caller &caller, size_t bytes_per_ms)
+    {
+        std::string kinds;
+        rest_over_link(
+            caller, bytes_per_ms,
+            [&](const std::string &out)
+            {
+                if (const size_t at = out.find("rest"); at != std::string::npos)
+                {
+                    kinds += out.substr(at + 4, out.find('x', at) - at - 4);
+                }
+            }
+        );
         return kinds;
     }
 } // namespace
@@ -522,6 +536,73 @@ TEST(frame_sender, the_last_picture_has_close_colors_over_a_slow_link)
     ASSERT_EQ(kinds(1000, true), std::string("3:close:"));
     ASSERT_EQ(kinds(1000, false), std::string("3:"));
     ASSERT_EQ(kinds(100, true), std::string("3:"));
+}
+
+// The first answers give a low guess of the speed, so the opening picture gets close colors. The parts
+// of that one show a fast link, and exact colors follow.
+TEST(frame_sender, exact_colors_follow_close_ones_when_the_link_turns_out_fast)
+{
+    const auto kinds = [](size_t bytes_per_ms)
+    {
+        Caller caller(SMALL);
+        caller.letters.scale = 3000;
+        caller.letters.exact_cost = 1.2;
+        caller.letters.close_colors = true;
+        (void)caller.move();
+        caller.answer(milliseconds(120000 / bytes_per_ms));
+        return resting_kinds(caller, bytes_per_ms);
+    };
+    const std::string fast = kinds(100000);
+    ASSERT_TRUE(fast.ends_with("3:") && !fast.ends_with("3:3:"));
+    const std::string slow = kinds(1000);
+    ASSERT_TRUE(slow.ends_with("3:close:"));
+}
+
+// The link has shown what it takes, so the next step does not feel its way again.
+TEST(frame_sender, the_next_step_of_a_picture_goes_on_about_as_fast_as_the_last_one)
+{
+    Caller caller(SMALL);
+    caller.letters.scale = 8000;
+    (void)caller.move();
+    caller.answer(milliseconds(320));
+    size_t largest = 0;
+    int steps = 0;
+    rest_over_link(
+        caller, 10000,
+        [&](const std::string &out)
+        {
+            const bool first = out.find("rest") != std::string::npos;
+            if (first && steps++ > 0)
+            {
+                ASSERT_TRUE(out.size() > largest / 3);
+            }
+            largest = first ? 0 : std::max(largest, out.size());
+        }
+    );
+    ASSERT_TRUE(steps > 1);
+}
+
+// A whole moving frame has close colors too, so over a slow link the same picture would come again.
+TEST(frame_sender, a_whole_frame_with_close_colors_is_the_last_picture_over_a_slow_link)
+{
+    const auto kinds = [](size_t bytes_per_ms)
+    {
+        FrameSender::Options whole = ASKS;
+        whole.worst = 100;
+        Caller caller(whole);
+        caller.letters.scale = 1000;
+        caller.letters.close_colors = true;
+        caller.letters.moving_is_exact = false;
+        for (int i = 0; i < 40; i++)
+        {
+            const size_t bytes = caller.move().size();
+            caller.answer(milliseconds(1 + (bytes / bytes_per_ms)));
+            caller.now += milliseconds(15);
+        }
+        return resting_kinds(caller, bytes_per_ms);
+    };
+    ASSERT_EQ(kinds(1000), std::string());
+    ASSERT_EQ(kinds(50000), std::string("3:"));
 }
 
 // Text that keeps the terminal busy for longer than its bytes take counts like more bytes.
