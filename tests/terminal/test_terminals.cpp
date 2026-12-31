@@ -493,13 +493,24 @@ TEST(terminals, only_a_multiplexer_on_this_side_hides_the_link)
     ASSERT_FALSE(hides("kitty(0.40.1)", SSH));
 }
 
+// Windows' console answers in place of the terminal that ssh connects.
+TEST(terminals, a_console_that_answers_hides_the_link)
+{
+    const auto hides = [](const terminal::Way &way)
+    { return terminal::capabilities_of({}, platform::Multiplexer::No, way).hides_link; };
+    ASSERT_TRUE(hides({ .over_ssh = true, .console_answers = true }));
+    ASSERT_FALSE(hides({ .over_ssh = true }));
+    ASSERT_FALSE(hides({ .console_answers = true }));
+}
+
 TEST(terminals, mosh_is_known_by_all_of_its_signs)
 {
     using std::chrono::microseconds;
     const auto hides = [](const std::string &replies, bool over_ssh, microseconds first_answer)
     {
         return terminal::capabilities_of(
-                   parse(replies, 4096), platform::Multiplexer::No, { over_ssh, false, first_answer }
+                   parse(replies, 4096), platform::Multiplexer::No,
+                   { .over_ssh = over_ssh, .first_answer = first_answer }
         )
             .hides_link;
     };

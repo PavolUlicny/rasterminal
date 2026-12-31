@@ -16,7 +16,8 @@ namespace terminal
     {
         // A terminal on this computer or in the same building answers sooner.
         constexpr std::chrono::milliseconds SLOW_ANSWER{ 20 };
-        // Nothing comes back over a network this soon.
+        // Nothing comes back over a network this soon. ssh to a machine inside this one can come close, so
+        // this alone does not tell.
         constexpr std::chrono::milliseconds LOCAL_ANSWER{ 1 };
 
         // mosh sends no name and draws for itself what the terminal shows later.
@@ -89,7 +90,7 @@ namespace terminal
         caps.slow_answer = way.first_answer > SLOW_ANSWER;
         const bool multiplexer_answers =
             caps.multiplexer != Multiplexer::None && way.multiplexer_is_here && !caps.passes_color_question;
-        caps.hides_link = way.over_ssh && (multiplexer_answers || looks_like_mosh(replies, way));
+        caps.hides_link = way.over_ssh && (multiplexer_answers || way.console_answers || looks_like_mosh(replies, way));
         if (replies.cell_w > 0 && replies.cell_h > 0)
         {
             caps.cell = { positive(replies.cell_w), positive(replies.cell_h) };

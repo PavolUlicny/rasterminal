@@ -67,6 +67,7 @@ namespace terminal
     {
         bool over_ssh = false;
         bool multiplexer_is_here = false;
+        bool console_answers = false;                       // this system's console does, not the terminal
         std::chrono::steady_clock::duration first_answer{}; // zero when none came
         std::string_view term;                              // TERM
         std::span<const platform::TmuxViewers::Client> tmux_clients;

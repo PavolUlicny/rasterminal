@@ -245,6 +245,7 @@ namespace terminal
                 result.replies, environment,
                 { .over_ssh = tmux.clients.empty() ? platform::over_ssh() : tmux.over_ssh,
                   .multiplexer_is_here = platform::multiplexer_is_here(),
+                  .console_answers = platform::CONSOLE_ANSWERS,
                   .first_answer = result.first_marker,
                   .term = term == nullptr ? std::string_view() : term,
                   .tmux_clients = tmux.clients }

@@ -578,6 +578,13 @@ namespace platform
         return any_set({ "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY" });
     }
 
+    // Windows' console answers questions itself, also for a terminal at the other end of a connection.
+#ifdef _WIN32
+    inline constexpr bool CONSOLE_ANSWERS = true;
+#else
+    inline constexpr bool CONSOLE_ANSWERS = false;
+#endif
+
     // Whether a multiplexer that the terminal names runs on this computer. ssh does not carry these, so
     // one at the terminal's end of the connection leaves them unset.
     inline bool multiplexer_is_here() noexcept
