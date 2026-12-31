@@ -60,6 +60,8 @@ namespace output
         constexpr double AHEAD = 0.03;
         // What may be on its way before the speed is known.
         constexpr double FIRST_WINDOW = 29000.0;
+        // It starts over after a pause of so many seconds, as TCP's does.
+        constexpr double WINDOW_KEPT = 1.0;
         // No more pieces while the queue is longer than this.
         constexpr double RESTING_QUEUE = 0.06;
 
@@ -362,7 +364,7 @@ namespace output
             m_next_piece = now + DEAF_PIECE;
             return static_cast<size_t>(std::max(MIN_PIECE, (m_rate > 0 ? m_rate : GUESSED_RATE) * DEAF_PIECE));
         }
-        if (m_window <= 0)
+        if (m_window <= 0 || (m_open.empty() && now - m_sent > WINDOW_KEPT))
         {
             m_window = m_unsure ? std::max(FIRST_WINDOW, 0.5 * m_rate * way()) : window_limit();
         }
@@ -384,7 +386,8 @@ namespace output
         m_sent = now;
         if (last)
         {
-            m_window = 0;
+            // The next step of the same picture need not feel its way from the start again.
+            m_window *= 0.5;
         }
         m_next_piece = now + std::max(PIECE, load / pace());
     }

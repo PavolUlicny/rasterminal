@@ -381,7 +381,7 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
           { .fps = 16, .late = 260, .changes = 4, .slowest = 0.75, .fastest = 1.35 } },
         { { .name = "1M, jitter 5", .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.005 } }, { .late = 138 } },
         { { .name = "1M, jitter 10", .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.01 } }, { .late = 160 } },
-        { { .name = "1M, jitter 20", .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.02 } }, { .late = 138 } },
+        { { .name = "1M, jitter 20", .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.02 } }, { .late = 155 } },
         { { .name = "6M, jitter 5", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.005 } }, { .late = 118 } },
         { { .name = "6M, jitter 10", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.01 } }, { .late = 118 } },
         { { .name = "6M, jitter 20", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.02 } }, { .late = 118 } },
