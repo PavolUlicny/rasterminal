@@ -43,7 +43,8 @@ DSR = b"\x1b[5n"
 # What the viewer asks to time its frames, and before it leaves.
 COLOR_QUERY = b"\x1b]4;255;?\x1b\\"
 COLOR_REPLY = b"\x1b]4;255;rgb:eeee/eeee/eeee\x1b\\"
-ANSWERS = {DSR: b"\x1b[0n", b"\x1b[c": b"\x1b[?62;22c", b"\x1b[>c": b"\x1b[>1;10;0c", COLOR_QUERY: COLOR_REPLY}
+ANSWERS = {DSR: b"\x1b[0n", b"\x1b[c": b"\x1b[?62;22c", b"\x1b[>c": b"\x1b[>1;10;0c", b"\x1b[6n": b"\x1b[24;1R",
+           COLOR_QUERY: COLOR_REPLY}
 QUESTIONS = re.compile(b"|".join(re.escape(question) for question in ANSWERS))
 CELL_SIZE_QUERY = b"\x1b[16t"
 KITTY_KEYS_PUSH = b"\x1b[>31u\x1b[?u"
@@ -1537,23 +1538,25 @@ class InteractiveTest(support.BinaryTest):
         self.assertEqual(viewer.typed_ahead(), 0)
         self.assert_restored(viewer)
 
-    # One that does not know CSI 5 n has no third kind of answer, so the last one comes twice.
-    def test_late_answers_of_a_terminal_with_two_kinds(self):
+    # The Windows 10 console knows only DA1 and the cursor position.
+    def test_late_answers_of_a_terminal_that_knows_only_da1(self):
         viewer = self.start(reply=KITTY_REPLY.replace(ANSWERS[DSR], b""), env=OVER_SSH, link=(1e6, 0.02))
         self.wait_exact(viewer)
         viewer.wait_quiet()
         viewer.answers = False
-        fence = b"\x1b[>c"
         turned = viewer.send(TURN)
-        viewer.wait_for(fence, turned)
+        # One before the picture and one behind it.
+        viewer.wait_for(lambda out: out.count(b"\x1b[c") >= 2, turned)
         asked = viewer.since(turned)
         self.assertNotIn(DSR, asked)
+        self.assertNotIn(b"\x1b[>c", asked)
         mark = viewer.send(b"q")
-        self.assertEqual(self.last_question(viewer, mark), fence)
-        viewer.send(ANSWERS[b"\x1b[c"] * asked.count(b"\x1b[c") + ANSWERS[fence])
+        question = self.last_question(viewer, mark)
+        self.assertEqual(question, b"\x1b[6n")
+        viewer.send(ANSWERS[b"\x1b[c"] * asked.count(b"\x1b[c"))
         time.sleep(0.05)
         self.assertTrue(viewer.raw())
-        viewer.send(ANSWERS[fence])
+        viewer.send(ANSWERS[question])
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
         self.assertEqual(viewer.typed_ahead(), 0)
         self.assert_restored(viewer)
@@ -1564,16 +1567,16 @@ class InteractiveTest(support.BinaryTest):
         self.wait_exact(viewer)
         viewer.wait_quiet()
         viewer.answers = False
-        fence = b"\x1b[>c"
         turned = viewer.send(TURN)
-        viewer.wait_for(fence, turned)
+        # One before the picture and one behind it.
+        viewer.wait_for(lambda out: out.count(b"\x1b[c") >= 2, turned)
         # From here on the terminal answers what the viewer asks, which may be nothing.
         with viewer.lock:
             viewer.answered = len(viewer.output)
             viewer.answers = True
         asked = viewer.since(turned)[:viewer.answered - turned]
         start = time.monotonic()
-        viewer.send(b"q" + ANSWERS[b"\x1b[c"] * asked.count(b"\x1b[c") + ANSWERS[fence])
+        viewer.send(b"q" + ANSWERS[b"\x1b[c"] * asked.count(b"\x1b[c"))
         self.assertEqual(viewer.finish(), "exit 0", viewer.error_text())
         self.assertLess(time.monotonic() - start, 1.5)  # 2 s without the answer
         self.assertEqual(viewer.typed_ahead(), 0)

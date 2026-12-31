@@ -124,7 +124,7 @@ namespace output
             m_governor->set_target(options.target_fps);
             if (options.question == Question::DeviceAttributes)
             {
-                m_governor->set_only_fence(Fence::SecondaryDeviceAttributes);
+                m_governor->set_fenceless();
             }
         }
         m_budget.set_floors(!options.target_fps);
@@ -764,15 +764,15 @@ namespace output
         return m_governor ? m_governor->waiting() : m_flight && m_flight->waiting();
     }
 
-    FrameSender::Final FrameSender::final_question() const
+    Answer FrameSender::final_question() const
     {
-        const bool fenced = m_governor && m_governor->fence_open();
-        if (!m_governor || m_options.question == Question::DeviceAttributes)
+        if (m_options.question == Question::DeviceAttributes)
         {
-            return { .answer = Answer::SecondaryDeviceAttributes, .count = fenced ? 2 : 1 };
+            return Answer::CursorPosition;
         }
-        const bool primary = m_governor->fence() == Fence::DeviceAttributes;
-        return { .answer = primary == fenced ? Answer::SecondaryDeviceAttributes : Answer::DeviceAttributes };
+        const bool fenced = m_governor && m_governor->fence_open();
+        const bool primary = m_governor && m_governor->fence() == Fence::DeviceAttributes;
+        return primary == fenced ? Answer::SecondaryDeviceAttributes : Answer::DeviceAttributes;
     }
 
     Governor::State FrameSender::speed() const

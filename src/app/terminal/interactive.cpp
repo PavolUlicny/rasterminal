@@ -260,17 +260,23 @@ namespace app
             // still on their way.
             [[nodiscard]] terminal::LastQuestion last_question()
             {
-                using Kind = terminal::LastQuestion::Kind;
                 // Those behind the key that quit are here already and will not come again.
                 take_answers();
                 if (!m_sender.waiting())
                 {
-                    return {};
+                    return terminal::LastQuestion::None;
                 }
-                const output::FrameSender::Final last = m_sender.final_question();
-                return { .kind = last.answer == output::Answer::DeviceAttributes ? Kind::DeviceAttributes
-                                                                                 : Kind::SecondaryDeviceAttributes,
-                         .answers = last.count };
+                switch (m_sender.final_question())
+                {
+                case output::Answer::DeviceAttributes:
+                    return terminal::LastQuestion::DeviceAttributes;
+                case output::Answer::CursorPosition:
+                    return terminal::LastQuestion::CursorPosition;
+                case output::Answer::SecondaryDeviceAttributes:
+                case output::Answer::Status:
+                    break;
+                }
+                return terminal::LastQuestion::SecondaryDeviceAttributes;
             }
 
             bool handle(const terminal::InputEvent &event, Clock::time_point now)

@@ -867,31 +867,35 @@ TEST(frame_sender, the_worst_quality_allowed_goes_before_a_limit)
 TEST(frame_sender, leaving_asks_what_is_not_on_its_way)
 {
     Caller caller(SMALL);
-    ASSERT_TRUE(caller.sender.final_question().answer == Answer::DeviceAttributes);
+    ASSERT_TRUE(caller.sender.final_question() == Answer::DeviceAttributes);
     (void)caller.move();
     caller.answer(milliseconds(5));
     ASSERT_TRUE(caller.rest().ends_with("\033[5n\033[c"));
-    ASSERT_TRUE(caller.sender.final_question().answer == Answer::SecondaryDeviceAttributes);
-    ASSERT_EQ(caller.sender.final_question().count, 1);
+    ASSERT_TRUE(caller.sender.final_question() == Answer::SecondaryDeviceAttributes);
     caller.sender.answered(Answer::DeviceAttributes, caller.now);
     ASSERT_FALSE(caller.sender.waiting());
-    ASSERT_TRUE(caller.sender.final_question().answer == Answer::DeviceAttributes);
+    ASSERT_TRUE(caller.sender.final_question() == Answer::DeviceAttributes);
 }
 
-// Its answers to a fence and to the last question look alike.
-TEST(frame_sender, a_terminal_with_two_answers_gets_its_last_question_twice)
+// The Windows 10 console leaves every other question open.
+TEST(frame_sender, a_terminal_with_one_answer_gets_no_other_question)
 {
     Caller caller({ .question = Question::DeviceAttributes, .starts_small = true });
-    ASSERT_EQ(caller.sender.final_question().count, 1);
-    (void)caller.move();
-    caller.sender.answered(Answer::DeviceAttributes, caller.now);
-    caller.now += milliseconds(5);
-    caller.sender.answered(Answer::DeviceAttributes, caller.now);
-    ASSERT_TRUE(caller.rest().ends_with("\033[c\033[>c"));
-    ASSERT_TRUE(caller.sender.final_question().answer == Answer::SecondaryDeviceAttributes);
-    ASSERT_EQ(caller.sender.final_question().count, 2);
-    caller.sender.answered(Answer::SecondaryDeviceAttributes, caller.now);
-    ASSERT_EQ(caller.sender.final_question().count, 1);
+    ASSERT_TRUE(caller.sender.final_question() == Answer::CursorPosition);
+    std::string all;
+    for (int i = 0; i < 500; i++)
+    {
+        all += caller.move();
+        caller.now += milliseconds(5);
+        caller.sender.answered(Answer::DeviceAttributes, caller.now);
+        caller.sender.answered(Answer::DeviceAttributes, caller.now);
+        ASSERT_FALSE(caller.sender.waiting());
+        caller.now += milliseconds(11);
+    }
+    all += caller.rest();
+    ASSERT_EQ(count(all, "\033[>c"), 0u);
+    ASSERT_EQ(count(all, "\033[5n"), 0u);
+    ASSERT_FALSE(caller.sender.quality().has_value());
 }
 
 // The next question of that kind would be the one a late answer fits.
@@ -899,10 +903,10 @@ TEST(frame_sender, only_a_fence_on_its_way_changes_the_kind_of_the_next)
 {
     Caller caller(ASKS);
     (void)caller.move();
-    const Answer before = caller.sender.final_question().answer;
+    const Answer before = caller.sender.final_question();
     caller.sender.forget_answers();
     ASSERT_FALSE(caller.sender.waiting());
-    ASSERT_TRUE(caller.sender.final_question().answer == before);
+    ASSERT_TRUE(caller.sender.final_question() == before);
     // The answer to what was forgotten counts for nothing.
     caller.sender.answered(Answer::Status, caller.now + milliseconds(300));
     ASSERT_FALSE(caller.sender.speed().rate > 0);

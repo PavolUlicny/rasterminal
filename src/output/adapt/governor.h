@@ -42,12 +42,9 @@ namespace output
 
         // The cap for the frame rate.
         void set_top(double fps) noexcept { m_top = fps; }
-        // The other kind of fence is the question itself, so a late answer goes unrecognized.
-        void set_only_fence(Fence fence) noexcept
-        {
-            m_fence = fence;
-            m_only_fence = true;
-        }
+        // For a terminal that answers nothing but the question itself. The answers to one that was given
+        // up count for the next ones until a pause.
+        void set_fenceless() noexcept { m_fenceless = true; }
         // Holds this rate instead of choosing one; nothing chooses again.
         void set_target(std::optional<double> fps) noexcept { m_target = fps.value_or(0.0); }
 
@@ -249,7 +246,7 @@ namespace output
 
         double m_fence_sent = 0.0;
         bool m_fence_open = false;
-        bool m_only_fence = false;
+        bool m_fenceless = false;
         Fence m_fence = Fence::DeviceAttributes;
         bool m_gave_up = false;
         bool m_deaf = false;

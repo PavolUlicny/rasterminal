@@ -116,25 +116,26 @@ namespace terminal
             return known(cell) ? cell : CellMetrics{};
         }
 
-        // Behind the first answer of its kind, if the whole of it is in there.
-        std::optional<size_t> answer_end(std::string_view input, LastQuestion::Kind question)
+        bool has_answer(std::string_view input, LastQuestion question)
         {
-            if (question == LastQuestion::Kind::None)
+            if (question == LastQuestion::None)
             {
                 constexpr std::string_view READY = "\033[0n";
-                const size_t at = input.find(READY);
-                return at == std::string_view::npos ? std::nullopt : std::optional(at + READY.size());
+                return input.find(READY) != std::string_view::npos;
             }
-            const std::string_view start = question == LastQuestion::Kind::DeviceAttributes ? "\033[?" : "\033[>";
+            const std::string_view start = question == LastQuestion::DeviceAttributes            ? "\033[?"
+                                           : question == LastQuestion::SecondaryDeviceAttributes ? "\033[>"
+                                                                                                 : "\033[";
+            const char last = question == LastQuestion::CursorPosition ? 'R' : 'c';
             for (size_t at = input.find(start); at != std::string_view::npos; at = input.find(start, at + 1))
             {
                 const size_t end = input.find_first_not_of("0123456789;", at + start.size());
-                if (end != std::string_view::npos && input[end] == 'c')
+                if (end != std::string_view::npos && input[end] == last)
                 {
-                    return end + 1;
+                    return true;
                 }
             }
-            return std::nullopt;
+            return false;
         }
 
         // Closes an owned descriptor after every member that still uses it.
@@ -480,7 +481,7 @@ namespace terminal
                 // Output that another program stopped (tcflow) takes nothing on Linux; the rest
                 // goes later.
                 unsent.assign(span.data, span.size);
-                if ((caps.kitty_keyboard || last_question.kind != LastQuestion::Kind::None) && unsent.empty())
+                if ((caps.kitty_keyboard || last_question != LastQuestion::None) && unsent.empty())
                 {
                     // A second set of undo bytes would pop what another program pushed, so a signal
                     // during the wait restores the input mode alone.
@@ -510,9 +511,10 @@ namespace terminal
         // terminal that takes longer than the timeout leaves them to the shell.
         void discard_late_input(LastQuestion question) const
         {
-            const std::string_view request = question.kind == LastQuestion::Kind::None               ? "\033[5n"
-                                             : question.kind == LastQuestion::Kind::DeviceAttributes ? "\033[c"
-                                                                                                     : "\033[>c";
+            const std::string_view request = question == LastQuestion::None                        ? "\033[5n"
+                                             : question == LastQuestion::DeviceAttributes          ? "\033[c"
+                                             : question == LastQuestion::SecondaryDeviceAttributes ? "\033[>c"
+                                                                                                   : "\033[6n";
             constexpr std::chrono::milliseconds TIMEOUT{ 2000 };
             platform::OutputSpan span = { request.data(), request.size() };
             if (platform::write_terminal_cleanup(terminal.fds.out, &span, 1, 50) != platform::OutputStatus::Written)
@@ -521,7 +523,7 @@ namespace terminal
             }
             const auto deadline = std::chrono::steady_clock::now() + TIMEOUT;
             std::string input;
-            std::array<char, 256> bytes{};
+            std::array<char, 1024> bytes{};
             for (;;)
             {
                 const auto left =
@@ -539,13 +541,9 @@ namespace terminal
                     return;
                 }
                 input.append(bytes.data(), static_cast<size_t>(got));
-                while (const std::optional<size_t> end = answer_end(input, question.kind))
+                if (has_answer(input, question))
                 {
-                    input.erase(0, *end);
-                    if (--question.answers <= 0)
-                    {
-                        return;
-                    }
+                    return;
                 }
                 // The reply can be split between two reads.
                 constexpr size_t LONGEST = 64;

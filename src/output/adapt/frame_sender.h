@@ -28,7 +28,7 @@ namespace output
     {
         None,             // it answers nothing
         Status,           // CSI 5 n
-        DeviceAttributes, // DA1, for a terminal that does not know the other
+        DeviceAttributes, // DA1, for a terminal that does not know the other, as the Windows 10 console
     };
 
     // The kinds of answers that belong to the sender.
@@ -37,6 +37,7 @@ namespace output
         Status,
         DeviceAttributes,
         SecondaryDeviceAttributes,
+        CursorPosition, // to the last question alone
     };
 
     class FrameSender
@@ -143,14 +144,8 @@ namespace output
         void answered(Answer answer, Clock::time_point at);
         // Whether answers are still to come, which would end up in the shell.
         [[nodiscard]] bool waiting() const;
-        // What to ask last so that its answer comes after all of them. `count`: how many of that kind
-        // come until then.
-        struct Final
-        {
-            Answer answer = Answer::SecondaryDeviceAttributes;
-            int count = 1;
-        };
-        [[nodiscard]] Final final_question() const;
+        // What to ask last so that its answer comes after all of them and looks like none of them.
+        [[nodiscard]] Answer final_question() const;
 
         // What is known about the link.
         [[nodiscard]] Governor::State speed() const;

@@ -406,12 +406,12 @@ namespace output
         if (!m_open.empty() && overdue(now) > LOST)
         {
             give_up();
-            return m_fence;
+            return m_fenceless ? std::nullopt : std::optional(m_fence);
         }
         const double every = m_deaf ? LOST : FENCE_EVERY;
         // Only one is ever on its way, else a lost one would shift the later ones.
         const bool due = behind_last_piece || (m_rate > 0 && now - m_fence_sent > every);
-        return !m_fence_open && due ? std::optional(m_fence) : std::nullopt;
+        return !m_fenceless && !m_fence_open && due ? std::optional(m_fence) : std::nullopt;
     }
 
     void Governor::give_up()
@@ -433,7 +433,7 @@ namespace output
     {
         m_open.clear();
         const bool was_open = std::exchange(m_fence_open, false);
-        if (was_open && !m_only_fence)
+        if (was_open)
         {
             m_fence = m_fence == Fence::DeviceAttributes ? Fence::SecondaryDeviceAttributes : Fence::DeviceAttributes;
         }
