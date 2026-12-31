@@ -28,6 +28,9 @@ namespace output
         constexpr double PAUSE = 0.4;
         // An answer this late is lost.
         constexpr double LOST = 4.0;
+        // The seconds after which the way is looked at again, and the most.
+        constexpr double TRIP_EVERY = 10.0;
+        constexpr double MOST_EVERY = 40.0;
         // Motion between two fences.
         constexpr double FENCE_EVERY = 2.0;
         // The speed assumed until an answer tells it.
@@ -38,8 +41,8 @@ namespace output
         constexpr double DEAF_PERIOD = 0.1;
         // A queue this long is one, however much the round trip wobbles.
         constexpr double STANDING_QUEUE = 0.05;
-        // The answers that make a speed trustworthy, and the most that count.
-        constexpr double MIN_FRAMES = 6;
+        // The least and the most frames whose bytes count for what went through.
+        constexpr size_t MIN_FRAMES = 6;
         constexpr size_t MAX_FRAMES = 24;
 
         // Linux starts a connection again from ten packets after a pause and doubles that each round
@@ -68,6 +71,8 @@ namespace output
         // How much longer than the period a frame may take before it gets smaller, where that would hardly
         // make it quicker.
         constexpr double SPARE = 1.3;
+        // The same for a rate the user set, as a share of the fixed part, which no smaller frame makes shorter.
+        constexpr double HELD_SPARE = 0.1;
         // A period for one size is this much longer than its frame, so that it fits when times wobble.
         constexpr double LITTLE_ROOM = 1.03;
         // A frame of more times the fixed part is slow because of its bytes, and fewer would help.
@@ -76,7 +81,8 @@ namespace output
         constexpr double MOST_GROWTH = 4.0;
         // Sizes are compared once more while a time can be off by this share of it.
         constexpr double UNSURE = 0.3;
-        // The best size is left this many times more rarely for that, since only the rate could gain.
+        // So many times more rarely at the best size. Real terminals need a different time at each rate, and
+        // trying small sizes for that shows as flicker.
         constexpr double RARELY = 10.0;
         // The seconds a byte takes at least.
         constexpr double FASTEST = 1e-9;
@@ -268,10 +274,10 @@ namespace output
         {
             m_good = 0;
             const double takes = frame_time(m_rung, rate);
-            // While nothing waits a frame a little too slow only makes the rate a little lower. A queue has to
+            // Without a queue a frame a little too slow only makes the rate a little lower. A queue has to
             // go, and only the part that follows the bytes gets shorter.
-            const double spare = lateness(now) <= 0 ? 1 : m_fixed / takes;
-            const double most = holds_target() ? 1 : 1 + ((SPARE - 1) * spare);
+            const double spare = lateness(now) < SSH_STEP ? 1 : m_fixed / takes;
+            const double most = 1 + (holds_target() ? HELD_SPARE * m_fixed / takes : (SPARE - 1) * spare);
             return choose(takes > most * m_period ? wanted : m_rung);
         }
         if (wanted == m_rung || frame_time(m_rung + 1, rate / ROOM) > m_period)
@@ -447,7 +453,7 @@ namespace output
             m_next = std::max(m_next, now + std::clamp(late * 0.6, 0.25, 1.5));
         }
         // The last answer ends the wait.
-        if (m_drain)
+        if (m_drain && !m_deaf)
         {
             m_next = std::max(m_next, now + 1);
         }
@@ -552,10 +558,6 @@ namespace output
         drop_open();
         m_fence_sent = -std::numeric_limits<double>::infinity(); // so the next question gets one
         m_frames.clear();
-        if (!m_deaf)
-        {
-            m_rate *= 0.7;
-        }
     }
 
     // A fence that is still open may be answered late, so the next one asks the other question.
@@ -759,6 +761,11 @@ namespace output
         const double empty = std::max(trip - carried, 0.0);
         if (question.alone && question.kind == Kind::Probe)
         {
+            // The pause was for nothing where it is the same, so the next comes later.
+            if (m_drain)
+            {
+                m_trip_every = empty > m_round_trip + SSH_STEP ? TRIP_EVERY : std::min(2 * m_trip_every, MOST_EVERY);
+            }
             m_round_trip = empty;
             m_drain = false;
         }
@@ -771,8 +778,13 @@ namespace output
             m_round_trip = std::min(m_round_trip, trip);
         }
         m_shortest_trip = std::min(m_shortest_trip, trip);
-        if (now - m_shortest_from > 10)
+        if (now - m_shortest_from > m_trip_every)
         {
+            // On a very long way no question ever went out alone.
+            if (m_drain)
+            {
+                m_round_trip = std::max(m_round_trip, m_shortest_trip);
+            }
             // The way got longer or something always waits. A question alone on the line tells which.
             m_drain = m_shortest_from > 0 && m_shortest_trip > m_round_trip + SSH_STEP;
             m_shortest_trip = trip;
@@ -820,14 +832,17 @@ namespace output
     {
         const double took = frame_took(question, now);
         m_frame_answer = now;
-        // Held small after a pause, so on a calm line it says nothing about the speed.
-        if (question.cold && m_rate > 0 && m_jitter < SSH_STEP / 2 && question.load < 0.25 * SSH_STEP * m_rate)
+        // Held small after a pause, so on a calm line it says nothing about the speed. TCP's first round trips
+        // can be in its time too, which must not pass for a slow terminal.
+        const double extra = took - m_fixed - (question.load / m_rate);
+        const bool small = question.load < 0.25 * SSH_STEP * m_rate;
+        const bool starts = extra > 0 && extra < 2 * m_round_trip;
+        if (question.cold && m_rate > 0 && m_jitter < SSH_STEP / 2 && (small || starts))
         {
             return;
         }
         m_frames.push_back({ .load = question.load, .took = took, .at = now });
-        while (m_frames.size() > static_cast<size_t>(MIN_FRAMES) &&
-               (now - first_at(m_frames) > 0.45 || m_frames.size() > MAX_FRAMES))
+        while (m_frames.size() > MIN_FRAMES && (now - first_at(m_frames) > 0.45 || m_frames.size() > MAX_FRAMES))
         {
             m_frames.pop_front();
         }
@@ -846,9 +861,8 @@ namespace output
         const auto count = static_cast<double>(m_frames.size());
         const double span = now - first_at(m_frames);
         m_rate = 1 / std::max(m_time.per_byte(), FASTEST);
-        // What went through in the time left beside the fixed parts is a lower limit. While frames queue
-        // it is what the link carries, neither more nor less. The fixed part counts as short as it may be, else
-        // a wrong one would leave no time and so prove itself.
+        // What went through in the time left beside the fixed parts is a lower limit. The fixed part counts
+        // as short as it may be, else a wrong one would leave no time and so prove itself.
         const double fixed = std::max(0.0, m_fixed - (2 * m_time.spread(0)));
         const double left = span + SSH_STEP - ((count - 1) * fixed);
         if (span > 0.3 && left > 0.1 * span)
@@ -872,9 +886,9 @@ namespace output
         );
         if (!m_time.tells_parts())
         {
-            m_told = now;
+            m_told_at = now;
         }
-        else if (now - m_told > m_ask_again * (m_rung == m_allowed.highest ? RARELY : 1) && apart > UNSURE)
+        else if (now - m_told_at > m_ask_again * (m_rung == m_allowed.highest ? RARELY : 1) && apart > UNSURE)
         {
             m_time.tell_again(load);
             m_ask_again *= 2;

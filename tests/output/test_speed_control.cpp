@@ -324,6 +324,20 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
             .change = { .from = 4.9, .round_trip = 0.22 },
             .motion = Motion::Spin },
           { .fps = 23, .smallest = 8, .slowest = 0.8 } },
+        // A question never goes out alone on so long a way.
+        { { .name = "rtt 80 to 2000 spin",
+            .change = { .from = 5, .round_trip = 2 },
+            .motion = Motion::Spin,
+            .end = 90 },
+          { .fps = 17, .smallest = 5 } },
+        { { .name = "rtt 80 to 2000, then deaf",
+            .change = { .from = 5, .round_trip = 2 },
+            .motion = Motion::Spin,
+            .end = 60,
+            .silence = { .from = 30 } },
+          { .fps = 9 } },
+        { { .name = "1M 20ms, long spin", .link = { .round_trip = 0.02 }, .motion = Motion::Spin, .end = 100 },
+          { .fps = 23, .smallest = 9, .late = 100 } },
         { { .name = "rtt 220 to 20", .link = { .round_trip = 0.22 }, .change = { .from = 4.9, .round_trip = 0.02 } },
           { .fps = 23, .smallest = 9, .exact = 2.5, .slowest = 0.8 } },
         { { .name = "jitter 50 on 20, 1M", .link = { .round_trip = 0.02, .jitter = 0.05 }, .end = 84, .pause = 14 },
@@ -336,7 +350,7 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
             .link = { .rate = 6e6, .round_trip = 0.02, .jitter = 0.05 },
             .end = 84,
             .pause = 14 },
-          { .fps = 15, .smallest = 5, .exact = 12, .late = 250 } },
+          { .fps = 23, .smallest = 5, .exact = 12, .late = 250 } },
         { { .name = "jitter 30 on 150, 150K",
             .link = { .rate = 150000, .round_trip = 0.15, .jitter = 0.03 },
             .end = 90,
@@ -402,7 +416,7 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
         { { .name = "6M, jitter 5", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.005 } }, { .late = 118 } },
         { { .name = "6M, jitter 10", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.01 } }, { .late = 118 } },
         { { .name = "6M, jitter 20", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.02 } }, { .late = 125 } },
-        { { .name = "40M, jitter 5", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.005 } }, { .late = 89 } },
+        { { .name = "40M, jitter 5", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.005 } }, { .late = 95 } },
         { { .name = "40M, jitter 10", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.01 } }, { .late = 120 } },
         { { .name = "40M, jitter 20", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.02 } }, { .late = 89 } },
         { { .name = "tcp 1M 80ms", .link = { .rate = 1e6, .round_trip = 0.08, .slow_start = true } },
@@ -411,6 +425,14 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
           { .fps = 23, .first = 170 } },
         { { .name = "tcp 20M 150ms", .link = { .rate = 2e7, .round_trip = 0.15, .slow_start = true } },
           { .fps = 23, .first = 130 } },
+        // The first round trips of a drag must not make the terminal seem slow.
+        { { .name = "tcp 5M 60ms, quality 40",
+            .link = { .rate = 5e6, .round_trip = 0.06, .slow_start = true },
+            .per_sample = 0,
+            .megapixels = 2,
+            .bytes_per_pixel = 0.2,
+            .lowest_percent = 40 },
+          { .fps = 40, .smallest = 39, .late = 110 } },
         { { .name = "tcp 40M 8ms", .link = { .rate = 4e7, .round_trip = 0.008, .slow_start = true } },
           { .fps = 23, .first = 65 } },
         { { .name = "tcp 20M 30ms", .link = { .rate = 2e7, .round_trip = 0.03, .slow_start = true } },
@@ -430,22 +452,22 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
             .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
             .whole_first = true,
             .terminal_picture = 0.03 },
-          { .fps = 20, .smallest = 30, .exact = 1, .late = 130 } },
+          { .fps = 20, .smallest = 80, .exact = 1, .late = 130 } },
         { { .name = "terminal 45 ms",
             .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
             .whole_first = true,
             .terminal_picture = 0.045 },
-          { .fps = 13.3333, .smallest = 30, .exact = 1, .late = 175 } },
+          { .fps = 13.3333, .smallest = 80, .exact = 1, .late = 175 } },
         { { .name = "terminal 60 ms",
             .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
             .whole_first = true,
             .terminal_picture = 0.06 },
-          { .fps = 10, .smallest = 30, .exact = 1, .late = 220 } },
+          { .fps = 10, .smallest = 80, .exact = 1, .late = 220 } },
         { { .name = "terminal 90 ms",
             .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
             .whole_first = true,
             .terminal_picture = 0.09 },
-          { .fps = 6.66667, .smallest = 30, .exact = 1, .late = 310 } },
+          { .fps = 6.66667, .smallest = 80, .exact = 1, .late = 310 } },
         { { .name = "terminal 45 ms, 1M", .terminal_picture = 0.045 },
           { .fps = 15, .smallest = 3.9, .exact = 4, .late = 220 } },
         { { .name = "slow PC, local",
@@ -671,7 +693,7 @@ TEST(speed_control, a_terminal_on_this_computer_never_sticks_at_a_wrong_size)
                           .terminal_byte = 2.5e-7,
                           .megapixels = 4,
                           .bytes_per_pixel = 0.12 };
-    // The first picture's time is then taken for a link's.
+    // The first picture seems to take far longer than it does.
     Scenario late = bytes;
     late.name = "late first answer";
     late.outage = { .from = 0, .until = 0.05 };
@@ -681,13 +703,25 @@ TEST(speed_control, a_terminal_on_this_computer_never_sticks_at_a_wrong_size)
     loaded.motion = Motion::Spin;
     loaded.terminal_load = 0.16;
     loaded.loaded_until = 8;
-    // A movement that began while it still counted as a link must not stay small.
+    // At the best size other sizes are tried only rarely, so this takes a while.
+    Scenario loaded_full = bytes;
+    loaded_full.name = "load that goes away, full size";
+    loaded_full.link = { .rate = 3.6e8, .round_trip = 0.0003, .ssh_steps = false };
+    loaded_full.motion = Motion::Spin;
+    loaded_full.end = 75;
+    loaded_full.terminal_picture = 0.0028;
+    loaded_full.terminal_byte = 1.13e-8;
+    loaded_full.terminal_load = 0.024;
+    loaded_full.loaded_until = 8;
+    loaded_full.megapixels = 5.71;
+    loaded_full.bytes_per_pixel = 0.47;
+    // A movement that began before that was known must not stay small.
     Scenario fast = bytes;
     fast.name = "fast, very late first answer";
     fast.motion = Motion::Spin;
     fast.terminal_byte = 4e-9;
     fast.outage = { .from = 0, .until = 0.5 };
-    // It was slow when the viewer started, which looks like a link too.
+    // It was slow when the viewer started, which begins with a small picture.
     Scenario slow_start = bytes;
     slow_start.name = "slow at the start";
     slow_start.whole_first = false;
@@ -710,6 +744,7 @@ TEST(speed_control, a_terminal_on_this_computer_never_sticks_at_a_wrong_size)
     expect_all({
         { late, { .fps = 35, .smallest = 25, .late = 50 } },
         { loaded, { .fps = 35, .smallest = 25, .late = 50 } },
+        { loaded_full, { .fps = 55, .smallest = 45, .late = 50 } },
         { fast, { .fps = 58, .smallest = 99, .late = 30 } },
         { slow_start, { .fps = 4.8, .smallest = 95, .late = 210 } },
         { slower, { .fps = 22, .smallest = 12, .late = 260 } },
@@ -732,7 +767,7 @@ TEST(speed_control, a_long_movement_does_not_fall_behind)
                    .megapixels = 4,
                    .bytes_per_pixel = 0.12 };
     expect_all({ { spin, { .fps = 40, .smallest = 70, .late = 60 } } });
-    // Its answers always wait behind a picture here, which must not make it a link.
+    // Its answers always wait behind a picture here, which must not count as a long way.
     spin.name = "two minutes at full size";
     spin.terminal_picture = 0.0145;
     spin.terminal_byte = 2.5e-8;

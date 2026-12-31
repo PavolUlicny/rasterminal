@@ -21,11 +21,9 @@ namespace output
         // More than this many times the expected error is a hiccup and counts for no more.
         constexpr double MOST_ERROR = 2.0;
         constexpr int MOST_HICCUPS = 2;
-        // Frames this many times smaller or larger tell the parts apart, if there are enough of them and the
-        // fixed part is this sure, as a share of the time.
+        // Frames this many times smaller or larger tell the parts apart, if there are enough of them.
         constexpr double APART = 1.5;
         constexpr int ENOUGH = 2;
-        constexpr double SURE = 0.2;
         // Some pictures have the same bytes at any size.
         constexpr int MOST_TRIES = 4;
         // Another program can add to one part only. Then the time is off by this much for so many seconds.
@@ -103,8 +101,6 @@ namespace output
             m_per_byte = (1 - share) * took / size;
             start_telling(size, took);
             m_told = told;
-            m_told_fixed = m_fixed;
-            m_told_byte = m_per_byte;
             return;
         }
         const double error = std::clamp(off, -most, most);
@@ -132,8 +128,7 @@ namespace output
         }
         m_tries++;
         m_others += std::max(size, m_reference) > APART * std::min(size, m_reference) ? 1 : 0;
-        const bool sure = std::sqrt(m_fixed_spread) < SURE * (m_fixed + (m_per_byte * size));
-        if ((m_others >= ENOUGH && sure) || m_tries >= MOST_TRIES)
+        if (m_others >= ENOUGH || m_tries >= MOST_TRIES)
         {
             m_told = true;
             m_told_fixed = m_fixed;

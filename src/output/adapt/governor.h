@@ -201,15 +201,16 @@ namespace output
         double m_full = 0.0;
         double m_period = 1.0 / 24.0;
         FrameTime m_time;
-        double m_told = 0.0;      // when the last comparison of sizes ended
+        double m_told_at = 0.0;   // when the last comparison of sizes ended
         double m_ask_again = 1.5; // seconds from there to the next, if that left much open
         bool m_unsure = true;
-        bool m_known = false; // six frames were answered
+        bool m_known = false; // frames of several sizes were compared
 
         double m_round_trip = UNKNOWN;
         bool m_drain = false;             // the next question goes out alone
         double m_shortest_trip = UNKNOWN; // since m_shortest_from
         double m_shortest_from = 0.0;
+        double m_trip_every = 10.0; // seconds until the way is looked at again
         double m_queue = 0.0;
         double m_jitter = 0.0;
         double m_off_step = 0.005;        // how far answers are from ssh's steps, a quarter of one by chance
