@@ -716,7 +716,7 @@ class InteractiveTest(support.BinaryTest):
 
         # Over the slower link the last picture has colors that are off by at most 1.
         def same(a, b):
-            return len(a) == len(b) and all(abs(x - y) <= 1 for x, y in zip(a, b))
+            return len(a) == len(b) and all(abs(x - y) <= 1 for x, y in zip(a, b, strict=True))
 
         drag = [b"\x1b[<0;40;12M", *(b"\x1b[<32;%d;12M" % column for column in range(41, 56)), b"\x1b[<0;55;12m"]
         # One sample per pixel, so that no frame takes a second even in a sanitizer build.
