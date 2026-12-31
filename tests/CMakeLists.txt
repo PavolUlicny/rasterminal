@@ -57,6 +57,7 @@ add_executable(rasterminal_tests
   output/test_blocks_screen.cpp
   output/test_deflate.cpp
   output/test_frame_sender.cpp
+  output/test_frame_time.cpp
   output/test_in_flight.cpp
   output/test_kitty.cpp
   output/test_kitty_encoder.cpp
@@ -71,7 +72,6 @@ add_executable(rasterminal_tests
   output/test_sixel_frames.cpp
   output/test_sixel_strips.cpp
   output/test_speed_control.cpp
-  output/test_terminal_time.cpp
   import/test_byte_reader.cpp
   import/test_resources.cpp
   import/test_import.cpp

@@ -47,10 +47,8 @@ namespace output
         // and forth.
         constexpr double MORE_ROOM = 1.3;
 
-        // Seconds on the link. A last picture that takes at most this goes out alone.
-        constexpr double SHORT_WAIT = 1.2;
-        // One with exact colors. Close ones look the same, so they are the last, even where the link turns
-        // out faster than it seemed.
+        // Seconds on the link. Beyond this the last picture has close colors, which look the same as exact
+        // ones. It stays the last even where the link turns out faster than it seemed.
         constexpr double EXACT_WAIT = 0.2;
         // A step before it takes at most this.
         constexpr double STEP_WAIT = 0.6;
@@ -122,10 +120,6 @@ namespace output
         {
             m_governor.emplace(m_rungs, presenter.traits().first_rung, now);
             m_governor->set_target(options.target_fps);
-            if (!options.over_ssh)
-            {
-                m_governor->set_near();
-            }
             if (options.question == Question::DeviceAttributes)
             {
                 m_governor->set_fenceless();
@@ -487,12 +481,14 @@ namespace output
         {
             exact.colors = Colors::Close;
         }
-        const double all = link_time(full * (rounded ? 1.0 : traits.exact_cost));
+        const double all = m_governor->knows_speed()
+                               ? m_governor->longest_time(full * (rounded ? 1.0 : traits.exact_cost)).count()
+                               : 0.0;
         if (m_shown.whole)
         {
             return exact;
         }
-        if (all <= (m_governor->at_least() ? traits.rest_unsure : SHORT_WAIT))
+        if (all <= traits.rest_alone)
         {
             return exact;
         }

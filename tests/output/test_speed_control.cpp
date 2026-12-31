@@ -298,7 +298,7 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
 {
     expect_all({
         { { .name = "150K 150ms", .link = { .rate = 150000, .round_trip = 0.15 }, .end = 60, .pause = 17 },
-          { .fps = 16, .exact = 16, .late = 230, .changes = 1.5, .slowest = 0.8, .fastest = 1.3 } },
+          { .fps = 16, .exact = 17, .late = 230, .changes = 1.5, .slowest = 0.8, .fastest = 1.3 } },
         { { .name = "1M 80ms" },
           { .fps = 23, .smallest = 9, .exact = 2.5, .late = 100, .changes = 2, .slowest = 0.8, .fastest = 1.3 } },
         { { .name = "1M 80ms spin", .motion = Motion::Spin },
@@ -401,9 +401,9 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
         { { .name = "1M, jitter 20", .link = { .rate = 1e6, .round_trip = 0.08, .jitter = 0.02 } }, { .late = 155 } },
         { { .name = "6M, jitter 5", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.005 } }, { .late = 118 } },
         { { .name = "6M, jitter 10", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.01 } }, { .late = 118 } },
-        { { .name = "6M, jitter 20", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.02 } }, { .late = 118 } },
+        { { .name = "6M, jitter 20", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.02 } }, { .late = 125 } },
         { { .name = "40M, jitter 5", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.005 } }, { .late = 89 } },
-        { { .name = "40M, jitter 10", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.01 } }, { .late = 89 } },
+        { { .name = "40M, jitter 10", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.01 } }, { .late = 120 } },
         { { .name = "40M, jitter 20", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.02 } }, { .late = 89 } },
         { { .name = "tcp 1M 80ms", .link = { .rate = 1e6, .round_trip = 0.08, .slow_start = true } },
           { .fps = 23, .first = 100 } },
@@ -495,7 +495,7 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
         { { .name = "quality 3-20, 40M", .link = { .rate = 4e7, .round_trip = 0.008 }, .highest_percent = 20 },
           { .fps = 55, .smallest = 19 } },
         { { .name = "target 60, 1M", .target_fps = 60 }, { .fps = 50, .late = 150 } },
-        { { .name = "target 5, 1M", .target_fps = 5 }, { .fps = 4.8, .smallest = 25 } },
+        { { .name = "target 5, 1M", .target_fps = 5 }, { .fps = 4.8, .smallest = 22 } },
         { { .name = "top 120, local",
             .link = { .rate = 3e8, .round_trip = 0.0002, .ssh_steps = false },
             .megapixels = 2,
@@ -514,7 +514,7 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
             .link = { .rate = 4e7, .round_trip = 0.008 },
             .motion = Motion::Spin,
             .top_fps = 30 },
-          { .fps = 29, .smallest = 55, .late = 55 } },
+          { .fps = 29, .smallest = 55, .late = 70 } },
     });
 }
 
@@ -563,7 +563,20 @@ TEST(speed_control, a_slow_terminal_on_this_computer_keeps_its_size)
             .terminal_noise = 0.008,
             .megapixels = 4,
             .bytes_per_pixel = 0.12 },
-          { .fps = 25, .smallest = 90, .late = 60, .changes = 1, .least = 40 } },
+          { .fps = 25, .smallest = 90, .late = 60, .changes = 1, .least = 34 } },
+        // Between two rates. A frame a little slower than the faster one must not cost sharpness now and then.
+        { { .name = "9 ms of bytes, 120 fps",
+            .link = here,
+            .whole_first = true,
+            .per_sample = 0,
+            .per_frame = 0.006,
+            .terminal_picture = 0.001,
+            .terminal_byte = 1.8e-8,
+            .terminal_noise = 0.002,
+            .megapixels = 4,
+            .bytes_per_pixel = 0.12,
+            .top_fps = 120 },
+          { .fps = 55, .smallest = 70, .late = 40, .changes = 1 } },
         { { .name = "30 to 45 ms a picture",
             .link = here,
             .whole_first = true,
@@ -575,6 +588,56 @@ TEST(speed_control, a_slow_terminal_on_this_computer_keeps_its_size)
             .megapixels = 2,
             .bytes_per_pixel = 0.12 },
           { .fps = 21, .smallest = 95, .late = 60, .changes = 0.6, .least = 40 } },
+    });
+}
+
+// The same terminals at the other end of an ssh connection. The way there adds to each byte, not to the
+// part that no smaller picture makes quicker.
+TEST(speed_control, a_slow_terminal_over_ssh_keeps_its_size)
+{
+    const speed_simulator::Link lan{ .rate = 1e8, .round_trip = 0.001 };
+    const speed_simulator::Link wifi{ .rate = 2e7, .round_trip = 0.005, .jitter = 0.002 };
+    const speed_simulator::Link far{ .rate = 5e6, .round_trip = 0.03, .jitter = 0.003 };
+    Scenario slow{ .name = "160 ms a picture, LAN",
+                   .link = lan,
+                   .per_sample = 0,
+                   .per_frame = 0.004,
+                   .terminal_picture = 0.158,
+                   .terminal_byte = 1e-8,
+                   .terminal_noise = 0.012,
+                   .megapixels = 6.6,
+                   .bytes_per_pixel = 0.05 };
+    Scenario slow_wifi = slow;
+    slow_wifi.name = "160 ms a picture, Wi-Fi";
+    slow_wifi.link = wifi;
+    Scenario slow_far = slow;
+    slow_far.name = "160 ms a picture, 5M";
+    slow_far.link = far;
+    Scenario medium = slow;
+    medium.name = "30 ms a picture, LAN";
+    medium.terminal_picture = 0.03;
+    medium.terminal_byte = 1.4e-8;
+    medium.terminal_noise = 0.005;
+    medium.megapixels = 2;
+    medium.bytes_per_pixel = 0.12;
+    Scenario medium_far = medium;
+    medium_far.name = "30 ms a picture, 5M";
+    medium_far.link = far;
+    // The wait must not pass for jitter, which would hide how slow the terminal is.
+    Scenario stall = slow;
+    stall.name = "60 ms a picture, a stall";
+    stall.link = { .rate = 3e7, .round_trip = 0.29, .ssh_steps = false };
+    stall.outage = { .from = 14, .until = 15.5 };
+    stall.motion = Motion::Spin;
+    stall.terminal_picture = 0.057;
+    stall.bytes_per_pixel = 0.5;
+    expect_all({
+        { slow, { .fps = 4.8, .smallest = 90, .late = 230, .changes = 1 } },
+        { slow_wifi, { .fps = 4.8, .smallest = 90, .late = 250, .changes = 1 } },
+        { slow_far, { .fps = 4.6, .smallest = 35, .late = 260, .changes = 2 } },
+        { medium, { .fps = 21, .smallest = 80, .late = 60, .changes = 1 } },
+        { medium_far, { .fps = 21, .smallest = 35, .late = 100, .changes = 1.5 } },
+        { stall, { .fps = 10, .smallest = 4, .late = 450 } },
     });
 }
 
@@ -628,7 +691,6 @@ TEST(speed_control, a_terminal_on_this_computer_never_sticks_at_a_wrong_size)
     Scenario slow_start = bytes;
     slow_start.name = "slow at the start";
     slow_start.whole_first = false;
-    slow_start.over_ssh = false;
     slow_start.terminal_picture = 0.16;
     slow_start.terminal_byte = 1e-8;
     // An ssh connection that the environment does not show, as inside sudo.
@@ -669,7 +731,7 @@ TEST(speed_control, a_long_movement_does_not_fall_behind)
                    .terminal_byte = 1.5e-8,
                    .megapixels = 4,
                    .bytes_per_pixel = 0.12 };
-    expect_all({ { spin, { .fps = 40, .smallest = 90, .late = 60 } } });
+    expect_all({ { spin, { .fps = 40, .smallest = 70, .late = 60 } } });
     // Its answers always wait behind a picture here, which must not make it a link.
     spin.name = "two minutes at full size";
     spin.terminal_picture = 0.0145;

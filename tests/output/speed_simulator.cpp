@@ -99,7 +99,7 @@ namespace speed_simulator
             {
                 return { .first_rung = FIRST_RUNG,
                          .rest_growth = 3.5,
-                         .rest_unsure = 2.4,
+                         .rest_alone = 2.4,
                          .exact_cost = EXACT_COST,
                          .close_colors = true,
                          .moving_is_exact = false };
@@ -377,7 +377,6 @@ namespace speed_simulator
                       m_pictures,
                       { .question = scenario.only_da1 ? output::Question::DeviceAttributes : output::Question::Status,
                         .starts_small = !scenario.whole_first,
-                        .over_ssh = !scenario.whole_first && scenario.over_ssh,
                         .worst = scenario.lowest_percent,
                         .best = scenario.highest_percent,
                         .target_fps = scenario.target_fps },

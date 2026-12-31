@@ -143,7 +143,6 @@ namespace app
         options.most_per_cell = caps.quirks.most_bytes_per_cell;
         // The answer covers what the environment does not name, as after sudo or in a container.
         options.starts_small = !options.local && (caps.over_ssh || caps.slow_answer);
-        options.over_ssh = caps.over_ssh;
         return options;
     }
 

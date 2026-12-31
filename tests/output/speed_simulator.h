@@ -53,7 +53,6 @@ namespace speed_simulator
         double pause = 3.5; // between drags
 
         bool whole_first = false; // the first picture is the exact one
-        bool over_ssh = true;     // the environment says so, unless whole_first
         double opens = 0.0;       // the first picture is a small one and nothing moves before this
 
         Span outage{};         // nothing gets through, then all of it

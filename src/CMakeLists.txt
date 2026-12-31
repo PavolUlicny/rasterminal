@@ -294,10 +294,10 @@ rasterminal_module(terminal
 rasterminal_module(output
   SOURCES
     output/adapt/frame_sender.cpp
+    output/adapt/frame_time.cpp
     output/adapt/governor.cpp
     output/adapt/in_flight.cpp
     output/adapt/sample_budget.cpp
-    output/adapt/terminal_time.cpp
     output/blocks/area_search.cpp
     output/blocks/blocks.cpp
     output/blocks/cell_encoder.cpp

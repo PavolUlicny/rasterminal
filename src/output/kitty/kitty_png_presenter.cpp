@@ -182,7 +182,7 @@ namespace output
                          .needs_cell_size = true,
                          .first_rung = FIRST_RUNG,
                          .rest_growth = 3.5,
-                         .rest_unsure = m_alpha ? 2.4 : 1.2,
+                         .rest_alone = m_alpha ? 2.4 : 1.2,
                          // A palette has no alpha.
                          .few_colors = m_alpha ? 0.0 : FEW_COLORS,
                          .exact_cost = EXACT_COLORS,

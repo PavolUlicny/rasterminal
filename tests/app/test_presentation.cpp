@@ -139,11 +139,9 @@ TEST(presentation, the_first_picture_is_small_where_the_link_may_be_slow)
     ASSERT_FALSE(app::sender_options(settings, output::Protocol::Kitty, caps).starts_small);
     caps.slow_answer = true;
     ASSERT_TRUE(app::sender_options(settings, output::Protocol::Kitty, caps).starts_small);
-    ASSERT_FALSE(app::sender_options(settings, output::Protocol::Kitty, caps).over_ssh);
     caps.slow_answer = false;
     caps.over_ssh = true;
     ASSERT_TRUE(app::sender_options(settings, output::Protocol::Kitty, caps).starts_small);
-    ASSERT_TRUE(app::sender_options(settings, output::Protocol::Kitty, caps).over_ssh);
 }
 
 // ssh to this computer and su keep the variables, and the frames still cross no link.

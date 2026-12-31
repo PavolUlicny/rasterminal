@@ -59,9 +59,8 @@ namespace output
         // How many times as many bytes as the last one the next step of a resting picture has at
         // least, when the exact picture takes long.
         double rest_growth = 2.0;
-        // The longest an exact picture may take to be sent without a rougher one before it, in
-        // seconds, while the link's speed is only known to be at least something.
-        double rest_unsure = 1.2;
+        // The longest an exact picture may take to be sent without a rougher one before it, in seconds.
+        double rest_alone = 1.2;
         // Bytes against a moving frame at the best rung. Of a resting picture in few colors, for a last
         // step before the best one; 0: there is none.
         double few_colors = 0.0;
