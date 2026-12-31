@@ -170,8 +170,8 @@ namespace output
         {
             int rung = 0;
             uint32_t supersample = 1;
-            bool exact = false;
-            bool few_colors = false; // the exact picture but for its colors
+            bool exact = false;           // the last one
+            std::optional<Colors> colors; // empty: those of the rung
         };
 
         [[nodiscard]] const Rung &rung(int index) const { return m_rungs[static_cast<size_t>(index)]; }

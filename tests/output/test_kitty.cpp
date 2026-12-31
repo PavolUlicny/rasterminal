@@ -291,7 +291,7 @@ TEST(kitty_presenter, a_resting_picture_has_few_colors_when_asked)
     const auto p = direct();
     const int best = static_cast<int>(p->rungs({}).size()) - 1;
     p->set_rung(best, true);
-    p->set_few_colors(true);
+    p->set_colors(output::Colors::Few);
     const PngFile few = sent(encode(*p, img));
     ASSERT_EQ(few.channels, size_t{ 1 });
     ASSERT_EQ(few.width, 200u);
@@ -300,6 +300,24 @@ TEST(kitty_presenter, a_resting_picture_has_few_colors_when_asked)
     ASSERT_FALSE(sent(encode(*moving, img)).palette == few.palette);
     p->set_rung(best, true);
     ASSERT_EQ(sent(encode(*p, img)).channels, size_t{ 3 });
+}
+
+TEST(kitty_presenter, only_the_last_picture_at_rest_is_exact_and_only_when_it_may)
+{
+    const TestImage img = frame(200, 100, 8);
+    const std::vector<unsigned char> original = image_bytes(img, 3);
+    const auto p = direct();
+    const int best = static_cast<int>(p->rungs({}).size()) - 1;
+    p->set_rung(best, true);
+    ASSERT_TRUE(sent(encode(*p, img)).pixels == original);
+    p->set_rung(best, true);
+    p->set_colors(output::Colors::Close);
+    const std::vector<unsigned char> rounded = sent(encode(*p, img)).pixels;
+    ASSERT_FALSE(rounded == original);
+    ASSERT_TRUE(nearly(rounded, original));
+    // A rougher step has as few colors as its rung's cost says.
+    p->set_rung(best - 1, true);
+    ASSERT_EQ(sent(encode(*p, img)).channels, size_t{ 1 });
 }
 
 // A palette has no alpha, so once a picture has some every one keeps its own colors.

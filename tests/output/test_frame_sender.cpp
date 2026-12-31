@@ -55,10 +55,10 @@ namespace
             m_kind = (resting ? "rest" : "move") + std::to_string(rung) + ":";
             all_colors = false;
         }
-        void set_few_colors(bool few) override
+        void set_colors(output::Colors colors) override
         {
-            m_kind += few ? "few:" : "";
-            all_colors = !few;
+            m_kind += colors == output::Colors::Few ? "few:" : colors == output::Colors::Close ? "close:" : "";
+            all_colors = colors != output::Colors::Few;
         }
         [[nodiscard]] size_t cut(std::string &picture, size_t from) const override
         {
@@ -89,6 +89,7 @@ namespace
             return { .first_rung = 1,
                      .few_colors = few_colors,
                      .exact_cost = exact_cost,
+                     .close_colors = close_colors,
                      .moving_is_exact = moving_is_exact,
                      .keeps_memory = keeps_memory };
         }
@@ -103,6 +104,7 @@ namespace
         size_t extra_load = 0; // for each byte
         double few_colors = 0.0;
         double exact_cost = 1.0;
+        bool close_colors = false;
         size_t cut_every = 10;
         bool moving_is_exact = true;
         bool tall = false;
@@ -496,6 +498,30 @@ TEST(frame_sender, few_colors_go_before_the_exact_picture)
         caller.answer(milliseconds(c.took));
         ASSERT_EQ(resting_kinds(caller, 40000 / static_cast<size_t>(c.took)), std::string(c.want));
     }
+}
+
+// Close colors save time where the exact picture would take long, and nowhere else.
+TEST(frame_sender, the_last_picture_has_close_colors_over_a_slow_link)
+{
+    // For a picture of so many KB in full, at 2 MB/s.
+    const auto kinds = [](size_t full, bool close_colors)
+    {
+        Caller caller(SMALL);
+        caller.letters.scale = full;
+        caller.letters.close_colors = close_colors;
+        // The first answers alone give a low guess of the speed.
+        for (int i = 0; i < 40; i++)
+        {
+            const size_t bytes = caller.move().size();
+            caller.answer(milliseconds(1 + (bytes / 2000)));
+            caller.now += milliseconds(15);
+        }
+        const std::string all = resting_kinds(caller, 2000);
+        return all.substr(all.rfind("3:"));
+    };
+    ASSERT_EQ(kinds(1000, true), std::string("3:close:"));
+    ASSERT_EQ(kinds(1000, false), std::string("3:"));
+    ASSERT_EQ(kinds(100, true), std::string("3:"));
 }
 
 // Text that keeps the terminal busy for longer than its bytes take counts like more bytes.

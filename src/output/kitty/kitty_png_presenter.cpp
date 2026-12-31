@@ -37,10 +37,10 @@ namespace output
         // A smaller picture compresses a little worse: its bytes went with this power of its side over
         // the glTF sample models.
         constexpr double BYTES_POWER = 1.8;
-        // The bytes of a picture in few colors against the exact one and against a rounded one. Over 18
-        // rendered frames it was 0.28 to 0.55 of the exact, less the more bytes that had.
-        constexpr double FEW_COLORS = 0.33;
-        constexpr double FEW_COLORS_MOVING = 0.4;
+        // Bytes against a picture with close colors. Over 18 rendered frames few colors took 0.34 to
+        // 0.66, less the more bytes the picture had.
+        constexpr double FEW_COLORS = 0.4;
+        constexpr double EXACT_COLORS = 1.2;
         constexpr double FEW_COLORS_LOOK = 0.97;
 
         using Rungs = std::array<Rung, std::size(SCALES)>;
@@ -66,7 +66,7 @@ namespace output
                 full_color_rungs(), rungs.begin(),
                 [](const Rung &rung)
                 {
-                    return Rung{ .cost = rung.cost * FEW_COLORS_MOVING,
+                    return Rung{ .cost = rung.cost * FEW_COLORS,
                                  .look = rung.look * FEW_COLORS_LOOK,
                                  .pixels = rung.pixels,
                                  .all_colors = rung.cost };
@@ -99,9 +99,11 @@ namespace output
             void set_rung(int rung, bool resting) override
             {
                 m_resting = resting;
-                m_few = !m_alpha && static_cast<size_t>(rung) < std::size(SCALES);
+                const auto size = static_cast<size_t>(rung);
+                const bool best = size + 1 >= rungs({}).size();
+                m_colors = best ? (resting ? Colors::Exact : Colors::Close) : (m_alpha ? Colors::Close : Colors::Few);
             }
-            void set_few_colors(bool few) override { m_few = few; }
+            void set_colors(Colors colors) override { m_colors = colors; }
             void release_memory() override { m_few_colors.reset(); }
 
             [[nodiscard]] size_t cut(std::string &picture, size_t from) const override
@@ -183,6 +185,8 @@ namespace output
                          .rest_unsure = m_alpha ? 2.4 : 1.2,
                          // A palette has no alpha.
                          .few_colors = m_alpha ? 0.0 : FEW_COLORS,
+                         .exact_cost = EXACT_COLORS,
+                         .close_colors = true,
                          .moving_is_exact = false,
                          .keeps_memory = m_few_colors.has_value() };
             }
@@ -207,7 +211,7 @@ namespace output
             Rungs m_full_colors = full_color_rungs();
             FewColorRungs m_few_colors_too = few_color_rungs();
             bool m_resting = false;
-            bool m_few = false;
+            Colors m_colors = Colors::Close;
             bool m_alpha = false; // of the last image
             // The images that may be on screen.
             std::array<bool, 1 + std::size(kitty::RESTING_IDS)> m_shown{};
@@ -222,7 +226,7 @@ namespace output
 
         std::span<const uint8_t> KittyPngPresenter::file_of(const render::Image &image)
         {
-            if (m_few && !image.has_alpha)
+            if (m_colors == Colors::Few && !image.has_alpha)
             {
                 if (!m_few_colors)
                 {
@@ -230,7 +234,7 @@ namespace output
                 }
                 return m_png.encode(m_resting ? m_few_colors->still(image) : m_few_colors->moving(image));
             }
-            return m_png.encode(image, m_resting ? kitty::PngPixels::Exact : kitty::PngPixels::Rounded);
+            return m_png.encode(image, m_colors == Colors::Exact ? kitty::PngPixels::Exact : kitty::PngPixels::Rounded);
         }
 
         void KittyPngPresenter::encode(

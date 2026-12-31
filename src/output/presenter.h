@@ -31,6 +31,13 @@ namespace output
         size_t extra_load = 0;
     };
 
+    enum class Colors : uint8_t
+    {
+        Exact,
+        Close, // off by at most 1 of 255
+        Few,
+    };
+
     // What the app adapts to the presenter it runs.
     struct Traits
     {
@@ -55,11 +62,13 @@ namespace output
         // The longest an exact picture may take to be sent without a rougher one before it, in
         // seconds, while the link's speed is only known to be at least something.
         double rest_unsure = 1.2;
-        // The bytes of a resting picture in few colors against the exact one, for a last step before
-        // that; 0: there is none.
+        // Bytes against a moving frame at the best rung. Of a resting picture in few colors, for a last
+        // step before the exact one; 0: there is none.
         double few_colors = 0.0;
-        // The bytes of the exact picture against a moving frame at the best rung.
+        // Of the exact picture.
         double exact_cost = 1.0;
+        // A resting picture with close colors takes no more than such a frame.
+        bool close_colors = false;
         // A moving frame at the best rung is the resting picture, so nothing has to follow it.
         bool moving_is_exact = true;
         // Averages the pixels itself and can use an image this many times as large along each side as
@@ -104,9 +113,9 @@ namespace output
         // What the next encode is for: a moving frame at a rung, or a step of a resting picture, whose
         // bytes go out in parts.
         virtual void set_rung(int /*rung*/, bool /*resting*/) {}
-        // Whether the next picture has few colors: a resting one by Traits::few_colors, a moving one by
-        // Rung::all_colors, which has them unless told otherwise.
-        virtual void set_few_colors(bool /*few*/) {}
+        // Other colors for the next picture than its rung has: Few and Close for a resting one where
+        // Traits allow them, Close for a moving one where Rung::all_colors does.
+        virtual void set_colors(Colors /*colors*/) {}
         // The first place at or after `from` where the bytes of the last resting picture may be
         // interrupted by other output. May change the bytes behind `from` to make one.
         [[nodiscard]] virtual size_t cut(std::string &picture, size_t /*from*/) const { return picture.size(); }
