@@ -35,7 +35,7 @@ namespace
 
 TEST(presentation, a_drag_may_be_faster_than_the_default_limit)
 {
-    ASSERT_EQ(limits({}), std::string("60 120"));
+    ASSERT_EQ(limits({}), std::string("30 120"));
     ASSERT_EQ(limits(with_max(30)), std::string("30 30"));
     ASSERT_EQ(limits(with_max(60)), std::string("60 60"));
     ASSERT_EQ(limits(with_max(std::nullopt)), std::string("none none"));
@@ -45,7 +45,7 @@ TEST(presentation, a_target_above_the_limit_raises_it)
 {
     viewer::Settings settings;
     settings.target_fps = 24;
-    ASSERT_EQ(limits(settings), std::string("60 120"));
+    ASSERT_EQ(limits(settings), std::string("30 120"));
     settings.target_fps = 144;
     ASSERT_EQ(limits(settings), std::string("144 144"));
     settings = with_max(30);

@@ -15,7 +15,7 @@ Each line is an option without its dashes, or a key binding. Switches take `true
 ```ini
 style = solid
 shadows = true
-max-fps = 30
+max-fps = 60
 
 key.screenshot = f12
 key.toggle-hud = none

@@ -246,7 +246,7 @@ namespace viewer
                 .name = "max-fps",
                 .kind = ValueKind::Integer,
                 .words = NONE_WORD,
-                .default_text = "60",
+                .default_text = "30",
                 .value_name = "N",
                 .help = "Frame rate limit, from 1 to 1000, or none.",
                 .section = OUTPUT,

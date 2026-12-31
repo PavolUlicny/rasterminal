@@ -486,6 +486,18 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
           { .fps = 110, .smallest = 50 } },
         { { .name = "top 120, 1M", .top_fps = 120 }, { .fps = 23, .smallest = 9 } },
         { { .name = "top 10, 1M", .top_fps = 10 }, { .fps = 9.5, .smallest = 15 } },
+        { { .name = "top 30, 150K spin",
+            .link = { .rate = 150000, .round_trip = 0.15 },
+            .motion = Motion::Spin,
+            .top_fps = 30 },
+          { .fps = 16, .smallest = 3.5, .late = 150 } },
+        { { .name = "top 30, 1M spin", .motion = Motion::Spin, .top_fps = 30 },
+          { .fps = 23, .smallest = 9, .late = 95 } },
+        { { .name = "top 30, 40M spin",
+            .link = { .rate = 4e7, .round_trip = 0.008 },
+            .motion = Motion::Spin,
+            .top_fps = 30 },
+          { .fps = 29, .smallest = 55, .late = 55 } },
     });
 }
 

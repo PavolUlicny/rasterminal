@@ -83,7 +83,6 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - Usage errors exit with status 2 instead of 1.
 - `R` resets the camera only, not every setting.
 - The status bar shows the frame rate only with `P` or `--show-fps`. While moving frames have a lower quality, it shows that too.
-- `--max-fps` is 60 by default instead of 30.
 - Most keys changed:
   - `M` changes the style. `1`, `3`, `7` and `9` are now views.
   - `Space` plays the animation. `O` spins the model.
