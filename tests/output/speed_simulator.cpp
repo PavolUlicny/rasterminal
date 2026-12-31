@@ -229,7 +229,8 @@ namespace speed_simulator
                 const double typed = m_scenario.link.ssh_steps ? std::ceil(done / 0.02) * 0.02 : done;
                 m_answered = std::max(m_answered, typed + (m_way / 2) + m_dice.exponential(m_scenario.link.jitter));
                 m_asked++;
-                if (m_asked != m_scenario.lost_answer && !within(now, m_scenario.silence))
+                const bool known = !m_scenario.only_da1 || kind == Answer::DeviceAttributes;
+                if (known && m_asked != m_scenario.lost_answer && !within(now, m_scenario.silence))
                 {
                     m_replies.push({ .at = m_answered, .kind = kind });
                 }
@@ -359,7 +360,7 @@ namespace speed_simulator
                   m_pictures(scenario.megapixels * 1e6, scenario.megapixels * 1e6 * scenario.bytes_per_pixel),
                   m_sender(
                       m_pictures,
-                      { .question = output::Question::Status,
+                      { .question = scenario.only_da1 ? output::Question::DeviceAttributes : output::Question::Status,
                         .starts_small = !scenario.whole_first,
                         .worst = scenario.lowest_percent,
                         .best = scenario.highest_percent,

@@ -55,9 +55,10 @@ namespace speed_simulator
         bool whole_first = false; // the first picture is the exact one
         double opens = 0.0;       // the first picture is a small one and nothing moves before this
 
-        Span outage{};        // nothing gets through, then all of it
-        Span silence{};       // the terminal answers nothing
-        long lost_answer = 0; // the number of the one answer that is lost
+        Span outage{};         // nothing gets through, then all of it
+        Span silence{};        // the terminal answers nothing
+        long lost_answer = 0;  // the number of the one answer that is lost
+        bool only_da1 = false; // it answers no other question
 
         // This computer: per sample, per pixel and per frame; `load` slows it down for a while.
         double per_sample = 1e-9;

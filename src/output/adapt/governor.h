@@ -42,8 +42,7 @@ namespace output
 
         // The cap for the frame rate.
         void set_top(double fps) noexcept { m_top = fps; }
-        // For a terminal that answers nothing but the question itself. The answers to one that was given
-        // up count for the next ones until a pause.
+        // For a terminal that answers nothing but the question itself.
         void set_fenceless() noexcept { m_fenceless = true; }
         // Holds this rate instead of choosing one; nothing chooses again.
         void set_target(std::optional<double> fps) noexcept { m_target = fps.value_or(0.0); }
@@ -73,6 +72,10 @@ namespace output
         // resting picture. Gives up on answers that are lost.
         [[nodiscard]] std::optional<Fence> wants_fence(Clock::time_point time, bool behind_last_piece = false);
         void sent_fence(Clock::time_point time);
+
+        // Before each moving frame. While `silent` no question goes out with it.
+        void check_silence(Clock::time_point time);
+        [[nodiscard]] bool silent() const noexcept { return m_silent; }
 
         // An answer arrived, which can be long before the caller reads it.
         void answered(Clock::time_point time);
@@ -238,6 +241,8 @@ namespace output
         double m_next = 0.0;
         double m_cold = 0.0; // when a movement began that TCP has to start slowly for, 0: none
 
+        double m_asked = 0.0;        // the last question
+        double m_settled = 0.0;      // the last one that found no other open
         double m_answer = 0.0;       // the last answer
         double m_frame_answer = 0.0; // the last to a frame or piece
         double m_probe_answer = 0.0;
@@ -247,6 +252,7 @@ namespace output
         double m_fence_sent = 0.0;
         bool m_fence_open = false;
         bool m_fenceless = false;
+        bool m_silent = false; // no questions, to see what is still answered
         Fence m_fence = Fence::DeviceAttributes;
         bool m_gave_up = false;
         bool m_deaf = false;
