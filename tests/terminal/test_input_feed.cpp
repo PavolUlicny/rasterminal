@@ -590,7 +590,7 @@ TEST(input_feed, windows_wait_ends_on_a_console_key_and_on_its_timeout)
     terminal::InputReader reader(feed.queue(), false);
 
     // Wine under `script` turns the end of the suite's standard input into a NUL keystroke, key
-    // records that _kbhit does not count, queued when the console is first read. They may end
+    // records without a character, queued when the console is first read. They may end
     // one wait early; the next must run to its deadline.
     Clock::time_point begin = Clock::now();
     reader.wait(begin + milliseconds(50));
@@ -660,5 +660,40 @@ TEST(input_feed, windows_stop_leaves_the_console_alone)
     feed.start();
     terminal::InputReader reader(feed.queue(), false);
     expect_q(reader);
+}
+
+// Windows 10 puts an answer in front of the rest of one that is still being read.
+TEST(input_feed, windows_answers_close_together_stay_whole)
+{
+    const ScopedConsoleInput console;
+    const HANDLE output = CreateFileW(
+        L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr
+    );
+    DWORD mode = 0;
+    if (console.input == INVALID_HANDLE_VALUE || GetConsoleMode(output, &mode) == 0 ||
+        SetConsoleMode(output, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0)
+    {
+        SKIP("no console that answers");
+    }
+    ASSERT_TRUE(FlushConsoleInputBuffer(console.input) != 0);
+    terminal::InputFeed feed(0);
+    feed.start();
+    terminal::InputReader reader(feed.queue(), false);
+    for (int i = 0; i < 1000; i++)
+    {
+        DWORD written = 0;
+        ASSERT_TRUE(WriteFile(output, "\033[c", 3, &written, nullptr) != 0);
+        // The gaps cover the moment the first answer is read.
+        const Clock::time_point second = Clock::now() + std::chrono::microseconds(i);
+        while (Clock::now() < second)
+        {
+        }
+        ASSERT_TRUE(WriteFile(output, "\033[c", 3, &written, nullptr) != 0);
+        ASSERT_EQ(next_event(reader).type, Type::DeviceAttributes);
+        ASSERT_EQ(next_event(reader).type, Type::DeviceAttributes);
+    }
+    feed.stop();
+    SetConsoleMode(output, mode);
+    CloseHandle(output);
 }
 #endif

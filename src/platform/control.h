@@ -13,7 +13,6 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <conio.h>
 #include <cstdio>
 #include <io.h>
 #include <windows.h>
@@ -171,8 +170,6 @@ namespace platform
                     Sleep(0);
                     continue;
                 }
-                // The cancel may hit a _getch mode request instead of the read. Waiting
-                // makes a retry unlikely to hit the mode restore.
                 const ULONGLONG settle_deadline = GetTickCount64() + 50;
                 while (console_input_read_active.load() && GetTickCount64() < settle_deadline)
                 {
@@ -196,7 +193,7 @@ namespace platform
                 return true;
             }
 
-            // Cancel _getch when integrity rules prevent queue writes.
+            // Cancel the read when integrity rules prevent queue writes.
             return cancel_console_input_read(input_thread, CancelSynchronousIo);
         }
 
@@ -224,24 +221,56 @@ namespace platform
             console_input_wake_enabled.store(true);
         }
 
-        inline bool read_console_byte(char &out, OnInterrupt on_interrupt = OnInterrupt::Stop) noexcept
+        // Waits for a record when none is there. False when the read failed or was canceled.
+        inline bool read_console_records(HANDLE input, INPUT_RECORD *records, DWORD capacity, DWORD &count) noexcept
         {
-            const bool stops = on_interrupt == OnInterrupt::Stop;
-            // Arm cancellation across the gap between _kbhit and _getch.
             console_input_read_active.store(true);
-            if (stops && interrupt_flag.load())
-            {
-                console_input_read_active.store(false);
-                return false;
-            }
-            const int value = _getch();
+            const bool read = ReadConsoleInputW(input, records, capacity, &count) != 0;
+            const DWORD error = GetLastError();
             console_input_read_active.store(false);
-            if (value == EOF || (stops && interrupt_flag.load()))
+            SetLastError(error);
+            return read;
+        }
+
+        // Takes the records that wait on the console and leaves the characters of pressed keys in
+        // `out` as UTF-8. Returns their bytes, which can be none, or -1 when the console failed.
+        // One call takes all records: Windows 10 puts an answer in front of what still waits, so
+        // a slower reader would find it in the middle of another answer.
+        inline int read_console_text(char *out, int cap, OnInterrupt on_interrupt) noexcept
+        {
+            constexpr DWORD MOST_BYTES = 3; // UTF-8 for one UTF-16 unit
+            INPUT_RECORD records[1024];
+            const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+            DWORD count = 0;
+            if (GetNumberOfConsoleInputEvents(input, &count) == 0)
             {
-                return false;
+                return -1;
             }
-            out = static_cast<char>(value);
-            return true;
+            const DWORD most = std::min(static_cast<DWORD>(std::size(records)), static_cast<DWORD>(cap) / MOST_BYTES);
+            if (count == 0 || most == 0)
+            {
+                return 0;
+            }
+            if (!read_console_records(input, records, most, count))
+            {
+                return GetLastError() == ERROR_OPERATION_ABORTED ? 0 : -1;
+            }
+            // An interrupt queues a key of its own.
+            if (on_interrupt == OnInterrupt::Stop && interrupt_requested())
+            {
+                return 0;
+            }
+            wchar_t text[std::size(records)];
+            int units = 0;
+            for (DWORD i = 0; i < count; i++)
+            {
+                const KEY_EVENT_RECORD &key = records[i].Event.KeyEvent;
+                if (records[i].EventType == KEY_EVENT && key.bKeyDown != 0 && key.uChar.UnicodeChar != 0)
+                {
+                    text[units++] = key.uChar.UnicodeChar;
+                }
+            }
+            return units == 0 ? 0 : WideCharToMultiByte(CP_UTF8, 0, text, units, out, cap, nullptr, nullptr);
         }
 
         inline void disarm_console_input_wake() noexcept
@@ -270,40 +299,10 @@ namespace platform
             }
             if (console_input_wake_enabled.load())
             {
-                // _kbhit can report input just before _getch blocks.
                 wake_console_input();
             }
             console_input_wake_handlers.fetch_sub(1);
             return TRUE;
-        }
-
-        // Records that _kbhit does not count (focus, menu, resize, key releases, modifier
-        // presses) keep the console handle signaled until _getch skips them on its way to the
-        // next key, so until then every wait would return at once. The front records go when none
-        // carries a character and _kbhit, which also counts extended keys, finds no key after the
-        // peek; records only join at the back. Wine's _kbhit misses the last record, so the
-        // character check alone keeps a lone key there.
-        inline void discard_uncounted_console_input(HANDLE input) noexcept
-        {
-            INPUT_RECORD records[64];
-            DWORD peeked = 0;
-            if (PeekConsoleInputW(input, records, static_cast<DWORD>(std::size(records)), &peeked) == 0 || peeked == 0)
-            {
-                return;
-            }
-            for (DWORD i = 0; i < peeked; i++)
-            {
-                const KEY_EVENT_RECORD &key = records[i].Event.KeyEvent;
-                if (records[i].EventType == KEY_EVENT && key.bKeyDown != 0 && key.uChar.UnicodeChar != 0)
-                {
-                    return;
-                }
-            }
-            DWORD taken = 0;
-            if (_kbhit() == 0)
-            {
-                ReadConsoleInputW(input, records, peeked, &taken);
-            }
         }
 #else
         // The signal handlers write a byte here so that a wait_for_event ends wherever the
@@ -744,22 +743,8 @@ namespace platform
     inline bool wait_for_input([[maybe_unused]] int fd, const WaitEvent &stop) noexcept
     {
 #ifdef _WIN32
-        const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-        const HANDLE handles[2] = { stop.native(), input };
-        if (WaitForSingleObject(stop.native(), 0) == WAIT_OBJECT_0)
-        {
-            return false;
-        }
-        if (interrupt_requested() || _kbhit() != 0)
-        {
-            return true;
-        }
-        if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0)
-        {
-            return false;
-        }
-        detail::discard_uncounted_console_input(input);
-        return true;
+        const HANDLE handles[2] = { stop.native(), GetStdHandle(STD_INPUT_HANDLE) };
+        return WaitForMultipleObjects(2, handles, FALSE, interrupt_requested() ? 0 : INFINITE) != WAIT_OBJECT_0;
 #else
         pollfd fds[2] = { { fd, POLLIN, 0 }, { stop.native(), POLLIN, 0 } };
         while (poll_descriptors(fds, 2, -1) < 0 && errno == EINTR)
@@ -811,45 +796,9 @@ namespace platform
 #endif
     }
 
+#ifndef _WIN32
     namespace detail
     {
-#ifdef _WIN32
-        using ReadConsoleInputFn = BOOL(WINAPI *)(HANDLE, PINPUT_RECORD, DWORD, LPDWORD);
-
-        // What read_input_slice returns after reading `byte_count` bytes from the signaled
-        // console: a record that is no byte is discarded, since it would keep the handle signaled.
-        inline int finish_input_slice(
-            HANDLE input, int byte_count, ReadConsoleInputFn read_input, OnInterrupt on_interrupt = OnInterrupt::Stop
-        ) noexcept
-        {
-            if (byte_count != 0)
-            {
-                return byte_count;
-            }
-            if (on_interrupt == OnInterrupt::Stop && interrupt_requested())
-            {
-                return -1;
-            }
-            INPUT_RECORD record;
-            DWORD read = 0;
-            return read_input(input, &record, 1, &read) != 0 && read != 0 ? 0 : -1;
-        }
-
-        // The console API yields one byte at a time.
-        inline int read_console_bytes(char *out, int cap, OnInterrupt on_interrupt) noexcept
-        {
-            int n = 0;
-            while (n < cap && _kbhit())
-            {
-                if (!read_console_byte(out[n], on_interrupt))
-                {
-                    break;
-                }
-                n++;
-            }
-            return n;
-        }
-#else
         // POSIX lets EWOULDBLOCK differ from EAGAIN; where they are equal GCC rejects testing both.
         inline bool would_block(int error) noexcept
         {
@@ -859,15 +808,15 @@ namespace platform
             return error == EAGAIN || error == EWOULDBLOCK;
 #endif
         }
-#endif
     } // namespace detail
+#endif
 
     // The bytes waiting on terminal input fd, read without blocking: the count, 0 when none are
     // waiting, -1 when the input hung up or failed. Windows reads the console instead of fd.
     inline int read_waiting_input([[maybe_unused]] int fd, char *out, int cap) noexcept
     {
 #ifdef _WIN32
-        return detail::read_console_bytes(out, cap, OnInterrupt::Stop);
+        return detail::read_console_text(out, cap, OnInterrupt::Stop);
 #else
         // poll() first, so a blocking descriptor cannot stall the caller. A read of 0 is an EOF
         // only when it repeats: Ctrl+Z or a mode change can flush the input between poll and
@@ -937,9 +886,8 @@ namespace platform
         {
             return -1;
         }
-        return detail::finish_input_slice(
-            input, detail::read_console_bytes(out, cap, on_interrupt), ReadConsoleInputW, on_interrupt
-        );
+        const int count = detail::read_console_text(out, cap, on_interrupt);
+        return count == 0 && on_interrupt == OnInterrupt::Stop && interrupt_requested() ? -1 : count;
 #else
         pollfd pfd = { fd, POLLIN, 0 };
         const int ready = poll_descriptors(&pfd, 1, std::min(timeout_ms, SLICE_MS));
@@ -1106,7 +1054,7 @@ namespace platform
     };
 
     // Ends a TerminalReaderThread's read that waits, until `done`. Windows alone can wait in one:
-    // _kbhit counts records that hold no byte for _getch.
+    // another program on the console can take the records first.
     inline void end_terminal_read([[maybe_unused]] const std::atomic_bool &done) noexcept
     {
 #ifdef _WIN32

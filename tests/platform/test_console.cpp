@@ -299,19 +299,6 @@ namespace
         return WriteConsoleInputW(input, records.data(), record_count, &written) != 0 && written == record_count;
     }
 
-    unsigned &query_record_read_call_count()
-    {
-        static unsigned calls = 0;
-        return calls;
-    }
-
-    BOOL WINAPI count_query_record_read(HANDLE, PINPUT_RECORD, DWORD, LPDWORD read)
-    {
-        query_record_read_call_count()++;
-        *read = 1;
-        return TRUE;
-    }
-
     std::atomic_uint &cancel_console_input_call_count()
     {
         static std::atomic_uint calls = 0;
@@ -613,8 +600,17 @@ namespace
 
         if (argv[3][0] == 'b' || argv[4][0] == 'p')
         {
-            // Deliver events while the reader can be blocked in _getch.
-            if (_getch() != 'x')
+            // Deliver events while the reader can be blocked in a read.
+            INPUT_RECORD record = {};
+            while (record.EventType != KEY_EVENT || record.Event.KeyEvent.bKeyDown == 0)
+            {
+                DWORD count = 0;
+                if (!platform::detail::read_console_records(GetStdHandle(STD_INPUT_HANDLE), &record, 1, count))
+                {
+                    return 21;
+                }
+            }
+            if (record.Event.KeyEvent.uChar.UnicodeChar != L'x')
             {
                 return 21;
             }
@@ -826,7 +822,8 @@ namespace
         platform::detail::console_input_read_active.store(false);
         std::atomic_bool returned = false;
         bool read = true;
-        char input_byte = 0;
+        INPUT_RECORD record = {};
+        DWORD count = 0;
         // std::thread::native_handle is a pthread_t under the POSIX thread model, so the reader
         // hands over a Windows handle to itself, as install_interrupt_handler does.
         std::atomic<HANDLE> reader_thread = nullptr;
@@ -840,7 +837,7 @@ namespace
                 {
                     reader_thread.store(self);
                 }
-                read = platform::detail::read_console_byte(input_byte);
+                read = platform::detail::read_console_records(console.input, &record, 1, count);
                 returned.store(true, std::memory_order_release);
             }
         );
@@ -851,8 +848,6 @@ namespace
             Sleep(1);
         }
         const bool active = platform::detail::console_input_read_active.load();
-        // _getch has no documented error return; the interrupt flag rejects the byte.
-        platform::detail::interrupt_flag.store(true);
         const bool woke = active && platform::detail::wake_console_input(read_only_input.value, reader_thread.load());
 
         const ULONGLONG return_deadline = GetTickCount64() + 10000;
@@ -916,24 +911,23 @@ TEST(platform, is_tty_false_for_null_device)
 }
 
 #ifdef _WIN32
-TEST(platform, input_slice_interrupt_skips_record_fallback)
+// After Ctrl+C only the wait for late answers still takes what comes.
+TEST(platform, input_slice_stops_on_an_interrupt_unless_told_to_go_on)
 {
-    query_record_read_call_count() = 0;
+    ScopedWindowsConsole console;
+    ASSERT_TRUE(console.valid);
+    ASSERT_TRUE(FlushConsoleInputBuffer(console.input) != 0);
+    char bytes[64] = {};
+    ASSERT_TRUE(queue_console_bytes(console.input, L"a", 1));
     platform::detail::interrupt_flag.store(true, std::memory_order_release);
-    const int interrupted = platform::detail::finish_input_slice(INVALID_HANDLE_VALUE, 0, count_query_record_read);
-    // The wait for late answers after Ctrl+C.
-    const int went_on = platform::detail::finish_input_slice(
-        INVALID_HANDLE_VALUE, 0, count_query_record_read, platform::OnInterrupt::GoOn
-    );
+    const int stopped = platform::read_input_slice(0, bytes, sizeof bytes, 1000);
+    const bool queued = queue_console_bytes(console.input, L"bc", 2);
+    const int went_on = platform::read_input_slice(0, bytes, sizeof bytes, 1000, platform::OnInterrupt::GoOn);
     platform::detail::interrupt_flag.store(false, std::memory_order_relaxed);
-    const int discarded = platform::detail::finish_input_slice(INVALID_HANDLE_VALUE, 0, count_query_record_read);
-    const int bytes = platform::detail::finish_input_slice(INVALID_HANDLE_VALUE, 2, count_query_record_read);
 
-    ASSERT_EQ(interrupted, -1);
-    ASSERT_EQ(went_on, 0);
-    ASSERT_EQ(discarded, 0);
-    ASSERT_EQ(bytes, 2);
-    ASSERT_EQ(query_record_read_call_count(), 2U);
+    ASSERT_EQ(stopped, -1);
+    ASSERT_TRUE(queued);
+    ASSERT_EQ(std::string(bytes, static_cast<size_t>(std::max(went_on, 0))), "bc");
 }
 
 // An interrupt overrides an error status too, as the POSIX re-raise does.
@@ -1039,24 +1033,29 @@ TEST(platform, console_state_guard_rearms_input_restore_after_raw_mode_resumes)
     ASSERT_EQ(restored_input_mode, baseline_input_mode);
 }
 
-// _getch encodes keys in the input code page, so the session reads under UTF-8 and leaves the
-// console's own code page behind.
-TEST(platform, raw_mode_reads_utf8_and_restores_the_input_code_page)
+// The console's own input code page has no part in it.
+TEST(platform, console_keys_arrive_as_utf8_in_one_read)
 {
     ScopedWindowsConsole console;
     ASSERT_TRUE(console.valid);
-    const UINT saved = GetConsoleCP();
-    ASSERT_TRUE(IsValidCodePage(437) != 0);
-    ASSERT_TRUE(SetConsoleCP(437) != 0);
-    {
-        platform::ConsoleStateGuard guard;
-        ASSERT_TRUE(guard.valid());
-        ASSERT_TRUE(platform::enable_raw_mode(&guard));
-        ASSERT_EQ(GetConsoleCP(), static_cast<UINT>(65001));
-    }
-    const UINT restored = GetConsoleCP();
-    SetConsoleCP(saved);
-    ASSERT_EQ(restored, static_cast<UINT>(437));
+    ASSERT_TRUE(FlushConsoleInputBuffer(console.input) != 0);
+    INPUT_RECORD focus = {};
+    focus.EventType = FOCUS_EVENT;
+    INPUT_RECORD release = {};
+    release.EventType = KEY_EVENT;
+    release.Event.KeyEvent.uChar.UnicodeChar = L'z';
+    DWORD written = 0;
+    ASSERT_TRUE(WriteConsoleInputW(console.input, &focus, 1, &written) != 0);
+    ASSERT_TRUE(queue_console_bytes(console.input, L"\033[1;5A\u00e9\u20ac", 8));
+    ASSERT_TRUE(WriteConsoleInputW(console.input, &release, 1, &written) != 0);
+
+    char bytes[256] = {};
+    const int count = platform::read_waiting_input(0, bytes, sizeof bytes);
+    ASSERT_EQ(std::string(bytes, static_cast<size_t>(std::max(count, 0))), "\033[1;5A\xc3\xa9\xe2\x82\xac");
+    DWORD left = 1;
+    ASSERT_TRUE(GetNumberOfConsoleInputEvents(console.input, &left) != 0);
+    ASSERT_EQ(left, static_cast<DWORD>(0));
+    ASSERT_EQ(platform::read_waiting_input(0, bytes, sizeof bytes), 0);
 }
 
 TEST(platform, console_close_event_uses_default_handler)
