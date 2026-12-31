@@ -36,7 +36,7 @@ still corset Corset/glTF-Binary/Corset.glb --yaw 25 --pitch -5 --zoom 1.15 --sha
 still lantern Lantern/glTF-Binary/Lantern.glb --yaw 25 --pitch -5 --zoom 1.15 --shadows --ground
 ```
 
-`terminal-*` are screenshots of a 1000x1000 window with 200x100 characters, cropped to 1000x990. The font is DejaVu Sans Mono at size 6, whose 5x10 cells make each half-block square. `kitty` and `blocks` ran in kitty, and `sixel` in xterm:
+`terminal-*` are screenshots of a 1000x1000 window with 200x100 characters, cropped to 1000x990. The font is DejaVu Sans Mono at size 6, which makes the cells 5x10 pixels. `kitty` and `blocks` ran in kitty, and `sixel` in xterm:
 
 ```sh
 rasterminal --graphics kitty --no-hud --zoom 1.02 --pitch -8 --yaw -30 --shadows --ground --ao FlightHelmet.gltf
