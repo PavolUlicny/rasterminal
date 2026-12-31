@@ -28,8 +28,6 @@ namespace output
         constexpr double PAUSE = 0.4;
         // An answer this late is lost.
         constexpr double LOST = 4.0;
-        // The same where no fence can tell and nothing else is asked meanwhile.
-        constexpr double LOST_IN_SILENCE = 0.5;
         // Motion between two fences.
         constexpr double FENCE_EVERY = 2.0;
         // The speed assumed until an answer tells it.
@@ -296,10 +294,7 @@ namespace output
         const auto load = static_cast<double>(bytes);
         m_rung = rung;
         m_full = load / cost;
-        if (!m_silent)
-        {
-            ask(now, load, Kind::Frame);
-        }
+        ask(now, load, Kind::Frame);
         m_sent = now;
         m_moved = now;
         m_started = start;
@@ -355,7 +350,7 @@ namespace output
         const double now = since_start(time);
         m_next_piece = now + PIECE;
         // Without a piece no question goes out, whose fence would notice it.
-        if (!m_open.empty() && overdue(now) > (m_fenceless ? LOST_IN_SILENCE : LOST))
+        if (!m_open.empty() && overdue(now) > LOST)
         {
             give_up();
         }
@@ -419,18 +414,6 @@ namespace output
         return !m_fenceless && !m_fence_open && due ? std::optional(m_fence) : std::nullopt;
     }
 
-    // Without fences a lost answer leaves a question open behind every later answer. When something has
-    // been open for long, frames go without a question until all is answered or the rest is lost.
-    void Governor::check_silence(Clock::time_point time)
-    {
-        const double now = since_start(time);
-        m_silent = m_fenceless && !m_deaf && !m_open.empty() && (m_silent || now - m_settled > FENCE_EVERY);
-        if (m_silent && now - m_asked > way() + LOST_IN_SILENCE)
-        {
-            give_up();
-        }
-    }
-
     void Governor::give_up()
     {
         // Nothing came since the last time either: stop measuring until something does.
@@ -449,7 +432,6 @@ namespace output
     void Governor::drop_open()
     {
         m_open.clear();
-        m_silent = false;
         const bool was_open = std::exchange(m_fence_open, false);
         if (was_open)
         {
@@ -501,11 +483,6 @@ namespace output
 
     void Governor::ask(double now, double load, Kind kind)
     {
-        if (m_open.empty())
-        {
-            m_settled = now;
-        }
-        m_asked = now;
         // A large picture takes its time and is not late before that.
         m_link_free = std::max(m_link_free, now) + (load / (m_rate > 0 ? m_rate : PATIENT_RATE));
         m_open.push_back({ .at = now,
@@ -600,7 +577,6 @@ namespace output
             break;
         }
         m_answer = now;
-        m_silent = m_silent && !m_open.empty();
 
         // After a stall answers come in a bunch and look like a fast link, so there the speed at most
         // doubles in half a second. A steady line has no such bunches.

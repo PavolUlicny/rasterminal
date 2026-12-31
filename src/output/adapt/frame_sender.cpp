@@ -340,12 +340,8 @@ namespace output
         {
             Governor &governor = *m_governor;
             append_fence(governor, now, false, m_question);
-            governor.check_silence(now);
-            if (!governor.silent())
-            {
-                m_question += m_behind;
-                governor.sent_probe(now);
-            }
+            m_question += behind();
+            governor.sent_probe(now);
         }
         return m_question;
     }
@@ -362,7 +358,7 @@ namespace output
 
     std::string_view FrameSender::behind() const
     {
-        return m_governor && m_governor->silent() ? std::string_view{} : m_behind;
+        return m_behind;
     }
 
     FrameSender::Clock::time_point FrameSender::send_at() const
@@ -635,7 +631,7 @@ namespace output
         {
             std::string &questions = alone ? m_after : m_part;
             Governor &governor = *m_governor;
-            questions += m_behind;
+            questions += behind();
             governor.sent_piece(now, static_cast<size_t>(m_load * static_cast<double>(bytes)), last);
             append_fence(governor, now, last, questions);
             if (last)
