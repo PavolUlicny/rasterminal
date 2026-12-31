@@ -248,7 +248,8 @@ namespace viewer
                 .words = NONE_WORD,
                 .default_text = "30",
                 .value_name = "N",
-                .help = "Frame rate limit, from 1 to 1000, or none.",
+                .help = "Frame rate limit, from 1 to 1000, or none. A drag may go above the default, but not above a "
+                        "limit you set.",
                 .section = OUTPUT,
             },
             OptionInfo{
