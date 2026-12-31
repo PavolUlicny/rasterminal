@@ -1388,10 +1388,10 @@ class InteractiveTest(support.BinaryTest):
         viewer = self.start_blocks()
         mark = viewer.size()
         set_size(viewer.slave, 100, 30)
-        frame = viewer.wait_frame(image_frame, mark)
-        # The image fills the 29 rows above the HUD and the bar moves to the new last row.
+        # The image fills the 29 rows above the HUD and the bar moves to the new last row. The exact picture
+        # of the old size can still come first.
+        frame = viewer.wait_frame(lambda f: image_frame(f) and b"\x1b[30;1H" in f, mark)
         self.assertIn(b"\x1b[29;1H", frame)
-        self.assertIn(b"\x1b[30;1H", frame)
         self.assertIn(b"? help", frame)
         # Blocks draw no pixels, so nothing asks for the cell size.
         self.assertNotIn(CELL_SIZE_QUERY, viewer.since(mark))
