@@ -49,7 +49,8 @@ namespace output
 
         // Seconds on the link. A last picture that takes at most this goes out alone.
         constexpr double SHORT_WAIT = 1.2;
-        // One with exact colors, which look no different from close ones.
+        // One with exact colors. Close ones look the same, so they are the last, even where the link turns
+        // out faster than it seemed.
         constexpr double EXACT_WAIT = 0.2;
         // A step before it takes at most this.
         constexpr double STEP_WAIT = 0.6;
@@ -616,11 +617,7 @@ namespace output
         {
             m_open = false;
             const double cost = m_step.colors == Colors::Few ? m_presenter.traits().few_colors : rung(m_step.rung).cost;
-            // By now the speed is known better, so after close colors exact ones may still follow.
-            const bool rounded = m_step.exact && m_step.colors == Colors::Close;
-            m_shown = {
-                .cost = cost, .whole = m_step.rung == best_rung(), .close = rounded, .exact = m_step.exact && !rounded
-            };
+            m_shown = { .cost = cost, .whole = m_step.rung == best_rung(), .exact = m_step.exact };
             m_rest_at = now;
         }
         else if (!m_governor)
@@ -654,8 +651,8 @@ namespace output
             keep_memory(now);
             m_rest_at = std::max(m_rest_at, m_rest_after);
             log(now,
-                m_shown.exact                  ? "sharp"
-                : m_shown.close                ? "close"
+                m_step.colors == Colors::Close ? "close"
+                : m_step.exact                 ? "sharp"
                 : m_step.colors == Colors::Few ? "few"
                                                : "step",
                 rung(m_step.rung).look, static_cast<double>(end) / 1e3);

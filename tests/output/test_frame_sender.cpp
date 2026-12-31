@@ -538,26 +538,6 @@ TEST(frame_sender, the_last_picture_has_close_colors_over_a_slow_link)
     ASSERT_EQ(kinds(100, true), std::string("3:"));
 }
 
-// The first answers give a low guess of the speed, so the opening picture gets close colors. The parts
-// of that one show a fast link, and exact colors follow.
-TEST(frame_sender, exact_colors_follow_close_ones_when_the_link_turns_out_fast)
-{
-    const auto kinds = [](size_t bytes_per_ms)
-    {
-        Caller caller(SMALL);
-        caller.letters.scale = 3000;
-        caller.letters.exact_cost = 1.2;
-        caller.letters.close_colors = true;
-        (void)caller.move();
-        caller.answer(milliseconds(120000 / bytes_per_ms));
-        return resting_kinds(caller, bytes_per_ms);
-    };
-    const std::string fast = kinds(100000);
-    ASSERT_TRUE(fast.ends_with("3:") && !fast.ends_with("3:3:"));
-    const std::string slow = kinds(1000);
-    ASSERT_TRUE(slow.ends_with("3:close:"));
-}
-
 // The link has shown what it takes, so the next step does not feel its way again.
 TEST(frame_sender, the_next_step_of_a_picture_goes_on_about_as_fast_as_the_last_one)
 {

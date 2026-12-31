@@ -163,7 +163,7 @@ namespace output
         {
             double cost = 0.0;  // of its rung
             bool whole = false; // the full size
-            bool close = false; // the exact picture but for its close colors
+            bool close = false; // a moving frame that is the exact picture but for its close colors
             bool exact = false; // nothing better can follow
         };
 
