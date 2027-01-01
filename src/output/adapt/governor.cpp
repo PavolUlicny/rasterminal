@@ -28,8 +28,8 @@ namespace output
         constexpr double PAUSE = 0.4;
         // An answer this late is lost.
         constexpr double LOST = 4.0;
-        // The seconds after which the way is looked at again.
-        constexpr double TRIP_EVERY = 5.0;
+        // The most seconds between two looks at the way, where there was only a queue each time.
+        constexpr double MOST_TRIP_EVERY = 40.0;
         // Motion between two fences.
         constexpr double FENCE_EVERY = 2.0;
         // The speed assumed until an answer tells it.
@@ -388,9 +388,9 @@ namespace output
         {
             consider(1 / step.fps);
         }
-        // Slower than all of those only where the fixed part is to blame.
+        // The best picture may just miss one of those. Slower than all of them only where the fixed part is to blame.
         const double full = frame_time(m_allowed.highest, rate) * LITTLE_ROOM;
-        if (full < MOST_FIXED * m_fixed)
+        if (full * std::rbegin(STEPS)->fps < 1 || full < MOST_FIXED * m_fixed)
         {
             consider(full);
         }
@@ -564,6 +564,11 @@ namespace output
             give_up();
             return m_fenceless ? std::nullopt : std::optional(m_fence);
         }
+        // What did not come while the line emptied is lost, and would shift the later answers.
+        if (drains() && !m_open.empty() && now - m_sent > LOST - SSH_STEP)
+        {
+            drop_open();
+        }
         const double every = m_deaf ? LOST : FENCE_EVERY;
         // Only one is ever on its way, else a lost one would shift the later ones. Before the line empties one
         // settles what was lost, and the question after that goes out alone.
@@ -572,10 +577,10 @@ namespace output
         return !m_fenceless && !m_fence_open && due ? std::optional(m_fence) : std::nullopt;
     }
 
-    // The fence is out, and the line is left to empty. Never without fences, where a lost answer would hold it.
+    // The fence is out, and the line is left to empty.
     bool Governor::drains() const noexcept
     {
-        return m_drain && !m_deaf && m_fence_sent >= m_drain_at;
+        return m_drain && !m_deaf && (m_fenceless || m_fence_sent >= m_drain_at);
     }
 
     void Governor::give_up()
@@ -790,6 +795,12 @@ namespace output
         const double empty = std::max(trip - carried, 0.0);
         if (question.alone && question.kind == Kind::Probe)
         {
+            if (m_drain)
+            {
+                // Only a queue was there, so the next look can wait longer.
+                m_trip_every =
+                    empty > m_round_trip + SSH_STEP ? TRIP_EVERY : std::min(2 * m_trip_every, MOST_TRIP_EVERY);
+            }
             m_round_trip = empty;
             m_drain = false;
         }
@@ -802,10 +813,10 @@ namespace output
             m_round_trip = std::min(m_round_trip, trip);
         }
         m_shortest_trip = std::min(m_shortest_trip, trip);
-        if (now - m_shortest_from > TRIP_EVERY)
+        if (now - m_shortest_from > m_trip_every)
         {
             // The way got longer or something always waits. A question alone on the line tells which.
-            m_drain = m_shortest_from > 0 && m_shortest_trip > m_round_trip + SSH_STEP + STANDING_QUEUE;
+            m_drain = m_shortest_from > 0 && m_shortest_trip > m_round_trip + SSH_STEP;
             m_drain_at = now;
             m_shortest_trip = trip;
             m_shortest_from = now;
@@ -870,8 +881,10 @@ namespace output
         }
         if (paired)
         {
-            // All its work was done since the answer before.
-            const bool fast = took + std::max(gap, 0.0) < usual - clear;
+            // Right behind another it waits for the drawing, if there is any, and else takes what the spaced ones do.
+            const double waits = usual - std::max(gap, 0.0);
+            const double alone = m_quick * usual;
+            const bool fast = waits > alone + m_time.noise() && took < (waits + alone) / 2;
             m_quick_pairs = fast ? m_quick_pairs + 1 : 0;
             m_pair_every = fast ? PAIR_EVERY : std::min(2 * m_pair_every, MOST_PAIR_EVERY);
         }
@@ -886,6 +899,10 @@ namespace output
             return false;
         }
         m_pair = m_pair || (took < usual - clear && now > m_pair_at);
+        if (!paired)
+        {
+            m_quick += 0.2 * ((took / usual) - m_quick);
+        }
         return true;
     }
 
@@ -957,10 +974,13 @@ namespace output
         else if (m_comparing)
         {
             m_comparing = false;
-            m_agreed = std::abs(m_fixed - m_told_fixed) < (UNSURE * (m_fixed + (load / m_rate))) + m_told_spread;
+            // Two small pictures can agree and still leave open what a large one takes.
+            m_agreed = std::abs(m_fixed - m_told_fixed) < (UNSURE * (m_fixed + (load / m_rate))) + m_told_spread &&
+                       m_time.spread(m_full) < UNSURE * (m_fixed + (m_full / m_rate));
             m_told_fixed = m_fixed;
             m_told_spread = m_time.spread(0);
             m_told_at = now;
+            m_ask_again = m_agreed ? ASK_AGAIN : m_ask_again;
         }
         else if (!m_agreed && m_rung != m_allowed.highest && m_period * goal() > 1 + 1e-6 &&
                  now - m_told_at > m_ask_again)

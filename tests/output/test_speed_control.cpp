@@ -865,17 +865,50 @@ TEST(speed_control, a_wrong_belief_goes_away_in_steady_motion)
                    .terminal_noise = 0.003,
                    .megapixels = 4,
                    .bytes_per_pixel = 0.11 };
+    Scenario drew_little = drew;
+    drew_little.name = "draws a little after its answer, then no longer";
+    drew_little.terminal_draw = 0.015;
+    // So little more that it could be a queue, on a line that wobbles.
+    const Scenario further{ .name = "6M, rtt 80 to 140, jitter 5",
+                            .link = { .rate = 6e6, .round_trip = 0.08, .jitter = 0.005 },
+                            .change = { .from = 20, .round_trip = 0.14 },
+                            .motion = Motion::Spin,
+                            .end = 90 };
     const Scenario far{
         .name = "rtt 80 to 300", .change = { .from = 20, .round_trip = 0.3 }, .motion = Motion::Spin, .end = 60
     };
     const Scenario lost{
         .name = "only DA1, one answer lost", .motion = Motion::Spin, .end = 60, .lost_answer = 300, .only_da1 = true
     };
+    Scenario lost_near = lost;
+    lost_near.name = "only DA1, one answer lost, 6M";
+    lost_near.link = { .rate = 6e6, .round_trip = 0.02 };
+    Scenario far_da1 = far;
+    far_da1.name = "only DA1, rtt 80 to 300";
+    far_da1.only_da1 = true;
+    // The small first picture tells little about a large one.
+    const Scenario small_first{ .name = "158 ms a picture over a LAN, 30 fps",
+                                .link = { .rate = 1e8, .round_trip = 0.001 },
+                                .motion = Motion::Spin,
+                                .end = 90,
+                                .per_sample = 0,
+                                .per_frame = 0.004,
+                                .terminal_picture = 0.158,
+                                .terminal_byte = 1e-8,
+                                .terminal_noise = 0.012,
+                                .megapixels = 6.6,
+                                .bytes_per_pixel = 0.05,
+                                .target_fps = 30 };
     expect_all({ { lan, { .fps = 50, .smallest = 40 } },
                  { longer, { .fps = 50, .smallest = 40 } },
                  { drew, { .fps = 50, .smallest = 90 } },
+                 { drew_little, { .fps = 50, .smallest = 90 } },
+                 { further, { .fps = 28, .smallest = 22 } },
                  { far, { .fps = 18, .smallest = 7, .late = 300 } },
-                 { lost, { .fps = 20, .smallest = 9 } } });
+                 { far_da1, { .fps = 18, .smallest = 7, .late = 300 } },
+                 { lost, { .fps = 20, .smallest = 9 } },
+                 { lost_near, { .fps = 25, .smallest = 20 } },
+                 { small_first, { .fps = 4.5, .smallest = 80 } } });
 }
 
 // A rate the user set may be missed by a little. Else the size goes up and down where the terminal needs about as

@@ -191,6 +191,9 @@ namespace output
         [[nodiscard]] double window_limit() const;
 
         static constexpr double UNKNOWN = 1e9;
+        // Seconds.
+        static constexpr double TRIP_EVERY = 5.0;
+        static constexpr double ASK_AGAIN = 1.5;
 
         Clock::time_point m_origin;
         std::vector<Rung> m_rungs;
@@ -208,21 +211,23 @@ namespace output
         bool m_unsure = true;
         bool m_known = false; // a comparison of sizes has ended
         bool m_comparing = true;
-        bool m_agreed = false;      // the last two found the same
-        double m_told_at = 0.0;     // when the last one ended
-        double m_told_fixed = 0.0;  // what it found
-        double m_told_spread = 0.0; // and how far that can be off
-        double m_ask_again = 1.5;   // seconds from there to the next, until two agree
+        bool m_agreed = false;          // the last two found the same
+        double m_told_at = 0.0;         // when the last one ended
+        double m_told_fixed = 0.0;      // what it found
+        double m_told_spread = 0.0;     // and how far that can be off
+        double m_ask_again = ASK_AGAIN; // seconds from there to the next, until two agree
 
         bool m_draws_after = false; // the terminal still works after its answer
         bool m_pair = false;        // the next frame goes out right behind this one
         bool m_paired = false;      // it goes out now
         int m_quick_pairs = 0;      // in a row
+        double m_quick = 0.5;       // the share of its usual time a spaced one takes
         double m_pair_at = 0.0;     // not before then
         double m_pair_every = 1.0;  // seconds
 
         double m_round_trip = UNKNOWN;
         double m_drain_at = 0.0;          // when the line began to empty, for a question alone on it
+        double m_trip_every = TRIP_EVERY; // seconds between two looks at the way
         double m_shortest_trip = UNKNOWN; // since m_shortest_from
         double m_shortest_from = 0.0;
         double m_queue = 0.0;
