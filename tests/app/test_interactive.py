@@ -684,6 +684,20 @@ class InteractiveTest(support.BinaryTest):
         self.wait_exact(viewer)
         return viewer
 
+    # Too large a window fails the render after the screen was to be cleared.
+    def test_an_error_after_a_resize_leaves_no_image(self):
+        for reply in (KITTY_REPLY, KITTY_MEMORY_REPLY):
+            with self.subTest(memory=reply == KITTY_MEMORY_REPLY):
+                viewer = self.start(reply=reply)
+                viewer.wait_frame(kitty_frame)
+                viewer.wait_quiet()
+                set_size(viewer.master, 80, 24, 800, 2000)
+                os.killpg(viewer.pid, signal.SIGWINCH)
+                self.assertEqual(viewer.finish(), "exit 1")
+                self.assertIn("exceeds the backend's limit", viewer.error_text())
+                last = dict(re.findall(b"q=2,(?:a=d,d=I,)?i=(\\d)(,p=1,a=T)?", viewer.since(0)))
+                self.assertEqual(set(last.values()), {b""})
+
     def test_slow_link_gets_smaller_pictures_while_moving(self):
         viewer = self.start_over_link(60e3, 0.1)
         first = [width for _, width in kitty_pictures(viewer.since(0))]

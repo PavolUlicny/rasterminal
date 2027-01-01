@@ -145,6 +145,7 @@ namespace app
                 bool clear = false;   // the whole screen, then everything is drawn again
                 bool repaint = false; // the last image again, the terminal lost it
                 bool cut = false;     // the last write stopped partway, perhaps inside an image
+                bool unsent = false;  // the removal of the image may not have gone out
             };
 
             // A frame that waits for the terminal to be through with the one before.
@@ -498,10 +499,11 @@ namespace app
             {
                 m_out.clear();
                 m_held.reset();
-                if (m_need.cut)
+                if (m_need.cut || m_need.unsent)
                 {
                     m_presenter.forget(true);
                     m_need.cut = false;
+                    m_need.unsent = false;
                 }
                 m_sender.close(m_out);
                 m_presenter.withdraw(m_out);
@@ -578,7 +580,8 @@ namespace app
                 m_out.clear();
                 if (m_need.clear)
                 {
-                    m_presenter.forget(m_need.cut);
+                    m_presenter.forget(m_need.cut || m_need.unsent);
+                    m_need.unsent = true;
                     m_need.cut = false;
                     m_sender.close(m_out);
                     // VS Code hatches the cells of a deleted image until something clears them.
