@@ -469,6 +469,21 @@ TEST(frame_sender, a_slow_link_gets_steps_in_parts)
     ASSERT_EQ(count(all, "!"), 0u);
 }
 
+// A packet lost on the way back holds up the first answers, which then come together. That says nothing about the
+// line.
+TEST(frame_sender, first_answers_that_come_together_are_no_fast_line)
+{
+    Caller caller(SMALL);
+    caller.letters.scale = 100; // 100 KB in full
+    (void)caller.move();
+    caller.now += milliseconds(240);
+    caller.sender.answered(Answer::Status, caller.now);
+    caller.sender.answered(Answer::Status, caller.now);
+    const std::string out = caller.rest();
+    ASSERT_EQ(count(out, "]"), 0u);
+    ASSERT_TRUE(out.size() > 1 && out.size() < 30000);
+}
+
 // Few colors make room for a larger picture, which a slow computer cannot draw anyway.
 TEST(frame_sender, a_slow_computer_on_a_fast_link_sends_all_colors)
 {

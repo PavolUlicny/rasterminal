@@ -944,13 +944,16 @@ namespace output
         // On a jittery line every frame's time holds some of the jitter, which is not the link's speed. The
         // times of the frames themselves wobble then too, while a single stall only looks like jitter.
         const double jitter = std::min(m_jitter, 2 * m_time.noise());
+        const bool first = !m_time.known();
         m_time.learn(
             load, std::max(0.0, took - (0.7 * std::max(0.0, jitter - SSH_STEP))), steps() ? 0.4 * SSH_STEP : 0
         );
         m_fixed = m_time.fixed();
         const auto count = static_cast<double>(m_frames.size());
         const double span = now - first_at(m_frames);
-        m_rate = 1 / std::max(m_time.per_byte(), FASTEST);
+        // The first answers can come together, as after a lost packet, which must not pass for a fast line.
+        const double least = first ? 0.5 * std::min(SSH_STEP, m_round_trip) / load : FASTEST;
+        m_rate = 1 / std::max(m_time.per_byte(), least);
         // What went through in the time left beside the fixed parts is a lower limit. The fixed part counts
         // as short as it may be, else a wrong one would leave no time and so prove itself.
         const double fixed = std::max(0.0, m_fixed - (2 * m_time.spread(0)));
