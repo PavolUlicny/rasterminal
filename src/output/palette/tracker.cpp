@@ -116,7 +116,7 @@ namespace palette
             return false;
         }
         const bool cut = m_points.empty() || (m_error && *error > (CUT_FACTOR * *m_error) + CUT_MORE);
-        m_error = cut ? std::nullopt : error;
+        m_error = error;
         return cut;
     }
 
@@ -128,11 +128,13 @@ namespace palette
         {
             m_palette = std::move(m_next);
         }
+        // A late palette has as many colors as the picture before was to have.
+        const bool fewer = count < m_count;
         m_count = count;
         const bool appeared = background.has_value() != m_background.has_value();
         const bool other_background = background != m_background;
         m_background = background;
-        m_late = !m_fresh && !other_background;
+        m_late = !m_fresh && !other_background && !fewer;
         if (!m_fresh && (is_cut(picture, pool) || appeared))
         {
             m_follower.forget();
@@ -143,6 +145,8 @@ namespace palette
         {
             fit_moving(picture, pool);
             m_palette = std::move(m_next);
+            // The next picture of the same scene is as close to it, measured with turns of up to 20 degrees.
+            m_error = m_sample.error(picture, m_palette, pool);
         }
         return m_palette;
     }

@@ -176,13 +176,9 @@ namespace palette
         collect(m_fine, SMOOTH_WEIGHT);
     }
 
-    std::optional<float>
-    Sample::error(const render::Image &picture, const Palette &palette, platform::ThreadPool *pool) const
+    std::optional<float> Sample::error(const render::Image &picture, const Palette &palette, platform::ThreadPool *pool)
     {
-        if (picture.width != m_width || picture.height != m_height)
-        {
-            return std::nullopt;
-        }
+        place(picture.width, picture.height);
         const size_t step = std::max<size_t>(1, m_positions.size() / TESTED);
         const size_t tested = (m_positions.size() + step - 1) / step;
         // Added up per block, so that the sum does not depend on the threads.

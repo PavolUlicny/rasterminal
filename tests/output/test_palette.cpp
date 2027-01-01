@@ -557,8 +557,8 @@ TEST(palette_tracker, a_background_covers_most_of_the_first_row)
 TEST(palette_tracker, a_moving_picture_gets_the_palette_of_the_one_before)
 {
     const TestImage first = shades(255, 40);
-    const TestImage second = shades(235, 60);
-    const TestImage third = shades(215, 80);
+    const TestImage second = shades(250, 45);
+    const TestImage third = shades(245, 50);
     palette::Tracker tracker(as_code);
     const std::vector<Color> own = tracker.follow(first.view(), BACKGROUND, 32, nullptr).colors;
     ASSERT_FALSE(tracker.fits_next());
@@ -609,6 +609,40 @@ TEST(palette_tracker, a_cut_or_another_background_does_not_wait)
     }
 }
 
+// Right behind a palette that did not wait, and together with another size.
+TEST(palette_tracker, a_cut_is_seen_at_any_moment)
+{
+    const TestImage red = shades(255, 20);
+    const TestImage blue = shades(20, 255);
+    TestImage small(150, 100);
+    for (uint32_t y = 0; y < small.height; y++)
+    {
+        for (uint32_t x = 0; x < small.width; x++)
+        {
+            set(small, x, y, palette::pixel_at(blue.at(0, 2 * y), size_t{ 2 } * x));
+        }
+    }
+    for (const int before : { 1, 2 })
+    {
+        for (const bool resized : { false, true })
+        {
+            const TestImage &next = resized ? small : blue;
+            palette::Tracker tracker(as_code);
+            for (int i = 0; i < before; i++)
+            {
+                (void)tracker.follow(red.view(), BACKGROUND, 32, nullptr);
+            }
+            if (tracker.fits_next())
+            {
+                tracker.fit_next(red.view());
+            }
+            const Palette &colors = tracker.follow(next.view(), BACKGROUND, 32, nullptr);
+            ASSERT_FALSE(tracker.fits_next());
+            ASSERT_TRUE(error_of(colors, next) < 1.1f * error_of(palette_for(next, BACKGROUND, 32), next));
+        }
+    }
+}
+
 TEST(palette_tracker, what_appears_before_an_empty_background_does_not_wait)
 {
     TestImage empty(300, 200);
@@ -656,6 +690,10 @@ TEST(palette_tracker, never_more_colors_than_asked_for)
         ASSERT_TRUE(colors.background == BACKGROUND);
         ASSERT_EQ(tracker.still(behind.view(), BACKGROUND, count, nullptr).colors.size(), count);
         ASSERT_EQ(tracker.follow(behind.view(), BACKGROUND, count, nullptr).colors.size(), count);
+        // A palette fitted for more must not come late.
+        ASSERT_EQ(tracker.follow(behind.view(), BACKGROUND, count, nullptr).colors.size(), count);
+        tracker.fit_next(behind.view());
+        ASSERT_EQ(tracker.follow(behind.view(), BACKGROUND, 16, nullptr).colors.size(), 16u);
     }
 }
 

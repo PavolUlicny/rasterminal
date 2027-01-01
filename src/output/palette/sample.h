@@ -39,9 +39,9 @@ namespace palette
         [[nodiscard]] const Cells &cells() const noexcept { return m_cells; }
 
         // The mean distance of some of the sampled pixels to their nearest color, in dE. Empty when
-        // too few of them are not background, or before a picture of this size was read.
+        // too few of them are not background.
         [[nodiscard]] std::optional<float>
-        error(const render::Image &picture, const Palette &palette, platform::ThreadPool *pool) const;
+        error(const render::Image &picture, const Palette &palette, platform::ThreadPool *pool);
 
       private:
         struct Position
