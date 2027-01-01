@@ -142,10 +142,9 @@ namespace app
           private:
             struct Need
             {
-                bool clear = false;   // the whole screen, then everything is drawn again
-                bool repaint = false; // the last image again, the terminal lost it
-                bool cut = false;     // the last write stopped partway, perhaps inside an image
-                bool unsent = false;  // the removal of the image may not have gone out
+                bool clear = false;  // the whole screen, then everything is drawn again
+                bool cut = false;    // the last write stopped partway, perhaps inside an image
+                bool unsent = false; // the removal of the image may not have gone out
             };
 
             // A frame that waits for the terminal to be through with the one before.
@@ -452,7 +451,6 @@ namespace app
             {
                 m_help_first = 0;
                 m_need.clear = true;
-                m_need.repaint = true;
                 if (m_view.image() == nullptr)
                 {
                     m_view.redraw().image = true;
@@ -524,7 +522,6 @@ namespace app
                 // reader holds the start of has lost its end; the next byte must not extend it.
                 m_reader = m_session.input_reader();
                 m_need.clear = true;
-                m_need.repaint = true;
             }
 
             void layout(const terminal::Size &size)
@@ -602,7 +599,7 @@ namespace app
                     redraw = { .image = redraw.image };
                     return write();
                 }
-                const bool again = m_need.repaint || m_need.clear;
+                const bool again = m_need.clear;
                 if (m_held && !again)
                 {
                     return now < m_sender.send_at() || send_held();
@@ -780,7 +777,6 @@ namespace app
                 case terminal::WriteResult::Interrupted:
                     // The frame was cut short by a control request; draw it all again after it.
                     m_need.clear = true;
-                    m_need.repaint = true;
                     m_need.cut = true;
                     return true;
                 case terminal::WriteResult::Closed:
