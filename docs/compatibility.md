@@ -12,7 +12,7 @@
 
 rasterminal asks the terminal what it can draw, so others with these protocols work too. `--graphics` picks a protocol yourself, and `--color` sets the color depth.
 
-**The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. Pixel graphics do not work through those, so run rasterminal outside them for full resolution. In zellij they work locally but not over SSH.
+**The image is blocky.** The terminal reports neither kitty graphics nor sixel, or you are inside tmux or GNU screen. Pixel graphics do not work through those, so run rasterminal outside them for full resolution. In zellij they work locally but not over SSH. Over SSH into a Windows machine only block characters work, in any terminal, because the Windows console in between drops pixel graphics.
 
 **Boxes or gaps in a picture of block characters.** The font lacks some of them. `--glyphs reduced` draws with the two that nearly every font has.
 
