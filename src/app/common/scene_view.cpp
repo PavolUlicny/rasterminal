@@ -306,7 +306,7 @@ namespace app
             }
         }
         // A render already asked for waits for the help screen to close.
-        if ((m_awaited && !m_redraw.image) || m_state.animation_held())
+        if ((m_awaited && !m_redraw.image && !m_redraw.refresh) || m_state.animation_held())
         {
             earlier(Clock::now() + COMPILE_POLL);
         }

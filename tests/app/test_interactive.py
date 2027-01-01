@@ -1112,6 +1112,12 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_frame(lambda f: b"Esc closes" in f, mark)
         time.sleep(1.5)
         self.assertEqual(viewer.images(mark), [])
+        # The look is ready by now, so nothing is left to poll for.
+        if sys.platform.startswith("linux"):
+            switches = voluntary_switches(viewer.pid)
+            time.sleep(1.0)
+            switches = voluntary_switches(viewer.pid) - switches
+            self.assertLess(switches, 10, f"{switches} wakeups in 1 s under help")
         viewer.send(b"\x1b")
         viewer.wait_images(1, mark)
         self.quit(viewer)
