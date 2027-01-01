@@ -807,7 +807,13 @@ selects 24-bit color.
 .BR SSH_CONNECTION ", " SSH_CLIENT ", " SSH_TTY
 Set by sshd. Inside zellij they make
 .B \-\-graphics auto
-draw blocks, since kitty graphics then ran seconds behind.
+draw blocks, since kitty graphics then ran seconds behind. Inside tmux before
+3.6, GNU screen, zellij and mosh, and in the Windows console, they make moving
+frames small and limit them to 10 a second unless
+.B \-\-target\-fps
+or
+.B \-\-motion\-quality
+says otherwise. Elsewhere the first picture is a small one.
 .TP
 .BR XDG_CONFIG_HOME ", " HOME
 Locate the configuration file; see
