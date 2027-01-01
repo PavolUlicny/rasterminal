@@ -131,7 +131,8 @@ namespace output
 
         // The terminal lost what was shown (resize, resume from suspend): the next encode sends
         // a full image instead of a difference. `cut`: the last write stopped partway, which can
-        // leave the terminal inside an image transmission.
+        // leave the terminal inside an image transmission. `withdraw` has to follow before a picture that
+        // can be abandoned, or the old image stays.
         virtual void forget(bool cut) = 0;
 
         // Appends the bytes that remove what a screen clear leaves of the shown image, such as a
