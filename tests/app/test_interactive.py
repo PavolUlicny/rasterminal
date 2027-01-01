@@ -744,6 +744,8 @@ class InteractiveTest(support.BinaryTest):
         self.assertFalse(same(dragged, start))
         self.assertTrue(same(view_after(smoothed, *drag), dragged))
         self.assertTrue(same(view_after(smoothed, *drag[:-1], drag[-1] + b"r"), start))
+        # The help screen takes no drags, and the one before it closes must not show up later.
+        self.assertTrue(same(view_after(smoothed, b"?", *drag, b"\x1b"), start))
         self.quit(viewer)
         self.quit(smoothed)
 

@@ -364,7 +364,7 @@ namespace app
                     }
                     pointer = *converted;
                 }
-                if (payload == viewer::Payload::Drag && m_smooths_drags)
+                if (payload == viewer::Payload::Drag && m_smooths_drags && !m_state.help_open())
                 {
                     apply(m_drag.add(action, pointer), now);
                     m_view.redraw().image = true;
