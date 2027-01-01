@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <tuple>
 #include <vector>
 
 namespace palette
@@ -26,6 +27,9 @@ namespace palette
     {
       public:
         static constexpr size_t COUNT = 4;
+        // A bit for each color.
+        using ColorSet = std::array<uint64_t, 4>;
+        static_assert(MAX_COLORS <= 64 * std::tuple_size_v<ColorSet>);
         // Costs are squared dE above the nearest color's, in this many parts.
         static constexpr int COST_SCALE = 16;
 
@@ -41,6 +45,7 @@ namespace palette
             std::array<int16_t, COUNT> red{};
             std::array<int16_t, COUNT> green{};
             std::array<int16_t, COUNT> blue{};
+            ColorSet close{}; // the colors pair_for has to look at, only in a crowded palette
         };
         static constexpr int16_t MOST_BASE = 12000;
         static constexpr int16_t MOST_SLOPE = 800;
@@ -94,13 +99,23 @@ namespace palette
 
             void insert(size_t index, float squared) noexcept;
         };
-        // The nearest colors, up to `beyond` dE further away than the first.
-        [[nodiscard]] Near nearest(Lab color, float beyond) const noexcept;
+        // Squared distances to some of the colors, in the colors' order.
+        struct Distances
+        {
+            std::array<float, MAX_COLORS> squared;
+            std::array<uint8_t, MAX_COLORS> color;
+            size_t count;
+            float least;
+        };
+        // The nearest of them, up to `beyond` dE further away than the first.
+        [[nodiscard]] static Near nearest(const Distances &distances, float beyond) noexcept;
+        [[nodiscard]] Near nearest_close(Lab color, const ColorSet &close) const noexcept;
         const Cell &fill(Cell &cell, uint32_t pixel, Cell &spare) noexcept;
         void compute(Cell &cell, uint32_t pixel) const noexcept;
 
         std::vector<Cell> m_cells;
         Palette m_palette;
+        bool m_crowded = false;
         uint32_t m_ready = 0; // the state of a filled cell; one less while a thread fills it
     };
 } // namespace palette

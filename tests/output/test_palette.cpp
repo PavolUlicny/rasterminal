@@ -416,6 +416,148 @@ TEST(palette_candidates, threads_that_fill_the_same_cells_agree)
 
 namespace
 {
+    // Colors so close together that many of them come into question for a pixel.
+    Palette crowd(size_t count, uint32_t range, std::mt19937_64 &random)
+    {
+        Palette colors;
+        const auto code = [&random](uint32_t least, uint32_t codes)
+        { return static_cast<uint8_t>(least + (static_cast<uint32_t>(random()) % codes)); };
+        const std::array<uint8_t, 3> least = { code(0, 200), code(0, 200), code(0, 200) };
+        for (size_t i = 0; i < count; i++)
+        {
+            const Color color = { code(least[0], range), code(least[1], range), code(least[2], range) };
+            const Lab lab = cielab_from_srgb8(color);
+            colors.lab.L[i] = lab.L;
+            colors.lab.a[i] = lab.a;
+            colors.lab.b[i] = lab.b;
+            colors.colors.push_back(color);
+        }
+        return colors;
+    }
+
+    uint32_t pixel_near(const Palette &colors, std::mt19937_64 &random)
+    {
+        const Color color = colors.colors[static_cast<uint32_t>(random()) % colors.colors.size()];
+        const auto moved = [&random](uint8_t code)
+        { return static_cast<uint32_t>(std::clamp(int{ code } + static_cast<int>(random() % 41) - 20, 0, 255)); };
+        return moved(color.r) | (moved(color.g) << 8u) | (moved(color.b) << 16u);
+    }
+
+    // What a pair costs in dE, with the limits and the noise of Candidates. Both colors are the same when
+    // one is enough.
+    float cost_of(size_t first, size_t second, Lab color, const Palette &colors)
+    {
+        const Lab start = colors.lab[first];
+        const Lab way = { colors.lab[second].L - start.L, colors.lab[second].a - start.a,
+                          colors.lab[second].b - start.b };
+        const float length = palette::squared_distance(colors.lab[second], start);
+        const float alone = std::sqrt(palette::squared_distance(start, color));
+        if (length == 0.0f)
+        {
+            return alone;
+        }
+        const float share =
+            (((color.L - start.L) * way.L) + ((color.a - start.a) * way.a) + ((color.b - start.b) * way.b)) / length;
+        if (length > 2.5f * 2.5f || std::fabs(way.L) > 1.2f || share <= 0.0f || share >= 1.0f)
+        {
+            return 1e9f;
+        }
+        const Lab mixed = { start.L + (share * way.L), start.a + (share * way.a), start.b + (share * way.b) };
+        return std::sqrt(palette::squared_distance(mixed, color)) + (0.08f * std::sqrt(length));
+    }
+
+    // The distance to the best mix of two of the four nearest colors or to the nearest one alone, with
+    // what the noise of a mix costs. Looks at every color.
+    float least_cost(uint32_t pixel, const Palette &colors)
+    {
+        const Lab color = palette::lab_of_pixel(pixel);
+        std::vector<std::pair<float, size_t>> near;
+        near.reserve(colors.colors.size());
+        for (size_t i = 0; i < colors.colors.size(); i++)
+        {
+            near.emplace_back(std::sqrt(palette::squared_distance(colors.lab[i], color)), i);
+        }
+        std::ranges::partial_sort(near, near.begin() + Candidates::COUNT);
+        float least = near[0].first;
+        for (size_t i = 0; i < Candidates::COUNT; i++)
+        {
+            for (size_t j = i + 1; j < Candidates::COUNT && near[j].first < near[0].first + 2.5f; j++)
+            {
+                least = std::min(least, cost_of(near[i].second, near[j].second, color, colors));
+            }
+        }
+        return least;
+    }
+} // namespace
+
+// The lists of close colors leave out none that matters.
+TEST(palette_candidates, a_crowded_palette_finds_the_same_pairs_as_a_look_at_every_color)
+{
+    std::mt19937_64 random = repeatable();
+    for (const size_t count : { size_t{ 129 }, size_t{ 192 }, size_t{ 250 } })
+    {
+        size_t mixed = 0;
+        for (const uint32_t range : { 16u, 24u, 32u, 40u, 48u, 56u })
+        {
+            const Palette colors = crowd(count, range, random);
+            Candidates candidates;
+            candidates.use(colors);
+            Candidates::Cell spare;
+            for (int i = 0; i < 2000; i++)
+            {
+                const uint32_t pixel = pixel_near(colors, random);
+                const palette::Pair pair = candidates.pair_for(pixel, spare);
+                const float cost = cost_of(pair.first, pair.second, palette::lab_of_pixel(pixel), colors);
+                ASSERT_NEAR(cost, least_cost(pixel, colors), 1e-3);
+                mixed += static_cast<size_t>(pair.first != pair.second);
+            }
+        }
+        ASSERT_TRUE(mixed > 300);
+    }
+}
+
+// Every color up to 2.5 dE further away than the nearest one, for each pixel of a cell.
+TEST(palette_candidates, the_close_colors_of_a_cell_hold_all_that_its_pixels_need)
+{
+    std::mt19937_64 random = repeatable();
+    for (int round = 0; round < 24; round++)
+    {
+        Palette colors = crowd(round % 3 == 0 ? 130 : 250, 24 + (8 * (static_cast<uint32_t>(round) % 5)), random);
+        if (round % 2 == 0)
+        {
+            colors.background = BACKGROUND;
+        }
+        Candidates candidates;
+        candidates.use(colors);
+        const Candidates::Lookup cells(candidates);
+        Candidates::Cell spare;
+        for (int i = 0; i < 60; i++)
+        {
+            const uint32_t corner = pixel_near(colors, random) & 0xF8F8F8u;
+            const Candidates::Cell &cell = cells.at(corner, spare);
+            for (uint32_t code = 0; code < 512; code++)
+            {
+                const uint32_t pixel = corner | (code & 7u) | ((code & 56u) << 5u) | ((code & 448u) << 10u);
+                const Lab lab = palette::lab_of_pixel(pixel);
+                std::array<float, palette::MAX_COLORS> distance{};
+                float nearest = 1e9f;
+                for (size_t j = colors.first(); j < colors.colors.size(); j++)
+                {
+                    distance[j] = std::sqrt(palette::squared_distance(colors.lab[j], lab));
+                    nearest = std::min(nearest, distance[j]);
+                }
+                for (size_t j = colors.first(); j < colors.colors.size(); j++)
+                {
+                    const bool close = ((cell.close[j / 64] >> (j % 64)) & 1u) != 0;
+                    ASSERT_TRUE(close || distance[j] >= nearest + 2.5f);
+                }
+            }
+        }
+    }
+}
+
+namespace
+{
     double distance_to_nearest(const palette::Cells &cells, const std::vector<Lab> &points)
     {
         double sum = 0;

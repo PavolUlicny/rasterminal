@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,22 @@ namespace palette
             );
         }
 
+        // How far the cell's pixels are from its middle. The furthest is always a corner.
+        float cell_radius(uint32_t pixel, Lab middle) noexcept
+        {
+            constexpr uint32_t LAST = Candidates::CELL_CODES - 1;
+            constexpr uint32_t CHANNELS = 0x010101u;
+            constexpr float ROUNDING = 1e-3f;
+            float furthest = 0.0f;
+            for (const uint32_t corner :
+                 { 0x000000u, 0x000001u, 0x000100u, 0x000101u, 0x010000u, 0x010001u, 0x010100u, 0x010101u })
+            {
+                const uint32_t at = (pixel & ~(CHANNELS * LAST)) | (corner * LAST);
+                furthest = std::max(furthest, squared_distance(lab_of_pixel(at), middle));
+            }
+            return std::sqrt(furthest) + ROUNDING;
+        }
+
         float middle(uint32_t code) noexcept
         {
             constexpr auto HALF = static_cast<float>(Candidates::CELL_CODES - 1) / 2.0f;
@@ -63,6 +80,7 @@ namespace palette
             return;
         }
         m_palette = palette;
+        m_crowded = palette.colors.size() - palette.first() > CROWDED;
         m_ready += 2;
     }
 
@@ -80,34 +98,43 @@ namespace palette
         count = std::min(count + 1, COUNT);
     }
 
-    Candidates::Near Candidates::nearest(Lab color, float beyond) const noexcept
+    Candidates::Near Candidates::nearest(const Distances &distances, float beyond) noexcept
     {
-        const LabColors &colors = m_palette.lab;
-        const size_t first = m_palette.first();
-        const size_t count = m_palette.colors.size();
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): filled below
-        std::array<float, MAX_COLORS> distance;
-        float least = std::numeric_limits<float>::max();
-        for (size_t j = first; j < count; j++)
-        {
-            distance[j] = squared_distance(colors[j], color);
-        }
-        for (size_t j = first; j < count; j++)
-        {
-            least = std::min(least, distance[j]);
-        }
-        const float reach = std::sqrt(least) + beyond;
+        const float reach = std::sqrt(distances.least) + beyond;
         float limit = reach * reach;
         Near near;
-        for (size_t j = first; j < count; j++)
+        for (size_t i = 0; i < distances.count; i++)
         {
-            if (distance[j] < limit)
+            if (distances.squared[i] < limit)
             {
-                near.insert(j, distance[j]);
+                near.insert(distances.color[i], distances.squared[i]);
                 limit = near.count == COUNT ? near.distance[COUNT - 1] : limit;
             }
         }
         return near;
+    }
+
+    Candidates::Near Candidates::nearest_close(Lab color, const ColorSet &close) const noexcept
+    {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): filled below
+        Distances distances;
+        size_t count = 0;
+        float least = std::numeric_limits<float>::max();
+        for (size_t word = 0; word < close.size(); word++)
+        {
+            for (uint64_t bits = close[word]; bits != 0; bits &= bits - 1)
+            {
+                const size_t j = (word * 64) + static_cast<size_t>(std::countr_zero(bits));
+                const float squared = squared_distance(m_palette.lab[j], color);
+                distances.squared[count] = squared;
+                distances.color[count] = static_cast<uint8_t>(j);
+                least = std::min(least, squared);
+                count++;
+            }
+        }
+        distances.count = count;
+        distances.least = least;
+        return nearest(distances, PAIR_REACH);
     }
 
     const Candidates::Cell &Candidates::fill(Cell &cell, uint32_t pixel, Cell &spare) noexcept
@@ -143,7 +170,35 @@ namespace palette
             curve[i] = value > LINEAR_BELOW ? 1.0f / (3.0f * root * root) : LINEAR_SLOPE;
         }
         const Lab color = cielab_from_linear(light[0].value, light[1].value, light[2].value);
-        const Near near = nearest(color, CELL_REACH);
+        const size_t skipped = m_palette.first();
+        const size_t count = m_palette.colors.size() - skipped;
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): filled below
+        Distances distances;
+        distances.count = count;
+        distances.least = std::numeric_limits<float>::max();
+        for (size_t i = 0; i < count; i++)
+        {
+            distances.squared[i] = squared_distance(m_palette.lab[skipped + i], color);
+            distances.color[i] = static_cast<uint8_t>(skipped + i);
+        }
+        // A loop of its own, so that the compiler uses vectors for the one above.
+        for (size_t i = 0; i < count; i++)
+        {
+            distances.least = std::min(distances.least, distances.squared[i]);
+        }
+        const Near near = nearest(distances, CELL_REACH);
+        if (m_crowded)
+        {
+            // Seen from a pixel, its nearest color can be a radius further away than the middle's, and
+            // any color a radius nearer.
+            const float reach = std::sqrt(near.distance[0]) + PAIR_REACH + (2.0f * cell_radius(pixel, color));
+            cell.close = {};
+            for (size_t i = 0; i < count; i++)
+            {
+                const size_t j = skipped + i;
+                cell.close[j / 64] |= uint64_t{ distances.squared[i] < reach * reach } << (j % 64);
+            }
+        }
         const Lab first = m_palette.lab[near.color[0]];
         for (size_t k = 0; k < COUNT; k++)
         {
@@ -180,15 +235,15 @@ namespace palette
     {
         const Lab color = lab_of_pixel(pixel);
         const LabColors &colors = m_palette.lab;
+        const Lookup cells(*this);
+        const Cell &cell = cells.at(pixel, spare);
         Near near;
-        if (m_palette.colors.size() - m_palette.first() > CROWDED)
+        if (m_crowded)
         {
-            near = nearest(color, PAIR_REACH);
+            near = nearest_close(color, cell.close);
         }
         else
         {
-            const Lookup cells(*this);
-            const Cell &cell = cells.at(pixel, spare);
             for (size_t k = 0; k < COUNT; k++)
             {
                 if (k == 0 || cell.base[k] < MOST_BASE)
