@@ -50,7 +50,7 @@ namespace palette
       private:
         [[nodiscard]] bool is_cut(const render::Image &picture, platform::ThreadPool *pool);
         void fit_moving(const render::Image &picture, platform::ThreadPool *pool);
-        [[nodiscard]] Palette build(const std::vector<Lab> &points);
+        [[nodiscard]] Palette build(const std::vector<Lab> &points, platform::ThreadPool *pool);
 
         Round m_round;
         Sample m_sample;

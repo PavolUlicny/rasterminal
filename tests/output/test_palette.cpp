@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -838,10 +839,84 @@ namespace
     float error_of(const Palette &colors, const TestImage &image)
     {
         palette::Sample sample;
-        sample.read(image.view(), colors.background);
+        sample.read(image.view(), colors.background, nullptr);
         return sample.error(image.view(), colors, nullptr).value_or(1e9f);
     }
 } // namespace
+
+TEST(palette_sample, groups_every_pixel_but_the_background_on_any_number_of_threads)
+{
+    struct Group
+    {
+        float count = 0;
+        std::array<float, 3> sum{};
+    };
+    platform::ThreadPool pool(4);
+    const TestImage image = mixed_picture(150, 60);
+    const auto pixel = [&image](uint32_t x, uint32_t y) { return palette::pixel_at(image.at(0, y), x); };
+    const auto is_smooth = [&](uint32_t x, uint32_t y)
+    {
+        if (x < 2 || y < 2 || x + 2 >= image.width || y + 2 >= image.height)
+        {
+            return false;
+        }
+        const std::array<uint32_t, 5> codes = { palette::green(pixel(x, y)), palette::green(pixel(x - 2, y)),
+                                                palette::green(pixel(x + 2, y)), palette::green(pixel(x, y - 2)),
+                                                palette::green(pixel(x, y + 2)) };
+        return *std::ranges::max_element(codes) - *std::ranges::min_element(codes) <= 2;
+    };
+    palette::Sample alone;
+    palette::Sample together;
+    // A larger picture first, whose pixels must not stay.
+    const TestImage larger = mixed_picture(170, 90);
+    alone.read(larger.view(), std::nullopt, nullptr);
+    together.read(larger.view(), std::nullopt, &pool);
+    for (const std::optional<uint32_t> background : { std::optional(BACKGROUND), std::optional<uint32_t>() })
+    {
+        // Groups are 2 codes wide in smooth areas, where pixels count twice, and 4 elsewhere. Those of
+        // textures come first, each kind in the order of its first pixels.
+        std::array<std::vector<Group>, 2> groups;
+        std::array<std::map<uint32_t, size_t>, 2> places;
+        for (uint32_t y = 0; y < image.height; y++)
+        {
+            for (uint32_t x = 0; x < image.width; x++)
+            {
+                const uint32_t code = pixel(x, y);
+                if (code == background)
+                {
+                    continue;
+                }
+                const size_t kind = is_smooth(x, y) ? 1 : 0;
+                const uint32_t key = code & (kind == 1 ? 0xFEFEFEu : 0xFCFCFCu);
+                const auto [place, added] = places[kind].try_emplace(key, groups[kind].size());
+                if (added)
+                {
+                    groups[kind].emplace_back();
+                }
+                Group &group = groups[kind][place->second];
+                group.count++;
+                group.sum[0] += static_cast<float>(palette::red(code));
+                group.sum[1] += static_cast<float>(palette::green(code));
+                group.sum[2] += static_cast<float>(palette::blue(code));
+            }
+        }
+        alone.read(image.view(), background, nullptr);
+        together.read(image.view(), background, &pool);
+        const palette::Cells &cells = alone.cells();
+        ASSERT_TRUE(cells.L == together.cells().L && cells.a == together.cells().a);
+        ASSERT_TRUE(cells.b == together.cells().b && cells.weight == together.cells().weight);
+        ASSERT_EQ(cells.size(), groups[0].size() + groups[1].size());
+        for (size_t i = 0; i < cells.size(); i++)
+        {
+            const bool smooth = i >= groups[0].size();
+            const Group &group = smooth ? groups[1][i - groups[0].size()] : groups[0][i];
+            const auto light = [&group](size_t channel)
+            { return palette::linear_light_at(group.sum[channel] / group.count).value; };
+            ASSERT_TRUE(palette::squared_distance(cells[i], cielab_from_linear(light(0), light(1), light(2))) < 1e-4f);
+            ASSERT_EQ(cells.weight[i], group.count * (smooth ? 2.0f : 1.0f));
+        }
+    }
+}
 
 TEST(palette_tracker, a_background_covers_most_of_the_first_row)
 {

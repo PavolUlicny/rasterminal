@@ -4,6 +4,7 @@
 #include "src/output/palette/palette.h"
 #include "src/output/palette/pixel.h"
 #include "src/output/palette/sample.h"
+#include "src/output/parallel.h"
 #include "src/platform/thread_pool.h"
 #include "src/render/image.h"
 #include "src/terminal/cielab.h"
@@ -27,6 +28,7 @@ namespace palette
 
         constexpr int MOVING_PASSES = 5;
         constexpr int STILL_PASSES = 3;
+        constexpr size_t ROUNDED = 16; // points of a task
 
         // For pixels the sample missed, when it found nothing but background.
         constexpr Lab MIDDLE_GRAY = { 50.0f, 0.0f, 0.0f };
@@ -58,7 +60,7 @@ namespace palette
         return count * 2 > picture.width ? std::optional(first) : std::nullopt;
     }
 
-    Palette Tracker::build(const std::vector<Lab> &points)
+    Palette Tracker::build(const std::vector<Lab> &points, platform::ThreadPool *pool)
     {
         Palette palette;
         palette.background = m_background;
@@ -67,16 +69,25 @@ namespace palette
             palette.colors.push_back(m_round(cielab_from_srgb8(color_of(*m_background))));
         }
         m_rounded.resize(points.size());
-        for (size_t i = 0; i < points.size(); i++)
-        {
-            if (i >= m_points.size() || !same(m_points[i], points[i]))
+        output::detail::for_ranges(
+            pool, points.size(), ROUNDED,
+            [&](size_t begin, size_t end, size_t /*slot*/)
             {
-                m_rounded[i] = m_round(points[i]);
+                for (size_t i = begin; i < end; i++)
+                {
+                    if (i >= m_points.size() || !same(m_points[i], points[i]))
+                    {
+                        m_rounded[i] = m_round(points[i]);
+                    }
+                }
             }
+        );
+        for (const Color color : m_rounded)
+        {
             const auto begin = palette.colors.begin() + static_cast<std::ptrdiff_t>(palette.first());
-            if (std::find(begin, palette.colors.end(), m_rounded[i]) == palette.colors.end())
+            if (std::find(begin, palette.colors.end(), color) == palette.colors.end())
             {
-                palette.colors.push_back(m_rounded[i]);
+                palette.colors.push_back(color);
             }
         }
         m_points = points;
@@ -96,9 +107,9 @@ namespace palette
 
     void Tracker::fit_moving(const render::Image &picture, platform::ThreadPool *pool)
     {
-        m_sample.read(picture, m_background);
+        m_sample.read(picture, m_background, pool);
         m_follower.step(m_sample.cells(), m_count - (m_background ? 1 : 0), MOVING_PASSES, pool);
-        m_next = build(m_follower.points());
+        m_next = build(m_follower.points(), pool);
     }
 
     void Tracker::fit_next(const render::Image &picture)
@@ -156,13 +167,13 @@ namespace palette
     )
     {
         m_background = background;
-        m_sample.read(picture, background);
+        m_sample.read(picture, background, pool);
         std::vector<Lab> points;
         if (m_sample.cells().size() != 0)
         {
             points = fit(m_sample.cells(), count - (background ? 1 : 0), STILL_PASSES, pool);
         }
-        m_palette = build(points);
+        m_palette = build(points, pool);
         m_fresh = true;
         m_late = false;
         return m_palette;

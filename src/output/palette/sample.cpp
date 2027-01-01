@@ -26,8 +26,15 @@ namespace palette
         constexpr size_t MOST_FINE = 6144;
         // Banding shows most in smooth areas.
         constexpr float SMOOTH_WEIGHT = 2.0f;
-        constexpr uint32_t FINE = 1u << 24u;
+        constexpr uint32_t SMOOTH = 1u << 24u; // above a pixel's codes
+        constexpr uint32_t FINE = 1u << 24u;   // above a key's
         constexpr uint32_t COARSE = 1u << 25u;
+        static_assert(Sample::MOST < 0xFFFF);
+        // The pixels are far apart, so each would wait for the memory. This many are asked for ahead.
+        constexpr size_t AHEAD = 16;
+
+        constexpr size_t READ = 1024;     // pixels of a task
+        constexpr size_t CONVERTED = 256; // groups of a task
 
         constexpr size_t TESTED = 1536;
         constexpr int LEAST_TESTED = 32;
@@ -55,6 +62,15 @@ namespace palette
             return high - low <= SMOOTH_RANGE;
         }
 
+        // What is_smooth reads, in rows that all exist.
+        void fetch(const render::Image &picture, uint32_t x, uint32_t y) noexcept
+        {
+            for (const uint32_t row : { std::max(y, 2u) - 2, y, std::min(y + 2, picture.height - 1) })
+            {
+                __builtin_prefetch(picture.row(row) + (size_t{ x } * 4));
+            }
+        }
+
         float nearest_distance(Lab color, const Palette &palette) noexcept
         {
             float nearest = std::numeric_limits<float>::max();
@@ -66,12 +82,20 @@ namespace palette
         }
     } // namespace
 
-    void Cells::clear()
+    void Cells::resize(size_t count)
     {
-        L.clear();
-        a.clear();
-        b.clear();
-        weight.clear();
+        for (std::vector<float> *values : { &L, &a, &b, &weight })
+        {
+            values->resize(count);
+        }
+    }
+
+    void Cells::set(size_t index, Lab color, float how_much) noexcept
+    {
+        L[index] = color.L;
+        a[index] = color.a;
+        b[index] = color.b;
+        weight[index] = how_much;
     }
 
     void Cells::add(Lab color, float how_much)
@@ -113,67 +137,96 @@ namespace palette
         }
     }
 
-    bool Sample::gather(uint32_t key, uint32_t pixel, std::vector<uint32_t> &used, size_t most)
+    bool Sample::gather(uint32_t key, uint32_t pixel, Groups &groups, size_t most)
     {
-        uint32_t index = (key * 0x9E3779B1u) >> (32u - SLOT_BITS);
-        while (m_slots[index].key != key)
+        uint32_t slot = (key * 0x9E3779B1u) >> (32u - SLOT_BITS);
+        while (m_slots[slot] != 0)
         {
-            if (m_slots[index].key == 0)
+            const size_t at = size_t{ m_slots[slot] } - 1;
+            if (at < groups.size() && groups[at].key == key)
             {
-                if (used.size() == most)
-                {
-                    return false;
-                }
-                m_slots[index].key = key;
-                used.push_back(index);
                 break;
             }
-            index = (index + 1) & ((1u << SLOT_BITS) - 1);
+            slot = (slot + 1) & ((1u << SLOT_BITS) - 1);
         }
-        Slot &slot = m_slots[index];
-        slot.count++;
-        slot.red += red(pixel);
-        slot.green += green(pixel);
-        slot.blue += blue(pixel);
+        if (m_slots[slot] == 0)
+        {
+            if (groups.size() == most)
+            {
+                return false;
+            }
+            groups.push_back({ .key = key });
+            m_slots[slot] = static_cast<uint16_t>(groups.size());
+        }
+        Group &group = groups[size_t{ m_slots[slot] } - 1];
+        group.count++;
+        group.red += red(pixel);
+        group.green += green(pixel);
+        group.blue += blue(pixel);
         return true;
     }
 
-    void Sample::collect(std::vector<uint32_t> &used, float weight)
+    void Sample::convert(platform::ThreadPool *pool)
     {
-        for (const uint32_t index : used)
-        {
-            Slot &slot = m_slots[index];
-            const float share = 1.0f / static_cast<float>(slot.count);
-            const auto light = [share](uint32_t sum) { return linear_light_at(static_cast<float>(sum) * share).value; };
-            m_cells.add(
-                cielab_from_linear(light(slot.red), light(slot.green), light(slot.blue)),
-                static_cast<float>(slot.count) * weight
-            );
-            slot = {};
-        }
-        used.clear();
+        m_cells.resize(m_coarse.size() + m_fine.size());
+        output::detail::for_ranges(
+            pool, m_cells.size(), CONVERTED,
+            [this](size_t begin, size_t end, size_t /*slot*/)
+            {
+                for (size_t i = begin; i < end; i++)
+                {
+                    const bool fine = i >= m_coarse.size();
+                    const Group &group = fine ? m_fine[i - m_coarse.size()] : m_coarse[i];
+                    const float share = 1.0f / static_cast<float>(group.count);
+                    const auto light = [share](uint32_t sum)
+                    { return linear_light_at(static_cast<float>(sum) * share).value; };
+                    m_cells.set(
+                        i, cielab_from_linear(light(group.red), light(group.green), light(group.blue)),
+                        static_cast<float>(group.count) * (fine ? SMOOTH_WEIGHT : 1.0f)
+                    );
+                }
+            }
+        );
     }
 
-    void Sample::read(const render::Image &picture, std::optional<uint32_t> background)
+    void Sample::read(const render::Image &picture, std::optional<uint32_t> background, platform::ThreadPool *pool)
     {
         place(picture.width, picture.height);
-        for (const Position at : m_positions)
+        std::ranges::fill(m_slots, uint16_t{ 0 });
+        m_coarse.clear();
+        m_fine.clear();
+        m_pixels.resize(m_positions.size());
+        output::detail::for_ranges(
+            pool, m_positions.size(), READ,
+            [&](size_t begin, size_t end, size_t /*slot*/)
+            {
+                for (size_t i = begin; i < end; i++)
+                {
+                    if (i + AHEAD < end)
+                    {
+                        fetch(picture, m_positions[i + AHEAD].x, m_positions[i + AHEAD].y);
+                    }
+                    const Position at = m_positions[i];
+                    const uint32_t pixel = pixel_at(picture.row(at.y), at.x);
+                    m_pixels[i] = pixel | (is_smooth(picture, at.x, at.y) ? SMOOTH : 0);
+                }
+            }
+        );
+        for (const uint32_t marked : m_pixels)
         {
-            const uint32_t pixel = pixel_at(picture.row(at.y), at.x);
+            const uint32_t pixel = marked & ~SMOOTH;
             if (pixel == background)
             {
                 continue;
             }
             // Cells are 2 codes wide in smooth areas and 4 elsewhere.
-            if (is_smooth(picture, at.x, at.y) && gather(FINE | ((pixel >> 1u) & 0x7F7F7Fu), pixel, m_fine, MOST_FINE))
+            if (marked != pixel && gather(FINE | ((pixel >> 1u) & 0x7F7F7Fu), pixel, m_fine, MOST_FINE))
             {
                 continue;
             }
             gather(COARSE | ((pixel >> 2u) & 0x3F3F3Fu), pixel, m_coarse, MOST);
         }
-        m_cells.clear();
-        collect(m_coarse, 1.0f);
-        collect(m_fine, SMOOTH_WEIGHT);
+        convert(pool);
     }
 
     std::optional<float> Sample::error(const render::Image &picture, const Palette &palette, platform::ThreadPool *pool)
