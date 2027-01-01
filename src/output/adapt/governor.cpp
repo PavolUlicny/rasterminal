@@ -28,9 +28,8 @@ namespace output
         constexpr double PAUSE = 0.4;
         // An answer this late is lost.
         constexpr double LOST = 4.0;
-        // The seconds after which the way is looked at again, and the most.
+        // The seconds after which the way is looked at again.
         constexpr double TRIP_EVERY = 10.0;
-        constexpr double MOST_EVERY = 40.0;
         // Motion between two fences.
         constexpr double FENCE_EVERY = 2.0;
         // The speed assumed until an answer tells it.
@@ -75,15 +74,21 @@ namespace output
         constexpr double HELD_SPARE = 0.1;
         // A period for one size is this much longer than its frame, so that it fits when times wobble.
         constexpr double LITTLE_ROOM = 1.03;
+        // A frame is clearly quicker or slower than expected from this share of its time on.
+        constexpr double CLEAR = 0.3;
+        // On a line with more jitter than this a late frame proves nothing about the terminal.
+        constexpr double CALM = 0.005;
+        // So many frames in a row show that a terminal has become faster. One can be luck.
+        constexpr int QUICK = 3;
+        // The seconds between two frames that go out as a pair, and the most.
+        constexpr double PAIR_EVERY = 1.0;
+        constexpr double MOST_PAIR_EVERY = 16.0;
         // A frame of more times the fixed part is slow because of its bytes, and fewer would help.
         constexpr double MOST_FIXED = 2.5;
         // The most times the bytes of the last frame a larger one may have.
         constexpr double MOST_GROWTH = 4.0;
         // Sizes are compared once more while a time can be off by this share of it.
         constexpr double UNSURE = 0.3;
-        // So many times more rarely at the best size. Real terminals need a different time at each rate, and
-        // trying small sizes for that shows as flicker.
-        constexpr double RARELY = 10.0;
         // The seconds a byte takes at least.
         constexpr double FASTEST = 1e-9;
 
@@ -435,9 +440,10 @@ namespace output
         }
         else if (m_rate > 0)
         {
-            // What a rougher picture would hardly help catches up in a longer wait.
+            // A longer wait catches up. ssh's steps can pass for a queue, so there it only makes up for what a
+            // rougher picture would hardly help.
             const double takes = m_fixed + (load / (m_rate * room(now)));
-            const double behind = 0.5 * std::clamp(lateness(now), 0.0, m_period) * m_fixed / takes;
+            const double behind = 0.5 * std::clamp(lateness(now), 0.0, m_period) * (steps() ? m_fixed / takes : 1);
             wait = std::max(m_period, takes) + behind;
         }
         // A frame a little late keeps to the grid, so that motion stays even.
@@ -452,10 +458,18 @@ namespace output
         {
             m_next = std::max(m_next, now + std::clamp(late * 0.6, 0.25, 1.5));
         }
+        // A frame right behind this one shows whether the terminal still works after its answer.
+        if (m_pair)
+        {
+            m_pair = false;
+            m_pair_at = now + m_pair_every;
+            m_pair_every = std::min(2 * m_pair_every, MOST_PAIR_EVERY);
+            m_next = now;
+        }
         // The last answer ends the wait.
         if (m_drain && !m_deaf)
         {
-            m_next = std::max(m_next, now + 1);
+            m_next = std::max(m_next, now + LOST);
         }
     }
 
@@ -545,8 +559,10 @@ namespace output
             return m_fenceless ? std::nullopt : std::optional(m_fence);
         }
         const double every = m_deaf ? LOST : FENCE_EVERY;
-        // Only one is ever on its way, else a lost one would shift the later ones.
-        const bool due = behind_last_piece || (m_rate > 0 && now - m_fence_sent > every);
+        // Only one is ever on its way, else a lost one would shift the later ones. The question that looks at
+        // the way goes out alone.
+        const bool looks = m_drain && !m_deaf;
+        const bool due = behind_last_piece || (m_rate > 0 && !looks && now - m_fence_sent > every);
         return !m_fenceless && !m_fence_open && due ? std::optional(m_fence) : std::nullopt;
     }
 
@@ -761,11 +777,6 @@ namespace output
         const double empty = std::max(trip - carried, 0.0);
         if (question.alone && question.kind == Kind::Probe)
         {
-            // The pause was for nothing where it is the same, so the next comes later.
-            if (m_drain)
-            {
-                m_trip_every = empty > m_round_trip + SSH_STEP ? TRIP_EVERY : std::min(2 * m_trip_every, MOST_EVERY);
-            }
             m_round_trip = empty;
             m_drain = false;
         }
@@ -778,13 +789,8 @@ namespace output
             m_round_trip = std::min(m_round_trip, trip);
         }
         m_shortest_trip = std::min(m_shortest_trip, trip);
-        if (now - m_shortest_from > m_trip_every)
+        if (now - m_shortest_from > TRIP_EVERY)
         {
-            // On a very long way no question ever went out alone.
-            if (m_drain)
-            {
-                m_round_trip = std::max(m_round_trip, m_shortest_trip);
-            }
             // The way got longer or something always waits. A question alone on the line tells which.
             m_drain = m_shortest_from > 0 && m_shortest_trip > m_round_trip + SSH_STEP;
             m_shortest_trip = trip;
@@ -828,16 +834,61 @@ namespace output
         return std::max(packed ? from_sending - (SSH_STEP / 2) : from_probe, 0.0);
     }
 
+    // A terminal can answer first and draw then. Only a frame right behind another shows all of its work, so
+    // once those take longer, the quick answers to the others do not count.
+    bool Governor::only_answered(double load, double took, double gap, double now)
+    {
+        if (m_rate <= 0 || !m_time.tells_parts() || !knows_round_trip())
+        {
+            return false;
+        }
+        const double usual = m_fixed + (load / m_rate);
+        const double clear = (CLEAR * usual) + m_time.noise();
+        const bool slower = took > usual + clear;
+        if (!m_draws_after)
+        {
+            if (slower && gap < 0 && m_jitter < CALM)
+            {
+                m_draws_after = true;
+                m_pair_at = now + m_pair_every;
+            }
+            return false;
+        }
+        // All the work was done since the answer before, so the terminal has become faster.
+        m_quick = took + std::max(gap, 0.0) < usual - clear ? m_quick + 1 : 0;
+        if (m_quick >= QUICK)
+        {
+            m_quick = 0;
+            m_draws_after = false;
+            m_pair_every = PAIR_EVERY;
+            return false;
+        }
+        if (slower || gap < 0)
+        {
+            return false;
+        }
+        m_pair = m_pair || (took < usual - clear && now > m_pair_at);
+        return true;
+    }
+
     void Governor::frame_done(const Question &question, double now)
     {
         const double took = frame_took(question, now);
+        // From the answer before until it arrived, negative when it had to wait.
+        const double gap = question.at + m_round_trip - m_frame_answer;
         m_frame_answer = now;
         // Held small after a pause, so on a calm line it says nothing about the speed. TCP's first round trips
         // can be in its time too, which must not pass for a slow terminal.
-        const double extra = took - m_fixed - (question.load / m_rate);
-        const bool small = question.load < 0.25 * SSH_STEP * m_rate;
-        const bool starts = extra > 0 && extra < 2 * m_round_trip;
-        if (question.cold && m_rate > 0 && m_jitter < SSH_STEP / 2 && (small || starts))
+        if (question.cold && m_rate > 0 && m_jitter < SSH_STEP / 2)
+        {
+            const double extra = took - m_fixed - (question.load / m_rate);
+            const bool small = question.load < 0.25 * SSH_STEP * m_rate;
+            if (small || (extra > 0 && extra < 2 * m_round_trip))
+            {
+                return;
+            }
+        }
+        if (only_answered(question.load, took, gap, now))
         {
             return;
         }
@@ -879,16 +930,22 @@ namespace output
             }
         }
         m_known = m_known || m_time.tells_parts();
-        // Frames of one size leave the parts open again after a while, and small ones hide what a byte
-        // takes where the fixed part is most of the time.
+        // Small frames hide what a byte takes where the fixed part is most of the time, so a comparison can
+        // leave the parts open. At the best size another one would only cost quality.
         const double apart = std::max(
             m_time.spread(m_full) / (m_fixed + (m_full / m_rate)), m_time.spread(0) / (m_fixed + (load / m_rate))
         );
         if (!m_time.tells_parts())
         {
+            m_open_split = true;
             m_told_at = now;
         }
-        else if (now - m_told_at > m_ask_again * (m_rung == m_allowed.highest ? RARELY : 1) && apart > UNSURE)
+        else if (apart <= UNSURE)
+        {
+            // Frames of one size open the parts again by and by, which is no reason for another.
+            m_open_split = false;
+        }
+        else if (m_open_split && m_rung != m_allowed.highest && now - m_told_at > m_ask_again)
         {
             m_time.tell_again(load);
             m_ask_again *= 2;

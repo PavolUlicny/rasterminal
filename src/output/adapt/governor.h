@@ -178,6 +178,7 @@ namespace output
         void learn_round_trip(const Question &question, double now);
         void learn_queue(double now, double queue, double due);
         [[nodiscard]] double frame_took(const Question &question, double now) const;
+        bool only_answered(double load, double took, double gap, double now);
         void learn_frame(double load, double took, double now);
         void found_rate(double rate);
 
@@ -204,13 +205,19 @@ namespace output
         double m_told_at = 0.0;   // when the last comparison of sizes ended
         double m_ask_again = 1.5; // seconds from there to the next, if that left much open
         bool m_unsure = true;
-        bool m_known = false; // frames of several sizes were compared
+        bool m_known = false;     // a comparison of sizes has ended
+        bool m_open_split = true; // no comparison has told the parts for sure yet
+
+        bool m_draws_after = false; // the terminal still works after its answer
+        int m_quick = 0;            // frames in a row that show it no longer does
+        bool m_pair = false;        // the next frame goes out right behind this one
+        double m_pair_at = 0.0;     // not before then
+        double m_pair_every = 1.0;  // seconds
 
         double m_round_trip = UNKNOWN;
         bool m_drain = false;             // the next question goes out alone
         double m_shortest_trip = UNKNOWN; // since m_shortest_from
         double m_shortest_from = 0.0;
-        double m_trip_every = 10.0; // seconds until the way is looked at again
         double m_queue = 0.0;
         double m_jitter = 0.0;
         double m_off_step = 0.005;        // how far answers are from ssh's steps, a quarter of one by chance

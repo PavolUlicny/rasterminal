@@ -335,9 +335,14 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
             .motion = Motion::Spin,
             .end = 60,
             .silence = { .from = 30 } },
-          { .fps = 9 } },
+          { .fps = 8 } },
         { { .name = "1M 20ms, long spin", .link = { .round_trip = 0.02 }, .motion = Motion::Spin, .end = 100 },
-          { .fps = 23, .smallest = 9, .late = 100 } },
+          { .fps = 23, .smallest = 9, .late = 100, .gap = 60, .changes = 0.1 } },
+        { { .name = "150K 150ms, long spin",
+            .link = { .rate = 150000, .round_trip = 0.15 },
+            .motion = Motion::Spin,
+            .end = 100 },
+          { .fps = 16, .smallest = 4, .late = 150, .gap = 80, .changes = 0.1 } },
         { { .name = "rtt 220 to 20", .link = { .round_trip = 0.22 }, .change = { .from = 4.9, .round_trip = 0.02 } },
           { .fps = 23, .smallest = 9, .exact = 2.5, .slowest = 0.8 } },
         { { .name = "jitter 50 on 20, 1M", .link = { .round_trip = 0.02, .jitter = 0.05 }, .end = 84, .pause = 14 },
@@ -350,7 +355,7 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
             .link = { .rate = 6e6, .round_trip = 0.02, .jitter = 0.05 },
             .end = 84,
             .pause = 14 },
-          { .fps = 23, .smallest = 5, .exact = 12, .late = 250 } },
+          { .fps = 22, .smallest = 5, .exact = 12, .late = 250 } },
         { { .name = "jitter 30 on 150, 150K",
             .link = { .rate = 150000, .round_trip = 0.15, .jitter = 0.03 },
             .end = 90,
@@ -416,7 +421,7 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
         { { .name = "6M, jitter 5", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.005 } }, { .late = 118 } },
         { { .name = "6M, jitter 10", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.01 } }, { .late = 118 } },
         { { .name = "6M, jitter 20", .link = { .rate = 6e6, .round_trip = 0.04, .jitter = 0.02 } }, { .late = 125 } },
-        { { .name = "40M, jitter 5", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.005 } }, { .late = 95 } },
+        { { .name = "40M, jitter 5", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.005 } }, { .late = 60 } },
         { { .name = "40M, jitter 10", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.01 } }, { .late = 120 } },
         { { .name = "40M, jitter 20", .link = { .rate = 4e7, .round_trip = 0.008, .jitter = 0.02 } }, { .late = 89 } },
         { { .name = "tcp 1M 80ms", .link = { .rate = 1e6, .round_trip = 0.08, .slow_start = true } },
@@ -655,7 +660,7 @@ TEST(speed_control, a_slow_terminal_over_ssh_keeps_its_size)
     stall.bytes_per_pixel = 0.5;
     expect_all({
         { slow, { .fps = 4.8, .smallest = 90, .late = 230, .changes = 1 } },
-        { slow_wifi, { .fps = 4.8, .smallest = 90, .late = 250, .changes = 1 } },
+        { slow_wifi, { .fps = 4.8, .smallest = 85, .late = 250, .changes = 1 } },
         { slow_far, { .fps = 4.6, .smallest = 35, .late = 260, .changes = 2 } },
         { medium, { .fps = 21, .smallest = 80, .late = 60, .changes = 1 } },
         { medium_far, { .fps = 21, .smallest = 35, .late = 100, .changes = 1.5 } },
@@ -798,4 +803,51 @@ TEST(speed_control, a_target_holds_unless_no_picture_is_that_quick)
     slow.terminal_picture = 0.168;
     slow.terminal_byte = 1e-8;
     expect_all({ { slow, { .fps = 4.8, .smallest = 90, .late = 210 } } });
+}
+
+// Many terminals answer when they have read a picture and draw it then. With time in between they seem twice as
+// fast as they are, and the size must not go up and down between the two.
+TEST(speed_control, a_terminal_that_draws_after_its_answer_keeps_its_size)
+{
+    Scenario fast{ .name = "25 ms, half of it after the answer",
+                   .link = { .rate = 2e9, .round_trip = 5e-5 },
+                   .terminal_picture = 0.003,
+                   .terminal_byte = 2.1e-8,
+                   .terminal_draw = 0.015,
+                   .terminal_noise = 0.003,
+                   .megapixels = 4,
+                   .bytes_per_pixel = 0.11 };
+    Scenario lan = fast;
+    lan.name = "the same over a LAN";
+    lan.link = { .rate = 1e8, .round_trip = 0.001 };
+    Scenario slow = fast;
+    slow.name = "160 ms, half of it after the answer";
+    slow.terminal_picture = 0.02;
+    slow.terminal_byte = 1e-7;
+    slow.terminal_draw = 0.08;
+    slow.terminal_noise = 0.01;
+    slow.bytes_per_pixel = 0.15;
+    Scenario loaded = fast;
+    loaded.name = "half after the answer, load that goes away";
+    loaded.terminal_load = 0.05;
+    loaded.loaded_until = 20;
+    loaded.end = 50;
+    expect_all({ { fast, { .fps = 35, .smallest = 40, .late = 40, .changes = 0.5 } },
+                 { lan, { .fps = 35, .smallest = 35, .late = 40, .changes = 0.5 } },
+                 { slow, { .fps = 5.5, .smallest = 45, .late = 180, .changes = 0.8 } },
+                 { loaded, { .fps = 25, .smallest = 40 } } });
+}
+
+// A rate the user set may be missed by a little. Else the size goes up and down where the terminal needs about as
+// long as the rate allows.
+TEST(speed_control, a_rate_just_within_reach_keeps_the_size)
+{
+    expect_all({ { { .name = "26 ms a picture, 30 fps",
+                     .link = { .rate = 1e9, .round_trip = 0.0002, .ssh_steps = false },
+                     .terminal_picture = 0.026,
+                     .terminal_noise = 0.0045,
+                     .megapixels = 2,
+                     .bytes_per_pixel = 0.12,
+                     .target_fps = 30 },
+                   { .fps = 28.5, .smallest = 90, .changes = 0.5 } } });
 }

@@ -232,7 +232,11 @@ namespace speed_simulator
                     }
                     work += m_dice.uniform(0, m_scenario.terminal_noise) + (m_busy ? m_scenario.terminal_noise : 0);
                 }
-                m_terminal = std::max(arrived, m_terminal) + work;
+                m_terminal = std::max({ arrived, m_terminal, picture ? m_drawn : 0.0 }) + work;
+                if (picture && m_scenario.terminal_draw > 0)
+                {
+                    m_drawn = m_terminal + (m_scenario.terminal_draw * m_dice.uniform(0.8, 1.2));
+                }
                 return m_terminal;
             }
 
@@ -293,6 +297,7 @@ namespace speed_simulator
             double m_rate = 0.0;
             double m_way = 0.0;
             double m_free = 0.0; // when the link is done with what it has
+            double m_drawn = 0.0;
             double m_terminal = 0.0;
             double m_answered = 0.0;
             double m_stretch = 0.0; // when the next begins

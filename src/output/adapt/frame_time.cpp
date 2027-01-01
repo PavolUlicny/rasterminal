@@ -56,7 +56,7 @@ namespace output
     {
         const double takes = m_fixed + (m_per_byte * size);
         const double told = m_told_fixed + (m_told_byte * size);
-        const bool changed = std::max(told, takes) > (CHANGED * std::min(told, takes)) + (2 * m_noise);
+        const bool changed = std::max(told, takes) > (CHANGED * std::min(told, takes)) + m_noise;
         m_changed_for = changed ? m_changed_for + takes : 0;
         if (m_changed_for > LONG_CHANGED)
         {
@@ -152,7 +152,5 @@ namespace output
         m_per_byte = seconds;
         m_byte_spread = NOISE * NOISE * seconds * seconds;
         m_shared_spread = 0;
-        m_told_byte = seconds;
-        m_changed_for = 0;
     }
 } // namespace output
