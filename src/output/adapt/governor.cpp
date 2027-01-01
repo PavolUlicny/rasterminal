@@ -29,7 +29,7 @@ namespace output
         // An answer this late is lost.
         constexpr double LOST = 4.0;
         // The seconds after which the way is looked at again.
-        constexpr double TRIP_EVERY = 10.0;
+        constexpr double TRIP_EVERY = 5.0;
         // Motion between two fences.
         constexpr double FENCE_EVERY = 2.0;
         // The speed assumed until an answer tells it.
@@ -78,16 +78,17 @@ namespace output
         constexpr double CLEAR = 0.3;
         // On a line with more jitter than this a late frame proves nothing about the terminal.
         constexpr double CALM = 0.005;
-        // So many frames in a row show that a terminal has become faster. One can be luck.
-        constexpr int QUICK = 3;
+        // So many quick pairs in a row show that a terminal does nothing after its answer. One can be luck.
+        constexpr int QUICK_PAIRS = 3;
         // The seconds between two frames that go out as a pair, and the most.
         constexpr double PAIR_EVERY = 1.0;
-        constexpr double MOST_PAIR_EVERY = 16.0;
+        constexpr double MOST_PAIR_EVERY = 4.0;
         // A frame of more times the fixed part is slow because of its bytes, and fewer would help.
         constexpr double MOST_FIXED = 2.5;
         // The most times the bytes of the last frame a larger one may have.
         constexpr double MOST_GROWTH = 4.0;
-        // Sizes are compared once more while a time can be off by this share of it.
+        // Two comparisons of sizes agree when their fixed parts differ by less than this share of a frame, and
+        // what the first one left open.
         constexpr double UNSURE = 0.3;
         // The seconds a byte takes at least.
         constexpr double FASTEST = 1e-9;
@@ -224,6 +225,12 @@ namespace output
         return wanted;
     }
 
+    // The rate motion gets where nothing holds it back.
+    double Governor::goal() const noexcept
+    {
+        return m_target > 0 ? m_target : m_top;
+    }
+
     bool Governor::holds_target() const noexcept
     {
         return m_period * m_target > 0 && m_period * m_target < 1 + 1e-6;
@@ -263,8 +270,7 @@ namespace output
             return choose(m_rung);
         }
         // Where the best picture is quick enough there is nothing to find out.
-        const double top = m_target > 0 ? m_target : m_top;
-        if (m_time.known() && !m_time.tells_parts() && frame_time(m_allowed.highest, m_rate) * top > 1 &&
+        if (m_time.known() && !m_time.tells_parts() && frame_time(m_allowed.highest, m_rate) * goal() > 1 &&
             lateness(now) < STANDING_QUEUE)
         {
             m_good = 0;
@@ -463,11 +469,11 @@ namespace output
         {
             m_pair = false;
             m_pair_at = now + m_pair_every;
-            m_pair_every = std::min(2 * m_pair_every, MOST_PAIR_EVERY);
+            m_paired = true;
             m_next = now;
         }
         // The last answer ends the wait.
-        if (m_drain && !m_deaf)
+        if (drains())
         {
             m_next = std::max(m_next, now + LOST);
         }
@@ -559,11 +565,17 @@ namespace output
             return m_fenceless ? std::nullopt : std::optional(m_fence);
         }
         const double every = m_deaf ? LOST : FENCE_EVERY;
-        // Only one is ever on its way, else a lost one would shift the later ones. The question that looks at
-        // the way goes out alone.
-        const bool looks = m_drain && !m_deaf;
-        const bool due = behind_last_piece || (m_rate > 0 && !looks && now - m_fence_sent > every);
+        // Only one is ever on its way, else a lost one would shift the later ones. Before the line empties one
+        // settles what was lost, and the question after that goes out alone.
+        const bool first = m_drain && m_fence_sent < m_drain_at;
+        const bool due = behind_last_piece || (m_rate > 0 && !drains() && (first || now - m_fence_sent > every));
         return !m_fenceless && !m_fence_open && due ? std::optional(m_fence) : std::nullopt;
+    }
+
+    // The fence is out, and the line is left to empty. Never without fences, where a lost answer would hold it.
+    bool Governor::drains() const noexcept
+    {
+        return m_drain && !m_deaf && m_fence_sent >= m_drain_at;
     }
 
     void Governor::give_up()
@@ -644,7 +656,8 @@ namespace output
                            .kind = kind,
                            .alone = m_open.empty(),
                            .due = m_link_free + (knows_round_trip() ? m_round_trip : 1),
-                           .cold = m_cold > 0 });
+                           .cold = m_cold > 0,
+                           .paired = kind == Kind::Frame && std::exchange(m_paired, false) });
     }
 
     // What is still on its way follows the answer that just came, at the speed known now.
@@ -792,7 +805,8 @@ namespace output
         if (now - m_shortest_from > TRIP_EVERY)
         {
             // The way got longer or something always waits. A question alone on the line tells which.
-            m_drain = m_shortest_from > 0 && m_shortest_trip > m_round_trip + SSH_STEP;
+            m_drain = m_shortest_from > 0 && m_shortest_trip > m_round_trip + SSH_STEP + STANDING_QUEUE;
+            m_drain_at = now;
             m_shortest_trip = trip;
             m_shortest_from = now;
         }
@@ -836,7 +850,7 @@ namespace output
 
     // A terminal can answer first and draw then. Only a frame right behind another shows all of its work, so
     // once those take longer, the quick answers to the others do not count.
-    bool Governor::only_answered(double load, double took, double gap, double now)
+    bool Governor::only_answered(double load, double took, double gap, bool paired, double now)
     {
         if (m_rate <= 0 || !m_time.tells_parts() || !knows_round_trip())
         {
@@ -854,13 +868,17 @@ namespace output
             }
             return false;
         }
-        // All the work was done since the answer before, so the terminal has become faster.
-        m_quick = took + std::max(gap, 0.0) < usual - clear ? m_quick + 1 : 0;
-        if (m_quick >= QUICK)
+        if (paired)
         {
-            m_quick = 0;
+            // All its work was done since the answer before.
+            const bool fast = took + std::max(gap, 0.0) < usual - clear;
+            m_quick_pairs = fast ? m_quick_pairs + 1 : 0;
+            m_pair_every = fast ? PAIR_EVERY : std::min(2 * m_pair_every, MOST_PAIR_EVERY);
+        }
+        if (m_quick_pairs >= QUICK_PAIRS)
+        {
+            m_quick_pairs = 0;
             m_draws_after = false;
-            m_pair_every = PAIR_EVERY;
             return false;
         }
         if (slower || gap < 0)
@@ -888,7 +906,7 @@ namespace output
                 return;
             }
         }
-        if (only_answered(question.load, took, gap, now))
+        if (only_answered(question.load, took, gap, question.paired, now))
         {
             return;
         }
@@ -930,22 +948,22 @@ namespace output
             }
         }
         m_known = m_known || m_time.tells_parts();
-        // Small frames hide what a byte takes where the fixed part is most of the time, so a comparison can
-        // leave the parts open. At the best size another one would only cost quality.
-        const double apart = std::max(
-            m_time.spread(m_full) / (m_fixed + (m_full / m_rate)), m_time.spread(0) / (m_fixed + (load / m_rate))
-        );
+        // A comparison can be wrong. Blaming the bytes changes the size, which soon tells. Blaming the fixed part
+        // keeps the size, so a second one has to agree, where a smaller picture might bring a better rate.
         if (!m_time.tells_parts())
         {
-            m_open_split = true;
+            m_comparing = true;
+        }
+        else if (m_comparing)
+        {
+            m_comparing = false;
+            m_agreed = std::abs(m_fixed - m_told_fixed) < (UNSURE * (m_fixed + (load / m_rate))) + m_told_spread;
+            m_told_fixed = m_fixed;
+            m_told_spread = m_time.spread(0);
             m_told_at = now;
         }
-        else if (apart <= UNSURE)
-        {
-            // Frames of one size open the parts again by and by, which is no reason for another.
-            m_open_split = false;
-        }
-        else if (m_open_split && m_rung != m_allowed.highest && now - m_told_at > m_ask_again)
+        else if (!m_agreed && m_rung != m_allowed.highest && m_period * goal() > 1 + 1e-6 &&
+                 now - m_told_at > m_ask_again)
         {
             m_time.tell_again(load);
             m_ask_again *= 2;

@@ -233,7 +233,7 @@ namespace speed_simulator
                     work += m_dice.uniform(0, m_scenario.terminal_noise) + (m_busy ? m_scenario.terminal_noise : 0);
                 }
                 m_terminal = std::max({ arrived, m_terminal, picture ? m_drawn : 0.0 }) + work;
-                if (picture && m_scenario.terminal_draw > 0)
+                if (picture && m_scenario.terminal_draw > 0 && now < m_scenario.draws_until)
                 {
                     m_drawn = m_terminal + (m_scenario.terminal_draw * m_dice.uniform(0.8, 1.2));
                 }

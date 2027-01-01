@@ -127,9 +127,10 @@ namespace output
             double at = 0.0;
             double load = 0.0; // bytes
             Kind kind = Kind::Probe;
-            bool alone = false; // nothing else was on its way
-            double due = 0.0;   // when the answer should be here
-            bool cold = false;  // a frame held small after a pause
+            bool alone = false;  // nothing else was on its way
+            double due = 0.0;    // when the answer should be here
+            bool cold = false;   // a frame held small after a pause
+            bool paired = false; // right behind the frame before
         };
 
         struct Sample
@@ -158,12 +159,14 @@ namespace output
         [[nodiscard]] double worthwhile_period(double period, double rate) const;
         [[nodiscard]] int telling_rung() const;
         [[nodiscard]] int grown(int from, int wanted) const;
+        [[nodiscard]] double goal() const noexcept;
         [[nodiscard]] bool holds_target() const noexcept;
         void slow_start(double now, bool fresh, int wanted);
 
         [[nodiscard]] double expected(double load, Kind kind) const;
         void ask(double now, double load, Kind kind);
         void expect(double now);
+        [[nodiscard]] bool drains() const noexcept;
         void give_up();
         void drop_open();
         [[nodiscard]] double overdue(double now) const;
@@ -178,7 +181,7 @@ namespace output
         void learn_round_trip(const Question &question, double now);
         void learn_queue(double now, double queue, double due);
         [[nodiscard]] double frame_took(const Question &question, double now) const;
-        bool only_answered(double load, double took, double gap, double now);
+        bool only_answered(double load, double took, double gap, bool paired, double now);
         void learn_frame(double load, double took, double now);
         void found_rate(double rate);
 
@@ -202,20 +205,24 @@ namespace output
         double m_full = 0.0;
         double m_period = 1.0 / 24.0;
         FrameTime m_time;
-        double m_told_at = 0.0;   // when the last comparison of sizes ended
-        double m_ask_again = 1.5; // seconds from there to the next, if that left much open
         bool m_unsure = true;
-        bool m_known = false;     // a comparison of sizes has ended
-        bool m_open_split = true; // no comparison has told the parts for sure yet
+        bool m_known = false; // a comparison of sizes has ended
+        bool m_comparing = true;
+        bool m_agreed = false;      // the last two found the same
+        double m_told_at = 0.0;     // when the last one ended
+        double m_told_fixed = 0.0;  // what it found
+        double m_told_spread = 0.0; // and how far that can be off
+        double m_ask_again = 1.5;   // seconds from there to the next, until two agree
 
         bool m_draws_after = false; // the terminal still works after its answer
-        int m_quick = 0;            // frames in a row that show it no longer does
         bool m_pair = false;        // the next frame goes out right behind this one
+        bool m_paired = false;      // it goes out now
+        int m_quick_pairs = 0;      // in a row
         double m_pair_at = 0.0;     // not before then
         double m_pair_every = 1.0;  // seconds
 
         double m_round_trip = UNKNOWN;
-        bool m_drain = false;             // the next question goes out alone
+        double m_drain_at = 0.0;          // when the line began to empty, for a question alone on it
         double m_shortest_trip = UNKNOWN; // since m_shortest_from
         double m_shortest_from = 0.0;
         double m_queue = 0.0;
@@ -241,6 +248,7 @@ namespace output
         double m_probe_answer = 0.0;
         double m_probe_sent = 0.0;
         bool m_probe_behind = false; // the last probe waited for the frame before it
+        bool m_drain = false;        // the line has to empty
 
         double m_fence_sent = 0.0;
         bool m_fence_open = false;

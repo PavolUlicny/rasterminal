@@ -72,6 +72,7 @@ namespace speed_simulator
         double terminal_byte = 5e-9;
         // Seconds it draws after the answer. It reads on, but the next picture waits for that.
         double terminal_draw = 0.0;
+        double draws_until = 1e9;
         // Up to this much longer, new for each picture, and as much again in some stretches of half a second.
         double terminal_noise = 0.0;
         // Another program makes each picture take so much longer until then.

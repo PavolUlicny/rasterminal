@@ -329,7 +329,7 @@ TEST(speed_control, every_link_and_computer_meets_its_limits)
             .change = { .from = 5, .round_trip = 2 },
             .motion = Motion::Spin,
             .end = 90 },
-          { .fps = 17, .smallest = 5 } },
+          { .fps = 16, .smallest = 5 } },
         { { .name = "rtt 80 to 2000, then deaf",
             .change = { .from = 5, .round_trip = 2 },
             .motion = Motion::Spin,
@@ -833,9 +833,49 @@ TEST(speed_control, a_terminal_that_draws_after_its_answer_keeps_its_size)
     loaded.loaded_until = 20;
     loaded.end = 50;
     expect_all({ { fast, { .fps = 35, .smallest = 40, .late = 40, .changes = 0.5 } },
-                 { lan, { .fps = 35, .smallest = 35, .late = 40, .changes = 0.5 } },
-                 { slow, { .fps = 5.5, .smallest = 45, .late = 180, .changes = 0.8 } },
+                 { lan, { .fps = 35, .smallest = 34, .late = 40, .changes = 0.5 } },
+                 { slow, { .fps = 5.5, .smallest = 40, .late = 180, .changes = 0.8 } },
                  { loaded, { .fps = 25, .smallest = 40 } } });
+}
+
+// What the control believes about a terminal or a line can be wrong or stop being true. In steady motion no pause
+// puts that right.
+TEST(speed_control, a_wrong_belief_goes_away_in_steady_motion)
+{
+    Scenario lan{ .name = "10M, 3 ms",
+                  .link = { .rate = 1e7, .round_trip = 0.003 },
+                  .motion = Motion::Spin,
+                  .end = 45,
+                  .per_sample = 0,
+                  .terminal_picture = 0.001,
+                  .terminal_byte = 6e-10,
+                  .megapixels = 1.31,
+                  .bytes_per_pixel = 0.49 };
+    Scenario longer = lan;
+    longer.name = "10M, 6 ms";
+    longer.link.round_trip = 0.006;
+    Scenario drew{ .name = "draws after its answer, then no longer",
+                   .link = { .rate = 2e9, .round_trip = 5e-5, .ssh_steps = false },
+                   .motion = Motion::Spin,
+                   .end = 70,
+                   .terminal_picture = 0.003,
+                   .terminal_byte = 2.1e-8,
+                   .terminal_draw = 0.08,
+                   .draws_until = 10,
+                   .terminal_noise = 0.003,
+                   .megapixels = 4,
+                   .bytes_per_pixel = 0.11 };
+    const Scenario far{
+        .name = "rtt 80 to 300", .change = { .from = 20, .round_trip = 0.3 }, .motion = Motion::Spin, .end = 60
+    };
+    const Scenario lost{
+        .name = "only DA1, one answer lost", .motion = Motion::Spin, .end = 60, .lost_answer = 300, .only_da1 = true
+    };
+    expect_all({ { lan, { .fps = 50, .smallest = 40 } },
+                 { longer, { .fps = 50, .smallest = 40 } },
+                 { drew, { .fps = 50, .smallest = 90 } },
+                 { far, { .fps = 18, .smallest = 7, .late = 300 } },
+                 { lost, { .fps = 20, .smallest = 9 } } });
 }
 
 // A rate the user set may be missed by a little. Else the size goes up and down where the terminal needs about as

@@ -1013,7 +1013,8 @@ TEST(frame_sender, a_resize_in_a_drag_keeps_the_look_and_the_speed)
             answer(caller.move().size());
         }
     };
-    drag(60);
+    // Long enough for both comparisons of sizes.
+    drag(120);
     ASSERT_EQ(caller.render.size.width, 500u);
     for (const bool tall : { true, false, true })
     {
