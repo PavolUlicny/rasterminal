@@ -569,8 +569,6 @@ TEST(terminals, a_quirk_covers_its_versions_only)
     ASSERT_FALSE(quirks_of({ .version = "foot(2.0.0)" }).cell_from_window);
 }
 
-// Neither the unknown terminal nor the one that hides behind a multiplexer may get characters its font
-// can lack.
 TEST(terminals, old_tmux_limits_what_waits_in_it)
 {
     const auto limit = [](const char *version, platform::Multiplexer environment)
@@ -601,6 +599,8 @@ TEST(terminals, updates_are_not_marked_inside_tmux)
     ASSERT_TRUE(marks("kitty(0.40.1)"));
 }
 
+// Neither the unknown terminal nor the one that hides behind a multiplexer may get characters its font
+// can lack.
 TEST(terminals, all_block_characters_need_a_known_terminal)
 {
     using terminal::BlockGlyphs;

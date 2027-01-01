@@ -136,7 +136,6 @@ namespace output
         struct Sample
         {
             double load = 0.0;
-            double took = 0.0;
             double at = 0.0;
         };
 

@@ -570,7 +570,15 @@ namespace output
         if ((m_fenceless || drains()) && !m_open.empty() &&
             std::min({ now - m_sent, now - m_answer, overdue(now) }) > SILENCE)
         {
-            drop_open();
+            // While the line empties each frame waits for an answer, which one that went silent never gives.
+            if (drains())
+            {
+                give_up();
+            }
+            else
+            {
+                drop_open();
+            }
         }
         const double every = m_deaf ? LOST : FENCE_EVERY;
         // Only one is ever on its way, else a lost one would shift the later ones. Before the line empties one
@@ -931,7 +939,7 @@ namespace output
         {
             return;
         }
-        m_frames.push_back({ .load = question.load, .took = took, .at = now });
+        m_frames.push_back({ .load = question.load, .at = now });
         while (m_frames.size() > MIN_FRAMES && (now - first_at(m_frames) > 0.45 || m_frames.size() > MAX_FRAMES))
         {
             m_frames.pop_front();
@@ -1034,7 +1042,7 @@ namespace output
             }
             return load / (now - first_at(pieces) + SSH_STEP);
         };
-        m_pieces.push_back({ .load = question.load, .took = 0, .at = now });
+        m_pieces.push_back({ .load = question.load, .at = now });
         while (m_pieces.size() > 2 && now - first_at(m_pieces) > 0.15)
         {
             m_pieces.pop_front();
@@ -1051,7 +1059,7 @@ namespace output
             m_queued_pieces.clear();
             return;
         }
-        m_queued_pieces.push_back({ .load = question.load, .took = 0, .at = now });
+        m_queued_pieces.push_back({ .load = question.load, .at = now });
         if (now - first_at(m_queued_pieces) < 0.4)
         {
             return;

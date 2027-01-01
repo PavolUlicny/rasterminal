@@ -951,6 +951,29 @@ TEST(speed_control, a_wrong_belief_goes_away_with_pauses)
                  { drew, { .fps = 50, .smallest = 84 } } });
 }
 
+// A longer way makes the control empty the line, and the silence can begin at any moment of that.
+TEST(speed_control, a_terminal_that_goes_silent_never_stops_the_motion)
+{
+    for (const bool only_da1 : { false, true })
+    {
+        for (int i = 0; i < 80; i++)
+        {
+            const double from = 8 + (0.05 * i);
+            const Scenario scenario{ .link = { .rate = 1e6, .round_trip = 0.02 },
+                                     .change = { .from = 4.9, .round_trip = 0.05 },
+                                     .motion = Motion::Spin,
+                                     .end = from + 30,
+                                     .silence = { .from = from },
+                                     .only_da1 = only_da1 };
+            const double fps = speed_simulator::run(scenario, 1).fps;
+            if (fps < 8)
+            {
+                ASSERT_FAIL(number(fps) + " pictures a second, silent from " + number(from) + " s");
+            }
+        }
+    }
+}
+
 // A rate the user set may be missed by a little. Else the size goes up and down where the terminal needs about as
 // long as the rate allows.
 TEST(speed_control, a_rate_just_within_reach_keeps_the_size)
