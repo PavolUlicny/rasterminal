@@ -338,7 +338,8 @@ rasterminal_cpu_isa(rasterminal_output SOURCES
   output/kitty/base64_isa.cpp
   output/kitty/png_filter_isa.cpp
   output/kitty/png_rounding_isa.cpp
-  output/palette/map_isa.cpp)
+  output/palette/map_isa.cpp
+  output/palette/nearest_isa.cpp)
 rasterminal_module(ui
   SOURCES
     ui/help.cpp

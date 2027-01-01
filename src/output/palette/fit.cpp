@@ -1,9 +1,11 @@
 #include "src/output/palette/fit.h"
 
+#include "src/output/palette/nearest.h"
 #include "src/output/palette/palette.h"
 #include "src/output/palette/sample.h"
 #include "src/output/parallel.h"
 #include "src/platform/thread_pool.h"
+#include "src/simd/levels.h"
 #include "src/terminal/cielab.h"
 
 #include <algorithm>
@@ -12,7 +14,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -218,43 +219,12 @@ namespace palette
             std::vector<float> second;
         };
 
-        // Fixed, so that the results do not depend on the threads.
-        constexpr size_t BLOCK = 512;
+        constexpr size_t BLOCK = 512; // cells of a task
 
-        void assign_block(const Cells &cells, const std::vector<Lab> &points, size_t begin, Nearest &nearest) noexcept
+        detail::NearestKernel kernel()
         {
-            const size_t count = std::min(BLOCK, cells.size() - begin);
-            const float *L = cells.L.data() + begin;
-            const float *a = cells.a.data() + begin;
-            const float *b = cells.b.data() + begin;
-            std::array<int32_t, BLOCK> point{};
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): filled below
-            std::array<float, BLOCK> distance;
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): filled below
-            std::array<float, BLOCK> second;
-            distance.fill(std::numeric_limits<float>::max());
-            second.fill(std::numeric_limits<float>::max());
-            for (size_t j = 0; j < points.size(); j++)
-            {
-                const Lab at = points[j];
-                const auto index = static_cast<int32_t>(j);
-                // Selections instead of branches let the compiler use vectors.
-                for (size_t i = 0; i < count; i++)
-                {
-                    const float dL = L[i] - at.L;
-                    const float da = a[i] - at.a;
-                    const float db = b[i] - at.b;
-                    const float d = (dL * dL) + (da * da) + (db * db);
-                    const bool closer = d < distance[i];
-                    const float other = closer ? distance[i] : d;
-                    second[i] = other < second[i] ? other : second[i];
-                    point[i] = closer ? index : point[i];
-                    distance[i] = closer ? d : distance[i];
-                }
-            }
-            std::copy_n(point.data(), count, nearest.point.data() + begin);
-            std::copy_n(distance.data(), count, nearest.distance.data() + begin);
-            std::copy_n(second.data(), count, nearest.second.data() + begin);
+            static const detail::NearestKernel nearest = simd::at(simd::level(), detail::dispatched_nearest);
+            return nearest;
         }
 
         Nearest assign(const Cells &cells, const std::vector<Lab> &points, platform::ThreadPool *pool)
@@ -262,14 +232,32 @@ namespace palette
             Nearest nearest{ .point = std::vector<int32_t>(cells.size()),
                              .distance = std::vector<float>(cells.size()),
                              .second = std::vector<float>(cells.size()) };
+            std::array<std::vector<float>, 3> axes;
+            for (std::vector<float> &axis : axes)
+            {
+                axis.reserve(points.size());
+            }
+            for (const Lab point : points)
+            {
+                axes[0].push_back(point.L);
+                axes[1].push_back(point.a);
+                axes[2].push_back(point.b);
+            }
             output::detail::for_ranges(
-                pool, (cells.size() + BLOCK - 1) / BLOCK, 1,
+                pool, cells.size(), BLOCK,
                 [&](size_t begin, size_t end, size_t /*slot*/)
                 {
-                    for (size_t block = begin; block < end; block++)
-                    {
-                        assign_block(cells, points, block * BLOCK, nearest);
-                    }
+                    kernel()({ .L = cells.L.data() + begin,
+                               .a = cells.a.data() + begin,
+                               .b = cells.b.data() + begin,
+                               .cells = end - begin,
+                               .point_L = axes[0].data(),
+                               .point_a = axes[1].data(),
+                               .point_b = axes[2].data(),
+                               .points = points.size(),
+                               .point = nearest.point.data() + begin,
+                               .distance = nearest.distance.data() + begin,
+                               .second = nearest.second.data() + begin });
                 }
             );
             return nearest;

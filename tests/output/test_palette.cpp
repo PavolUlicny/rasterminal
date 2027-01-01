@@ -1,6 +1,7 @@
 #include "src/output/palette/candidates.h"
 #include "src/output/palette/fit.h"
 #include "src/output/palette/map.h"
+#include "src/output/palette/nearest.h"
 #include "src/output/palette/palette.h"
 #include "src/output/palette/pixel.h"
 #include "src/output/palette/sample.h"
@@ -593,6 +594,62 @@ namespace
         return cells;
     }
 } // namespace
+
+TEST(palette_fit, every_level_finds_the_same_nearest_points)
+{
+    const palette::Cells cells = clouds(3, 0);
+    for (const size_t count : { size_t{ 1 }, size_t{ 2 }, size_t{ 37 }, size_t{ 120 } })
+    {
+        // Some of the cells, the last one twice, so that there are ties.
+        palette::Cells points;
+        for (size_t j = 0; j < count; j++)
+        {
+            points.add(cells[std::min(j, count - 2) % cells.size()], 1);
+        }
+        for (const size_t size : { size_t{ 1 }, size_t{ 7 }, size_t{ 16 }, size_t{ 119 } })
+        {
+            std::vector<float> first_distance;
+            std::vector<float> first_second;
+            for (const int64_t level : simd::levels())
+            {
+                // Exactly sized, so that the address sanitizer sees a write past the end.
+                std::vector<int32_t> point(size);
+                std::vector<float> distance(size);
+                std::vector<float> second(size);
+                simd::at(level, palette::detail::dispatched_nearest)({ .L = cells.L.data(),
+                                                                       .a = cells.a.data(),
+                                                                       .b = cells.b.data(),
+                                                                       .cells = size,
+                                                                       .point_L = points.L.data(),
+                                                                       .point_a = points.a.data(),
+                                                                       .point_b = points.b.data(),
+                                                                       .points = count,
+                                                                       .point = point.data(),
+                                                                       .distance = distance.data(),
+                                                                       .second = second.data() });
+                if (first_distance.empty())
+                {
+                    first_distance = distance;
+                    first_second = second;
+                }
+                ASSERT_TRUE(distance == first_distance && second == first_second);
+                for (size_t i = 0; i < size; i++)
+                {
+                    std::vector<float> all(count);
+                    for (size_t j = 0; j < count; j++)
+                    {
+                        all[j] = palette::squared_distance(points[j], cells[i]);
+                    }
+                    ASSERT_EQ(static_cast<std::ptrdiff_t>(point[i]), std::ranges::min_element(all) - all.begin());
+                    std::ranges::sort(all);
+                    const auto near = [](float got, float want) { return std::fabs(got - want) <= 1e-6f * want; };
+                    ASSERT_TRUE(near(distance[i], all[0]));
+                    ASSERT_TRUE(count == 1 ? second[i] > 1e30f : near(second[i], all[1]));
+                }
+            }
+        }
+    }
+}
 
 namespace
 {
