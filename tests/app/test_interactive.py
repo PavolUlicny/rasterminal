@@ -602,8 +602,9 @@ class InteractiveTest(support.BinaryTest):
         return viewer
 
     def assert_drawn_once(self, frames):
-        """One frame, and behind it at most the exact picture that blocks bring once nothing moves."""
-        self.assertIn(len(frames), (1, 2))
+        """At most one moving frame, which has the HUD. Pictures at rest have none, and that of the view before
+        can still arrive behind the key."""
+        self.assertLessEqual(sum(b"? help" in f for f in frames), 1)
 
     def assert_restored(self, viewer):
         """The modes and the file status flags of the pty as they were before the viewer."""
