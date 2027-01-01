@@ -18,9 +18,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -448,6 +451,108 @@ namespace
         return cells;
     }
 } // namespace
+
+namespace
+{
+    // Sums of colors with weights, for a range of cells.
+    struct Sums
+    {
+        double weight = 0;
+        std::array<double, 3> color{};
+        double squares = 0;
+
+        void add(Lab lab, double amount)
+        {
+            weight += amount;
+            const std::array<float, 3> axes = { lab.L, lab.a, lab.b };
+            for (size_t axis = 0; axis < axes.size(); axis++)
+            {
+                const auto value = static_cast<double>(axes[axis]);
+                color[axis] += amount * value;
+                squares += amount * value * value;
+            }
+        }
+        [[nodiscard]] double variance() const
+        {
+            return squares - (((color[0] * color[0]) + (color[1] * color[1]) + (color[2] * color[2])) / weight);
+        }
+    };
+
+    Sums sums_of(const palette::Cells &cells, std::span<const size_t> members)
+    {
+        Sums sums;
+        for (const size_t i : members)
+        {
+            sums.add(cells[i], static_cast<double>(cells.weight[i]));
+        }
+        return sums;
+    }
+
+    // Cuts the group with the most variance where the least is left, sorting it again each time.
+    std::vector<Sums> plain_cuts(const palette::Cells &cells, size_t count)
+    {
+        std::vector<std::vector<size_t>> groups(1, std::vector<size_t>(cells.size()));
+        std::iota(groups[0].begin(), groups[0].end(), size_t{ 0 });
+        while (groups.size() < count)
+        {
+            std::vector<size_t> &worst = *std::ranges::max_element(
+                groups, {}, [&](const std::vector<size_t> &group) { return sums_of(cells, group).variance(); }
+            );
+            double least = 1e300;
+            std::vector<size_t> left;
+            std::vector<size_t> right;
+            for (const std::vector<float> *axis : { &cells.L, &cells.a, &cells.b })
+            {
+                std::vector<size_t> order = worst;
+                std::ranges::sort(order, {}, [axis](size_t i) { return std::pair((*axis)[i], i); });
+                for (size_t cut = 1; cut < order.size(); cut++)
+                {
+                    const std::span<const size_t> all(order);
+                    const double rest =
+                        sums_of(cells, all.first(cut)).variance() + sums_of(cells, all.subspan(cut)).variance();
+                    if (rest < least - 1e-6)
+                    {
+                        least = rest;
+                        left.assign(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(cut));
+                        right.assign(all.begin() + static_cast<std::ptrdiff_t>(cut), all.end());
+                    }
+                }
+            }
+            worst = left;
+            groups.push_back(right);
+        }
+        std::vector<Sums> sums(groups.size());
+        std::ranges::transform(
+            groups, sums.begin(), [&](const std::vector<size_t> &group) { return sums_of(cells, group); }
+        );
+        return sums;
+    }
+} // namespace
+
+TEST(palette_fit, cuts_like_plain_code)
+{
+    std::mt19937_64 random = repeatable();
+    for (int round = 0; round < 12; round++)
+    {
+        // Whole numbers, so that sums are exact in any order.
+        const auto value = [&random](int least)
+        { return static_cast<float>(least + static_cast<int>(random() % 101)); };
+        palette::Cells cells;
+        for (int i = 0; i < 150; i++)
+        {
+            cells.add({ value(0), value(-50), value(-50) }, 1.0f + static_cast<float>(random() % 9));
+        }
+        const std::vector<Sums> want = plain_cuts(cells, 12);
+        const std::vector<Lab> points = palette::fit(cells, want.size(), 0, nullptr);
+        ASSERT_EQ(points.size(), want.size());
+        for (size_t j = 0; j < want.size(); j++)
+        {
+            ASSERT_NEAR(points[j].L, want[j].color[0] / want[j].weight, 1e-3);
+            ASSERT_NEAR(points[j].a, want[j].color[1] / want[j].weight, 1e-3);
+            ASSERT_NEAR(points[j].b, want[j].color[2] / want[j].weight, 1e-3);
+        }
+    }
+}
 
 TEST(palette_fit, finds_every_cloud)
 {

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -60,95 +61,154 @@ namespace palette
             }
         };
 
-        // Cells that will share a point.
+        constexpr size_t AXES = 3;
+
+        // Cells that will share a point: a range that holds the same ones in each axis' order.
         struct Group
         {
-            std::vector<uint32_t> members;
+            size_t begin = 0;
+            size_t end = 0;
             Moments moments;
             double variance = 0.0; // times the weight
-
-            Group(const Cells &cells, std::vector<uint32_t> indices) : members(std::move(indices))
-            {
-                double squares = 0.0;
-                for (const uint32_t i : members)
-                {
-                    const auto weight = static_cast<double>(cells.weight[i]);
-                    moments.add(cells[i], weight);
-                    squares += weight * static_cast<double>(squared_distance(cells[i], {}));
-                }
-                // The difference of two large sums leaves a little even for a single cell.
-                variance = members.size() < 2 ? 0.0 : squares - moments.explained();
-            }
         };
 
-        // Wu's rule: cut a group at the plane across an axis that leaves the least variance.
-        std::pair<Group, Group> cut(const Cells &cells, const Group &group)
+        // Wu's rule: cut the worst group at the plane across an axis that leaves the least variance.
+        class Splitter
         {
-            using Key = std::pair<float, uint32_t>;
-            std::vector<Key> order(group.members.size());
-            std::vector<Key> best_order;
-            double best = -1.0;
-            size_t best_size = 0;
-            for (const std::vector<float> *axis : { &cells.L, &cells.a, &cells.b })
+          public:
+            Splitter(const Cells &cells, platform::ThreadPool *pool)
+                : m_cells(cells), m_right(cells.size()), m_moved(cells.size())
             {
-                std::ranges::transform(
-                    group.members, order.begin(), [axis](uint32_t i) { return Key{ (*axis)[i], i }; }
-                );
-                std::ranges::sort(order);
-                Moments left;
-                double most = -1.0;
-                size_t size = 0;
-                for (size_t i = 0; i + 1 < order.size(); i++)
-                {
-                    const uint32_t cell = order[i].second;
-                    left.add(cells[cell], static_cast<double>(cells.weight[cell]));
-                    const double explained = left.explained() + group.moments.without(left).explained();
-                    if (explained > most)
+                const std::array<const std::vector<float> *, AXES> values = { &cells.L, &cells.a, &cells.b };
+                output::detail::for_ranges(
+                    pool, AXES, 1,
+                    [&](size_t begin, size_t end, size_t /*slot*/)
                     {
-                        most = explained;
-                        size = i + 1;
+                        for (size_t axis = begin; axis < end; axis++)
+                        {
+                            m_orders[axis] = sorted(*values[axis]);
+                        }
+                    }
+                );
+            }
+
+            std::vector<Lab> split(size_t count)
+            {
+                std::vector<Group> groups;
+                groups.reserve(count);
+                groups.push_back(group(m_orders[0], 0, m_cells.size()));
+                while (groups.size() < count)
+                {
+                    const auto worst = std::ranges::max_element(groups, {}, &Group::variance);
+                    if (worst->variance <= 0.0)
+                    {
+                        break;
+                    }
+                    const auto [left, right] = cut(*worst);
+                    *worst = left;
+                    groups.push_back(right);
+                }
+                std::vector<Lab> points(groups.size());
+                std::ranges::transform(groups, points.begin(), [](const Group &group) { return group.moments.mean(); });
+                return points;
+            }
+
+          private:
+            using Order = std::vector<uint32_t>;
+
+            static constexpr uint32_t SIGN = 1u << 31u;
+            static Order sorted(const std::vector<float> &values)
+            {
+                // The value's bits above the index, which sorts faster than pairs of both. Colors are
+                // never -0, which would come before 0.
+                std::vector<uint64_t> keys(values.size());
+                for (size_t i = 0; i < keys.size(); i++)
+                {
+                    const auto bits = std::bit_cast<uint32_t>(values[i]);
+                    const uint32_t ordered = (bits & SIGN) != 0 ? ~bits : bits | SIGN;
+                    keys[i] = (uint64_t{ ordered } << 32u) | i;
+                }
+                std::ranges::sort(keys);
+                Order order(keys.size());
+                std::ranges::transform(keys, order.begin(), [](uint64_t key) { return static_cast<uint32_t>(key); });
+                return order;
+            }
+
+            [[nodiscard]] Group group(const Order &order, size_t begin, size_t end) const
+            {
+                Group made{ .begin = begin, .end = end };
+                double squares = 0.0;
+                for (size_t i = begin; i < end; i++)
+                {
+                    const Lab color = m_cells[order[i]];
+                    const auto weight = static_cast<double>(m_cells.weight[order[i]]);
+                    made.moments.add(color, weight);
+                    squares += weight * static_cast<double>(squared_distance(color, {}));
+                }
+                // The difference of two large sums leaves a little even for a single cell.
+                made.variance = end - begin < 2 ? 0.0 : squares - made.moments.explained();
+                return made;
+            }
+
+            std::pair<Group, Group> cut(const Group &whole)
+            {
+                double best = -1.0;
+                size_t best_axis = 0;
+                size_t middle = whole.begin;
+                for (size_t axis = 0; axis < AXES; axis++)
+                {
+                    const Order &order = m_orders[axis];
+                    Moments left;
+                    for (size_t i = whole.begin; i + 1 < whole.end; i++)
+                    {
+                        left.add(m_cells[order[i]], static_cast<double>(m_cells.weight[order[i]]));
+                        const double explained = left.explained() + whole.moments.without(left).explained();
+                        if (explained > best)
+                        {
+                            best = explained;
+                            best_axis = axis;
+                            middle = i + 1;
+                        }
                     }
                 }
-                if (most > best)
+                const Order &along = m_orders[best_axis];
+                for (size_t i = whole.begin; i < whole.end; i++)
                 {
-                    best = most;
-                    best_size = size;
-                    best_order.assign(order.begin(), order.end());
+                    m_right[along[i]] = static_cast<uint8_t>(i >= middle);
                 }
+                for (size_t axis = 0; axis < AXES; axis++)
+                {
+                    if (axis != best_axis)
+                    {
+                        divide(m_orders[axis], whole.begin, whole.end);
+                    }
+                }
+                return { group(along, whole.begin, middle), group(along, middle, whole.end) };
             }
-            const auto part = [&best_order](size_t from, size_t to)
-            {
-                std::vector<uint32_t> members;
-                members.reserve(to - from);
-                for (size_t i = from; i < to; i++)
-                {
-                    members.push_back(best_order[i].second);
-                }
-                return members;
-            };
-            return { Group(cells, part(0, best_size)), Group(cells, part(best_size, best_order.size())) };
-        }
 
-        std::vector<Lab> split(const Cells &cells, std::vector<uint32_t> members, size_t count)
-        {
-            std::vector<Group> groups;
-            groups.reserve(count);
-            groups.emplace_back(cells, std::move(members));
-            while (groups.size() < count)
+            // Moves the right part's cells behind the left one's. Both stay sorted.
+            void divide(Order &order, size_t begin, size_t end)
             {
-                const auto worst = std::ranges::max_element(groups, {}, &Group::variance);
-                if (worst->variance <= 0.0)
+                size_t left = begin;
+                size_t moved = 0;
+                for (size_t i = begin; i < end; i++)
                 {
-                    break;
+                    const uint32_t cell = order[i];
+                    const size_t right = m_right[cell];
+                    order[left] = cell;
+                    m_moved[moved] = cell;
+                    left += 1 - right;
+                    moved += right;
                 }
-                auto [left, right] = cut(cells, *worst);
-                *worst = std::move(left);
-                groups.push_back(std::move(right));
+                std::copy_n(m_moved.begin(), moved, order.begin() + static_cast<std::ptrdiff_t>(left));
             }
-            std::vector<Lab> points(groups.size());
-            std::ranges::transform(groups, points.begin(), [](const Group &group) { return group.moments.mean(); });
-            return points;
-        }
+
+            // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
+            const Cells &m_cells;
+            std::array<Order, AXES> m_orders;
+            std::vector<uint8_t> m_right; // of each cell, whether it is in the right part
+            Order m_moved;
+        };
 
         // The nearest point of each cell, and the squared distances to it and to the second.
         struct Nearest
@@ -234,13 +294,6 @@ namespace palette
                     }
                 }
             }
-        }
-
-        std::vector<uint32_t> all_of(const Cells &cells)
-        {
-            std::vector<uint32_t> members(cells.size());
-            std::iota(members.begin(), members.end(), 0u);
-            return members;
         }
 
         // One step of a Follower. Errors are sums of squared distances times weights.
@@ -365,7 +418,7 @@ namespace palette
                 {
                     return std::nullopt;
                 }
-                std::vector<Lab> halves = split(members, all_of(members), 2);
+                std::vector<Lab> halves = Splitter(members, nullptr).split(2);
                 if (halves.size() < 2)
                 {
                     return std::nullopt;
@@ -400,7 +453,7 @@ namespace palette
 
     std::vector<Lab> fit(const Cells &cells, size_t count, int passes, platform::ThreadPool *pool)
     {
-        std::vector<Lab> points = split(cells, all_of(cells), count);
+        std::vector<Lab> points = Splitter(cells, pool).split(count);
         refine(cells, points, passes, pool);
         return points;
     }
