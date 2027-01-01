@@ -911,6 +911,46 @@ TEST(speed_control, a_wrong_belief_goes_away_in_steady_motion)
                  { small_first, { .fps = 4.5, .smallest = 80 } } });
 }
 
+// The same where the view rests every now and then, and where a resting picture shares the way.
+TEST(speed_control, a_wrong_belief_goes_away_with_pauses)
+{
+    const Scenario lost_drags{ .name = "only DA1, one answer lost, drags",
+                               .link = { .rate = 6e6, .round_trip = 0.02 },
+                               .end = 110,
+                               .pause = 2,
+                               .lost_answer = 300,
+                               .only_da1 = true };
+    Scenario lost_stops = lost_drags;
+    lost_stops.name = "only DA1, one answer lost, stops";
+    lost_stops.motion = Motion::Stops;
+    lost_stops.lost_answer = 100;
+    // The stall holds up one picture, which says nothing about those long after it.
+    const Scenario stalled{ .name = "30M, rtt 250, one stall",
+                            .link = { .rate = 3e7, .round_trip = 0.25 },
+                            .end = 240,
+                            .pause = 1.2,
+                            .outage = { .from = 20, .until = 23 },
+                            .terminal_picture = 0.01,
+                            .megapixels = 3,
+                            .bytes_per_pixel = 0.2 };
+    // Over ssh's steps a pair of frames can take as long as the two of them alone.
+    const Scenario drew{ .name = "draws after its answer over ssh, then no longer",
+                         .link = { .rate = 1e9, .round_trip = 0.001 },
+                         .motion = Motion::Spin,
+                         .end = 90,
+                         .terminal_picture = 0.003,
+                         .terminal_byte = 2.1e-8,
+                         .terminal_draw = 0.008,
+                         .draws_until = 15,
+                         .terminal_noise = 0.001,
+                         .megapixels = 4,
+                         .bytes_per_pixel = 0.11 };
+    expect_all({ { lost_drags, { .fps = 27, .smallest = 22 } },
+                 { lost_stops, { .fps = 27, .smallest = 22 } },
+                 { stalled, { .exact = 0.6 } },
+                 { drew, { .fps = 50, .smallest = 84 } } });
+}
+
 // A rate the user set may be missed by a little. Else the size goes up and down where the terminal needs about as
 // long as the rate allows.
 TEST(speed_control, a_rate_just_within_reach_keeps_the_size)

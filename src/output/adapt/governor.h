@@ -44,8 +44,8 @@ namespace output
         // The cap for the frame rate.
         void set_top(double fps) noexcept { m_top = fps; }
         // For a terminal that answers nothing but the question itself. A lost answer then shifts the later
-        // ones until a rest of some seconds. Giving up sooner would take late answers for lost ones, and a
-        // link that stalls is far more common.
+        // ones until a pause or until the line empties. Giving up sooner would take late answers for lost
+        // ones, and a link that stalls is far more common.
         void set_fenceless() noexcept { m_fenceless = true; }
         // Holds this rate instead of choosing one; nothing chooses again.
         void set_target(std::optional<double> fps) noexcept { m_target = fps.value_or(0.0); }
@@ -221,7 +221,7 @@ namespace output
         bool m_pair = false;        // the next frame goes out right behind this one
         bool m_paired = false;      // it goes out now
         int m_quick_pairs = 0;      // in a row
-        double m_quick = 0.5;       // the share of its usual time a spaced one takes
+        double m_spaced = 0.5;      // the share of its usual time a spaced one takes
         double m_pair_at = 0.0;     // not before then
         double m_pair_every = 1.0;  // seconds
 

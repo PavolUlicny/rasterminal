@@ -30,6 +30,8 @@ namespace output
         constexpr double LOST = 4.0;
         // The most seconds between two looks at the way, where there was only a queue each time.
         constexpr double MOST_TRIP_EVERY = 40.0;
+        // An answer is lost when nothing came or went for this long. Frames never wait as long for a queue.
+        constexpr double SILENCE = 1.6;
         // Motion between two fences.
         constexpr double FENCE_EVERY = 2.0;
         // The speed assumed until an answer tells it.
@@ -564,8 +566,9 @@ namespace output
             give_up();
             return m_fenceless ? std::nullopt : std::optional(m_fence);
         }
-        // What did not come while the line emptied is lost, and would shift the later answers.
-        if (drains() && !m_open.empty() && now - m_sent > LOST - SSH_STEP)
+        // Without a fence nothing else settles a lost answer, which shifts the later ones.
+        if ((m_fenceless || drains()) && !m_open.empty() &&
+            std::min({ now - m_sent, now - m_answer, overdue(now) }) > SILENCE)
         {
             drop_open();
         }
@@ -882,9 +885,10 @@ namespace output
         if (paired)
         {
             // Right behind another it waits for the drawing, if there is any, and else takes what the spaced ones do.
+            // Where this computer needs as long as the drawing, the two are the same and it may as well end.
             const double waits = usual - std::max(gap, 0.0);
-            const double alone = m_quick * usual;
-            const bool fast = waits > alone + m_time.noise() && took < (waits + alone) / 2;
+            const double alone = m_spaced * usual;
+            const bool fast = waits <= alone + m_time.noise() || took < (waits + alone) / 2;
             m_quick_pairs = fast ? m_quick_pairs + 1 : 0;
             m_pair_every = fast ? PAIR_EVERY : std::min(2 * m_pair_every, MOST_PAIR_EVERY);
         }
@@ -901,7 +905,7 @@ namespace output
         m_pair = m_pair || (took < usual - clear && now > m_pair_at);
         if (!paired)
         {
-            m_quick += 0.2 * ((took / usual) - m_quick);
+            m_spaced += 0.2 * ((took / usual) - m_spaced);
         }
         return true;
     }
