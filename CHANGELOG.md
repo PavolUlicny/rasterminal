@@ -106,7 +106,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 
 #### Building and releases
 
-- Building needs a C++20 compiler. The GPU backend also needs slangc 2026.22.1, which CMake downloads. `-DRASTERMINAL_GPU=OFF` builds without it.
+- Building needs a C++20 compiler. The GPU backend also needs slangc 2026.24.2, which CMake downloads. `-DRASTERMINAL_GPU=OFF` builds without it.
 - Building on Windows needs clang-cl or MinGW-w64. `cl.exe` no longer works.
 - Linux binaries run on glibc 2.28 and newer, macOS binaries on macOS 13.3 and newer.
 - x86 binaries pick SSE2, SSE4 or AVX2 code when they start.

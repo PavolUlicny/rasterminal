@@ -2,7 +2,7 @@
 
 # Shader output depends on the compiler version, so the build accepts exactly one release. To move
 # to another, change the version and every hash (the release page lists them).
-set(RASTERMINAL_SLANG_VERSION 2026.22.1)
+set(RASTERMINAL_SLANG_VERSION 2026.24.2)
 
 # rasterminal_slangc_version(<out> <slangc>): what <slangc> says its version is, or why it did not run.
 function(rasterminal_slangc_version out slangc)
@@ -22,22 +22,22 @@ function(rasterminal_download_slang out)
   set(host "${CMAKE_HOST_SYSTEM_NAME}-${CMAKE_HOST_SYSTEM_PROCESSOR}")
   if(host MATCHES "^Linux-(x86_64|AMD64|amd64)$")
     set(asset linux-x86_64-glibc-2.28)
-    set(hash 0c0e243ac15b7878237e6854313f45c791408227d5bc634f3ad1ac487edbfaf5)
+    set(hash 043e3a4e6ad9a22354e4eb7f4ee4738557f65c49bf6174d22b5369d45707c633)
   elseif(host MATCHES "^Linux-(aarch64|arm64)$")
     set(asset linux-aarch64-glibc-2.28)
-    set(hash fb603ad10e8558874a298b2a701d212ed135f6e6236cf9a7011563f44de7312f)
+    set(hash fd9cd662183037efcd58c477d2d72c946c9063faaff35d5f06c6ab8acb7a39ee)
   elseif(host STREQUAL "Darwin-arm64")
     set(asset macos-aarch64)
-    set(hash 1d5370a07be409b94685ea4bd84b7bd191313a6b1fae8795f451009bc0dc3fd7)
+    set(hash e32ec16326f23a1fe707d8006c185497f74e85075645ecf87c628d7d7b1f362f)
   elseif(host STREQUAL "Darwin-x86_64")
     set(asset macos-x86_64)
-    set(hash 4288c32f577d2444b211f6d40f490bfe73276c48ffc5bb8ce90e4ff29b209d2b)
+    set(hash dab1be5481d2cba650f731d48a93b25d3aee818393504a2be705a413465f90e0)
   elseif(host MATCHES "^(Windows|MSYS|MINGW|CYGWIN).*-(AMD64|x86_64)$")
     set(asset windows-x86_64)
-    set(hash 0e826d17396e734f6cf0e12f47f991e76ea69c8a88aaef74b8a04a0010240db5)
+    set(hash b02d0ed88d9268734266d41f42b9b813aa55df7aef0d7356bce8f27eaf14bf60)
   elseif(host MATCHES "^(Windows|MSYS|MINGW|CYGWIN).*-(ARM64|aarch64)$")
     set(asset windows-aarch64)
-    set(hash 10e00712cdd29f35b32c82717b1f3bbfe4a3327ff74a9e92d48bf0874935ff8c)
+    set(hash e401dedf5f610581bd14c14dafc4f423e4d6212dead834a8afe2aad5ad1b4eb7)
   else()
     message(FATAL_ERROR
       "The GPU backend needs slangc ${RASTERMINAL_SLANG_VERSION}, and there is no release of it for this "

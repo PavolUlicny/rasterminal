@@ -34,7 +34,7 @@ ctest --preset release
 
 ## Shader compiler
 
-The GPU backend's shaders need [slangc](https://shader-slang.org/) 2026.22.1, exactly. CMake downloads 25 to 65 MB, depending on the system, into the build directory and checks its SHA-256.
+The GPU backend's shaders need [slangc](https://shader-slang.org/) 2026.24.2, exactly. CMake downloads 25 to 65 MB, depending on the system, into the build directory and checks its SHA-256.
 
 To build offline or share one copy between build directories, unpack that release yourself. Then put `slangc` on `PATH`, set `SLANG_DIR`, or pass `-DRASTERMINAL_SLANGC=/path/to/slangc`. On musl systems such as Alpine it needs the `gcompat` and `libstdc++` packages.
 
