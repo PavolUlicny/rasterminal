@@ -530,30 +530,6 @@ namespace importer::fbx
             ctx.fail("FBX mesh " + label + " point " + std::to_string(bad) + " is not finite");
             return false;
         }
-        BoundsCenter bounds;
-        for (size_t i = 0; i < point_count; i++)
-        {
-            bounds.add(position_of(curve.control_points.data[i]));
-        }
-        if (!bounds.fits_float())
-        {
-            ctx.fail("FBX mesh " + label + " spans more than float range");
-            return false;
-        }
-        out.origin = bounds.center();
-        primitive.vertices.positions.resize(point_count);
-        primitive.vertices.source_position.resize(point_count);
-        for (size_t i = 0; i < point_count; i++)
-        {
-            const ufbx_vec3 &point = curve.control_points.data[i];
-            primitive.vertices.positions[i] = {
-                static_cast<float>(point.x - out.origin.x),
-                static_cast<float>(point.y - out.origin.y),
-                static_cast<float>(point.z - out.origin.z),
-            };
-            primitive.vertices.source_position[i] = static_cast<uint32_t>(i);
-        }
-
         for (size_t segment_index = 0; segment_index < curve.segments.count; segment_index++)
         {
             const ufbx_line_segment &segment = curve.segments.data[segment_index];
@@ -574,6 +550,33 @@ namespace importer::fbx
                 }
                 primitive.indices.push_back(a);
                 primitive.indices.push_back(b);
+            }
+        }
+
+        const auto position = [&](size_t point) { return position_of(curve.control_points.data[point]); };
+        VertexUse use(point_count);
+        for (size_t i = 0; i < primitive.indices.size(); i += 2)
+        {
+            use.add(2, [&](size_t k) { return primitive.indices[i + k]; }, position);
+        }
+        const BoundsCenter bounds = use.bounds(position);
+        if (!bounds.fits_float())
+        {
+            ctx.fail("FBX mesh " + label + " spans more than float range");
+            return false;
+        }
+        out.origin = bounds.center();
+        primitive.vertices.positions.resize(point_count);
+        primitive.vertices.source_position.resize(point_count);
+        for (size_t i = 0; i < point_count; i++)
+        {
+            primitive.vertices.source_position[i] = static_cast<uint32_t>(i);
+            // The origin ignores an unused point, so its offset may not fit a float.
+            if (use.used(i))
+            {
+                const scene::dvec3 offset = position(i) - out.origin;
+                primitive.vertices.positions[i] = { static_cast<float>(offset.x), static_cast<float>(offset.y),
+                                                    static_cast<float>(offset.z) };
             }
         }
 

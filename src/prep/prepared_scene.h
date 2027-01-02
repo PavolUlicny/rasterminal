@@ -79,7 +79,8 @@ namespace prep
         // the one corner that draws such an edge in the wireframe style where triangles share it
         // or a seam splits it.
         std::vector<uint8_t> edge_masks;
-        // Of what the primitive draws at rest, in the space of the positions; empty when it draws nothing.
+        // Of the positions that draw something, or of all of them with morph targets or joints, before
+        // either applies. Empty when nothing draws.
         dbox bounds;
         // Of the whole source primitive in its rest pose, whatever morphs and skins make of it. Worked out
         // where a material the primitive can use transmits diffuse light, Open elsewhere.

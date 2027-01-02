@@ -1685,6 +1685,30 @@ TEST(fbx_scene, faces_without_size_leave_the_origin)
     ASSERT_EQ(model.meshes[0].primitives.at(0).indices.size(), static_cast<size_t>(6));
 }
 
+TEST(fbx_scene, unused_line_points_leave_the_origin)
+{
+    const std::string objects = R"FBX(
+	Geometry: 110, "Geometry::Poly", "Line" {
+		GeometryVersion: 124
+		Type: "Line"
+		LineVersion: 100
+		Points: *12 {
+			a: 0,0,0,1,0,0,1,1,0,1e9,0,0
+		}
+		PointsIndex: *3 {
+			a: 0,1,-3
+		}
+	}
+	Model: 210, "Model::PolyNode", "Line" {
+		Version: 232
+	}
+)FBX";
+    const scene::Scene model = import_fbx_ok("far_line_point", objects, "\n\tC: \"OO\",210,0\n\tC: \"OO\",110,210\n");
+    ASSERT_EQ(model.meshes.size(), static_cast<size_t>(1));
+    assert_origin(model.meshes[0].origin, 0.5, 0.5, 0.0, 1e-9);
+    ASSERT_EQ(model.meshes[0].primitives.at(0).indices.size(), static_cast<size_t>(4));
+}
+
 // A NaN first in the bounds made the origin, and so every position, NaN, and ufbx's
 // generated normals carry it into neighbouring vertices; the failure must name the point. A
 // geometry without a name is named by the node using it, not by the unnamed helper node a

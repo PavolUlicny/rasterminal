@@ -651,6 +651,30 @@ TEST(shadows, maps_follow_geometry_that_leaves_the_rest_bounds)
     }
 }
 
+// A primitive that draws nothing has no box, so wherever its node is, the map keeps its size.
+TEST(shadows, primitives_that_draw_nothing_leave_the_maps)
+{
+    prep::PreparedScene s = triangle_scene();
+    s.environments[0].light_color = { 1.0f, 1.0f, 1.0f };
+    s.environments[0].light_direction = normalize(vec3{ 0.3f, 1.0f, 0.2f });
+    frame::Runtime alone(s);
+    frame::FrameDesc expected;
+    alone.update(shadowed_input(), expected);
+
+    s.meshes.push_back(s.meshes[0]);
+    s.meshes[1].primitives[0].bounds = {};
+    scene::Node distant;
+    distant.mesh = 1;
+    distant.local.trs.translation = { 1e6, 0.0, 0.0 };
+    s.metadata.scenes[0].nodes.push_back(static_cast<uint32_t>(s.metadata.nodes.size()));
+    s.metadata.nodes.push_back(distant);
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(shadowed_input(), out);
+    ASSERT_EQ(out.shadow_maps.size(), size_t{ 1 });
+    ASSERT_TRUE(same_bits(expected.shadow_maps, out.shadow_maps));
+}
+
 TEST(shadows, toggles_without_a_map_change_keep_the_maps)
 {
     prep::PreparedScene s = triangle_scene();

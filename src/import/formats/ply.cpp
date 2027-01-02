@@ -1416,6 +1416,65 @@ namespace importer
             }
             return true;
         }
+
+        // The rows that the elements use. Finding out is worth it only for a file with an origin or
+        // with per-corner texture coordinates, where unused rows are not copied. Other files and
+        // point clouds use every row.
+        VertexUse used_rows(
+            const ply::File &file,
+            size_t vertex_element,
+            const VertexLayout &vertex_layout,
+            const FaceLayout *faces,
+            const EdgeLayout *edges,
+            const std::vector<uint32_t> &strip_indices
+        )
+        {
+            const std::vector<ply::Column> &rows = file.columns[vertex_element];
+            const size_t row_count = rows[vertex_layout.x].size();
+            VertexUse use(row_count);
+            const bool point_cloud = faces == nullptr && edges == nullptr && strip_indices.empty();
+            const bool split = faces != nullptr && faces->texcoords != kMissing;
+            if (point_cloud || (!split && !has_origin(rows, vertex_layout)))
+            {
+                use.add_all();
+                return use;
+            }
+
+            const auto place = [&](size_t row) { return row_position(rows, vertex_layout, row); };
+            const auto row_at = [&](const ply::Column &column, size_t i)
+            {
+                const double index = column.value(i);
+                return index >= 0.0 && index < static_cast<double>(row_count) ? static_cast<size_t>(index) : kMissing;
+            };
+            if (faces != nullptr)
+            {
+                const ply::Column &indices = file.columns[faces->element][faces->indices];
+                std::vector<size_t> face;
+                for (size_t f = 0; f + 1 < indices.offsets.size(); f++)
+                {
+                    face.clear();
+                    for (size_t i = indices.offsets[f]; i < indices.offsets[f + 1]; i++)
+                    {
+                        face.push_back(row_at(indices, i));
+                    }
+                    use.add(face.size(), [&](size_t k) { return face[k]; }, place);
+                }
+            }
+            for (size_t i = 0; i < strip_indices.size(); i += 3)
+            {
+                use.add(3, [&](size_t k) { return size_t{ strip_indices[i + k] }; }, place);
+            }
+            if (edges != nullptr)
+            {
+                const ply::Column &first = file.columns[edges->element][edges->first];
+                const ply::Column &second = file.columns[edges->element][edges->second];
+                for (size_t e = 0; e < first.size(); e++)
+                {
+                    use.add(2, [&](size_t k) { return row_at(k == 0 ? first : second, e); }, place);
+                }
+            }
+            return use;
+        }
     } // namespace
 
     bool load_ply(ImportContext &ctx, scene::Scene &out)
@@ -1490,35 +1549,10 @@ namespace importer
         scene::VertexData vertices;
         try
         {
-            // Edges and strips keep every row. Faces keep the ones they use, which is worth finding
-            // out only for a file with an origin or with per-corner texture coordinates, where other
-            // rows are not copied.
-            const std::vector<ply::Column> &rows = file.columns[vertex_element];
-            VertexUse use(rows[vertex_layout.x].size());
-            if (has_faces && !has_edges && strip_indices.empty() &&
-                (face_layout.texcoords != kMissing || has_origin(rows, vertex_layout)))
-            {
-                const ply::Column &indices = file.columns[face_layout.element][face_layout.indices];
-                std::vector<size_t> face;
-                for (size_t f = 0; f + 1 < indices.offsets.size(); f++)
-                {
-                    face.clear();
-                    for (size_t i = indices.offsets[f]; i < indices.offsets[f + 1]; i++)
-                    {
-                        const double index = indices.value(i);
-                        const bool valid = index >= 0.0 && index < static_cast<double>(vertex_count);
-                        face.push_back(valid ? static_cast<size_t>(index) : kMissing);
-                    }
-                    use.add(
-                        face.size(), [&](size_t k) { return face[k]; },
-                        [&](size_t row) { return row_position(rows, vertex_layout, row); }
-                    );
-                }
-            }
-            else
-            {
-                use.add_all();
-            }
+            const VertexUse use = used_rows(
+                file, vertex_element, vertex_layout, has_faces ? &face_layout : nullptr,
+                has_edges ? &edge_layout : nullptr, strip_indices
+            );
             if (!position_origin(file, vertex_element, vertex_layout, use, origin, ctx))
             {
                 return false;

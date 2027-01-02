@@ -572,6 +572,37 @@ TEST(ply_scene, rows_that_draw_nothing_leave_the_origin_alone)
     ASSERT_EQ(only_primitive(result.scene).vertices.positions[3].x, 1e9f);
 }
 
+// The same for the other elements: rows 3 to 5 lie in one far point.
+TEST(ply_scene, strips_and_edges_without_size_leave_the_origin_alone)
+{
+    const struct
+    {
+        const char *elements;
+        const char *rows;
+    } cases[] = {
+        { "element edge 2\nproperty int vertex1\nproperty int vertex2\n", "1 2\n3 4\n" },
+        { "element tristrips 1\nproperty list int int vertex_indices\n", "7 0 1 2 -1 3 4 5\n" },
+        { "element face 1\nproperty list uchar int vertex_indices\n"
+          "element edge 1\nproperty int vertex1\nproperty int vertex2\n"
+          "element tristrips 1\nproperty list int int vertex_indices\n",
+          "3 0 1 2\n3 4\n3 3 4 5\n" },
+    };
+    for (const auto &c : cases)
+    {
+        std::string text = "ply\nformat ascii 1.0\n"
+                           "element vertex 6\n"
+                           "property double x\nproperty double y\nproperty double z\n";
+        text += c.elements;
+        text += "end_header\n"
+                "0 0 0\n1 0 0\n0 1 0\n1e9 0 0\n1e9 0 0\n1e9 0 0\n";
+        text += c.rows;
+        const TmpFile file(tmp_path("ply_scene_far_elements.ply"), text);
+        const importer::ImportResult result = import_scene_or_fail(file.path);
+        ASSERT_NEAR(result.scene.meshes[0].origin.x, 0.5, 0.0);
+        ASSERT_EQ(result.scene.meshes[0].primitives[0].vertices.positions[3].x, 1e9f);
+    }
+}
+
 // A strip row too short for a triangle keeps no rows, so it must not keep the whole table and
 // let the dropped 1e20 row move the origin.
 TEST(ply_scene, strips_without_a_triangle_leave_the_origin_alone)

@@ -752,6 +752,27 @@ TEST(frame, lod_by_screen_coverage)
     ASSERT_TRUE(out.draws.empty());
 }
 
+// A part of level 0 that draws nothing has no box, so wherever it is, the group's sphere stays
+// the triangle's.
+TEST(frame, lod_coverage_ignores_what_draws_nothing)
+{
+    prep::PreparedScene s = scene_with_meshes(3);
+    s.meshes[2].primitives[0].bounds = {};
+    const uint32_t owner = add_node(s, mesh_node(0));
+    add_node(s, mesh_node(2, { 1e6, 0.0, 0.0 }), owner);
+    const auto level1 = static_cast<uint32_t>(s.metadata.nodes.size());
+    s.metadata.nodes.push_back(mesh_node(1));
+    scene::LodGroup lod;
+    lod.levels = { owner, level1 };
+    lod.thresholds = { 0.1 };
+    s.metadata.nodes[owner].lod = lod;
+
+    frame::Runtime runtime(s);
+    frame::FrameDesc out;
+    runtime.update(input_at({ 0.0, 0.0, 4.5 }), out);
+    ASSERT_TRUE(drawn_meshes(out) == std::vector<uint32_t>{ 1 });
+}
+
 TEST(frame, a_variant_remaps_a_primitives_material)
 {
     prep::PreparedScene s = scene_with_meshes(1);
