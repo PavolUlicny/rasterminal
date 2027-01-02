@@ -324,18 +324,21 @@ TEST(image_decode, progressive_jpeg_matches_baseline)
 
 TEST(image_decode, top_down_bmp)
 {
-    // A negative height stores the top row first.
+    // A negative height stores the top row first: red, then a blue row.
     std::vector<uint8_t> bmp(std::begin(k1x1_red_bmp), std::end(k1x1_red_bmp));
-    for (size_t i = 22; i < 26; ++i)
-    {
-        bmp[i] = 0xFF;
-    }
+    bmp.insert(bmp.end(), { 0xFF, 0x00, 0x00, 0x00 });
+    bmp[22] = 0xFE;
+    bmp[23] = 0xFF;
+    bmp[24] = 0xFF;
+    bmp[25] = 0xFF;
     scene::Image image;
     std::string error;
     ASSERT_TRUE(importer::decode_image(bmp.data(), bmp.size(), image, error));
-    ASSERT_EQ(image.levels[0].height, 1U);
+    ASSERT_EQ(image.levels[0].height, 2U);
     ASSERT_EQ(px8(image.levels[0], 0, 0, 0), 255);
-    ASSERT_EQ(px8(image.levels[0], 0, 0, 1), 0);
+    ASSERT_EQ(px8(image.levels[0], 0, 0, 2), 0);
+    ASSERT_EQ(px8(image.levels[0], 0, 1, 0), 0);
+    ASSERT_EQ(px8(image.levels[0], 0, 1, 2), 255);
 }
 
 TEST(image_decode, bmp_without_height_fails)
