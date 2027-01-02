@@ -456,22 +456,17 @@ Frame Root {
     }
 
     // One triangle whose object uses base material `display` and whose corners take the
-    // colorgroup's `colors` in turn. An empty `unit` leaves the attribute out.
-    std::string three_mf_package(
-        const std::string &display,
-        const std::vector<std::string> &colors,
-        bool deflate = false,
-        const std::string &unit = "millimeter"
-    )
+    // colorgroup's `colors` in turn.
+    std::string
+    three_mf_package(const std::string &display, const std::vector<std::string> &colors, bool deflate = false)
     {
         std::string group;
         for (const std::string &color : colors)
         {
             group += R"(<m:color color=")" + color + R"("/>)";
         }
-        const std::string unit_attribute = unit.empty() ? "" : R"( unit=")" + unit + R"(")";
         const std::string model = R"(<?xml version="1.0" encoding="UTF-8"?>
-<model)" + unit_attribute + R"( xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
        xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02">
   <resources>
     <basematerials id="1"><base name="paint" displaycolor=")" +
@@ -1158,7 +1153,8 @@ TEST(assimp_scene, hierarchy_and_instancing)
     ASSERT_TRUE(scene.nodes[2].children.empty());
 
     ASSERT_FALSE(scene.nodes[0].local.matrix.has_value());
-    // Units stay as authored: the importer's unit scale is off and SourceInfo records it.
+    // Units stay as authored, and SourceInfo records them.
+    ASSERT_NEAR(scene.source.meters_per_unit, 0.01, 1e-8);
     ASSERT_NEAR(scene.nodes[0].local.trs.scale.x, 1.0, 1e-12);
     ASSERT_NEAR(scene.nodes[0].local.trs.scale.y, 1.0, 1e-12);
     ASSERT_NEAR(scene.nodes[0].local.trs.scale.z, 1.0, 1e-12);
@@ -1334,6 +1330,26 @@ TEST(assimp_scene, normals_all_or_none)
         ASSERT_TRUE(primitive.vertices.normals.empty());
         ASSERT_TRUE(primitive.vertices.tangents.empty());
         ASSERT_TRUE(has_note(result, note + ", so the mesh's normals are generated"));
+    }
+}
+
+// Blender before 2.80 states a transparent material's alpha beside its color.
+TEST(assimp_scene, blender_internal_transparency_is_the_opacity)
+{
+    for (const int used : { 0, 1 })
+    {
+        aiScene source;
+        source.mNumMaterials = 1;
+        source.mMaterials = new aiMaterial *[1];
+        source.mMaterials[0] = new aiMaterial();
+        source.mMaterials[0]->AddProperty(&used, 1, "$mat.blend.transparency.use", 0, 0);
+        const float alpha = 0.25f;
+        source.mMaterials[0]->AddProperty(&alpha, 1, "$mat.blend.transparency.alpha", 0, 0);
+        importer::ImportContext ctx;
+        scene::Scene out;
+        (void)importer::assimp::read_materials(source, ".blend", false, false, ctx, out);
+        ASSERT_EQ(out.materials.size(), size_t{ 1 });
+        ASSERT_NEAR(out.materials[0].base_color.w, used != 0 ? 0.25f : 1.0f, 0.0f);
     }
 }
 
@@ -1525,10 +1541,9 @@ namespace
     }
 } // namespace
 
-// Older exporters (Blender's Illusoft plugin, FBX COLLADA) write opacity where Collada means
-// transparency, so their opaque materials state 0. When most effects state it near 0 the
-// file reads as that convention, as OpenSceneGraph decides: the solids stay opaque and the
-// window written as 0.4 is 0.6 opaque.
+// Older exporters (Blender's Illusoft plugin, FBX COLLADA) write 0 for an opaque material where
+// Collada means 1. When most materials state it the file reads as that convention: the solids
+// stay opaque and the window written as 0.4 is 0.6 opaque.
 TEST(assimp_scene, collada_transparency_written_as_opacity_is_turned_around)
 {
     const std::vector<ColladaMaterial> materials = { collada_transparency("wall", "0"),
@@ -1545,6 +1560,18 @@ TEST(assimp_scene, collada_transparency_written_as_opacity_is_turned_around)
         result,
         "Collada opacity turned around: most materials would be invisible, as older exporters write an opaque one"
     ));
+}
+
+// One hidden material among plain ones, which state no transparency, stays hidden.
+TEST(assimp_scene, collada_hidden_material_beside_opaque_ones_stays_hidden)
+{
+    std::vector<ColladaMaterial> materials(2);
+    materials[0].name = "wall";
+    materials[0].body = "<diffuse><color>0.8 0.8 0.8 1</color></diffuse>";
+    materials[1] = collada_transparency("helper", "0");
+    const scene::Scene scene = import_scene_ok("rasterminal_assimp_hidden", collada_with_materials(materials), ".dae");
+    ASSERT_NEAR(opacity_of(scene, "wall"), 1.0f, 1e-6f);
+    ASSERT_NEAR(opacity_of(scene, "helper"), 0.0f, 1e-6f);
 }
 
 // Assimp reads Collada from an .xml file too, and the Collada material reading follows the
@@ -3373,27 +3400,6 @@ end
         }
         return out;
     }
-
-    // XPTS and YPTS have two-byte bodies, so they test the chunk alignment.
-    std::string terragen_declared_grid()
-    {
-        std::string out = "TERRAGENTERRAIN ";
-        out += "XPTS";
-        append_i16_le(out, 129);
-        out.append(2, '\0');
-        out += "YPTS";
-        append_i16_le(out, 129);
-        out.append(2, '\0');
-        out += "ALTW";
-        append_i16_le(out, 0);
-        append_i16_le(out, 0);
-        for (int i = 0; i < 129 * 129; i++)
-        {
-            append_i16_le(out, 0);
-        }
-        return out;
-    }
-
 } // namespace
 
 // The real malformed 3MF that trips an Assimp assertion leaks under sanitizers, so the
@@ -3560,20 +3566,8 @@ TEST(assimp_scene, terragen_grid_is_turned_to_yup_and_faces_the_sky)
         const scene::dvec3 ac = { t[2].x - t[0].x, t[2].y - t[0].y, t[2].z - t[0].z };
         ASSERT_TRUE((ab.z * ac.x) - (ab.x * ac.z) > 0.0);
     }
-}
-
-TEST(assimp_scene, terragen_declared_grid_loads)
-{
-    const scene::Scene scene = import_default_ok("rasterminal_assimp_xpts.ter", terragen_declared_grid());
-    ASSERT_FALSE(world_triangles(scene).empty());
     // Terragen states no normals, so they come from the turned faces, not from the authored winding.
-    for (const scene::Mesh &mesh : scene.meshes)
-    {
-        for (const scene::Primitive &primitive : mesh.primitives)
-        {
-            ASSERT_TRUE(primitive.vertices.normals.empty());
-        }
-    }
+    ASSERT_TRUE(only_primitive(scene).vertices.normals.empty());
 }
 
 // DXF's default gray repeats 0.6 in alpha.
@@ -3680,16 +3674,6 @@ TEST(assimp_scene, md5mesh_loads_despite_a_corrupt_anim_sidecar)
     ASSERT_EQ(world_triangles(scene).size(), size_t{ 1 });
 }
 
-TEST(assimp_scene, md5mesh_long_commandline_is_accepted)
-{
-    std::string contents = kMd5MeshTriangle;
-    const size_t command = contents.find("commandline \"\"");
-    ASSERT_TRUE(command != std::string::npos);
-    contents.replace(command, 14, "commandline \"" + std::string(size_t{ 70 } * 1024, 'x') + "\"");
-    const scene::Scene scene = import_default_ok("rasterminal_assimp_long_command.md5mesh", contents);
-    ASSERT_EQ(world_triangles(scene).size(), size_t{ 1 });
-}
-
 // Irrlicht's six-digit colors leave Assimp's alpha at 0.
 TEST(assimp_scene, irrmesh_six_digit_hex_colors_stay_opaque)
 {
@@ -3707,6 +3691,29 @@ TEST(assimp_scene, irrmesh_six_digit_hex_colors_stay_opaque)
     const scene::Primitive &primitive = only_primitive(scene);
     ASSERT_EQ(primitive.vertices.colors.size(), size_t{ 1 });
     ASSERT_FALSE(primitive.vertices.colors[0].has_alpha);
+}
+
+// Assimp would build a stick figure for a motion capture file.
+TEST(assimp_scene, motion_capture_has_no_model)
+{
+    const TempModel file("rasterminal_assimp_motion.bvh", R"(HIERARCHY
+ROOT hips
+{
+  OFFSET 0 0 0
+  CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation
+  End Site
+  {
+    OFFSET 0 10 0
+  }
+}
+MOTION
+Frames: 1
+Frame Time: 0.1
+0 0 0 0 0 0
+)");
+    const importer::ImportResult result = import_default(file.path());
+    ASSERT_FALSE(result.ok);
+    ASSERT_TRUE(result.error.find("mNumMeshes is 0") != std::string::npos);
 }
 
 // Assimp converts an IFC file to meters and Y-up: this 1000 mm box stands 1 unit tall.

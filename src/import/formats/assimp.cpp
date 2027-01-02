@@ -534,10 +534,6 @@ namespace importer
             return false;
         }
 
-        // Assimp would scale the root to meters, but not the camera's clip planes or the lights'
-        // attenuation.
-        importer.SetPropertyBool(AI_CONFIG_IMPORT_COLLADA_IGNORE_UNIT_SIZE, true);
-
         install_assert_handler();
 
         // Reject motion-only files instead of synthesizing stick figures.
@@ -625,6 +621,15 @@ namespace importer
             return false;
         }
 
+        if (collada && !out.nodes.front().local.matrix.has_value())
+        {
+            // Assimp scales the root to meters, but not the cameras' clip planes or the lights'
+            // attenuation, so the scene keeps the file's unit. The root holds nothing else but the
+            // rotation of the up axis.
+            scene::dvec3 &scale = out.nodes.front().local.trs.scale;
+            out.source.meters_per_unit = std::max(scale.x, 0.0);
+            scale = { 1.0, 1.0, 1.0 };
+        }
         if (z_up_format(extension))
         {
             turn_z_up(out.nodes.front());

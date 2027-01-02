@@ -401,19 +401,17 @@ namespace importer::assimp
             float emissive_strength = 1.0f;
         };
 
-        // Older Collada exporters write opacity where the format means transparency, which would
-        // make the whole model invisible. Assimp leaves that to its caller; OpenSceneGraph decides
-        // the same way, by what most materials state.
+        // Older Collada exporters write 0 for an opaque material where the format means 1, which
+        // would make the whole model invisible. Assimp leaves that to its caller; OpenSceneGraph
+        // decides it by what most materials state too.
         bool collada_opacity_is_inverted(const aiScene &scene)
         {
             int balance = 0;
             for (unsigned int i = 0; i < scene.mNumMaterials; i++)
             {
-                ai_real opacity = 0.0f;
-                if (scene.mMaterials[i]->Get(AI_MATKEY_OPACITY, opacity) == AI_SUCCESS)
-                {
-                    balance += opacity < 0.01f ? 1 : opacity > 0.99f ? -1 : 0;
-                }
+                ai_real opacity = 1.0f;
+                scene.mMaterials[i]->Get(AI_MATKEY_OPACITY, opacity);
+                balance += opacity < 0.01f ? 1 : -1;
             }
             return balance > 0;
         }
@@ -533,6 +531,13 @@ namespace importer::assimp
             if (source.Get(AI_MATKEY_OPACITY, scalar) == AI_SUCCESS && finite(scalar))
             {
                 out.alpha *= unit(inverted_opacity ? 1.0f - scalar : scalar);
+            }
+            // Blender before 2.80 has its own transparency settings, which Assimp passes on raw.
+            if (extension == ".blend" && source.Get("$mat.blend.transparency.use", 0, 0, integer) == AI_SUCCESS &&
+                integer != 0 && source.Get("$mat.blend.transparency.alpha", 0, 0, scalar) == AI_SUCCESS &&
+                finite(scalar) && scalar > 0.0f)
+            {
+                out.alpha *= unit(scalar);
             }
             // Assimp's Collada default means unstated.
             if (source.Get(AI_MATKEY_SHININESS, scalar) == AI_SUCCESS && finite(scalar) && scalar >= 0.0f &&

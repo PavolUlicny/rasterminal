@@ -143,11 +143,10 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - Collada: old files that mark opaque materials with transparency 0 are no longer invisible.
 - AC3D: models load upright.
 - Blender: materials of files saved by Blender 2.8 and newer are no longer black.
-- X3D: texture transforms apply, shininess follows the format, and shapes without texture coordinates show their texture.
+- X3D: texture transforms apply, and shininess follows the format.
 - 3MF: colors are read as sRGB.
 - AMF: zipped files load.
 - PGM and PPM: 16-bit samples and low maximum values decode correctly.
-- LightWave, NFF and others: textures with a sphere, cylinder or plane projection show up.
 
 #### Terminals and systems
 
