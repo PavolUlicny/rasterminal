@@ -311,6 +311,33 @@ TEST(image_decode, content_decides_not_the_mime_type)
     ASSERT_TRUE(image.mime_type == "image/webp");
 }
 
+TEST(image_decode, progressive_jpeg_matches_baseline)
+{
+    scene::Image baseline;
+    scene::Image progressive;
+    std::string error;
+    ASSERT_TRUE(importer::decode_image(k_jpeg_baseline_16x16, k_jpeg_baseline_16x16_len, baseline, error));
+    ASSERT_TRUE(importer::decode_image(k_jpeg_progressive_16x16, k_jpeg_progressive_16x16_len, progressive, error));
+    ASSERT_EQ(baseline.levels[0].width, 16U);
+    ASSERT_TRUE(baseline.levels[0].pixels == progressive.levels[0].pixels);
+}
+
+TEST(image_decode, top_down_bmp)
+{
+    // A negative height stores the top row first.
+    std::vector<uint8_t> bmp(std::begin(k1x1_red_bmp), std::end(k1x1_red_bmp));
+    for (size_t i = 22; i < 26; ++i)
+    {
+        bmp[i] = 0xFF;
+    }
+    scene::Image image;
+    std::string error;
+    ASSERT_TRUE(importer::decode_image(bmp.data(), bmp.size(), image, error));
+    ASSERT_EQ(image.levels[0].height, 1U);
+    ASSERT_EQ(px8(image.levels[0], 0, 0, 0), 255);
+    ASSERT_EQ(px8(image.levels[0], 0, 0, 1), 0);
+}
+
 TEST(image_decode, bmp_without_height_fails)
 {
     std::vector<uint8_t> bmp(std::begin(k1x1_red_bmp), std::end(k1x1_red_bmp));
