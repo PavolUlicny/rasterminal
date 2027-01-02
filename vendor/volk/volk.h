@@ -19,7 +19,7 @@
 #endif
 
 /* VOLK_GENERATE_VERSION_DEFINE */
-#define VOLK_HEADER_VERSION 363
+#define VOLK_HEADER_VERSION 370
 /* VOLK_GENERATE_VERSION_DEFINE */
 
 #ifndef VK_NO_PROTOTYPES
@@ -320,6 +320,11 @@ struct VolkInstanceTable
 #else
 	PFN_vkVoidFunction padding_c8d35e9d[1];
 #endif /* defined(VK_EXT_cooperative_matrix_maintenance1) */
+#if defined(VK_EXT_cooperative_vector)
+	PFN_vkGetPhysicalDeviceCooperativeVectorPropertiesEXT vkGetPhysicalDeviceCooperativeVectorPropertiesEXT;
+#else
+	PFN_vkVoidFunction padding_59c59ffa[1];
+#endif /* defined(VK_EXT_cooperative_vector) */
 #if defined(VK_EXT_debug_report)
 	PFN_vkCreateDebugReportCallbackEXT vkCreateDebugReportCallbackEXT;
 	PFN_vkDebugReportMessageEXT vkDebugReportMessageEXT;
@@ -570,6 +575,11 @@ struct VolkInstanceTable
 #else
 	PFN_vkVoidFunction padding_988145[1];
 #endif /* defined(VK_NV_external_memory_capabilities) */
+#if defined(VK_NV_internal_handle)
+	PFN_vkGetPhysicalDeviceInternalHandleNV vkGetPhysicalDeviceInternalHandleNV;
+#else
+	PFN_vkVoidFunction padding_2f95ec67[1];
+#endif /* defined(VK_NV_internal_handle) */
 #if defined(VK_NV_optical_flow)
 	PFN_vkGetPhysicalDeviceOpticalFlowImageFormatsNV vkGetPhysicalDeviceOpticalFlowImageFormatsNV;
 #else
@@ -971,6 +981,12 @@ struct VolkDeviceTable
 #else
 	PFN_vkVoidFunction padding_ab532c18[2];
 #endif /* defined(VK_EXT_conditional_rendering) */
+#if defined(VK_EXT_cooperative_vector)
+	PFN_vkCmdConvertCooperativeVectorMatrixEXT vkCmdConvertCooperativeVectorMatrixEXT;
+	PFN_vkConvertCooperativeVectorMatrixEXT vkConvertCooperativeVectorMatrixEXT;
+#else
+	PFN_vkVoidFunction padding_7f4ad63a[2];
+#endif /* defined(VK_EXT_cooperative_vector) */
 #if defined(VK_EXT_custom_resolve) && (defined(VK_KHR_dynamic_rendering) || defined(VK_VERSION_1_3))
 	PFN_vkCmdBeginCustomResolveEXT vkCmdBeginCustomResolveEXT;
 #else
@@ -1814,6 +1830,13 @@ struct VolkDeviceTable
 #else
 	PFN_vkVoidFunction padding_4979ca14[1];
 #endif /* defined(VK_NV_fragment_shading_rate_enums) */
+#if defined(VK_NV_internal_handle)
+	PFN_vkGetCommandBufferInternalHandleNV vkGetCommandBufferInternalHandleNV;
+	PFN_vkGetDeviceInternalHandleNV vkGetDeviceInternalHandleNV;
+	PFN_vkGetQueueInternalHandleNV vkGetQueueInternalHandleNV;
+#else
+	PFN_vkVoidFunction padding_5905e44[3];
+#endif /* defined(VK_NV_internal_handle) */
 #if defined(VK_NV_low_latency) && VK_NV_LOW_LATENCY_SPEC_VERSION >= 2
 	PFN_vkGetLatencyTimingsLegacyNV vkGetLatencyTimingsLegacyNV;
 	PFN_vkGetSleepStatusLegacyNV vkGetSleepStatusLegacyNV;
@@ -2163,6 +2186,9 @@ extern PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT vkGetPhysicalDeviceCal
 #if defined(VK_EXT_cooperative_matrix_maintenance1)
 extern PFN_vkGetPhysicalDeviceCooperativeMatrixProperties2EXT vkGetPhysicalDeviceCooperativeMatrixProperties2EXT;
 #endif /* defined(VK_EXT_cooperative_matrix_maintenance1) */
+#if defined(VK_EXT_cooperative_vector)
+extern PFN_vkGetPhysicalDeviceCooperativeVectorPropertiesEXT vkGetPhysicalDeviceCooperativeVectorPropertiesEXT;
+#endif /* defined(VK_EXT_cooperative_vector) */
 #if defined(VK_EXT_debug_report)
 extern PFN_vkCreateDebugReportCallbackEXT vkCreateDebugReportCallbackEXT;
 extern PFN_vkDebugReportMessageEXT vkDebugReportMessageEXT;
@@ -2329,6 +2355,9 @@ extern PFN_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV vkG
 #if defined(VK_NV_external_memory_capabilities)
 extern PFN_vkGetPhysicalDeviceExternalImageFormatPropertiesNV vkGetPhysicalDeviceExternalImageFormatPropertiesNV;
 #endif /* defined(VK_NV_external_memory_capabilities) */
+#if defined(VK_NV_internal_handle)
+extern PFN_vkGetPhysicalDeviceInternalHandleNV vkGetPhysicalDeviceInternalHandleNV;
+#endif /* defined(VK_NV_internal_handle) */
 #if defined(VK_NV_optical_flow)
 extern PFN_vkGetPhysicalDeviceOpticalFlowImageFormatsNV vkGetPhysicalDeviceOpticalFlowImageFormatsNV;
 #endif /* defined(VK_NV_optical_flow) */
@@ -2665,6 +2694,10 @@ extern PFN_vkCmdSetColorWriteEnableEXT vkCmdSetColorWriteEnableEXT;
 extern PFN_vkCmdBeginConditionalRenderingEXT vkCmdBeginConditionalRenderingEXT;
 extern PFN_vkCmdEndConditionalRenderingEXT vkCmdEndConditionalRenderingEXT;
 #endif /* defined(VK_EXT_conditional_rendering) */
+#if defined(VK_EXT_cooperative_vector)
+extern PFN_vkCmdConvertCooperativeVectorMatrixEXT vkCmdConvertCooperativeVectorMatrixEXT;
+extern PFN_vkConvertCooperativeVectorMatrixEXT vkConvertCooperativeVectorMatrixEXT;
+#endif /* defined(VK_EXT_cooperative_vector) */
 #if defined(VK_EXT_custom_resolve) && (defined(VK_KHR_dynamic_rendering) || defined(VK_VERSION_1_3))
 extern PFN_vkCmdBeginCustomResolveEXT vkCmdBeginCustomResolveEXT;
 #endif /* defined(VK_EXT_custom_resolve) && (defined(VK_KHR_dynamic_rendering) || defined(VK_VERSION_1_3)) */
@@ -3256,6 +3289,11 @@ extern PFN_vkGetMemoryWin32HandleNV vkGetMemoryWin32HandleNV;
 #if defined(VK_NV_fragment_shading_rate_enums)
 extern PFN_vkCmdSetFragmentShadingRateEnumNV vkCmdSetFragmentShadingRateEnumNV;
 #endif /* defined(VK_NV_fragment_shading_rate_enums) */
+#if defined(VK_NV_internal_handle)
+extern PFN_vkGetCommandBufferInternalHandleNV vkGetCommandBufferInternalHandleNV;
+extern PFN_vkGetDeviceInternalHandleNV vkGetDeviceInternalHandleNV;
+extern PFN_vkGetQueueInternalHandleNV vkGetQueueInternalHandleNV;
+#endif /* defined(VK_NV_internal_handle) */
 #if defined(VK_NV_low_latency) && VK_NV_LOW_LATENCY_SPEC_VERSION >= 2
 extern PFN_vkGetLatencyTimingsLegacyNV vkGetLatencyTimingsLegacyNV;
 extern PFN_vkGetSleepStatusLegacyNV vkGetSleepStatusLegacyNV;
@@ -3460,7 +3498,7 @@ extern PFN_vkAcquireNextImage2KHR vkAcquireNextImage2KHR;
 using namespace volk;
 #endif
 
-#endif // VOLK_H
+#endif // VOLK_H_
 
 #ifdef VOLK_IMPLEMENTATION
 #undef VOLK_IMPLEMENTATION

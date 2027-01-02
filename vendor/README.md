@@ -37,8 +37,8 @@ cmake --build build --target check -j 8
 | tinyexr, single header | v3.4.0 | `9b565f64599fe25accf6ba41245c07587c4fa7f4` | <https://github.com/syoyo/tinyexr> | BSD-3-Clause, with OpenEXR code under its BSD-3-Clause license |
 | MikkTSpace, Blender's C++ port, `vendor/mikktspace/` | Blender v5.3.0 | `02f0899d78e374b63e7181d9061e1f7ab03419cc` | <https://projects.blender.org/blender/blender> (`intern/mikktspace/`) | Apache-2.0 |
 | Vulkan Memory Allocator | v3.5.0 | `0f1a757da579831283413295cc7f3b47eb521c77` | <https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator> | MIT |
-| volk | vulkan-sdk-1.4.363.0 | `54fc0d7a72887cbfc5b030d26897b2b40ac53fb8` | <https://github.com/zeux/volk> | MIT |
-| Vulkan-Headers, C headers only | vulkan-sdk-1.4.363.0 | `6802bb4733b63ed5efd3adb308a6c885ef180ea1` | <https://github.com/KhronosGroup/Vulkan-Headers> | Apache-2.0 OR MIT |
+| volk | vulkan-sdk-1.4.370.0 | `14a0f437cd0991f7615044b0664d2fc297e95363` | <https://github.com/zeux/volk> | MIT |
+| Vulkan-Headers, C headers only | vulkan-sdk-1.4.370.0 | `ca4ece43971296ea761ab4d80425b2bdc142db71` | <https://github.com/KhronosGroup/Vulkan-Headers> | Apache-2.0 OR MIT |
 
 ## Verify a library
 
@@ -62,8 +62,8 @@ archives' SHA-256 hashes. MikkTSpace has none, since its archive is all of Blend
 | Highway | `741d705781e0b3e406beda8f1f994fbae01321237ce8023a1ad90fbaf7940c25` |
 | tinyexr | `3059ce0fbdfdecfea918bfa02ef510d1fa035b6724a3e265b06e6bd254027a1c` |
 | Vulkan Memory Allocator | `5e72cb8b7f788cb5c9ae8195936fcbb3f4e9a0b14cdf9abb05e472891e9098cf` |
-| volk | `4944450dc3943871a28ce993eaf995309eb29e7000e091309968dba4cd321648` |
-| Vulkan-Headers | `9044fbb356160e43201dc2094acb44c8a906722a63a35f48fc0f051579db9bb6` |
+| volk | `3648030e4b0cf1cef924b1101ff76a5dc8954483ddc918fc1e3995a57b5485fd` |
+| Vulkan-Headers | `f8824478c88810ab1430de1a603874158fdcf45ab9784dc4d0c30b693ccede13` |
 
 ## Update libraries
 
@@ -349,7 +349,7 @@ Both are pinned to the same Vulkan SDK tag, the newest one at least two weeks ol
 repositories carry. Only the C headers are vendored; `vulkan.hpp` and the C++ modules are not.
 
 ```bash
-TAG=vulkan-sdk-1.4.363.0
+TAG=vulkan-sdk-1.4.370.0
 for repo in KhronosGroup/Vulkan-Headers zeux/volk; do
     name=${repo#*/}
     curl -fL "https://github.com/${repo}/archive/refs/tags/${TAG}.tar.gz" -o "/tmp/${name}.tar.gz"
