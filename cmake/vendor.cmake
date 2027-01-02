@@ -72,7 +72,7 @@ add_library(rasterminal_vendor INTERFACE)
 # pugixml is compiled into Assimp; the AMF, 3MF, Collada and X3D scans read XML with it.
 foreach(lib cgltf stb meshoptimizer/src draco/src
             basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec assimp/contrib/pugixml/src
-            tinyexr glue)
+            tinyexr/include glue)
   target_include_directories(rasterminal_vendor SYSTEM INTERFACE
     ${PROJECT_SOURCE_DIR}/vendor/${lib})
 endforeach()
@@ -131,6 +131,38 @@ set(WEBP_DEC_SRCS
   vendor/libwebp/src/utils/thread_utils.c
   vendor/libwebp/src/utils/utils.c)
 
+# What reading needs. The SIMD files compile to nothing for other processors, and tinyexr picks the
+# code for the processor when it runs.
+set(TINYEXR_SRCS
+  vendor/tinyexr/src/exr_attr.c
+  vendor/tinyexr/src/exr_b44.c
+  vendor/tinyexr/src/exr_codec.c
+  vendor/tinyexr/src/exr_color.c
+  vendor/tinyexr/src/exr_context.c
+  vendor/tinyexr/src/exr_convert.c
+  vendor/tinyexr/src/exr_core.c
+  vendor/tinyexr/src/exr_cpu.c
+  vendor/tinyexr/src/exr_deep.c
+  vendor/tinyexr/src/exr_deflate.c
+  vendor/tinyexr/src/exr_fpnge.c
+  vendor/tinyexr/src/exr_half.c
+  vendor/tinyexr/src/exr_math.c
+  vendor/tinyexr/src/exr_piz.c
+  vendor/tinyexr/src/exr_pxr24.c
+  vendor/tinyexr/src/exr_reader.c
+  vendor/tinyexr/src/exr_reader_api.c
+  vendor/tinyexr/src/exr_resize.c
+  vendor/tinyexr/src/exr_rle.c
+  vendor/tinyexr/src/exr_simd_neon.c
+  vendor/tinyexr/src/exr_simd_table.c
+  vendor/tinyexr/src/exr_simd_x86.c
+  vendor/tinyexr/src/exr_source.c
+  vendor/tinyexr/src/exr_source_part.c
+  vendor/tinyexr/src/exr_thread.c
+  vendor/tinyexr/src/exr_util_simd_neon.c
+  vendor/tinyexr/src/exr_util_simd_x86.c
+  vendor/tinyexr/src/exr_zip.c)
+
 # Build these once with C-only flags and no LTO. Mixed GCC C and Clang C++ builds cannot link
 # GCC LTO objects.
 add_library(rasterminal_c STATIC
@@ -138,6 +170,7 @@ add_library(rasterminal_c STATIC
   vendor/miniz/miniz.c
   vendor/ufbx/ufbx.c
   vendor/glue/bcdec_impl.c
+  ${TINYEXR_SRCS}
   ${WEBP_DEC_SRCS})
 rasterminal_disable_ipo(rasterminal_c)
 set_target_properties(rasterminal_c PROPERTIES
@@ -166,6 +199,11 @@ endif()
 set_property(SOURCE vendor/ufbx/ufbx.c APPEND PROPERTY COMPILE_DEFINITIONS
   UFBX_UBSAN UFBX_NO_FORMAT_OBJ UFBX_NO_SUBDIVISION UFBX_NO_SCENE_EVALUATION
   UFBX_NO_SKINNING_EVALUATION)
+# HTJ2K stays out because upstream does not list the license of the OpenJPH code it came from, and
+# Zstandard because it would bring a second copy of zstd.
+set_property(SOURCE ${TINYEXR_SRCS} APPEND PROPERTY COMPILE_DEFINITIONS EXR_NO_JPH EXR_NO_ZSTD)
+set_property(SOURCE ${TINYEXR_SRCS} APPEND PROPERTY INCLUDE_DIRECTORIES
+  ${PROJECT_SOURCE_DIR}/vendor/tinyexr/include ${PROJECT_SOURCE_DIR}/vendor/tinyexr/deps/math)
 # Signed BC4 and BC5 sign-extend through plain char, which is unsigned on ARM, PowerPC and
 # s390x Linux. On Windows it is signed.
 set_property(SOURCE vendor/glue/bcdec_impl.c APPEND PROPERTY COMPILE_OPTIONS

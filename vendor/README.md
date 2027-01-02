@@ -34,7 +34,7 @@ cmake --build build --target check -j 8
 | jsmn | master, post-v1.1.0 | `25647e692c7906b96ffd2b05ca54c097948e879c` | <https://github.com/zserge/jsmn> | MIT |
 | bcdec | v0.985, untagged | `80859ed3b7afb1c527a2a99d70c61457bea72d0c` | <https://github.com/iOrange/bcdec> | MIT / Unlicense, dual-licensed |
 | Highway, dispatch and operations only, `vendor/highway/` | 1.4.0 | `2607d3b5b0113992fe84d3848859eae13b3b52c1` | <https://github.com/google/highway> | Apache-2.0 OR BSD-3-Clause |
-| tinyexr, single header | v3.4.0 | `9b565f64599fe25accf6ba41245c07587c4fa7f4` | <https://github.com/syoyo/tinyexr> | BSD-3-Clause, with OpenEXR code under its BSD-3-Clause license |
+| tinyexr, the C files that read | v3.5.0 | `b9502408878645e830583a87380bd2a3851438f6` | <https://github.com/syoyo/tinyexr> | BSD-3-Clause, with code under BSD-3-Clause (OpenEXR), Apache-2.0 (fpnge, LLVM) and the Unlicense (fpng) |
 | MikkTSpace, Blender's C++ port, `vendor/mikktspace/` | Blender v5.3.0 | `02f0899d78e374b63e7181d9061e1f7ab03419cc` | <https://projects.blender.org/blender/blender> (`intern/mikktspace/`) | Apache-2.0 |
 | Vulkan Memory Allocator | v3.5.0 | `0f1a757da579831283413295cc7f3b47eb521c77` | <https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator> | MIT |
 | volk | vulkan-sdk-1.4.370.0 | `14a0f437cd0991f7615044b0664d2fc297e95363` | <https://github.com/zeux/volk> | MIT |
@@ -60,7 +60,7 @@ archives' SHA-256 hashes. MikkTSpace has none, since its archive is all of Blend
 | jsmn | `02ac62537ea34ee33b55efa41a832b78086548715298a454b6f304e29a7c9d43` |
 | bcdec | `c54b589fd1db768994c8bb4bbe9dbd658fb9401ce56cb7a1c544cb1ca2c0a033` |
 | Highway | `741d705781e0b3e406beda8f1f994fbae01321237ce8023a1ad90fbaf7940c25` |
-| tinyexr | `3059ce0fbdfdecfea918bfa02ef510d1fa035b6724a3e265b06e6bd254027a1c` |
+| tinyexr | `2b4f9bfcadfc0b7a2e497eeb30c145eeed6ff61e1cab26908de73843ea8f00f3` |
 | Vulkan Memory Allocator | `5e72cb8b7f788cb5c9ae8195936fcbb3f4e9a0b14cdf9abb05e472891e9098cf` |
 | volk | `3648030e4b0cf1cef924b1101ff76a5dc8954483ddc918fc1e3995a57b5485fd` |
 | Vulkan-Headers | `f8824478c88810ab1430de1a603874158fdcf45ab9784dc4d0c30b693ccede13` |
@@ -420,16 +420,30 @@ git ls-remote https://github.com/google/highway "refs/tags/${TAG}" "refs/tags/${
 
 ### tinyexr
 
-Only the single-header library and the two headers it includes are vendored; the C library under
-`src/` is not. v3.4.0 is the last release with that header, so a later one means moving
-`src/import/decode/exr.cpp` to the C library. `glue/tinyexr_impl.cpp` sets the configuration (ZIP through the
-vendored miniz with `TINYEXR_USE_MINIZ`, no threads or OpenMP) and builds the implementation,
-and CMake applies `-w` to it.
+Only the files that reading needs are vendored. The writer, the GPU and spectral code, HTJ2K and
+Zstandard stay out, and `cmake/vendor.cmake` lists the sources and turns the last two off. Upstream's
+HTJ2K code comes from OpenJPH, whose license its `NOTICE` does not list.
+
+The inflate in 3.5.0 writes past its output buffer on some damaged ZIP and PXR24 data. Upstream has
+rewritten it since, so take the next release. Link errors after an update name files to add.
 
 ```bash
-TAG=v3.4.0
+TAG=v3.5.0
 curl -fL "https://github.com/syoyo/tinyexr/archive/refs/tags/${TAG}.tar.gz" -o /tmp/tinyexr.tar.gz
 rm -rf /tmp/tinyexr && mkdir /tmp/tinyexr && tar -xzf /tmp/tinyexr.tar.gz --strip-components=1 -C /tmp/tinyexr
-cp /tmp/tinyexr/{tinyexr.h,exr_reader.hh,streamreader.hh,LICENSE} vendor/tinyexr/
-git ls-remote https://github.com/syoyo/tinyexr "refs/tags/${TAG}^{}"
+rm -rf vendor/tinyexr && mkdir -p vendor/tinyexr/{include,src,deps/math}
+cp /tmp/tinyexr/{LICENSE,NOTICE} vendor/tinyexr/
+cp /tmp/tinyexr/include/exr.h vendor/tinyexr/include/
+cp /tmp/tinyexr/deps/math/*.h vendor/tinyexr/deps/math/
+for f in attr b44 codec color context convert core cpu deep deflate fpnge half math piz pxr24 reader \
+    reader_api resize rle simd_neon simd_table simd_x86 source source_part thread util_simd_neon \
+    util_simd_x86 zip; do
+    cp "/tmp/tinyexr/src/exr_$f.c" vendor/tinyexr/src/
+done
+for f in exr_internal exr_jph_plan exr_jph_profile exr_jph_readers exr_jph_scalar exr_jph_workspace \
+    exr_out_buf exr_safec_helpers exr_safec_part exr_simd_x86_targets exr_string \
+    exr_util_x86_targets safec; do
+    cp "/tmp/tinyexr/src/$f.h" vendor/tinyexr/src/
+done
+git ls-remote https://github.com/syoyo/tinyexr "refs/tags/${TAG}" "refs/tags/${TAG}^{}"
 ```

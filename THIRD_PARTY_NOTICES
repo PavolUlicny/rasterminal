@@ -1076,8 +1076,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-tinyexr.h contains code from OpenEXR, under the license reproduced in its
-header:
+exr_piz.c contains code from OpenEXR, under this license:
 
 Copyright (c) 2002, 2004, Industrial Light & Magic, a division of Lucas
 Digital Ltd. LLC
@@ -1108,6 +1107,82 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The upstream NOTICE file is reproduced below. The full text of the Apache License,
+Version 2.0, is above (see the Draco notice), and the LLVM Exceptions follow.
+
+TinyEXR
+Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
+
+This product includes software developed by third parties, as listed below.
+The full text of each license is reproduced in the LICENSE file and/or in the
+header of the corresponding source file.
+
+--------------------------------------------------------------------------------
+1. fpnge - https://github.com/veluca93/fpnge
+--------------------------------------------------------------------------------
+The fpnge-derived DEFLATE literal encoder in src/exr_fpnge.c (the constrained
+Huffman-table construction and code-length encoding) and its PSHUFB per-byte
+Huffman-table lookup kernel in src/exr_simd_x86.c are derived from fpnge and
+have been modified (ported from C++ intrinsics to pure C11, reduced to a
+generic literal-only DEFLATE encoder, and the bit-packing reimplemented).
+
+    Copyright 2021 Google LLC
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        https://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+--------------------------------------------------------------------------------
+2. fpng - https://github.com/richgel999/fpng
+--------------------------------------------------------------------------------
+Portions of the DEFLATE encoder (Huffman table construction and bitstream
+emission) in src/exr_deflate.c are derived from fpng, which is released into
+the public domain under the Unlicense.
+
+    fpng - Copyright (C) 2021 Richard Geldreich, Jr.
+    This is free and unencumbered software released into the public domain.
+    For more information, see <http://unlicense.org/>.
+
+    fpng's low-level DEFLATE/Huffman routines are themselves derived from the
+    original 2011 Google Code release of miniz (public domain, Richard
+    Geldreich, Jr.) and the minimum-redundancy Huffman code-length function by
+    Alistair Moffat and Jyrki Katajainen (November 1996, public domain).
+
+--------------------------------------------------------------------------------
+3. Safe C annotations header (safec.h) - https://github.com/safe-c-project/safe-c
+--------------------------------------------------------------------------------
+src/safec.h is copied verbatim from the Safe C compiler (clang/lib/Headers/
+safec.h) so the Safe C annotations are available (and are no-ops) on compilers
+that do not understand them. No code is taken; it is a header of macros.
+
+    Part of the LLVM Project, under the Apache License v2.0 with LLVM
+    Exceptions. See https://llvm.org/LICENSE.txt for license information.
+    SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+---- LLVM Exceptions to the Apache 2.0 License ----
+
+   As an exception, if, as a result of your compiling your source code, portions
+   of this Software are embedded into an Object form of such source code, you
+   may redistribute such embedded portions in such Object form without complying
+   with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+   In addition, if you combine or link compiled forms of this Software with
+   software that is licensed under the GPLv2 ("Combined Software") and if a
+   court of competent jurisdiction determines that the patent provision (Section
+   3), the indemnity provision (Section 9) or other Section of the License
+   conflicts with the conditions of the GPLv2, you may retroactively and
+   prospectively choose to deem waived or otherwise exclude such Section(s) of
+   the License, but only in their entirety and only with respect to the Combined
+   Software.
 
 ================================================================================
 Shading code adapted from other projects

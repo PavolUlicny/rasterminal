@@ -92,14 +92,12 @@ rasterminal_module(import
     import/environment.cpp
     ${PROJECT_SOURCE_DIR}/vendor/glue/draco_impl.cpp
     ${PROJECT_SOURCE_DIR}/vendor/glue/basisu_impl.cpp
-    ${PROJECT_SOURCE_DIR}/vendor/glue/tinyexr_impl.cpp
   USES scene platform math
   LIBS assimp::assimp rasterminal_vendor rasterminal_c rasterminal_meshoptimizer)
-# Suppress warnings for the vendored Draco, basisu and tinyexr implementations as a unit.
+# Suppress warnings for the vendored Draco and basisu implementations as a unit.
 set_source_files_properties(
   ${PROJECT_SOURCE_DIR}/vendor/glue/draco_impl.cpp
   ${PROJECT_SOURCE_DIR}/vendor/glue/basisu_impl.cpp
-  ${PROJECT_SOURCE_DIR}/vendor/glue/tinyexr_impl.cpp
   PROPERTIES COMPILE_OPTIONS $<IF:$<BOOL:${RASTERMINAL_MSVC_STYLE}>,/w,-w>)
 # basisu's headers ask for it: the transcoder reads blocks through pointers to other types. clang-cl
 # never assumes strict aliasing.

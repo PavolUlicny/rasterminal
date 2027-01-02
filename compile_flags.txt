@@ -36,7 +36,7 @@ vendor/bcdec
 -isystem
 vendor/assimp/contrib/pugixml/src
 -isystem
-vendor/tinyexr
+vendor/tinyexr/include
 -isystem
 vendor/mikktspace
 -isystem
