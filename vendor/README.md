@@ -24,7 +24,7 @@ cmake --build build --target check -j 8
 | Assimp | v6.0.6 | `a79ff6bbce54d3e01186a918dc6374ed55317426` | <https://github.com/assimp/assimp> | BSD-3-Clause plus bundled-component licenses |
 | stb_image | v2.30 | `31c1ad37456438565541f4919958214b6e762fb4` | <https://github.com/nothings/stb> | MIT / Unlicense, dual-licensed |
 | cgltf | master, post-v1.15 | `85cd62382dfea638278962690cf515023f33ed00` | <https://github.com/jkuhlmann/cgltf> | MIT |
-| meshoptimizer | v1.1 | `dc9d09ed83e1004aef47a1c3c597e0ec64848a37` | <https://github.com/zeux/meshoptimizer> | MIT |
+| meshoptimizer | v1.3 | `9e1f07b159d3cb777f1c67ed31fc11fd117986f4` | <https://github.com/zeux/meshoptimizer> | MIT |
 | draco | 1.5.9 | `554628821c3448319d7d4ae48db170b8c63e1aaf` | <https://github.com/google/draco> | Apache-2.0 |
 | basis_universal, `vendor/basisu/` | v3.0.0 | `f04076625d4405b1c46fe248c0779aaff6acb2e9` | <https://github.com/BinomialLLC/basis_universal> | Apache-2.0 |
 | zstd decode amalgamation | bundled with basis_universal `v3.0.0` | `f04076625d4405b1c46fe248c0779aaff6acb2e9` | <https://github.com/BinomialLLC/basis_universal> with a vendored copy of <https://github.com/facebook/zstd> | BSD-3-Clause |
@@ -51,7 +51,7 @@ archives' SHA-256 hashes. MikkTSpace has none, since its archive is all of Blend
 | Assimp | `01da797267a6ab00ddde591564cd88382b32a9d7f29bb6222ed88929bc363964` |
 | stb | `e4e3bba9c572a4a4148373a914d88ea0f0d11de8cc2c66739926e7eca0223319` |
 | cgltf | `793aba47e4bbe7a1a4c5822313e0b187c07cdb0a610d1ff65dcbd0619e90a65b` |
-| meshoptimizer | `caf83572b194c86aac56c28571a8b8cd8048cebbba50c03cbdd79ba8f546d2e1` |
+| meshoptimizer | `e753b45fbc410031bd69cb278180ae31fa0d5430d0c3e662e3a3b100467ce0b3` |
 | draco | `a0805527f2c2f983e409a2b353d115606d30084177252f61241d4d5239213900` |
 | basis_universal with zstd | `364cce1265207f6050c6cf8caa050421d6966833a39c177142aaf1dcf99254a0` |
 | libwebp, from the GitHub mirror `webmproject/libwebp` | `923f3382a47a2af185c3240c954cf004428b237bd7317413a95146d01eb4b94b` |
@@ -170,8 +170,8 @@ curl -fsSL "$BASE/src/meshoptimizer.h" -o vendor/meshoptimizer/src/meshoptimizer
 curl -fsSL "$BASE/LICENSE.md"          -o vendor/meshoptimizer/LICENSE.md
 for f in allocator clusterizer indexanalyzer indexcodec indexgenerator \
           meshletcodec meshletutils opacitymap overdrawoptimizer partition \
-          quantization rasterizer simplifier spatialorder stripifier \
-          vcacheoptimizer vertexcodec vertexfilter vfetchoptimizer; do
+          quantization rasterizer remesher simplifier spatialorder stripifier \
+          tangentspace vcacheoptimizer vertexcodec vertexfilter vfetchoptimizer; do
     curl -fsSL "$BASE/src/$f.cpp" -o "vendor/meshoptimizer/src/$f.cpp"
 done
 git ls-remote https://github.com/zeux/meshoptimizer refs/tags/<tag>
