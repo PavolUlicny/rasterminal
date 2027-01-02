@@ -105,6 +105,8 @@ set_source_files_properties(
 # never assumes strict aliasing.
 set_property(SOURCE ${PROJECT_SOURCE_DIR}/vendor/glue/basisu_impl.cpp APPEND PROPERTY
   COMPILE_OPTIONS "$<$<BOOL:${RASTERMINAL_GNU_STYLE}>:-fno-strict-aliasing>")
+# Its headers refuse fast math, and its start-up check prints a warning about fused multiply-adds.
+rasterminal_strict_fp(import/decode/ktx2.cpp ../vendor/glue/basisu_impl.cpp)
 # The polygon triangulator decides by exact orientation signs which corners are collinear or
 # touch an ear. Fast math and fused multiply-adds change those signs and admit wrong ears in
 # polygons whose outlines touch themselves. The decimal parser's fast path is exact only as one

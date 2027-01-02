@@ -241,18 +241,21 @@ TEST(ktx2_decode, short_uastc_level_allocates_nothing)
 #endif
 }
 
-// The UASTC fixture without supercompression: its one 4x4 block stored raw at the end. A
-// level whose lengths state more than its blocks, or whose two lengths disagree, is malformed
-// rather than read for its first 16 bytes.
+// The UASTC fixture without supercompression: its one 4x4 block stored raw at the end, at the next
+// multiple of 16 as KTX2 requires. A level whose lengths state more than its blocks, or whose two
+// lengths disagree, is malformed rather than read for its first 16 bytes.
 TEST(ktx2_decode, uastc_level_lengths_match_their_blocks)
 {
-    constexpr size_t kLevelData = 184;
+    constexpr size_t kMetadata = 184;
+    constexpr uint8_t kLevelData = 192;
     const uint8_t block[16] = { 0x13, 0xf2, 0xd1, 0x14, 0x3e, 0x00, 0x41, 0x51,
                                 0x96, 0x49, 0x93, 0xf0, 0xf0, 0x78, 0x78, 0x00 };
     const auto build = [&](uint8_t byte_length, uint8_t uncompressed_length, size_t data_bytes)
     {
-        std::vector<uint8_t> file(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + kLevelData);
+        std::vector<uint8_t> file(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + kMetadata);
+        file.resize(kLevelData);
         file[44] = 0; // no supercompression
+        file[80] = kLevelData;
         file[88] = byte_length;
         file[96] = uncompressed_length;
         for (size_t i = 0; i < data_bytes; i++)
@@ -280,9 +283,11 @@ TEST(ktx2_decode, cube_maps_are_rejected)
 {
     // faceCount is header byte 36; 6 turns the quad into a cubemap that init() accepts, and
     // the transcoder would then transcode face 0 of every level while dropping the other
-    // five. The decoder rejects the file instead of returning one face.
+    // five. The decoder rejects the file instead of returning one face. Byte 96 is the level's
+    // uncompressed length, which covers all faces.
     std::vector<uint8_t> cube(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + k_ktx2_uastc_zstd_quad_len);
     cube[36] = 6;
+    cube[96] = 6 * 16;
     scene::Image image;
     std::string error;
     ASSERT_FALSE(importer::decode_ktx2(cube.data(), cube.size(), image, error));
@@ -303,12 +308,28 @@ TEST(ktx2_decode, plain_vulkan_formats_are_named_as_unsupported)
     ASSERT_TRUE(error == "not a valid KTX2 file");
 }
 
+// The UASTC fixture restated as one BC7 block. The transcoder reads such a file, and its BC4 and
+// BC5 relatives keep their channels where the decoder does not expect them.
+TEST(ktx2_decode, block_compressed_formats_are_named_as_unsupported)
+{
+    std::vector<uint8_t> bc7(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + k_ktx2_uastc_zstd_quad_len);
+    bc7[12] = 146;  // VK_FORMAT_BC7_SRGB_BLOCK
+    bc7[116] = 134; // the descriptor's color model, KHR_DF_MODEL_BC7
+    bc7[135] = 0;   // its sample's channel, KHR_DF_CHANNEL_BC7_COLOR
+    scene::Image image;
+    std::string error;
+    ASSERT_FALSE(importer::decode_ktx2(bc7.data(), bc7.size(), image, error));
+    ASSERT_TRUE(error.find("Basis Universal") != std::string::npos);
+}
+
 TEST(ktx2_decode, texture_arrays_are_rejected)
 {
     // layerCount is header byte 32; KTX2 stores 0 for a plain 2D texture, so 2 declares
-    // an array whose slices beyond the first would be dropped.
+    // an array whose slices beyond the first would be dropped. Byte 96 is the level's
+    // uncompressed length, which covers all layers.
     std::vector<uint8_t> array(k_ktx2_uastc_zstd_quad, k_ktx2_uastc_zstd_quad + k_ktx2_uastc_zstd_quad_len);
     array[32] = 2;
+    array[96] = 2 * 16;
     scene::Image image;
     std::string error;
     ASSERT_FALSE(importer::decode_ktx2(array.data(), array.size(), image, error));

@@ -26,8 +26,8 @@ cmake --build build --target check -j 8
 | cgltf | master, post-v1.15 | `85cd62382dfea638278962690cf515023f33ed00` | <https://github.com/jkuhlmann/cgltf> | MIT |
 | meshoptimizer | v1.1 | `dc9d09ed83e1004aef47a1c3c597e0ec64848a37` | <https://github.com/zeux/meshoptimizer> | MIT |
 | draco | 1.5.9 | `554628821c3448319d7d4ae48db170b8c63e1aaf` | <https://github.com/google/draco> | Apache-2.0 |
-| basis_universal, `vendor/basisu/` | v2_50 | `9bebe16726b3a61c8c213eeee3b7cffb462ef34e` | <https://github.com/BinomialLLC/basis_universal> | Apache-2.0 |
-| zstd decode amalgamation | bundled with basis_universal `v2_50` | `9bebe16726b3a61c8c213eeee3b7cffb462ef34e` | <https://github.com/BinomialLLC/basis_universal> with a vendored copy of <https://github.com/facebook/zstd> | BSD-3-Clause |
+| basis_universal, `vendor/basisu/` | v3.0.0 | `f04076625d4405b1c46fe248c0779aaff6acb2e9` | <https://github.com/BinomialLLC/basis_universal> | Apache-2.0 |
+| zstd decode amalgamation | bundled with basis_universal `v3.0.0` | `f04076625d4405b1c46fe248c0779aaff6acb2e9` | <https://github.com/BinomialLLC/basis_universal> with a vendored copy of <https://github.com/facebook/zstd> | BSD-3-Clause |
 | libwebp decode subset, `vendor/libwebp/` | v1.6.0 | `4fa21912338357f89e4fd51cf2368325b59e9bd9` | <https://chromium.googlesource.com/webm/libwebp> | BSD-3-Clause + PATENTS |
 | miniz release amalgamation | 3.1.2 | `77d0dce8627735138c51770d1799a1ef48f2117d` | <https://github.com/richgel999/miniz> | MIT |
 | ufbx | v0.25.0 | `29903ab594e6c569e41ec1bf683aff23a5356116` | <https://github.com/ufbx/ufbx> | MIT / Unlicense, dual-licensed |
@@ -53,7 +53,7 @@ archives' SHA-256 hashes. MikkTSpace has none, since its archive is all of Blend
 | cgltf | `793aba47e4bbe7a1a4c5822313e0b187c07cdb0a610d1ff65dcbd0619e90a65b` |
 | meshoptimizer | `caf83572b194c86aac56c28571a8b8cd8048cebbba50c03cbdd79ba8f546d2e1` |
 | draco | `a0805527f2c2f983e409a2b353d115606d30084177252f61241d4d5239213900` |
-| basis_universal with zstd | `8f4397a8d547ab07736c34a8d835e783cd019c3a0bd83d343c1bc4ebe7c570df` |
+| basis_universal with zstd | `364cce1265207f6050c6cf8caa050421d6966833a39c177142aaf1dcf99254a0` |
 | libwebp, from the GitHub mirror `webmproject/libwebp` | `923f3382a47a2af185c3240c954cf004428b237bd7317413a95146d01eb4b94b` |
 | miniz, release file `miniz-3.1.2.zip` | `f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a` |
 | ufbx | `3bd821aa1014d3683ebedf9e311ed80888a5db02d3fd3606931709be15c0baa8` |
@@ -207,11 +207,9 @@ git rev-parse HEAD   # record the commit SHA in the table above
 
 basis_universal provides the decode-only KTX2/Basis transcoder for `KHR_texture_basisu`.
 Vendor its `transcoder/` directory and bundled zstd decode amalgam. `glue/basisu_impl.cpp`
-defines `BASISD_SUPPORT_KTX2`, `BASISD_SUPPORT_KTX2_ZSTD`, and
-`BASISD_USE_UNALIGNED_WORD_READS=0`. The last setting avoids undefined unaligned reads
-in the upstream x86 fast path. Leave GPU targets at their upstream defaults because
-partial stripping does not compile. CMake applies `-w` to the shim and builds the zstd C
-file through `rasterminal_c`.
+enables KTX2 and Zstd, and turns off the writers of GPU block formats because rasterminal only
+transcodes to RGBA. Those switches do not affect which files can be read. CMake applies `-w` to
+the shim and builds the zstd C file through `rasterminal_c`.
 
 ```bash
 TAG=<tag>; git clone --depth 1 --branch "$TAG" https://github.com/BinomialLLC/basis_universal.git /tmp/bu && cd /tmp/bu
@@ -222,9 +220,12 @@ cp NOTICE                 /path/to/vendor/basisu/NOTICE           # required by 
 git rev-parse HEAD        # record the commit SHA in the table above (both basisu + zstd rows)
 ```
 
-Verify that the `BASISD_SUPPORT_*` defines still compile and keep unaligned word reads
-disabled. Update `THIRD_PARTY_NOTICES` when either the license or NOTICE changes; it
-reproduces the NOTICE verbatim.
+Compare the `BASISD_SUPPORT_*` defines with the switches in `basisu_transcoder.cpp`, since an
+unknown one is ignored without a message. basis_universal requires IEEE arithmetic. Its headers
+refuse fast math, and `basisu_transcoder_init()` prints a banner to stderr when it finds other
+unsafe flags, so `src/CMakeLists.txt` compiles both files that include them without. Decode a
+KTX2 file and check that stderr stays empty. Update `THIRD_PARTY_NOTICES` when either the license
+or NOTICE changes; it reproduces the NOTICE verbatim.
 
 ### libwebp
 

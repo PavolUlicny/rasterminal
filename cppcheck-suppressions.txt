@@ -22,6 +22,9 @@ missingInclude:src/simd/levels.cpp
 missingInclude:src/simd/begin.h
 missingInclude:src/*_isa.cpp
 
+// cppcheck would spend minutes on combinations of basis_universal's many switches.
+missingInclude:src/import/decode/ktx2.cpp
+
 // MikkTSpace calls these through the function pointers in its interface struct.
 unusedFunction:src/prep/mikktspace.cpp
 

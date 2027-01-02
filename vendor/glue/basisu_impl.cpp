@@ -8,18 +8,22 @@
 // (src/CMakeLists.txt), the same treatment the vendored zstd C TU gets. We do
 // not audit vendored code; refresh from upstream instead (see vendor/README.md).
 //
-// Configuration: upstream-default format set. rasterminal only ever transcodes to
-// cTFRGBA32, which both backends sample, so the GPU block-format targets (and their lookup
-// tables) are dead code at runtime, but they are NOT compiled out. Disabling them is
-// entangled: ASTC/HDR helper code is referenced unconditionally, so a partial strip
-// fails to compile, and a minimal safe subset is fragile across compilers and brittle
-// on every version bump. The only required flags are KTX2 + Zstd, which #error if unset.
+// Configuration: rasterminal only transcodes to cTFRGBA32, which both backends sample, so the
+// writers of GPU block formats and their lookup tables are left out. Every source format stays.
 
 #define BASISD_SUPPORT_KTX2 1
 #define BASISD_SUPPORT_KTX2_ZSTD 1
-// The x86 fast path dereferences uint16_t pointers at arbitrary byte offsets. Upstream
-// disables it under UBSan through __has_feature, which only clang defines, so set it
-// here for every compiler.
-#define BASISD_USE_UNALIGNED_WORD_READS 0
+
+#define BASISD_SUPPORT_ASTC 0
+#define BASISD_SUPPORT_ATC 0
+#define BASISD_SUPPORT_BC7 0
+#define BASISD_SUPPORT_DXT1 0
+#define BASISD_SUPPORT_DXT5A 0
+#define BASISD_SUPPORT_ETC2_EAC_A8 0
+#define BASISD_SUPPORT_ETC2_EAC_RG11 0
+#define BASISD_SUPPORT_FULL_ETC2_ENCODER 0
+#define BASISD_SUPPORT_FXT1 0
+#define BASISD_SUPPORT_PVRTC1 0
+#define BASISD_SUPPORT_PVRTC2 0
 
 #include "../basisu/transcoder/basisu_transcoder.cpp"

@@ -24,7 +24,7 @@ namespace importer
         void ensure_basisu_init()
         {
             static std::once_flag init_flag;
-            std::call_once(init_flag, []() { basist::basisu_transcoder_init(); });
+            std::call_once(init_flag, []() { basist::basisu_transcoder_init(/*use_simd_if_available=*/true); });
         }
 
         // Transcode one level of layer 0, face 0 to row-major RGBA8. Zero pitch and rows
@@ -228,6 +228,8 @@ namespace importer
             }
         }
 
+        constexpr const char *kNotBasis = "KTX2 without Basis Universal compression is not supported";
+
         // Basis Universal data leaves the header's vkFormat at 0, VK_FORMAT_UNDEFINED.
         bool states_vulkan_format(const uint8_t *data, size_t size)
         {
@@ -251,9 +253,15 @@ namespace importer
         basist::ktx2_transcoder transcoder;
         if (!transcoder.init(data, static_cast<uint32_t>(size)))
         {
-            error = states_vulkan_format(static_cast<const uint8_t *>(data), size)
-                        ? "KTX2 without Basis Universal compression is not supported"
-                        : "not a valid KTX2 file";
+            error =
+                states_vulkan_format(static_cast<const uint8_t *>(data), size) ? kNotBasis : "not a valid KTX2 file";
+            return false;
+        }
+        // The transcoder also reads BC1 to BC7, which store their channels in other ways than the
+        // layouts below.
+        if (transcoder.is_bc())
+        {
+            error = kNotBasis;
             return false;
         }
         if (transcoder.get_faces() > 1)
