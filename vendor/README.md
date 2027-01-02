@@ -133,6 +133,9 @@ echo "$COMMIT"
 
 ### stb_image
 
+stb_image stays at 2.30, because 2.34 breaks some progressive JPEGs and top-down BMPs. Before an update,
+check that upstream has closed issues 2068, 2070 and 2075.
+
 stb has no per-file tags, so the pin is a `master` commit. Record the printed commit in the table:
 
 ```bash
@@ -422,9 +425,11 @@ git ls-remote https://github.com/google/highway "refs/tags/${TAG}" "refs/tags/${
 
 Only the single-header library and the two headers it includes are vendored; the C library under
 `src/` is not. v3.4.0 is the last release with that header, so a later one means moving
-`src/import/decode/exr.cpp` to the C library. `glue/tinyexr_impl.cpp` sets the configuration (ZIP through the
-vendored miniz with `TINYEXR_USE_MINIZ`, no threads or OpenMP) and builds the implementation,
-and CMake applies `-w` to it.
+`src/import/decode/exr.cpp` to the C library. Skip v3.5.0, which does not compile with Clang 18 and
+writes past a buffer when it inflates some damaged files.
+
+`glue/tinyexr_impl.cpp` sets the configuration (ZIP through the vendored miniz with
+`TINYEXR_USE_MINIZ`, no threads or OpenMP) and builds the implementation, and CMake applies `-w` to it.
 
 ```bash
 TAG=v3.4.0
