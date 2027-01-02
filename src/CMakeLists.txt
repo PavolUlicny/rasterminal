@@ -68,16 +68,6 @@ rasterminal_module(import
     import/formats/fbx_deformers.cpp
     import/formats/fbx_objects.cpp
     import/formats/fbx_animation.cpp
-    import/formats/assimp_scan.cpp
-    import/formats/assimp_io.cpp
-    import/formats/assimp_prechecks.cpp
-    import/formats/assimp_3mf_scan.cpp
-    import/formats/assimp_ac3d_scan.cpp
-    import/formats/assimp_amf_scan.cpp
-    import/formats/assimp_collada_scan.cpp
-    import/formats/assimp_ifc_scan.cpp
-    import/formats/assimp_ogex_scan.cpp
-    import/formats/assimp_x3d_scan.cpp
     import/formats/assimp.cpp
     import/formats/assimp_geometry.cpp
     import/formats/assimp_materials.cpp

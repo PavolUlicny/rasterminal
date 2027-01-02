@@ -110,10 +110,8 @@ Enabled:  AMF 3DS AC ASE ASSBIN B3D BVH COLLADA DXF CSM HMP IRRMESH IQM IRR LWO 
 Disabled: OBJ OFF PLY FBX STL USD GLTF
 ```
 
-Project code also uses two dependencies directly. The Assimp scans in `src/import/formats/`
-read AMF, 3MF, Collada and X3D XML with the pugixml copy in `contrib/pugixml`, which CMake puts
-on the include path, so it must survive the pruning above. The 3MF, AMF, IFCZIP
-and ZAE scans inflate ZIP entries with `vendor/miniz`, not with Assimp's zlib.
+`src/import/formats/assimp.cpp` opens zipped AMF files with `vendor/miniz`, which Assimp cannot
+open itself.
 
 Inspect the final link graph. Assimp and `zlibstatic` must come from `vendor/assimp/`,
 with no system or downloaded dependency. Keep the zlib 1.2.13 Darwin workaround in
@@ -157,7 +155,7 @@ git ls-remote https://github.com/richgel999/miniz refs/tags/<tag>
 ```
 
 Verify that
-`MINIZ_NO_ZLIB_COMPATIBLE_NAMES`, `MINIZ_NO_STDIO` and `MINIZ_NO_ARCHIVE_APIS` still
+`MINIZ_NO_ZLIB_COMPATIBLE_NAMES`, `MINIZ_NO_STDIO` and `MINIZ_NO_ARCHIVE_WRITING_APIS` still
 exist upstream. A renamed or removed macro silently restores unwanted code. Never set
 `MINIZ_NO_INFLATE_APIS`; tests use `mz_uncompress`.
 

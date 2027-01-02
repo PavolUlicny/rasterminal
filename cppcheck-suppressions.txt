@@ -1,9 +1,6 @@
 // Vendored headers are outside project analysis.
 *:vendor/*
 
-// Assimp calls the overrides of its IOStream and IOSystem.
-unusedFunction:src/import/formats/assimp_io.cpp
-
 // The build generates the embedded shader and asset headers, so cppcheck cannot find them.
 missingInclude:src/output/palette/map.cpp
 missingInclude:src/render/cpu/frame/cpu_backend.cpp

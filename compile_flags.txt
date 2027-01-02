@@ -3,7 +3,7 @@
 -D_FILE_OFFSET_BITS=64
 -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES
 -DMINIZ_NO_STDIO
--DMINIZ_NO_ARCHIVE_APIS
+-DMINIZ_NO_ARCHIVE_WRITING_APIS
 -DBCDEC_BC4BC5_PRECISE
 -isystem
 vendor/glue/clangd
@@ -33,8 +33,6 @@ vendor/ufbx
 vendor/jsmn
 -isystem
 vendor/bcdec
--isystem
-vendor/assimp/contrib/pugixml/src
 -isystem
 vendor/tinyexr
 -isystem

@@ -6,8 +6,6 @@
 #include "src/scene/types.h"
 
 #include <assimp/anim.h>
-#include <assimp/defs.h>
-#include <assimp/quaternion.h>
 #include <assimp/scene.h>
 #include <assimp/types.h>
 
@@ -16,7 +14,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -24,38 +21,23 @@ namespace importer::assimp
 {
     namespace
     {
-        // Key time units per second. Irrlicht's generated keys mix two units in one channel set.
-        struct TickRates
+        // Key time units per second. 3DS and .x without AnimTicksPerSecond key frame numbers at a
+        // rate the file does not give; 25 is the rate Assimp's own viewer assumes.
+        double tick_rate(const aiAnimation &source, ImportContext &ctx)
         {
-            double vectors = 0.0; // translation, scale and weights keys
-            double rotations = 0.0;
-        };
-
-        TickRates tick_rates(const aiAnimation &source, const std::string &extension, ImportContext &ctx)
-        {
-            // The animation Assimp's Irrlicht reader builds from the scene's animators; meshes the
-            // scene loads bring animations in their own units. The rotation animator turns once
-            // per 10 ms step, the fly and spline animators key milliseconds.
-            if (extension == ".irr" && std::string_view(source.mName.C_Str()) == "Irr_GlobalAnimChannel")
-            {
-                return { 1000.0, 100.0 };
-            }
-            // 3DS, SMD and .x without AnimTicksPerSecond key frame numbers at a rate the file
-            // does not give; 25 is the rate Assimp's own viewer assumes. Assimp's SMD reader
-            // writes 25 itself, as a guess, and 0 means no rate.
             const double rate = source.mTicksPerSecond;
-            const char *problem = extension == ".smd" || rate == 0.0 ? "the file states no frame rate"
-                                  : !std::isfinite(rate)             ? "the frame rate is not finite"
-                                  : rate < 0.0                       ? "the frame rate is negative"
-                                                                     : nullptr;
+            const char *problem = rate == 0.0            ? "the file states no frame rate"
+                                  : !std::isfinite(rate) ? "the frame rate is not finite"
+                                  : rate < 0.0           ? "the frame rate is negative"
+                                                         : nullptr;
             if (problem == nullptr)
             {
-                return { rate, rate };
+                return rate;
             }
             ctx.diagnostics.note(
                 "animation '" + std::string(source.mName.C_Str()) + "': " + problem + ", 25 frames per second assumed"
             );
-            return { 25.0, 25.0 };
+            return 25.0;
         }
 
         // Of Assimp's importers, only B3D and Ogre carry a playback length the file states; the
@@ -161,71 +143,7 @@ namespace importer::assimp
             push_channel(std::move(sampler), node, path, out);
         }
 
-        // Assimp's Collada reader, among others, evaluates a node's transform at every key and
-        // decomposes it into all three tracks, which then share their times. Where a key's scale
-        // has a zero, Decompose leaves that column at zero and the quaternion it builds is no
-        // rotation. Such a key takes the rotation of the nearest key with a full scale, or the
-        // node's own, which the adapter decomposes itself, when no key has one.
-        std::vector<aiQuaternion> rotation_values(
-            const aiQuatKey *keys,
-            unsigned int count,
-            const aiVectorKey *scales,
-            unsigned int scale_count,
-            const scene::dquat &rest
-        )
-        {
-            if (keys == nullptr)
-            {
-                return {};
-            }
-            std::vector<aiQuaternion> out(count);
-            std::transform(keys, keys + count, out.begin(), [](const aiQuatKey &key) { return key.mValue; });
-            if (scales == nullptr || scale_count != count ||
-                !std::equal(
-                    keys, keys + count, scales,
-                    [](const aiQuatKey &rotation, const aiVectorKey &scale) { return rotation.mTime == scale.mTime; }
-                ))
-            {
-                return out;
-            }
-            const auto full = [&](unsigned int k)
-            {
-                const aiVector3D &scale = scales[k].mValue;
-                return scale.x != 0.0f && scale.y != 0.0f && scale.z != 0.0f;
-            };
-            // The nearest full key before each key, then after it.
-            constexpr unsigned int kNone = ~0U;
-            std::vector<unsigned int> before(count, kNone);
-            for (unsigned int k = 0, last = kNone; k < count; ++k)
-            {
-                last = full(k) ? k : last;
-                before[k] = last;
-            }
-            for (unsigned int k = count, next = kNone; k-- > 0;)
-            {
-                next = full(k) ? k : next;
-                if (full(k))
-                {
-                    continue;
-                }
-                const unsigned int prior = before[k];
-                if (prior == kNone && next == kNone)
-                {
-                    out[k] = aiQuaternion(
-                        static_cast<ai_real>(rest.w), static_cast<ai_real>(rest.x), static_cast<ai_real>(rest.y),
-                        static_cast<ai_real>(rest.z)
-                    );
-                }
-                else
-                {
-                    out[k] = keys[next == kNone || (prior != kNone && k - prior <= next - k) ? prior : next].mValue;
-                }
-            }
-            return out;
-        }
-
         void read_rotation_path(
-            const std::vector<aiQuaternion> &values,
             const aiQuatKey *keys,
             unsigned int count,
             double tps,
@@ -248,10 +166,10 @@ namespace importer::assimp
             for (unsigned int k = 0; k < count; ++k)
             {
                 sampler.times.push_back(keys[k].mTime / tps);
-                sampler.values.push_back(values[k].x);
-                sampler.values.push_back(values[k].y);
-                sampler.values.push_back(values[k].z);
-                sampler.values.push_back(values[k].w);
+                sampler.values.push_back(keys[k].mValue.x);
+                sampler.values.push_back(keys[k].mValue.y);
+                sampler.values.push_back(keys[k].mValue.z);
+                sampler.values.push_back(keys[k].mValue.w);
             }
             if (!keys_well_formed(animation, node_name, "rotation", sampler.times, sampler.values, ctx))
             {
@@ -318,8 +236,7 @@ namespace importer::assimp
         {
             out.name = source.mName.C_Str();
             const std::string &animation = out.name;
-            const TickRates rates = tick_rates(source, extension, ctx);
-            const double tps = rates.vectors;
+            const double tps = tick_rate(source, ctx);
             if (duration_is_stated(extension) && source.mDuration > 0.0 && std::isfinite(source.mDuration))
             {
                 out.start = 0.0;
@@ -366,12 +283,7 @@ namespace importer::assimp
                     "translation", animation, node_name, found->second, out, ctx
                 );
                 read_rotation_path(
-                    rotation_values(
-                        channel.mRotationKeys, channel.mNumRotationKeys, channel.mScalingKeys, channel.mNumScalingKeys,
-                        scene.nodes[found->second].local.trs.rotation
-                    ),
-                    channel.mRotationKeys, channel.mNumRotationKeys, rates.rotations, animation, node_name,
-                    found->second, out, ctx
+                    channel.mRotationKeys, channel.mNumRotationKeys, tps, animation, node_name, found->second, out, ctx
                 );
                 read_vector_path(
                     channel.mScalingKeys, channel.mNumScalingKeys, tps, scene::AnimationPath::Scale, "scale", animation,

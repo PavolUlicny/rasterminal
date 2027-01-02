@@ -3,8 +3,6 @@
 #include "src/import/blender.h"
 #include "src/import/context.h"
 #include "src/import/formats/assimp_geometry.h"
-#include "src/import/formats/assimp_collada_scan.h"
-#include "src/import/formats/assimp_ogex_scan.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
 #include "src/scene/types.h"
@@ -25,9 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
-#include <numbers>
 #include <numeric>
-#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -38,8 +34,6 @@ namespace importer::assimp
 {
     namespace
     {
-        constexpr double kPi = std::numbers::pi;
-
         bool finite(float value)
         {
             return std::isfinite(value);
@@ -171,165 +165,10 @@ namespace importer::assimp
             ctx.diagnostics.note(kind + " '" + name + "': non-finite position");
         }
 
-        // Reads the projection a Collada <optics> states, per the 1.4.1 schema: a perspective
-        // angle with an aspect ratio, both angles, or an orthographic magnification, which is
-        // a half extent, with an aspect ratio. Nothing when the file leaves the projection
-        // underdetermined or states a value it cannot mean, so the caller keeps Assimp's
-        // reading.
-        std::optional<scene::Camera>
-        read_collada_projection(const ColladaCamera &authored, const std::string &name, ImportContext &ctx)
-        {
-            constexpr double kDegreesToRadians = kPi / 180.0;
-            const auto angle_stated = [](const std::optional<double> &value)
-            { return !value || (*value > 0.0 && *value < 180.0); };
-            const auto size_stated = [](const std::optional<double> &value) { return !value || *value > 0.0; };
-            // An orthographic volume may start at or behind the camera; a perspective one cannot.
-            const bool clip_planes = authored.znear && authored.zfar && std::isfinite(*authored.znear) &&
-                                     *authored.zfar > *authored.znear &&
-                                     (authored.orthographic || *authored.znear > 0.0);
-            if (!angle_stated(authored.xfov) || !angle_stated(authored.yfov) || !size_stated(authored.xmag) ||
-                !size_stated(authored.ymag) || !size_stated(authored.aspect_ratio) || !clip_planes)
-            {
-                return std::nullopt;
-            }
-            scene::Camera camera;
-            camera.name = name;
-            camera.znear = *authored.znear;
-            camera.zfar = *authored.zfar;
-            const auto degrees = [](double value) { return value * kDegreesToRadians; };
-            if (authored.orthographic)
-            {
-                camera.projection = scene::Projection::Orthographic;
-                if (authored.xmag && authored.ymag)
-                {
-                    camera.xmag = *authored.xmag;
-                    camera.ymag = *authored.ymag;
-                }
-                else if (authored.xmag)
-                {
-                    // Without an aspect Collada gives the other extent to the viewport, which
-                    // the scene has no field for, so the square view's extent stands in.
-                    camera.xmag = *authored.xmag;
-                    camera.ymag = authored.aspect_ratio ? *authored.xmag / *authored.aspect_ratio : *authored.xmag;
-                    if (!authored.aspect_ratio)
-                    {
-                        ctx.diagnostics.note("camera '" + camera.name + "': only xmag is stated, ymag read as xmag");
-                    }
-                }
-                else if (authored.ymag)
-                {
-                    camera.ymag = *authored.ymag;
-                    camera.xmag = authored.aspect_ratio ? *authored.ymag * *authored.aspect_ratio : *authored.ymag;
-                    if (!authored.aspect_ratio)
-                    {
-                        ctx.diagnostics.note("camera '" + camera.name + "': only ymag is stated, xmag read as ymag");
-                    }
-                }
-                else
-                {
-                    return std::nullopt;
-                }
-                return camera;
-            }
-            camera.projection = scene::Projection::Perspective;
-            if (authored.xfov && authored.yfov)
-            {
-                camera.yfov = degrees(*authored.yfov);
-                camera.aspect_ratio = std::tan(degrees(*authored.xfov) / 2.0) / std::tan(camera.yfov / 2.0);
-            }
-            else if (authored.yfov)
-            {
-                camera.yfov = degrees(*authored.yfov);
-                camera.aspect_ratio = authored.aspect_ratio.value_or(0.0);
-            }
-            else if (authored.xfov)
-            {
-                // Without an aspect Collada derives the vertical angle from the viewport,
-                // which the scene cannot hold next to a vertical angle; the square view is the
-                // one whose horizontal angle is the stated one.
-                camera.aspect_ratio = authored.aspect_ratio.value_or(1.0);
-                camera.yfov = 2.0 * std::atan(std::tan(degrees(*authored.xfov) / 2.0) / camera.aspect_ratio);
-                if (!authored.aspect_ratio)
-                {
-                    ctx.diagnostics.note(
-                        "camera '" + camera.name + "': only a horizontal angle is stated, read as a square view"
-                    );
-                }
-            }
-            else
-            {
-                return std::nullopt;
-            }
-            return camera;
-        }
-
-        // An OpenGEX camera from the parameters its object states; one it leaves out keeps the
-        // scene's default, since the spec leaves it to the application. Nothing when an angle
-        // is not between 0 and 180 degrees or the clip planes are not ordered, so the caller
-        // keeps Assimp's reading.
-        std::optional<scene::Camera> read_ogex_camera(
-            const OgexCamera &stated, double radians_per_angle_unit, const std::string &name, ImportContext &ctx
-        )
-        {
-            const auto radians = [radians_per_angle_unit](const std::optional<double> &value)
-            { return value ? std::optional<double>(*value * radians_per_angle_unit) : std::nullopt; };
-            const std::optional<double> fovx = radians(stated.fovx);
-            const std::optional<double> fovy = radians(stated.fovy);
-            const auto angle = [](const std::optional<double> &value)
-            { return !value || (*value > 0.0 && *value < kPi); };
-            scene::Camera camera;
-            camera.name = name;
-            camera.znear = stated.znear.value_or(camera.znear);
-            camera.zfar = stated.zfar.value_or(camera.zfar);
-            if (!angle(fovx) || !angle(fovy) || !(camera.znear > 0.0) || !(camera.zfar > camera.znear))
-            {
-                return std::nullopt;
-            }
-            if (fovy)
-            {
-                camera.yfov = *fovy;
-                camera.aspect_ratio = fovx ? std::tan(*fovx / 2.0) / std::tan(*fovy / 2.0) : 0.0;
-            }
-            else if (fovx)
-            {
-                // The square view is the one whose vertical angle is the stated horizontal one.
-                camera.yfov = *fovx;
-                camera.aspect_ratio = 1.0;
-                ctx.diagnostics.note(
-                    "camera '" + name + "': the source states one angle and no aspect ratio, read as a square view"
-                );
-            }
-            return camera;
-        }
-
-        scene::Camera read_camera(
-            const aiCamera &source,
-            const std::string &extension,
-            double radians_per_angle_unit,
-            const ColladaCamera *authored,
-            const OgexCamera *ogex,
-            ImportContext &ctx
-        )
+        scene::Camera read_camera(const aiCamera &source, ImportContext &ctx)
         {
             scene::Camera camera;
             camera.name = source.mName.C_Str();
-            if (authored != nullptr)
-            {
-                if (std::optional<scene::Camera> projected = read_collada_projection(*authored, camera.name, ctx))
-                {
-                    return *projected;
-                }
-                ctx.diagnostics.note("camera '" + camera.name + "': its optics state no usable projection");
-            }
-            if (ogex != nullptr)
-            {
-                if (std::optional<scene::Camera> stated =
-                        read_ogex_camera(*ogex, radians_per_angle_unit, camera.name, ctx))
-                {
-                    return *stated;
-                }
-                ctx.diagnostics.note("camera '" + camera.name + "': its parameters state no usable projection");
-            }
             camera.znear = static_cast<double>(source.mClipPlaneNear);
             camera.zfar = static_cast<double>(source.mClipPlaneFar);
             if (source.mOrthographicWidth > 0.0f)
@@ -340,22 +179,11 @@ namespace importer::assimp
                 return camera;
             }
             camera.projection = scene::Projection::Perspective;
-            if (extension == ".irr" || extension == ".irrmesh")
-            {
-                // Irrlicht states the vertical angle (Fovy); Assimp multiplies it by the aspect
-                // when there is one and calls the product horizontal.
-                const auto aspect = static_cast<double>(source.mAspect);
-                camera.aspect_ratio = aspect > 0.0 ? aspect : 0.0;
-                camera.yfov = static_cast<double>(source.mHorizontalFOV) / (aspect > 0.0 ? aspect : 1.0);
-                return camera;
-            }
-            const double horizontal_fov = static_cast<double>(source.mHorizontalFOV) * radians_per_angle_unit;
+            const auto horizontal_fov = static_cast<double>(source.mHorizontalFOV);
             if (source.mAspect <= 0.0f)
             {
-                // The other importers this build enables store a horizontal angle, while a vertical
-                // one needs the aspect the file does not state; the scene's yfov is vertical,
-                // so the square view's angle is the closest it holds. Assbin copies this field
-                // unchanged on both ends, so it is no different.
+                // The scene's angle is vertical, and turning Assimp's horizontal one into it takes
+                // the aspect the file does not state. A square view has both angles equal.
                 camera.yfov = horizontal_fov;
                 camera.aspect_ratio = 1.0;
                 ctx.diagnostics.note(
@@ -430,17 +258,8 @@ namespace importer::assimp
             return light;
         }
 
-        void read_cameras(
-            const aiScene &source,
-            const std::string &extension,
-            double radians_per_angle_unit,
-            const std::map<std::string, ColladaCamera> &authored_cameras,
-            const std::map<std::string, OgexCamera> &ogex_cameras,
-            const NodeLookup &nodes,
-            ImportContext &ctx,
-            scene::Scene &out,
-            bool &ok
-        )
+        void
+        read_cameras(const aiScene &source, const NodeLookup &nodes, ImportContext &ctx, scene::Scene &out, bool &ok)
         {
             for (unsigned int i = 0; i < source.mNumCameras && ok; ++i)
             {
@@ -452,20 +271,8 @@ namespace importer::assimp
                     ctx.diagnostics.note("camera '" + name + "': no node of that name, skipped");
                     continue;
                 }
-                const auto authored = authored_cameras.find(name);
-                const ColladaCamera *const collada = authored != authored_cameras.end() ? &authored->second : nullptr;
-                // Assimp names a Collada node without id or sid by this prefix, which the
-                // optics reader cannot reproduce.
-                if (collada == nullptr && name.starts_with("$ColladaAutoName$"))
-                {
-                    ctx.diagnostics.note(
-                        "camera '" + name + "': its node has no id or sid, so its optics were not read"
-                    );
-                }
                 const auto camera_index = static_cast<uint32_t>(out.cameras.size());
-                const auto stated = ogex_cameras.find(name);
-                const OgexCamera *const ogex = stated != ogex_cameras.end() ? &stated->second : nullptr;
-                out.cameras.push_back(read_camera(camera, extension, radians_per_angle_unit, collada, ogex, ctx));
+                out.cameras.push_back(read_camera(camera, ctx));
 
                 uint32_t helper = scene::NONE;
                 if (!append_helper_node(out, found->second, name, helper))
@@ -489,7 +296,6 @@ namespace importer::assimp
             const aiScene &source,
             const std::string &extension,
             bool collada,
-            const std::map<std::string, double> &hard_spots,
             const NodeLookup &nodes,
             ImportContext &ctx,
             scene::Scene &out,
@@ -512,18 +318,6 @@ namespace importer::assimp
                 }
                 const auto light_index = static_cast<uint32_t>(out.lights.size());
                 out.lights.push_back(read_light(light, extension, from_blender, ctx));
-                if (const auto hard = hard_spots.find(name); hard != hard_spots.end())
-                {
-                    // Blender writes its spot blend as the exponent; its FBX exporter narrows the
-                    // inner cone by the same share.
-                    scene::Light &spot = out.lights.back();
-                    spot.outer_cone = spot.inner_cone;
-                    if (from_blender)
-                    {
-                        spot.inner_cone =
-                            spot.outer_cone * static_cast<float>(1.0 - std::clamp(hard->second, 0.0, 1.0));
-                    }
-                }
 
                 uint32_t helper = scene::NONE;
                 if (!append_helper_node(out, found->second, name, helper))
@@ -873,21 +667,16 @@ namespace importer::assimp
         const aiScene &source,
         const std::string &extension,
         bool collada,
-        double radians_per_angle_unit,
-        const ColladaNodes &collada_nodes,
-        const std::map<std::string, OgexCamera> &ogex_cameras,
         const NodeLookup &nodes,
         ImportContext &ctx,
         scene::Scene &out
     )
     {
         bool ok = true;
-        read_cameras(
-            source, extension, radians_per_angle_unit, collada_nodes.cameras, ogex_cameras, nodes, ctx, out, ok
-        );
+        read_cameras(source, nodes, ctx, out, ok);
         if (ok)
         {
-            read_lights(source, extension, collada, collada_nodes.hard_spots, nodes, ctx, out, ok);
+            read_lights(source, extension, collada, nodes, ctx, out, ok);
         }
         return ok;
     }

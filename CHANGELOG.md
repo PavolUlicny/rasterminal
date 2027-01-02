@@ -100,7 +100,8 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - OBJ files load faster. An 850 MB file takes 2.9 seconds instead of 8.1 on a 16-thread laptop. Assimp formats load about 1.6 times faster.
 - Malformed files fail with an error instead of loading in part. So do glTF files that require an unsupported extension.
 - PLY headers are limited to 1 MB, with lines up to 64 KB.
-- KTX2 cube maps and texture arrays no longer load as textures.
+- KTX2 cube maps and texture arrays no longer load as textures. AMF textures no longer load either.
+- OpenGEX files always load as Z-up, the format's default.
 - Textures missing from their stored path are also searched for by name in the model's directory. Notes name each texture that is replaced, missing or broken.
 - On Windows, texture names inside models are read as UTF-8. Non-ASCII names in an older system code page no longer open.
 
@@ -141,11 +142,12 @@ This release replaces the renderer. rasterminal now draws physically based mater
 - PLY: files that mix face sizes, or end header lines with a lone carriage return, load. Face colors keep their alpha, and stored normals stay.
 - Collada: old files that mark opaque materials with transparency 0 are no longer invisible.
 - AC3D: models load upright.
-- X3D: texture transforms, two-sided shapes, shininess and default texture coordinates follow the format.
-- 3MF: colors are read as sRGB, and textures use their tile styles.
+- Blender: materials of files saved by Blender 2.8 and newer are no longer black.
+- X3D: texture transforms apply, shininess follows the format, and shapes without texture coordinates show their texture.
+- 3MF: colors are read as sRGB.
 - AMF: zipped files load.
 - PGM and PPM: 16-bit samples and low maximum values decode correctly.
-- LightWave, NFF, X3D and others: sphere, cylinder and box texture projections map correctly.
+- LightWave, NFF and others: textures with a sphere, cylinder or plane projection show up.
 
 #### Terminals and systems
 

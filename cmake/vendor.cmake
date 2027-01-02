@@ -61,17 +61,16 @@ rasterminal_add_assimp()
 # glibc accepts it only with _FILE_OFFSET_BITS=64, which Assimp's zlib undefines, so it starts
 # after Assimp. No time_t crosses into Assimp.
 add_compile_definitions(_TIME_BITS=64)
-# Every miniz consumer must see the same API configuration. The project uses only direct
-# deflate and inflate, including mz_uncompress in tests.
-add_compile_definitions(MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_APIS)
+# Every miniz consumer must see the same API configuration. The project uses direct deflate and
+# inflate, including mz_uncompress in tests, and reads zip archives.
+add_compile_definitions(MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_WRITING_APIS)
 # The precise BC4 and BC5 decoders add the signed-format argument to their declarations, so
 # bcdec's implementation and every caller must agree on this define.
 add_compile_definitions(BCDEC_BC4BC5_PRECISE)
 
 add_library(rasterminal_vendor INTERFACE)
-# pugixml is compiled into Assimp; the AMF, 3MF, Collada and X3D scans read XML with it.
 foreach(lib cgltf stb meshoptimizer/src draco/src
-            basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec assimp/contrib/pugixml/src
+            basisu/transcoder basisu/zstd libwebp miniz ufbx jsmn bcdec
             tinyexr glue)
   target_include_directories(rasterminal_vendor SYSTEM INTERFACE
     ${PROJECT_SOURCE_DIR}/vendor/${lib})

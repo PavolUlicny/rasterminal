@@ -2,7 +2,6 @@
 
 #include "src/import/byte_reader.h"
 #include "src/import/context.h"
-#include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/scene/attributes.h"
 #include "src/scene/scene.h"
@@ -10,9 +9,7 @@
 
 #include <assimp/color4.h>
 #include <assimp/defs.h>
-#include <assimp/material.h>
 #include <assimp/mesh.h>
-#include <assimp/scene.h>
 #include <assimp/types.h>
 #include <assimp/vector3.h>
 
@@ -22,8 +19,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
-#include <numbers>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -208,290 +203,6 @@ namespace importer::assimp
             }
         };
 
-        double dot3(const scene::dvec3 &a, const scene::dvec3 &b)
-        {
-            return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
-        }
-
-        scene::dvec3 cross3(const scene::dvec3 &a, const scene::dvec3 &b)
-        {
-            return { (a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x) };
-        }
-
-        scene::dvec3 normalized(const scene::dvec3 &v)
-        {
-            const double magnitude = std::sqrt(dot3(v, v));
-            if (!(magnitude > 0.0) || !std::isfinite(magnitude))
-            {
-                return {};
-            }
-            return { v.x / magnitude, v.y / magnitude, v.z / magnitude };
-        }
-
-        // The frame a projection reads positions in: b, c and the axis a, right-handed.
-        // Assimp's branches for the coordinate axes keep its coordinate order: X reads
-        // (y, z, x), Y (z, x, y), Z (x, y, z).
-        struct ProjectionFrame
-        {
-            std::array<scene::dvec3, 3> axes;
-            int aligned = -1; // 0, 1 or 2 for the X, Y or Z branch
-        };
-
-        ProjectionFrame aligned_frame(int axis)
-        {
-            constexpr scene::dvec3 x = { 1.0, 0.0, 0.0 };
-            constexpr scene::dvec3 y = { 0.0, 1.0, 0.0 };
-            constexpr scene::dvec3 z = { 0.0, 0.0, 1.0 };
-            if (axis == 0)
-            {
-                return { { y, z, x }, 0 };
-            }
-            if (axis == 1)
-            {
-                return { { z, x, y }, 1 };
-            }
-            return { { x, y, z }, 2 };
-        }
-
-        // Assimp takes a branch when the axis, unnormalized, has a component of at least 0.95.
-        // Its code for other axes contradicts itself, and nothing fixes the rotation about the
-        // axis, so b is any unit vector perpendicular to it.
-        ProjectionFrame projection_frame(const scene::dvec3 &axis)
-        {
-            if (axis.x >= 0.95)
-            {
-                return aligned_frame(0);
-            }
-            if (axis.y >= 0.95)
-            {
-                return aligned_frame(1);
-            }
-            if (axis.z >= 0.95)
-            {
-                return aligned_frame(2);
-            }
-            const scene::dvec3 a = normalized(axis);
-            if (dot3(a, a) == 0.0)
-            {
-                return aligned_frame(1);
-            }
-            const double ax = std::fabs(a.x);
-            const double ay = std::fabs(a.y);
-            const double az = std::fabs(a.z);
-            const scene::dvec3 reference = ax <= ay && ax <= az ? scene::dvec3{ 1.0, 0.0, 0.0 }
-                                           : ay <= az           ? scene::dvec3{ 0.0, 1.0, 0.0 }
-                                                                : scene::dvec3{ 0.0, 0.0, 1.0 };
-            const scene::dvec3 b = normalized(cross3(reference, a));
-            return { { b, cross3(a, b), a }, -1 };
-        }
-
-        // The range of the positions a primitive uses along each axis of a frame.
-        struct FrameBounds
-        {
-            std::array<double, 3> low{};
-            std::array<double, 3> high{};
-        };
-
-        FrameBounds
-        frame_bounds(const ProjectionFrame &frame, const std::vector<vec3> &positions, const std::vector<char> &used)
-        {
-            FrameBounds bounds;
-            bounds.low.fill(std::numeric_limits<double>::infinity());
-            bounds.high.fill(-std::numeric_limits<double>::infinity());
-            for (size_t v = 0; v < positions.size(); v++)
-            {
-                if (used[v] == 0)
-                {
-                    continue;
-                }
-                for (size_t i = 0; i < 3; i++)
-                {
-                    const double value = dot3(to_dvec3(positions[v]), frame.axes[i]);
-                    bounds.low[i] = std::min(bounds.low[i], value);
-                    bounds.high[i] = std::max(bounds.high[i], value);
-                }
-            }
-            return bounds;
-        }
-
-        // Assimp's formulas (ComputeUVMappingProcess): longitude and latitude about the center
-        // of the bounds for a sphere, longitude and height for a cylinder, two coordinates
-        // across the bounds for a plane. A flat extent maps to 0 where Assimp divides by zero.
-        vec2 project(ProjectionKind kind, const ProjectionFrame &frame, const FrameBounds &bounds, const vec3 &position)
-        {
-            constexpr double pi = std::numbers::pi;
-            std::array<double, 3> p{};
-            std::array<double, 3> d{};
-            for (size_t i = 0; i < 3; i++)
-            {
-                p[i] = dot3(to_dvec3(position), frame.axes[i]);
-                d[i] = p[i] - ((bounds.low[i] + bounds.high[i]) / 2.0);
-            }
-            const auto across = [&](size_t i)
-            {
-                const double extent = bounds.high[i] - bounds.low[i];
-                return extent > 0.0 ? (p[i] - bounds.low[i]) / extent : 0.0;
-            };
-            const double longitude = (std::atan2(d[1], d[0]) + pi) / (2.0 * pi);
-            if (kind == ProjectionKind::Sphere)
-            {
-                const double magnitude = std::sqrt((d[0] * d[0]) + (d[1] * d[1]) + (d[2] * d[2]));
-                const double latitude = magnitude > 0.0 ? std::asin(std::clamp(d[2] / magnitude, -1.0, 1.0)) : 0.0;
-                return { static_cast<float>(longitude), static_cast<float>((latitude + (pi / 2.0)) / pi) };
-            }
-            if (kind == ProjectionKind::Cylinder)
-            {
-                return { static_cast<float>(longitude), static_cast<float>(across(2)) };
-            }
-            // Assimp's Z branch reads (b, c), its others (c, b).
-            if (frame.aligned == 2)
-            {
-                return { static_cast<float>(across(0)), static_cast<float>(across(1)) };
-            }
-            return { static_cast<float>(across(1)), static_cast<float>(across(0)) };
-        }
-
-        // The coordinate axis a direction lies closest to; X for a zero direction.
-        int dominant_axis(const scene::dvec3 &direction)
-        {
-            const double x = std::fabs(direction.x);
-            const double y = std::fabs(direction.y);
-            const double z = std::fabs(direction.z);
-            if (x >= y && x >= z)
-            {
-                return 0;
-            }
-            return y >= z ? 1 : 2;
-        }
-
-        bool x3d_kind(ProjectionKind kind)
-        {
-            return kind == ProjectionKind::X3dBox || kind == ProjectionKind::X3dCylinder ||
-                   kind == ProjectionKind::X3dSphere || kind == ProjectionKind::X3dBounds;
-        }
-
-        // The part of an X3D primitive a face or vertex lies on: for a Box the outward axis
-        // (0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z), for a Cylinder or Cone 0 the side, 1 the top
-        // cap, 2 the bottom cap. A box face's axis comes from its normal and its side from
-        // where it lies, so the winding does not matter.
-        int x3d_box_part(const scene::dvec3 &normal, const vec3 &position, const FrameBounds &bounds)
-        {
-            const auto axis = static_cast<size_t>(dominant_axis(normal));
-            const double center = (bounds.low.at(axis) + bounds.high.at(axis)) / 2.0;
-            const std::array<double, 3> p = { static_cast<double>(position.x), static_cast<double>(position.y),
-                                              static_cast<double>(position.z) };
-            return static_cast<int>(axis * 2) + (p.at(axis) < center ? 1 : 0);
-        }
-
-        // X3D's default texture coordinates, v up, over the mesh's axis-aligned `bounds`.
-        // Longitude runs counterclockwise seen from +Y, from 0 at the back (-Z) through 0.5 at
-        // the front. A Box face shows the image upright from outside with +Y up, the top with
-        // -Z up and the bottom with +Z up. A cap shows it upright when the top (for the bottom
-        // cap, the bottom) is tilted toward the viewer at +Z. Composed geometry takes S along
-        // the longest extent and T along the next at the same scale, ties going X, Y, Z.
-        vec2 x3d_project(ProjectionKind kind, int part, const FrameBounds &bounds, const vec3 &position)
-        {
-            constexpr double pi = std::numbers::pi;
-            const std::array<double, 3> p = { static_cast<double>(position.x), static_cast<double>(position.y),
-                                              static_cast<double>(position.z) };
-            std::array<double, 3> extent{};
-            std::array<double, 3> center{};
-            for (size_t i = 0; i < 3; i++)
-            {
-                extent.at(i) = bounds.high.at(i) - bounds.low.at(i);
-                center.at(i) = (bounds.low.at(i) + bounds.high.at(i)) / 2.0;
-            }
-            const auto across = [&](size_t i)
-            { return extent.at(i) > 0.0 ? (p.at(i) - bounds.low.at(i)) / extent.at(i) : 0.0; };
-            const auto uv = [](double u, double v) { return vec2(static_cast<float>(u), static_cast<float>(v)); };
-            const double dx = p[0] - center[0];
-            const double dy = p[1] - center[1];
-            const double dz = p[2] - center[2];
-            // Adding 0 turns the seam's -0 into 0, which the bitwise vertex join compares.
-            double longitude = std::atan2(-dx, -dz) / (2.0 * pi);
-            longitude += longitude < 0.0 ? 1.0 : 0.0;
-            switch (kind)
-            {
-            case ProjectionKind::X3dSphere:
-            {
-                const double magnitude = std::sqrt((dx * dx) + (dy * dy) + (dz * dz));
-                const double latitude = magnitude > 0.0 ? std::asin(std::clamp(dy / magnitude, -1.0, 1.0)) : 0.0;
-                return uv(longitude, 0.5 + (latitude / pi));
-            }
-            case ProjectionKind::X3dCylinder:
-            {
-                if (part == 0)
-                {
-                    return uv(longitude, across(1));
-                }
-                const double diameter = extent[0] > 0.0 ? extent[0] : 1.0;
-                return uv(0.5 + (dx / diameter), part == 1 ? 0.5 - (dz / diameter) : 0.5 + (dz / diameter));
-            }
-            case ProjectionKind::X3dBox:
-                switch (part)
-                {
-                case 0:
-                    return uv(1.0 - across(2), across(1));
-                case 1:
-                    return uv(across(2), across(1));
-                case 2:
-                    return uv(across(0), 1.0 - across(2));
-                case 3:
-                    return uv(across(0), across(2));
-                case 5:
-                    return uv(1.0 - across(0), across(1));
-                default:
-                    return uv(across(0), across(1));
-                }
-            default:
-            {
-                std::array<size_t, 3> order = { 0, 1, 2 };
-                std::ranges::stable_sort(order, [&extent](size_t a, size_t b) { return extent.at(a) > extent.at(b); });
-                const double scale = extent.at(order[0]);
-                if (scale <= 0.0)
-                {
-                    return uv(0.0, 0.0);
-                }
-                return uv(
-                    (p.at(order[0]) - bounds.low.at(order[0])) / scale,
-                    (p.at(order[1]) - bounds.low.at(order[1])) / scale
-                );
-            }
-            }
-        }
-
-        // True where a sphere's or cylinder's longitude is undefined: on its axis through the
-        // center of the bounds, within a millionth of the largest extent.
-        bool on_projection_axis(const ProjectionFrame &frame, const FrameBounds &bounds, const vec3 &position)
-        {
-            double extent = 0.0;
-            std::array<double, 2> d{};
-            for (size_t i = 0; i < 3; i++)
-            {
-                extent = std::max(extent, bounds.high[i] - bounds.low[i]);
-            }
-            for (size_t i = 0; i < 2; i++)
-            {
-                d[i] = dot3(to_dvec3(position), frame.axes[i]) - ((bounds.low[i] + bounds.high[i]) / 2.0);
-            }
-            return std::hypot(d[0], d[1]) <= 1e-6 * extent;
-        }
-
-        // Appends a copy of vertex `v` to every stream; the streams must be dense.
-        uint32_t copy_vertex(scene::Primitive &primitive, uint32_t v)
-        {
-            auto copy = [v](auto &values, size_t per_vertex)
-            {
-                for (size_t k = 0; k < per_vertex && !values.empty(); k++)
-                {
-                    auto value = values[(static_cast<size_t>(v) * per_vertex) + k];
-                    values.push_back(std::move(value));
-                }
-            };
-            const auto copied = static_cast<uint32_t>(primitive.vertices.count());
-            for_each_vertex_stream(primitive, copy);
-            return copied;
-        }
     } // namespace
 
     void join_identical_vertices(scene::Primitive &primitive)
@@ -599,320 +310,6 @@ namespace importer::assimp
             }
         }
         return used;
-    }
-
-    // Disabling Unreal's flag handling exposes the weapon-attachment placeholder.
-    bool is_weapon_placeholder(const aiScene &scene, const std::string &extension, const aiMesh &mesh)
-    {
-        if ((extension != ".3d" && extension != ".uc") || mesh.mMaterialIndex >= scene.mNumMaterials)
-        {
-            return false;
-        }
-        aiString name;
-        return scene.mMaterials[mesh.mMaterialIndex]->Get(AI_MATKEY_NAME, name) == AI_SUCCESS &&
-               std::strcmp(name.C_Str(), "$WeaponTag$") == 0;
-    }
-
-    std::vector<uint32_t> material_uv_set_counts(const aiScene &scene, const std::string &extension)
-    {
-        std::vector<uint32_t> counts(scene.mNumMaterials, scene::NONE);
-        for (unsigned int m = 0; m < scene.mNumMeshes; m++)
-        {
-            const aiMesh &mesh = *scene.mMeshes[m];
-            const unsigned int material = mesh.mMaterialIndex;
-            if (material >= scene.mNumMaterials || counts[material] != scene::NONE ||
-                is_weapon_placeholder(scene, extension, mesh))
-            {
-                continue;
-            }
-            counts[material] = 0;
-            for (unsigned int k = 0; k < AI_MAX_NUMBER_OF_TEXTURECOORDS; k++)
-            {
-                counts[material] += mesh.HasTextureCoords(k) ? 1U : 0U;
-            }
-        }
-        std::ranges::replace(counts, scene::NONE, uint32_t{ 0 });
-        return counts;
-    }
-
-    MaterialProjections material_projections(const aiMaterial &material)
-    {
-        MaterialProjections out;
-        for (unsigned int i = 0; i < material.mNumProperties; i++)
-        {
-            const aiMaterialProperty &property = *material.mProperties[i];
-            int mapping = aiTextureMapping_UV;
-            if (std::strcmp(property.mKey.C_Str(), _AI_MATKEY_MAPPING_BASE) != 0 ||
-                material.Get(AI_MATKEY_MAPPING(property.mSemantic, property.mIndex), mapping) != AI_SUCCESS ||
-                mapping == aiTextureMapping_UV)
-            {
-                continue;
-            }
-            UvProjection projection;
-            switch (mapping)
-            {
-            case aiTextureMapping_SPHERE:
-                projection.kind = ProjectionKind::Sphere;
-                break;
-            case aiTextureMapping_CYLINDER:
-                projection.kind = ProjectionKind::Cylinder;
-                break;
-            case aiTextureMapping_PLANE:
-                projection.kind = ProjectionKind::Plane;
-                break;
-            case aiTextureMapping_BOX:
-                projection.kind = ProjectionKind::Box;
-                break;
-            default:
-                out.unsupported++;
-                continue;
-            }
-            std::array<ai_real, 3> axis{};
-            unsigned int components = 3;
-            if (material.Get(AI_MATKEY_TEXMAP_AXIS(property.mSemantic, property.mIndex), axis.data(), &components) ==
-                    AI_SUCCESS &&
-                components == 3)
-            {
-                projection.axis = { static_cast<double>(axis[0]), static_cast<double>(axis[1]),
-                                    static_cast<double>(axis[2]) };
-            }
-            const auto same = [&projection](const UvProjection &other)
-            {
-                return other.kind == projection.kind && other.axis.x == projection.axis.x &&
-                       other.axis.y == projection.axis.y && other.axis.z == projection.axis.z;
-            };
-            auto found = std::ranges::find_if(out.projections, same);
-            if (found == out.projections.end())
-            {
-                out.projections.push_back(projection);
-                found = out.projections.end() - 1;
-            }
-            out.textures.push_back({ property.mSemantic, property.mIndex,
-                                     static_cast<uint32_t>(found - out.projections.begin()) });
-        }
-        return out;
-    }
-
-    void project_uvs(scene::Primitive &primitive, const std::vector<UvProjection> &projections)
-    {
-        const size_t width = projections.size();
-        const size_t count = primitive.vertices.count();
-        if (width == 0)
-        {
-            return;
-        }
-        std::vector<char> used(count, primitive.indices.empty() ? 1 : 0);
-        for (const uint32_t index : primitive.indices)
-        {
-            used[index] = 1;
-        }
-        std::vector<ProjectionFrame> frames;
-        std::vector<FrameBounds> bounds;
-        for (const UvProjection &projection : projections)
-        {
-            frames.push_back(projection_frame(projection.axis));
-            bounds.push_back(frame_bounds(frames.back(), primitive.vertices.positions, used));
-        }
-        const std::array<ProjectionFrame, 3> box_frames = { aligned_frame(0), aligned_frame(1), aligned_frame(2) };
-        const std::array<FrameBounds, 3> box_bounds = {
-            frame_bounds(box_frames[0], primitive.vertices.positions, used),
-            frame_bounds(box_frames[1], primitive.vertices.positions, used),
-            frame_bounds(box_frames[2], primitive.vertices.positions, used),
-        };
-        const auto box = [&](const scene::dvec3 &direction, const vec3 &position)
-        {
-            const auto axis = static_cast<size_t>(dominant_axis(direction));
-            return project(ProjectionKind::Plane, box_frames[axis], box_bounds[axis], position);
-        };
-
-        // Each vertex on its own: a box side from its normal, or from its offset when it has
-        // none. Faces below override these per corner.
-        std::vector<vec2> uvs(count * width);
-        for (size_t v = 0; v < count; v++)
-        {
-            const vec3 &position = primitive.vertices.positions[v];
-            for (size_t j = 0; j < width; j++)
-            {
-                const ProjectionKind kind = projections[j].kind;
-                if (kind != ProjectionKind::Box && kind != ProjectionKind::X3dBox)
-                {
-                    uvs[(v * width) + j] = x3d_kind(kind) ? x3d_project(kind, 0, box_bounds[2], position)
-                                                          : project(kind, frames[j], bounds[j], position);
-                    continue;
-                }
-                scene::dvec3 direction;
-                if (!primitive.vertices.normals.empty())
-                {
-                    direction = to_dvec3(primitive.vertices.normals[v]);
-                }
-                else
-                {
-                    const FrameBounds &all = box_bounds[2];
-                    direction = { static_cast<double>(position.x) - ((all.low[0] + all.high[0]) / 2.0),
-                                  static_cast<double>(position.y) - ((all.low[1] + all.high[1]) / 2.0),
-                                  static_cast<double>(position.z) - ((all.low[2] + all.high[2]) / 2.0) };
-                }
-                uvs[(v * width) + j] =
-                    kind == ProjectionKind::Box
-                        ? box(direction, position)
-                        : x3d_project(kind, x3d_box_part(direction, position, box_bounds[2]), box_bounds[2], position);
-            }
-        }
-
-        if (primitive.topology == scene::Topology::Triangles && !primitive.indices.empty())
-        {
-            bool dense = std::ranges::all_of(
-                primitive.targets,
-                [](const scene::MorphTarget &target) {
-                    return std::ranges::all_of(
-                        target.shapes, [](const scene::MorphShape &shape) { return shape.vertices.empty(); }
-                    );
-                }
-            );
-            auto check = [&](const auto &values, size_t per_vertex)
-            { dense = dense && (values.empty() || values.size() == count * per_vertex); };
-            for_each_vertex_stream(std::as_const(primitive), check);
-
-            std::vector<char> assigned(count, 0);
-            std::unordered_map<uint32_t, std::vector<uint32_t>> copies;
-            std::vector<vec2> corners(3 * width);
-            const auto same = [width](const vec2 *a, const vec2 *b) {
-                return std::equal(
-                    a, a + width, b, [](const vec2 &p, const vec2 &q) { return p.x == q.x && p.y == q.y; }
-                );
-            };
-            for (size_t t = 0; t + 2 < primitive.indices.size(); t += 3)
-            {
-                std::array<uint32_t, 3> corner_vertices = { primitive.indices[t], primitive.indices[t + 1],
-                                                            primitive.indices[t + 2] };
-                std::array<vec3, 3> corner_positions{};
-                for (size_t c = 0; c < 3; c++)
-                {
-                    corner_positions[c] = primitive.vertices.positions[corner_vertices[c]];
-                }
-                const scene::dvec3 normal = cross3(
-                    to_dvec3(corner_positions[1] - corner_positions[0]),
-                    to_dvec3(corner_positions[2] - corner_positions[0])
-                );
-                for (size_t j = 0; j < width; j++)
-                {
-                    const ProjectionKind kind = projections[j].kind;
-                    int part = 0;
-                    if (kind == ProjectionKind::X3dBox)
-                    {
-                        const vec3 centroid = (corner_positions[0] + corner_positions[1] + corner_positions[2]) / 3.0F;
-                        part = x3d_box_part(normal, centroid, box_bounds[2]);
-                    }
-                    else if (kind == ProjectionKind::X3dCylinder)
-                    {
-                        // A cap face lies in the top or bottom plane of the bounds.
-                        const auto in_plane = [&corner_positions](double y)
-                        {
-                            return std::ranges::all_of(
-                                corner_positions,
-                                [y](const vec3 &position) { return static_cast<double>(position.y) == y; }
-                            );
-                        };
-                        part = projections[j].top_cap && in_plane(box_bounds[2].high[1]) ? 1
-                               : in_plane(box_bounds[2].low[1])                          ? 2
-                                                                                         : 0;
-                    }
-                    const bool wraps = kind == ProjectionKind::Sphere || kind == ProjectionKind::Cylinder ||
-                                       kind == ProjectionKind::X3dSphere ||
-                                       (kind == ProjectionKind::X3dCylinder && part == 0);
-                    std::array<bool, 3> on_axis{};
-                    float low = 1.0F;
-                    float high = 0.0F;
-                    for (size_t c = 0; c < 3; c++)
-                    {
-                        vec2 &uv = corners[(c * width) + j];
-                        if (kind == ProjectionKind::Box)
-                        {
-                            uv = box(normal, corner_positions[c]);
-                        }
-                        else if (x3d_kind(kind))
-                        {
-                            uv = x3d_project(kind, part, box_bounds[2], corner_positions[c]);
-                        }
-                        else
-                        {
-                            uv = project(kind, frames[j], bounds[j], corner_positions[c]);
-                        }
-                        on_axis[c] = wraps && on_projection_axis(frames[j], bounds[j], corner_positions[c]);
-                        if (!on_axis[c])
-                        {
-                            low = std::min(low, uv.x);
-                            high = std::max(high, uv.x);
-                        }
-                    }
-                    if (!wraps)
-                    {
-                        continue;
-                    }
-                    // A face across the seam takes the long way round unless its low
-                    // longitudes continue past 1. A corner on the axis, a pole or a cap
-                    // center, has no longitude of its own and takes the others' mean.
-                    float sum = 0.0F;
-                    float around = 0.0F;
-                    for (size_t c = 0; c < 3; c++)
-                    {
-                        if (!on_axis[c])
-                        {
-                            vec2 &uv = corners[(c * width) + j];
-                            uv.x += high - low > 0.5F && uv.x < 0.5F ? 1.0F : 0.0F;
-                            sum += uv.x;
-                            around += 1.0F;
-                        }
-                    }
-                    for (size_t c = 0; c < 3 && around > 0.0F; c++)
-                    {
-                        if (on_axis[c])
-                        {
-                            corners[(c * width) + j].x = sum / around;
-                        }
-                    }
-                }
-                for (size_t c = 0; c < 3; c++)
-                {
-                    const uint32_t v = corner_vertices[c];
-                    const vec2 *wanted = &corners[c * width];
-                    if (assigned[v] == 0)
-                    {
-                        std::copy(wanted, wanted + width, uvs.begin() + static_cast<std::ptrdiff_t>(v * width));
-                        assigned[v] = 1;
-                        continue;
-                    }
-                    if (same(&uvs[v * width], wanted) || !dense)
-                    {
-                        continue;
-                    }
-                    std::vector<uint32_t> &own = copies[v];
-                    const auto found =
-                        std::ranges::find_if(own, [&](uint32_t copy) { return same(&uvs[copy * width], wanted); });
-                    if (found != own.end())
-                    {
-                        primitive.indices[t + c] = *found;
-                        continue;
-                    }
-                    const uint32_t copy = copy_vertex(primitive, v);
-                    uvs.insert(uvs.end(), wanted, wanted + width);
-                    own.push_back(copy);
-                    primitive.indices[t + c] = copy;
-                }
-            }
-        }
-
-        const size_t total = primitive.vertices.count();
-        for (size_t j = 0; j < width; j++)
-        {
-            scene::UvSet set;
-            set.values.resize(total);
-            for (size_t v = 0; v < total; v++)
-            {
-                set.values[v] = uvs[(v * width) + j];
-            }
-            primitive.vertices.uvs.push_back(std::move(set));
-        }
     }
 
     bool read_primitive(
@@ -1031,67 +428,76 @@ namespace importer::assimp
             const bool one_component = mesh.mNumUVComponents[k] == 1;
             for (unsigned int v = 0; v < mesh.mNumVertices; v++)
             {
+                // GenUVCoords divides by the extent of a flat mesh.
                 const aiVector3D &uv = mesh.mTextureCoords[k][v];
-                float y = one_component ? 0.0f : uv.y;
+                const float x = finite(uv.x) ? uv.x : 0.0f;
+                float y = one_component || !finite(uv.y) ? 0.0f : uv.y;
                 if (fixes.flip_v)
                 {
                     y = 1.0f - y;
                 }
-                set.values.emplace_back(uv.x, y);
+                set.values.emplace_back(x, y);
             }
             out.vertices.uvs.push_back(std::move(set));
         }
 
-        if (!fixes.drop_colors)
+        for (unsigned int k = 0; k < AI_MAX_NUMBER_OF_COLOR_SETS; k++)
         {
-            for (unsigned int k = 0; k < AI_MAX_NUMBER_OF_COLOR_SETS; k++)
+            const aiColor4D *const colors = mesh.mColors[k];
+            if (!mesh.HasVertexColors(k))
             {
-                if (!mesh.HasVertexColors(k))
+                continue;
+            }
+            // Assimp reads the color bytes of old Blender files as signed.
+            if (fixes.extension == ".blend" &&
+                std::any_of(
+                    colors, colors + mesh.mNumVertices, [](const aiColor4D &color)
+                    { return color.r < 0.0f || color.g < 0.0f || color.b < 0.0f || color.a < 0.0f; }
+                ))
+            {
+                continue;
+            }
+            scene::ColorSet set;
+            // The 3MF core specification states its colors in sRGB.
+            if (fixes.extension == ".3mf")
+            {
+                set.space = scene::ColorSpace::SRGB;
+            }
+            set.values.reserve(mesh.mNumVertices);
+            for (unsigned int v = 0; v < mesh.mNumVertices; v++)
+            {
+                if (used[v] == 0)
                 {
+                    set.values.emplace_back();
                     continue;
                 }
-                scene::ColorSet set;
-                // The 3MF core specification states its colors in sRGB.
-                if (fixes.extension == ".3mf")
+                const aiColor4D &color = colors[v];
+                if (!finite(color))
                 {
-                    set.space = scene::ColorSpace::SRGB;
+                    ctx.fail("Assimp mesh '" + std::string(mesh.mName.C_Str()) + "' has a non-finite vertex color");
+                    return false;
                 }
-                set.values.reserve(mesh.mNumVertices);
-                for (unsigned int v = 0; v < mesh.mNumVertices; v++)
+                auto r = static_cast<double>(color.r);
+                auto g = static_cast<double>(color.g);
+                auto b = static_cast<double>(color.b);
+                auto a = static_cast<double>(color.a);
+                if (fixes.amf_default_white && r == 0.0 && g == 0.0 && b == 0.0 && a == 0.0)
                 {
-                    if (used[v] == 0)
-                    {
-                        set.values.emplace_back();
-                        continue;
-                    }
-                    const aiColor4D &color = mesh.mColors[k][v];
-                    if (!finite(color))
-                    {
-                        ctx.fail("Assimp mesh '" + std::string(mesh.mName.C_Str()) + "' has a non-finite vertex color");
-                        return false;
-                    }
-                    auto r = static_cast<double>(color.r);
-                    auto g = static_cast<double>(color.g);
-                    auto b = static_cast<double>(color.b);
-                    auto a = static_cast<double>(color.a);
-                    if (fixes.amf_default_white && r == 0.0 && g == 0.0 && b == 0.0 && a == 0.0)
-                    {
-                        r = g = b = a = 1.0;
-                    }
-                    else if (fixes.zero_alpha_opaque && a == 0.0)
-                    {
-                        a = 1.0;
-                    }
-                    if (!fixes.synthetic_alpha && a < 1.0)
-                    {
-                        set.has_alpha = true;
-                    }
-                    set.values.emplace_back(
-                        static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), static_cast<float>(a)
-                    );
+                    r = g = b = a = 1.0;
                 }
-                out.vertices.colors.push_back(std::move(set));
+                else if (fixes.zero_alpha_opaque && a == 0.0)
+                {
+                    a = 1.0;
+                }
+                if (!fixes.synthetic_alpha && a < 1.0)
+                {
+                    set.has_alpha = true;
+                }
+                set.values.emplace_back(
+                    static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), static_cast<float>(a)
+                );
             }
+            out.vertices.colors.push_back(std::move(set));
         }
 
         return true;
