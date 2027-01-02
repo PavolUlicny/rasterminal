@@ -98,6 +98,10 @@ if(NOT version STREQUAL RASTERMINAL_SLANG_VERSION)
     "-DRASTERMINAL_GPU=OFF builds without the GPU backend and needs no slangc.")
 endif()
 message(STATUS "slangc ${version}: ${RASTERMINAL_SLANGC_EXE}")
+# The shaders depend on this file. A new slangc itself can be older than them, because unpacking a
+# release keeps the times in its archive.
+set(RASTERMINAL_SLANGC_STAMP "${PROJECT_BINARY_DIR}/slangc_version.txt")
+file(CONFIGURE OUTPUT "${RASTERMINAL_SLANGC_STAMP}" CONTENT "${version}\n")
 
 # Vulkan 1.2 consumes SPIR-V 1.5. Warnings are errors, as for C++, except 41012: the profile names
 # only the SPIR-V version, so every capability a shader uses beyond it (texture sampling included)
@@ -166,7 +170,7 @@ function(rasterminal_slangc src entry stage spv)
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
     COMMAND "${RASTERMINAL_SLANGC_EXE}" "${src}" ${RASTERMINAL_SLANGC_SPIRV} ${RASTERMINAL_SLANGC_FLAGS}
             -entry ${entry} -stage ${stage} -o "${spv}" -reflection-json "${spv}.json" -depfile "${spv}.d"
-    DEPENDS "${src}" "${RASTERMINAL_SLANGC_EXE}"
+    DEPENDS "${src}" "${RASTERMINAL_SLANGC_STAMP}"
     DEPFILE "${spv}.d"
     COMMENT "slangc ${file}:${entry}"
     VERBATIM)
@@ -191,7 +195,7 @@ function(rasterminal_slangc_metal src entry stage metal)
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
     COMMAND "${RASTERMINAL_SLANGC_EXE}" "${src}" ${RASTERMINAL_SLANGC_METAL} ${defines} ${RASTERMINAL_SLANGC_FLAGS}
             -entry ${entry} -stage ${stage} -o "${metal}" -reflection-json "${metal}.json" -depfile "${metal}.d"
-    DEPENDS "${src}" "${RASTERMINAL_SLANGC_EXE}"
+    DEPENDS "${src}" "${RASTERMINAL_SLANGC_STAMP}"
     DEPFILE "${metal}.d"
     COMMENT "slangc ${file}:${entry}${shown} to MSL"
     VERBATIM)
