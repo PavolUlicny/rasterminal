@@ -1433,6 +1433,9 @@ class InteractiveTest(support.BinaryTest):
             viewer.send(b"\x1b[6;%d;%dt" % (answer[1], answer[0]))
         return mark
 
+    # The tests below wait for a picture's size anywhere in the output: on a slow computer a small
+    # picture comes first, and the one at full size follows in parts outside a frame.
+
     # A font zoom: the terminal answers the request after SIGWINCH, and the next frame uses the
     # answer, over the window's pixels per cell (which can include padding) and without them.
     def test_cell_size_after_resize(self):
@@ -1442,7 +1445,7 @@ class InteractiveTest(support.BinaryTest):
                 viewer.wait_frame(kitty_frame)
                 mark = self.resize_and_answer(viewer, 60, 20, window_cell, (11, 22))
                 # 60 columns and 19 rows of 11x22-pixel cells.
-                viewer.wait_frame(lambda f: kitty_frame(f) and b"s=660,v=418" in f, mark)
+                viewer.wait_for(b"s=660,v=418", mark)
                 self.quit(viewer)
 
     def test_sixel_cell_size_after_resize(self):
@@ -1450,7 +1453,7 @@ class InteractiveTest(support.BinaryTest):
         viewer.wait_frame(lambda f: b"\x1bP" in f)
         mark = self.resize_and_answer(viewer, 60, 20, (12, 24), (11, 22))
         # 660 pixels across; sixel leaves the last row free and cuts the height to whole bands.
-        viewer.wait_frame(lambda f: b'"1;1;660;414' in f, mark)
+        viewer.wait_for(b'"1;1;660;414', mark)
         self.quit(viewer)
 
     # WezTerm and iTerm2 answer the sixel geometry with the window's size, so a window that grows
@@ -1458,12 +1461,12 @@ class InteractiveTest(support.BinaryTest):
     def test_sixel_limit_after_resize(self):
         geometry_query = b"\x1b[?2;1;0S"
         viewer = self.start(reply=SIXEL_REPLY.replace(b"1000;600S", b"400;200S"))
-        viewer.wait_frame(lambda f: b'"1;1;400;198' in f)
+        viewer.wait_for(b'"1;1;400;198')
         mark = self.resize_and_answer(viewer, 100, 30, (10, 20), (10, 20))
         viewer.wait_for(geometry_query, mark)
         viewer.send(b"\x1b[?2;0;1000;600S")
         # 29 rows of 20 pixels above the HUD, cut to whole bands.
-        viewer.wait_frame(lambda f: b'"1;1;1000;576' in f, mark)
+        viewer.wait_for(b'"1;1;1000;576', mark)
         self.quit(viewer)
 
     # tmux reports sixel for itself while the viewer draws blocks there, so a resize leaves the
@@ -1483,10 +1486,10 @@ class InteractiveTest(support.BinaryTest):
         viewer = self.start(reply=KITTY_REPLY)
         viewer.wait_frame(kitty_frame)
         mark = self.resize_and_answer(viewer, 64, 20, (12, 24), None)
-        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=768,v=456" in f, mark)
+        viewer.wait_for(b"s=768,v=456", mark)
         mark = viewer.send(b"h")
         # The image takes the HUD's row.
-        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=768,v=480" in f, mark)
+        viewer.wait_for(b"s=768,v=480", mark)
         self.quit(viewer)
 
     # Without window pixels the startup answer is all the viewer knows, so it stays.
@@ -1494,7 +1497,7 @@ class InteractiveTest(support.BinaryTest):
         viewer = self.start(reply=KITTY_REPLY, cell=(0, 0))
         viewer.wait_frame(kitty_frame)
         mark = self.resize_and_answer(viewer, 60, 20, (0, 0), None)
-        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=600,v=380" in f, mark)
+        viewer.wait_for(b"s=600,v=380", mark)
         self.quit(viewer)
 
     # A resize past the backend's limit at the launch factor renders at a lower factor with a note
@@ -1502,9 +1505,9 @@ class InteractiveTest(support.BinaryTest):
     # passes the CPU backend's 16384 per axis where 4100 * 3 does not.
     def test_resize_refits_the_supersample_factor(self):
         viewer = self.start("--supersample", "4", reply=KITTY_REPLY, rows=4)
-        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=800,v=60" in f)
+        viewer.wait_for(b"s=800,v=60")
         mark = self.resize_and_answer(viewer, 410, 4, (10, 20), (10, 20))
-        viewer.wait_frame(lambda f: kitty_frame(f) and b"s=4100,v=60" in f, mark)
+        viewer.wait_for(b"s=4100,v=60", mark)
         viewer.wait_for(b"--supersample 4 reduced to 3", mark)
         self.quit(viewer)
 
