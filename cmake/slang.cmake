@@ -166,7 +166,7 @@ function(rasterminal_slangc src entry stage spv)
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
     COMMAND "${RASTERMINAL_SLANGC_EXE}" "${src}" ${RASTERMINAL_SLANGC_SPIRV} ${RASTERMINAL_SLANGC_FLAGS}
             -entry ${entry} -stage ${stage} -o "${spv}" -reflection-json "${spv}.json" -depfile "${spv}.d"
-    DEPENDS "${src}"
+    DEPENDS "${src}" "${RASTERMINAL_SLANGC_EXE}"
     DEPFILE "${spv}.d"
     COMMENT "slangc ${file}:${entry}"
     VERBATIM)
@@ -191,7 +191,7 @@ function(rasterminal_slangc_metal src entry stage metal)
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
     COMMAND "${RASTERMINAL_SLANGC_EXE}" "${src}" ${RASTERMINAL_SLANGC_METAL} ${defines} ${RASTERMINAL_SLANGC_FLAGS}
             -entry ${entry} -stage ${stage} -o "${metal}" -reflection-json "${metal}.json" -depfile "${metal}.d"
-    DEPENDS "${src}"
+    DEPENDS "${src}" "${RASTERMINAL_SLANGC_EXE}"
     DEPFILE "${metal}.d"
     COMMENT "slangc ${file}:${entry}${shown} to MSL"
     VERBATIM)
