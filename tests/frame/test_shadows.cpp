@@ -36,10 +36,7 @@ namespace
         p.positions = { { -1.0f, -1.0f, 0.0f }, { 1.0f, -1.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } };
         p.indices = { 0, 1, 2 };
         p.vertex_count = p.positions.size();
-        p.bounds.min = { -1.0f, -1.0f, 0.0f };
-        p.bounds.max = { 1.0f, 1.0f, 0.0f };
-        p.bounds.center = { 0.0f, 0.0f, 0.0f };
-        p.bounds.radius = std::numbers::sqrt2_v<float>;
+        p.bounds = { { -1.0, -1.0, 0.0 }, { 1.0, 1.0, 0.0 }, false };
         s.meshes.emplace_back();
         s.meshes[0].primitives.push_back(std::move(p));
         s.metadata.scenes.emplace_back();

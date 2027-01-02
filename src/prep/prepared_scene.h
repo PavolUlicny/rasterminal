@@ -5,6 +5,7 @@
 // beyond the tail of an RGBA8 image. The frame module reads the scene metadata every frame
 // to produce a frame::FrameDesc.
 
+#include "src/math/bounds.h"
 #include "src/math/linalg.h"
 #include "src/prep/material.h"
 #include "src/scene/scene.h"
@@ -18,14 +19,6 @@
 
 namespace prep
 {
-    struct Bounds
-    {
-        vec3 min = { 0.0f, 0.0f, 0.0f };
-        vec3 max = { 0.0f, 0.0f, 0.0f };
-        vec3 center = { 0.0f, 0.0f, 0.0f }; // of the bounding sphere
-        float radius = 0.0f;
-    };
-
     // World space is double: a CAD or GIS model far from the origin keeps its precision until
     // the frame module makes it camera-relative.
     struct WorldBounds
@@ -86,7 +79,8 @@ namespace prep
         // the one corner that draws such an edge in the wireframe style where triangles share it
         // or a seam splits it.
         std::vector<uint8_t> edge_masks;
-        Bounds bounds;
+        // Of what the primitive draws at rest, in the space of the positions; empty when it draws nothing.
+        dbox bounds;
         // Of the whole source primitive in its rest pose, whatever morphs and skins make of it. Worked out
         // where a material the primitive can use transmits diffuse light, Open elsewhere.
         Closure closure = Closure::Open;

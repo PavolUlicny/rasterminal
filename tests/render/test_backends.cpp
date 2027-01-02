@@ -490,7 +490,7 @@ namespace
         p.colors.assign(3, {});
         p.indices = { 0, 1, 2 };
         p.edge_masks = { 0x3F };
-        p.bounds.radius = 1.0f;
+        p.bounds.extend({ 1.0, 1.0, 0.0 });
         p.material = 1;
         p.variant_materials = { 0 };
         p.source_primitive = 2;
@@ -575,7 +575,7 @@ TEST(backends, gpu_release_keeps_what_frame_reads)
         ASSERT_EQ(p.edge_masks.capacity(), size_t{ 0 });
         ASSERT_EQ(p.targets.size(), i % 2 == 1 ? size_t{ 1 } : size_t{ 0 });
         ASSERT_EQ(p.joints.size(), i >= 2 ? size_t{ 1 } : size_t{ 0 });
-        ASSERT_NEAR(p.bounds.radius, 1.0, 0.0);
+        ASSERT_NEAR(p.bounds.max.x, 1.0, 0.0);
         ASSERT_EQ(p.material, 1u);
         ASSERT_EQ(p.variant_materials.size(), size_t{ 1 });
         ASSERT_EQ(p.source_primitive, 2u);

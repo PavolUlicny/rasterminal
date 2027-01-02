@@ -863,9 +863,9 @@ namespace frame
                 box.merge(m_entries[item.deformed].box);
                 continue;
             }
-            const prep::Bounds &stored = m_scene->meshes[item.mesh].primitives[item.primitive].bounds;
-            const dbox local = item.deformed != scene::NONE ? m_entries[item.deformed].box
-                                                            : dbox{ to_dvec3(stored.min), to_dvec3(stored.max), false };
+            const dbox &local = item.deformed != scene::NONE
+                                    ? m_entries[item.deformed].box
+                                    : m_scene->meshes[item.mesh].primitives[item.primitive].bounds;
             box.merge(transformed(local, detail::model_matrix(*m_scene, m_world, item.node, item.instance)));
         }
         m_posed_bounds = m_bounds;

@@ -1,5 +1,7 @@
 #include "src/prep/geometry.h"
 
+#include "src/math/bounds.h"
+#include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
@@ -952,29 +954,47 @@ namespace prep
             }
         }
 
-        // The sphere is centered on the box; its radius is the farthest vertex from that center,
-        // which is never larger than half the box diagonal.
-        Bounds bounds_of(std::span<const vec3> positions)
+        // A triangle or line with all corners in one point draws nothing in any style, so its
+        // vertices do not count: some exporters leave such triangles far from the model, where the
+        // camera would frame them instead. A deformed one can open, so there every vertex counts.
+        dbox bounds_of(const PreparedPrimitive &p, bool deforms, platform::ThreadPool *pool)
         {
-            Bounds b;
-            if (positions.empty())
-            {
-                return b;
-            }
-            b.min = positions.front();
-            b.max = positions.front();
-            for (const vec3 &p : positions)
-            {
-                b.min = { std::min(b.min.x, p.x), std::min(b.min.y, p.y), std::min(b.min.z, p.z) };
-                b.max = { std::max(b.max.x, p.x), std::max(b.max.y, p.y), std::max(b.max.z, p.z) };
-            }
-            b.center = (b.min + b.max) * 0.5f;
-            const float farthest = std::accumulate(
-                positions.begin(), positions.end(), 0.0f,
-                [&b](float most, const vec3 &p) { return std::max(most, (p - b.center).length_sq()); }
+            const size_t corners = deforms || p.topology == scene::Topology::Points ? 1
+                                   : p.topology == scene::Topology::Lines           ? 2
+                                                                                    : 3;
+            std::vector<dbox> boxes(slot_count(pool));
+            for_ranges(
+                pool, corners == 1 ? p.positions.size() : p.indices.size() / corners,
+                [&](size_t begin, size_t end, size_t slot)
+                {
+                    dbox box;
+                    for (size_t i = begin; i < end; ++i)
+                    {
+                        if (corners == 1)
+                        {
+                            box.extend(to_dvec3(p.positions[i]));
+                            continue;
+                        }
+                        const vec3 &a = p.positions[p.indices[i * corners]];
+                        const vec3 &b = p.positions[p.indices[(i * corners) + 1]];
+                        const vec3 &c = p.positions[p.indices[(i * corners) + corners - 1]];
+                        if (a == b && b == c)
+                        {
+                            continue;
+                        }
+                        box.extend(to_dvec3(a));
+                        box.extend(to_dvec3(b));
+                        box.extend(to_dvec3(c));
+                    }
+                    boxes[slot].merge(box);
+                }
             );
-            b.radius = std::sqrt(farthest);
-            return b;
+            dbox out;
+            for (const dbox &box : boxes)
+            {
+                out.merge(box);
+            }
+            return out;
         }
 
         // Morph shapes follow the output vertices, without the UV and color deltas the frame
@@ -1184,7 +1204,7 @@ namespace prep
                     }
                 );
             }
-            out.bounds = bounds_of(out.positions);
+            out.bounds = bounds_of(out, morphs || !v.joints.empty(), pool);
             out.targets = remap_targets(in.primitive->targets, source, v.count());
             scale_offsets(out.targets, &scene::MorphShape::normals, normal_scales);
             scale_offsets(out.targets, &scene::MorphShape::tangents, tangent_scales);

@@ -2,6 +2,8 @@
 
 #include "src/import/import.h"
 #include "src/import/triangulate.h"
+#include "src/math/bounds.h"
+#include "src/math/dlinalg.h"
 #include "src/math/linalg.h"
 #include "src/platform/progress.h"
 #include "src/platform/thread_pool.h"
@@ -279,11 +281,7 @@ namespace
                same_bits(a.tangents, b.tangents) && same_bits(a.colors, b.colors) && a.indices == b.indices &&
                a.edge_masks == b.edge_masks && a.material == b.material && a.variant_materials == b.variant_materials &&
                a.source_primitive == b.source_primitive && a.closure == b.closure && a.checker_uv == b.checker_uv &&
-               same_bits(
-                   std::vector<vec3>{ a.bounds.min, a.bounds.max, a.bounds.center },
-                   std::vector<vec3>{ b.bounds.min, b.bounds.max, b.bounds.center }
-               ) &&
-               std::bit_cast<uint32_t>(a.bounds.radius) == std::bit_cast<uint32_t>(b.bounds.radius);
+               a.bounds.min == b.bounds.min && a.bounds.max == b.bounds.max && a.bounds.empty == b.bounds.empty;
     }
 
     scene::Scene import_ok(const std::string &path)
@@ -1205,6 +1203,55 @@ TEST(prep_geometry, points_and_lines_pass_through)
     ASSERT_TRUE(p.indices.empty());
     ASSERT_EQ(l.normals.size(), size_t{ 3 });
     ASSERT_TRUE(l.indices == (std::vector<uint32_t>{ 2, 0, 0, 1 }));
+}
+
+// A triangle or line with all corners in one point draws nothing, so it does not count; one with
+// two distinct corners shows in the wireframe style. Morphs and joints can open a triangle.
+TEST(prep_geometry, bounds_hold_what_draws)
+{
+    const auto bounds_of = [](const scene::Primitive &p)
+    {
+        scene::Scene s;
+        s.meshes.emplace_back().primitives.push_back(p);
+        const prep::MaterialResult materials = prep::prepare_materials(s, nullptr);
+        return prep::prepare_geometry(s, materials, {}, nullptr, nullptr).meshes[0].primitives[0].bounds;
+    };
+    scene::Primitive p;
+    p.vertices.positions = {
+        { -1, -2, 0 },           { 3, -2, 0 }, { 0, 4, 1 }, { 1e30f, 1e30f, 1e30f }, { 1e30f, 1e30f, 1e30f },
+        { 1e30f, 1e30f, 1e30f }, { -9, 0, 0 }
+    };
+    p.indices = { 3, 4, 5, 0, 1, 2, 3, 3, 3 };
+    const dbox box = bounds_of(p);
+    ASSERT_FALSE(box.empty);
+    ASSERT_TRUE(box.min == (dvec3{ -1, -2, 0 }) && box.max == (dvec3{ 3, 4, 1 }));
+
+    scene::Primitive line = p;
+    line.indices = { 0, 1, 2, 6, 6, 0 };
+    ASSERT_NEAR(bounds_of(line).min.x, -9.0, 0.0);
+
+    scene::Primitive lines = p;
+    lines.topology = scene::Topology::Lines;
+    lines.indices = { 3, 4, 0, 1, 5, 5 };
+    ASSERT_NEAR(bounds_of(lines).max.x, 3.0, 0.0);
+
+    scene::Primitive nothing = p;
+    nothing.indices = { 3, 4, 5 };
+    ASSERT_TRUE(bounds_of(nothing).empty);
+
+    scene::Primitive cloud = p;
+    cloud.topology = scene::Topology::Points;
+    cloud.indices = {};
+    ASSERT_TRUE(bounds_of(cloud).max.x > 1e29);
+
+    scene::Primitive morphed = p;
+    morphed.targets.emplace_back().shapes.emplace_back().positions.assign(p.vertices.count(), { 1, 0, 0 });
+    ASSERT_TRUE(bounds_of(morphed).max.x > 1e29);
+    scene::Primitive skinned = p;
+    skinned.vertices.joints.emplace_back();
+    skinned.vertices.joints[0].joints.resize(p.vertices.count());
+    skinned.vertices.joints[0].weights.resize(p.vertices.count());
+    ASSERT_TRUE(bounds_of(skinned).max.x > 1e29);
 }
 
 TEST(prep_geometry, split_above_the_element_limit)

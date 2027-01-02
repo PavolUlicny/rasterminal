@@ -96,9 +96,7 @@ namespace
         p.vertex_count = p.positions.size();
         p.normals = { { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f } };
         p.indices = { 0, 1, 2 };
-        p.bounds.min = { -1.0f, -1.0f, 0.0f };
-        p.bounds.max = { 1.0f, 1.0f, 0.0f };
-        p.bounds.radius = 1.5f;
+        p.bounds = { { -1.0, -1.0, 0.0 }, { 1.0, 1.0, 0.0 }, false };
         return p;
     }
 

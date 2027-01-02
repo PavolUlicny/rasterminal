@@ -37,22 +37,13 @@ namespace
 {
     constexpr double PI = std::numbers::pi;
 
-    prep::Bounds bounds_of(const std::vector<vec3> &positions)
+    dbox bounds_of(const std::vector<vec3> &positions)
     {
-        prep::Bounds b;
-        if (positions.empty())
-        {
-            return b;
-        }
-        b.min = positions[0];
-        b.max = positions[0];
+        dbox b;
         for (const vec3 &p : positions)
         {
-            b.min = { std::min(b.min.x, p.x), std::min(b.min.y, p.y), std::min(b.min.z, p.z) };
-            b.max = { std::max(b.max.x, p.x), std::max(b.max.y, p.y), std::max(b.max.z, p.z) };
+            b.extend(to_dvec3(p));
         }
-        b.center = (b.min + b.max) * 0.5f;
-        b.radius = (b.max - b.min).length() * 0.5f;
         return b;
     }
 
@@ -1324,6 +1315,18 @@ TEST(frame, the_vertex_count_marks_a_primitive_with_vertices)
     const prep::WorldBounds bounds = frame::world_bounds(s, scene::Axis::PosY);
     ASSERT_NEAR(bounds.min.z, 5.0, 0.0);
     ASSERT_NEAR(bounds.max.z, 5.0, 0.0);
+}
+
+// A primitive that draws nothing has no box, so wherever its node is, the camera ignores it.
+TEST(frame, primitives_that_draw_nothing_leave_the_bounds)
+{
+    prep::PreparedScene s = scene_with_meshes(2);
+    s.meshes[1].primitives[0].bounds = {};
+    add_node(s, mesh_node(0, { 0.0, 0.0, 5.0 }));
+    add_node(s, mesh_node(1, { 1e9, 0.0, 0.0 }));
+    const prep::WorldBounds bounds = frame::world_bounds(s, scene::Axis::PosY);
+    ASSERT_NEAR(bounds.max.x, 1.0, 0.0);
+    ASSERT_NEAR(bounds.center.z, 5.0, 0.0);
 }
 
 // Positions are stored relative to the mesh origin, so the origin moves every instance.

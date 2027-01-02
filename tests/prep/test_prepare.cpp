@@ -254,7 +254,7 @@ namespace
                 append_bytes(out, p.colors);
                 append_bytes(out, p.indices);
                 append_bytes(out, p.edge_masks);
-                append_bytes(out, std::vector<prep::Bounds>{ p.bounds });
+                append_bytes(out, std::vector<dvec3>{ p.bounds.min, p.bounds.max });
             }
         }
         append_bytes(out, scene.layer_table);

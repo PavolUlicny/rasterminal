@@ -270,8 +270,7 @@ namespace frame::detail
     {
         if (!deform_at_rest(node, mesh, primitive, nullptr))
         {
-            const prep::Bounds &b = primitive.bounds;
-            return { to_dvec3(b.min), to_dvec3(b.max), false };
+            return primitive.bounds;
         }
         dbox box;
         for (const vec3 &p : m_streams.positions)
@@ -334,9 +333,7 @@ namespace frame::detail
                     box.merge(rest->skinned_box(world, index, mesh, primitive));
                     continue;
                 }
-                const prep::Bounds &b = primitive.bounds;
-                const dbox local = rest != nullptr ? rest->local_box(index, mesh, primitive)
-                                                   : dbox{ to_dvec3(b.min), to_dvec3(b.max), false };
+                const dbox local = rest != nullptr ? rest->local_box(index, mesh, primitive) : primitive.bounds;
                 for (size_t j = 0; j < count; ++j)
                 {
                     const dmat4 model =
