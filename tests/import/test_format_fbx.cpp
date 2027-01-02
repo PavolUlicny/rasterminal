@@ -1662,6 +1662,29 @@ TEST(fbx_scene, origin_bounds_only_used_points)
     }
 }
 
+// A face with all corners in one point draws nothing, so it does not place the origin either.
+TEST(fbx_scene, faces_without_size_leave_the_origin)
+{
+    const std::string objects = R"FBX(
+	Geometry: 100, "Geometry::Shape", "Mesh" {
+		Vertices: *18 {
+			a: 0,0,0,1,0,0,0,1,0,1e9,0,0,1e9,0,0,1e9,0,0
+		}
+		PolygonVertexIndex: *6 {
+			a: 0,1,-3,3,4,-6
+		}
+		GeometryVersion: 124
+	}
+	Model: 200, "Model::Far", "Mesh" {
+		Version: 232
+	}
+)FBX";
+    const scene::Scene model = import_fbx_ok("far_face", objects, "\n\tC: \"OO\",200,0\n\tC: \"OO\",100,200\n");
+    ASSERT_EQ(model.meshes.size(), static_cast<size_t>(1));
+    assert_origin(model.meshes[0].origin, 0.5, 0.5, 0.0, 1e-9);
+    ASSERT_EQ(model.meshes[0].primitives.at(0).indices.size(), static_cast<size_t>(6));
+}
+
 // A NaN first in the bounds made the origin, and so every position, NaN, and ufbx's
 // generated normals carry it into neighbouring vertices; the failure must name the point. A
 // geometry without a name is named by the node using it, not by the unnamed helper node a

@@ -271,6 +271,26 @@ TEST(off_format, unused_vertices_do_not_matter)
     ASSERT_NEAR(scene.meshes.at(0).origin.x, 0.5, 0.0);
 }
 
+// A face with all corners in one point draws nothing, so it does not move the origin, but its
+// vertices are stored and have to fit. A point and a line do draw.
+TEST(off_format, faces_without_size_leave_the_origin)
+{
+    const auto with = [](const std::string &vertices, const std::string &face)
+    { return "OFF\n6 2 0\n0 0 0\n1 0 0\n0 1 0\n" + vertices + "3 0 1 2\n" + face + "\n"; };
+    const std::string far_away = "1e9 0 0\n1e9 0 0\n1e9 1 0\n";
+    for (const char *face : { "3 3 4 3", "3 3 3 3", "2 3 4", "4 3 4 4 3" })
+    {
+        ASSERT_NEAR(import_ok(with(far_away, face)).meshes.at(0).origin.x, 0.5, 0.0);
+    }
+    for (const char *face : { "1 3", "2 3 5", "3 3 4 5" })
+    {
+        ASSERT_NEAR(import_ok(with(far_away, face)).meshes.at(0).origin.x, 5e8, 0.0);
+    }
+    expect_error(with("1e300 0 0\n1e300 0 0\n1e300 0 0\n", "3 3 4 5"), "more than float range");
+    // With nothing to draw, every vertex places the origin.
+    ASSERT_NEAR(import_ok("OFF\n1 1 0\n1e300 0 0\n3 0 0 0\n").meshes.at(0).origin.x, 1e300, 0.0);
+}
+
 TEST(off_format, malformed_files_are_refused)
 {
     expect_error("", "no vertex and face counts");

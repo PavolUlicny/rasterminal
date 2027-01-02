@@ -410,13 +410,13 @@ namespace importer
 
         // The file's vertices about `origin`, without the colors. A vertex no face uses gets a zero
         // position: the origin ignores it, so its offset may not fit a float.
-        scene::VertexData vertices_of(File &file, const std::vector<char> &used, const scene::dvec3 &origin)
+        scene::VertexData vertices_of(File &file, const VertexUse &use, const scene::dvec3 &origin)
         {
             scene::VertexData out;
             out.positions.resize(file.positions.size());
             for (size_t v = 0; v < file.positions.size(); ++v)
             {
-                if (used[v] != 0)
+                if (use.used(v))
                 {
                     const scene::dvec3 &p = file.positions[v];
                     out.positions[v] = { static_cast<float>(p.x - origin.x), static_cast<float>(p.y - origin.y),
@@ -498,20 +498,20 @@ namespace importer
             return false;
         }
 
+        const auto position = [&](size_t v) { return file.positions[v]; };
+        VertexUse use(file.positions.size());
+        size_t corner = 0;
+        for (const uint32_t size : file.sizes)
+        {
+            use.add(size, [&](size_t k) { return file.corners[corner + k]; }, position);
+            corner += size;
+        }
         // A file without faces is a point cloud.
-        std::vector<char> used(file.positions.size(), file.sizes.empty() ? 1 : 0);
-        for (const uint32_t corner : file.corners)
+        if (file.sizes.empty())
         {
-            used[corner] = 1;
+            use.add_all();
         }
-        BoundsCenter bounds;
-        for (size_t v = 0; v < used.size(); ++v)
-        {
-            if (used[v] != 0)
-            {
-                bounds.add(file.positions[v].x, file.positions[v].y, file.positions[v].z);
-            }
-        }
+        const BoundsCenter bounds = use.bounds(position);
         if (!bounds.fits_float())
         {
             ctx.fail("OFF vertex positions span more than float range");
@@ -520,7 +520,7 @@ namespace importer
 
         scene::Mesh mesh;
         mesh.origin = bounds.center();
-        scene::VertexData vertices = vertices_of(file, used, mesh.origin);
+        scene::VertexData vertices = vertices_of(file, use, mesh.origin);
         std::vector<vec4> face_colors;
         read_colors(file, vertices, face_colors, ctx);
 

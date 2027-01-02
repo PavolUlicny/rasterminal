@@ -553,6 +553,25 @@ TEST(ply_scene, dropped_rows_leave_the_origin_alone)
     }
 }
 
+// Nor does a row that no face uses, or only one with all corners in one point, which draws nothing.
+TEST(ply_scene, rows_that_draw_nothing_leave_the_origin_alone)
+{
+    const std::string text = "ply\nformat ascii 1.0\n"
+                             "element vertex 6\n"
+                             "property double x\nproperty double y\nproperty double z\n"
+                             "element face 2\n"
+                             "property list uchar int vertex_indices\n"
+                             "end_header\n"
+                             "0 0 0\n1 0 0\n0 1 0\n"
+                             "1e9 0 0\n1e9 0 0\n-1e9 0 0\n"
+                             "3 0 1 2\n"
+                             "3 3 4 3\n";
+    const TmpFile file(tmp_path("ply_scene_far_face.ply"), text);
+    const importer::ImportResult result = import_scene_or_fail(file.path);
+    ASSERT_NEAR(result.scene.meshes[0].origin.x, 0.5, 0.0);
+    ASSERT_EQ(only_primitive(result.scene).vertices.positions[3].x, 1e9f);
+}
+
 // A strip row too short for a triangle keeps no rows, so it must not keep the whole table and
 // let the dropped 1e20 row move the origin.
 TEST(ply_scene, strips_without_a_triangle_leave_the_origin_alone)

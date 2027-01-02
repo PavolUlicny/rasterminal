@@ -1,5 +1,6 @@
 #include "src/import/formats/formats.h"
 
+#include "src/import/bounds.h"
 #include "src/import/context.h"
 #include "src/import/diagnostics.h"
 #include "src/import/formats/mtl_reader.h"
@@ -719,7 +720,7 @@ namespace importer
                 {
                     return false;
                 }
-                mesh.origin = { origin_[0], origin_[1], origin_[2] };
+                mesh.origin = origin_;
                 start_primitives();
                 head_.assign(document_.positions.size() / 3, kNone);
                 reserve();
@@ -848,60 +849,48 @@ namespace importer
             // extent, so it has few significant bits: a coordinate exact in float then usually
             // survives the subtraction here and the renderer's addition unchanged, and a vertex
             // at 0 stays at 0.
-            // Only the positions some element uses become vertices, so only they bound the mesh:
-            // one stray vertex far away would otherwise pull the origin off the geometry.
+            // Only the positions something visible uses bound the mesh: a stray one far away would
+            // otherwise pull the origin off the geometry.
             bool find_origin()
             {
-                const obj::Array<double> &positions = document_.positions;
-                std::vector<uint8_t> used(positions.size() / 3, 0);
-                for (const obj::Corner &corner : document_.corners)
+                const auto position = [&](size_t v)
                 {
-                    used[corner.position] = 1;
-                }
-                // Every element has a corner, so some position is used.
-                const size_t first = static_cast<size_t>(std::ranges::find(used, 1) - used.begin());
-                std::array<double, 3> low = { positions[first * 3], positions[(first * 3) + 1],
-                                              positions[(first * 3) + 2] };
-                std::array<double, 3> high = low;
-                for (size_t i = first + 1; i < used.size(); i++)
+                    const double *p = &document_.positions[v * 3];
+                    return scene::dvec3{ p[0], p[1], p[2] };
+                };
+                VertexUse use(document_.positions.size() / 3);
+                size_t corner = 0;
+                for (const obj::Element &element : document_.elements)
                 {
-                    if (used[i] == 0)
+                    // Each corner of a point element is a point.
+                    const bool points = document_.states[element.state].kind == obj::Kind::Point;
+                    const size_t size = points ? 1 : element.corners;
+                    for (const size_t end = corner + element.corners; corner < end; corner += size)
                     {
-                        continue;
-                    }
-                    for (size_t axis = 0; axis < 3; axis++)
-                    {
-                        low[axis] = std::min(low[axis], positions[(i * 3) + axis]);
-                        high[axis] = std::max(high[axis], positions[(i * 3) + axis]);
+                        use.add(size, [&](size_t k) { return document_.corners[corner + k].position; }, position);
                     }
                 }
-                for (size_t axis = 0; axis < 3; axis++)
+                const BoundsCenter bounds = use.bounds(position);
+                const scene::dvec3 centre = bounds.center();
+                const scene::dvec3 half = bounds.half_extent();
+                const auto rounded = [](double value, double extent)
                 {
-                    // Halving first keeps the centre and the half extent finite for any doubles.
-                    const double centre = (low[axis] * 0.5) + (high[axis] * 0.5);
-                    const double half = (high[axis] * 0.5) - (low[axis] * 0.5);
-                    if (half == 0.0)
-                    {
-                        origin_[axis] = centre;
-                        continue;
-                    }
                     int exponent = 0;
-                    (void)std::frexp(half, &exponent);
+                    (void)std::frexp(extent, &exponent);
                     const double step = std::ldexp(1.0, exponent);
-                    // Rounding moves the offsets by up to half a step; where that leaves float
-                    // range the exact centre serves instead.
-                    const auto fits = [&](double origin)
-                    { return high[axis] - origin <= kFloatMax && origin - low[axis] <= kFloatMax; };
-                    origin_[axis] = std::isfinite(step) ? std::round(centre / step) * step : centre;
-                    if (!fits(origin_[axis]))
-                    {
-                        origin_[axis] = centre;
-                    }
-                    if (!fits(origin_[axis]))
-                    {
-                        ctx_.fail("OBJ coordinates span more than float range");
-                        return false;
-                    }
+                    return extent == 0.0 || !std::isfinite(step) ? value : std::round(value / step) * step;
+                };
+                origin_ = { rounded(centre.x, half.x), rounded(centre.y, half.y), rounded(centre.z, half.z) };
+                // Rounding moves the offsets by up to half a step; where that leaves float range the
+                // exact centre serves instead.
+                if (!bounds.fits_float(origin_))
+                {
+                    origin_ = centre;
+                }
+                if (!bounds.fits_float(origin_))
+                {
+                    ctx_.fail("OBJ coordinates span more than float range");
+                    return false;
                 }
                 return true;
             }
@@ -909,8 +898,8 @@ namespace importer
             [[nodiscard]] vec3 point(uint32_t position) const
             {
                 const double *p = &document_.positions[static_cast<size_t>(position) * 3];
-                return { static_cast<float>(p[0] - origin_[0]), static_cast<float>(p[1] - origin_[1]),
-                         static_cast<float>(p[2] - origin_[2]) };
+                return { static_cast<float>(p[0] - origin_.x), static_cast<float>(p[1] - origin_.y),
+                         static_cast<float>(p[2] - origin_.z) };
             }
 
             void start_primitives()
@@ -1120,7 +1109,7 @@ namespace importer
             const std::vector<uint32_t> &materials_;
             // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
             ImportContext &ctx_;
-            std::array<double, 3> origin_ = { 0.0, 0.0, 0.0 };
+            scene::dvec3 origin_;
             std::vector<Pending> pending_;
             std::vector<uint32_t> head_; // per position, the last entry made for it, or kHashed
             std::vector<Entry> entries_;

@@ -27,29 +27,16 @@ namespace importer::fbx
 {
     namespace
     {
-        // The bounds of the points `used` marks (every point when null).
-        BoundsCenter points_bounds(const ufbx_vec3 *points, size_t count, const std::vector<char> *used = nullptr)
+        scene::dvec3 position_of(const ufbx_vec3 &p) noexcept
         {
-            BoundsCenter bounds;
-            for (size_t i = 0; i < count; i++)
-            {
-                if (used != nullptr && (*used)[i] == 0)
-                {
-                    continue;
-                }
-                const ufbx_vec3 &p = points[i];
-                bounds.add(static_cast<double>(p.x), static_cast<double>(p.y), static_cast<double>(p.z));
-            }
-            return bounds;
+            return { static_cast<double>(p.x), static_cast<double>(p.y), static_cast<double>(p.z) };
         }
 
-        // The control points the emitted faces reach, and the hole faces' too when `holes`. The
-        // origin bounds only emitted ones: a point no face uses, which files keep, would pull it
-        // off the geometry and cost float precision.
-        std::vector<char> used_points(const ufbx_mesh &mesh, bool holes)
+        // The control points the emitted faces reach, and the hole faces' too when `holes`. Files
+        // also keep points that no face uses.
+        VertexUse used_points(const ufbx_mesh &mesh, bool holes)
         {
-            const size_t count = mesh.vertex_position.values.count;
-            std::vector<char> used(count, 0);
+            VertexUse use(mesh.vertex_position.values.count);
             for (size_t f = 0; f < mesh.faces.count; f++)
             {
                 if (!holes && f < mesh.face_hole.count && mesh.face_hole.data[f])
@@ -57,26 +44,22 @@ namespace importer::fbx
                     continue;
                 }
                 const ufbx_face &face = mesh.faces.data[f];
-                for (uint32_t k = 0; k < face.num_indices; k++)
-                {
-                    const uint32_t point = mesh.vertex_position.indices.data[face.index_begin + k];
-                    if (point < count)
-                    {
-                        used[point] = 1;
-                    }
-                }
+                use.add(
+                    face.num_indices, [&](size_t k) { return mesh.vertex_position.indices.data[face.index_begin + k]; },
+                    [&](size_t point) { return position_of(mesh.vertex_position.values.data[point]); }
+                );
             }
-            return used;
+            return use;
         }
 
-        // The first point `used` marks (every point when null) with a coordinate that is not
+        // The first used point (of all when `use` is null) with a coordinate that is not
         // finite, or SIZE_MAX. ufbx derives normals from the points before the loader runs, so
         // a later check would report a neighbour's normal instead.
-        size_t first_not_finite(const ufbx_vec3 *points, size_t count, const std::vector<char> *used = nullptr)
+        size_t first_not_finite(const ufbx_vec3 *points, size_t count, const VertexUse *use = nullptr)
         {
             for (size_t i = 0; i < count; i++)
             {
-                if ((used == nullptr || (*used)[i] != 0) &&
+                if ((use == nullptr || use->used(i)) &&
                     (!std::isfinite(points[i].x) || !std::isfinite(points[i].y) || !std::isfinite(points[i].z)))
                 {
                     return i;
@@ -435,11 +418,11 @@ namespace importer::fbx
         const std::string &label = names.label;
         out.name = names.name;
         out.extras.properties = properties(mesh.props, true);
-        const std::vector<char> used = used_points(mesh, false);
+        const VertexUse used = used_points(mesh, false);
         // ufbx generates normals from every face, holes included, so a hole's points reach the
         // kept faces' normals; only the emitted points place the origin.
         const bool holes_shade = mesh.generated_normals && mesh.face_hole.count > 0;
-        const std::vector<char> shading = holes_shade ? used_points(mesh, true) : std::vector<char>{};
+        const VertexUse shading = holes_shade ? used_points(mesh, true) : VertexUse(0);
         const size_t count = mesh.vertex_position.values.count;
         if (const size_t bad =
                 first_not_finite(mesh.vertex_position.values.data, count, holes_shade ? &shading : &used);
@@ -448,7 +431,8 @@ namespace importer::fbx
             ctx.fail("FBX mesh " + label + " point " + std::to_string(bad) + " is not finite");
             return false;
         }
-        const BoundsCenter bounds = points_bounds(mesh.vertex_position.values.data, count, &used);
+        const BoundsCenter bounds =
+            used.bounds([&](size_t point) { return position_of(mesh.vertex_position.values.data[point]); });
         if (!bounds.fits_float())
         {
             ctx.fail("FBX mesh " + label + " spans more than float range");
@@ -546,7 +530,11 @@ namespace importer::fbx
             ctx.fail("FBX mesh " + label + " point " + std::to_string(bad) + " is not finite");
             return false;
         }
-        const BoundsCenter bounds = points_bounds(curve.control_points.data, point_count);
+        BoundsCenter bounds;
+        for (size_t i = 0; i < point_count; i++)
+        {
+            bounds.add(position_of(curve.control_points.data[i]));
+        }
         if (!bounds.fits_float())
         {
             ctx.fail("FBX mesh " + label + " spans more than float range");

@@ -379,34 +379,35 @@ namespace importer
             return true;
         }
 
-        // The origin double positions are stored against: the centre of the rows the mesh keeps
-        // (`kept`, every row when empty). Float and integer positions keep a zero origin.
+        // Float and integer positions keep a zero origin.
+        bool has_origin(const std::vector<ply::Column> &vertices, const VertexLayout &layout)
+        {
+            return vertices[layout.x].type == ply::Type::Float64 || vertices[layout.y].type == ply::Type::Float64 ||
+                   vertices[layout.z].type == ply::Type::Float64;
+        }
+
+        scene::dvec3 row_position(const std::vector<ply::Column> &vertices, const VertexLayout &layout, size_t row)
+        {
+            return { vertices[layout.x].value(row), vertices[layout.y].value(row), vertices[layout.z].value(row) };
+        }
+
+        // The origin double positions are stored against.
         bool position_origin(
             const ply::File &file,
             size_t element_index,
             const VertexLayout &layout,
-            const std::vector<char> &kept,
+            const VertexUse &use,
             scene::dvec3 &origin,
             ImportContext &ctx
         )
         {
             origin = {};
             const std::vector<ply::Column> &columns = file.columns[element_index];
-            if (columns[layout.x].type != ply::Type::Float64 && columns[layout.y].type != ply::Type::Float64 &&
-                columns[layout.z].type != ply::Type::Float64)
+            if (!has_origin(columns, layout))
             {
                 return true;
             }
-            BoundsCenter bounds;
-            for (size_t row = 0; row < columns[layout.x].size(); row++)
-            {
-                if (kept.empty() || kept[row] != 0)
-                {
-                    bounds.add(
-                        columns[layout.x].value(row), columns[layout.y].value(row), columns[layout.z].value(row)
-                    );
-                }
-            }
+            const BoundsCenter bounds = use.bounds([&](size_t row) { return row_position(columns, layout, row); });
             if (!bounds.fits_float())
             {
                 ctx.fail("PLY vertex positions span more than float range");
@@ -416,13 +417,13 @@ namespace importer
             return true;
         }
 
-        // Rows outside a non-empty `kept` get a zero position: the origin ignores them, so their
-        // offsets may not fit a float.
+        // Unused rows get a zero position: the origin ignores them, so their offsets may not fit a
+        // float.
         scene::VertexData read_vertices(
             const ply::File &file,
             size_t element_index,
             const VertexLayout &layout,
-            const std::vector<char> &kept,
+            const VertexUse &use,
             const scene::dvec3 &origin,
             ImportContext &ctx
         )
@@ -435,7 +436,7 @@ namespace importer
             // The origin stays zero for float positions, so this subtraction is exact then.
             for (size_t row = 0; row < count; row++)
             {
-                if (!kept.empty() && kept[row] == 0)
+                if (!use.used(row))
                 {
                     continue;
                 }
@@ -1489,31 +1490,40 @@ namespace importer
         scene::VertexData vertices;
         try
         {
-            // Faces with per-corner texture coordinates copy only the rows they use; edges and
-            // strips that make a triangle keep the whole table. A row nothing keeps must not move
-            // the origin, which would cost the kept rows float precision.
-            const bool whole_table =
-                !has_faces || face_layout.texcoords == kMissing || has_edges || !strip_indices.empty();
-            std::vector<char> kept;
-            if (!whole_table)
+            // Edges and strips keep every row. Faces keep the ones they use, which is worth finding
+            // out only for a file with an origin or with per-corner texture coordinates, where other
+            // rows are not copied.
+            const std::vector<ply::Column> &rows = file.columns[vertex_element];
+            VertexUse use(rows[vertex_layout.x].size());
+            if (has_faces && !has_edges && strip_indices.empty() &&
+                (face_layout.texcoords != kMissing || has_origin(rows, vertex_layout)))
             {
-                kept.assign(file.columns[vertex_element][vertex_layout.x].size(), 0);
                 const ply::Column &indices = file.columns[face_layout.element][face_layout.indices];
-                for (size_t i = 0; i < indices.size(); i++)
+                std::vector<size_t> face;
+                for (size_t f = 0; f + 1 < indices.offsets.size(); f++)
                 {
-                    const double index = indices.value(i);
-                    // build_faces rejects an index out of range later.
-                    if (index >= 0.0 && index < static_cast<double>(kept.size()))
+                    face.clear();
+                    for (size_t i = indices.offsets[f]; i < indices.offsets[f + 1]; i++)
                     {
-                        kept[static_cast<size_t>(index)] = 1;
+                        const double index = indices.value(i);
+                        const bool valid = index >= 0.0 && index < static_cast<double>(vertex_count);
+                        face.push_back(valid ? static_cast<size_t>(index) : kMissing);
                     }
+                    use.add(
+                        face.size(), [&](size_t k) { return face[k]; },
+                        [&](size_t row) { return row_position(rows, vertex_layout, row); }
+                    );
                 }
             }
-            if (!position_origin(file, vertex_element, vertex_layout, kept, origin, ctx))
+            else
+            {
+                use.add_all();
+            }
+            if (!position_origin(file, vertex_element, vertex_layout, use, origin, ctx))
             {
                 return false;
             }
-            vertices = read_vertices(file, vertex_element, vertex_layout, kept, origin, ctx);
+            vertices = read_vertices(file, vertex_element, vertex_layout, use, origin, ctx);
         }
         catch (const std::bad_alloc &)
         {

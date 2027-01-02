@@ -1162,6 +1162,25 @@ TEST(obj_scene, unused_vertices_leave_the_origin)
     ASSERT_TRUE(vertices.positions[0].x != vertices.positions[1].x);
 }
 
+// A face with all corners in one point draws nothing, so one far away does not move the origin
+// either, whether it repeats a position or a vertex. Its vertices stay. A line of two points does
+// draw.
+TEST(obj_scene, faces_without_size_leave_the_origin)
+{
+    const std::string model = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    for (const char *far_away :
+         { "v 1e9 0 0\nv 1e9 0 0\nv 1e9 0 0\nf 4 5 6\n", "v 1e9 0 0\nf 4 4 4\n", "v 1e9 0 0\nv 1e9 0 0\nl 4 5\n" })
+    {
+        TmpFile obj(tmp_path("obj_scene_far_face.obj"), model + far_away);
+        const scene::Scene scene = import_scene_or_fail(obj.path);
+        const scene::Mesh &mesh = scene.meshes[0];
+        ASSERT_TRUE(std::abs(mesh.origin.x) <= 1.0);
+        ASSERT_EQ(mesh.primitives.back().vertices.positions.back().x, static_cast<float>(1e9 - mesh.origin.x));
+    }
+    TmpFile obj(tmp_path("obj_scene_far_line.obj"), model + "v 1e9 0 0\nv 1e9 1 0\nl 4 5\n");
+    ASSERT_TRUE(import_scene_or_fail(obj.path).meshes[0].origin.x > 1e8);
+}
+
 // One position with a texture vertex per face makes a long chain, which moves to a hash table
 // and must still find every vertex already made: the second copy of the fan adds none.
 TEST(obj_scene, long_vertex_chains_still_dedupe)

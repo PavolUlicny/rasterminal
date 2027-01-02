@@ -137,6 +137,7 @@ This release replaces the renderer. rasterminal now draws physically based mater
 
 #### Formats
 
+- Broken triangles without size, far away from a model, no longer make it a dot on the screen or hide it.
 - OBJ and PLY: concave polygons, also with holes, no longer cover area outside their outline.
 - OBJ and MTL: a backslash at the end of a line continues it.
 - PLY: files that mix face sizes, or end header lines with a lone carriage return, load. Face colors keep their alpha, and stored normals stay.
