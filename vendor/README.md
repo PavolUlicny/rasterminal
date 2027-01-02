@@ -36,7 +36,7 @@ cmake --build build --target check -j 8
 | Highway, dispatch and operations only, `vendor/highway/` | 1.4.0 | `2607d3b5b0113992fe84d3848859eae13b3b52c1` | <https://github.com/google/highway> | Apache-2.0 OR BSD-3-Clause |
 | tinyexr, single header | v3.4.0 | `9b565f64599fe25accf6ba41245c07587c4fa7f4` | <https://github.com/syoyo/tinyexr> | BSD-3-Clause, with OpenEXR code under its BSD-3-Clause license |
 | MikkTSpace, Blender's C++ port, `vendor/mikktspace/` | Blender v5.3.0 | `02f0899d78e374b63e7181d9061e1f7ab03419cc` | <https://projects.blender.org/blender/blender> (`intern/mikktspace/`) | Apache-2.0 |
-| Vulkan Memory Allocator | v3.3.0 | `1d8f600fd424278486eade7ed3e877c99f0846b1` | <https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator> | MIT |
+| Vulkan Memory Allocator | v3.5.0 | `0f1a757da579831283413295cc7f3b47eb521c77` | <https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator> | MIT |
 | volk | vulkan-sdk-1.4.363.0 | `54fc0d7a72887cbfc5b030d26897b2b40ac53fb8` | <https://github.com/zeux/volk> | MIT |
 | Vulkan-Headers, C headers only | vulkan-sdk-1.4.363.0 | `6802bb4733b63ed5efd3adb308a6c885ef180ea1` | <https://github.com/KhronosGroup/Vulkan-Headers> | Apache-2.0 OR MIT |
 
@@ -61,7 +61,7 @@ archives' SHA-256 hashes. MikkTSpace has none, since its archive is all of Blend
 | bcdec | `c54b589fd1db768994c8bb4bbe9dbd658fb9401ce56cb7a1c544cb1ca2c0a033` |
 | Highway | `741d705781e0b3e406beda8f1f994fbae01321237ce8023a1ad90fbaf7940c25` |
 | tinyexr | `3059ce0fbdfdecfea918bfa02ef510d1fa035b6724a3e265b06e6bd254027a1c` |
-| Vulkan Memory Allocator | `04b278f5a185ef75a7ea988e0e76ddd0b2f2186bf56dd90625159972a47dcb3b` |
+| Vulkan Memory Allocator | `5e72cb8b7f788cb5c9ae8195936fcbb3f4e9a0b14cdf9abb05e472891e9098cf` |
 | volk | `4944450dc3943871a28ce993eaf995309eb29e7000e091309968dba4cd321648` |
 | Vulkan-Headers | `9044fbb356160e43201dc2094acb44c8a906722a63a35f48fc0f051579db9bb6` |
 
@@ -369,7 +369,7 @@ cp /tmp/volk/{volk.h,volk.c,LICENSE.md} vendor/volk/
 ### Vulkan Memory Allocator
 
 ```bash
-TAG=v3.3.0
+TAG=v3.5.0
 curl -fL "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/${TAG}.tar.gz" -o /tmp/vma.tar.gz
 rm -rf /tmp/vma && mkdir /tmp/vma && tar -xzf /tmp/vma.tar.gz --strip-components=1 -C /tmp/vma
 cp /tmp/vma/include/vk_mem_alloc.h /tmp/vma/LICENSE.txt vendor/vma/
