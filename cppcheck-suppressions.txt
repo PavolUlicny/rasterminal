@@ -25,6 +25,9 @@ missingInclude:src/*_isa.cpp
 // cppcheck would spend minutes on combinations of basis_universal's many switches.
 missingInclude:src/import/decode/ktx2.cpp
 
+// std::vector calls the construct of its allocator.
+unusedFunction:src/import/formats/obj_reader.h
+
 // MikkTSpace calls these through the function pointers in its interface struct.
 unusedFunction:src/prep/mikktspace.cpp
 
